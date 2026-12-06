@@ -1,0 +1,109 @@
+name: "Water Hexagonal Ice (3D)"
+description: "5-site TIP5P-inspired 3D water (O + H1/H2 + lone pairs L1/L2) annealing into tetrahedral Ice Ih."
+simulation:
+  count: 500
+  minGridSize: 16.0
+  dT: 0.002
+  conversionRate: 100
+  maxVelocity: 10.0
+  maxForce: 8000.0
+  targetVelocity: !param;min=0.5;max=15.0 10.0
+  targetVelocityStrength: 3.0
+  threeDimensions: true
+  passesPerFrame: 45
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  size:
+    width: 48
+    height: 48
+    depth: 48
+
+particles:
+  O:
+    color: "ff3333"
+    radius: 1.5
+    distribution: 1
+  H1:
+    color: "ffffff"
+    radius: 0.95
+    distribution: 1
+  H2:
+    color: "ffffff"
+    radius: 0.95
+    distribution: 1
+  L1:
+    color: "44ccff"
+    radius: 0.0
+    distribution: 1
+  L2:
+    color: "44ccff"
+    radius: 0.0
+    distribution: 1
+
+interactions:
+  morse:
+    O-H1: { De: 80.0, a: 2.2, re: 2.2 }
+    O-H2: { De: 80.0, a: 2.2, re: 2.2 }
+    O-L1: { De: 80.0, a: 2.2, re: 2.2 }
+    O-L2: { De: 80.0, a: 2.2, re: 2.2 }
+    H1-H2: { De: 2.5, a: 3.0, re: 3.48 }
+    L1-L2: { De: 2.5, a: 3.0, re: 3.70 }
+    H1-H1: { De: 0.1, a: 4.5, re: 5.45 }
+    H2-H2: { De: 0.1, a: 4.5, re: 5.45 }
+    L1-L1: { De: 0.1, a: 4.5, re: 5.45 }
+    L2-L2: { De: 0.1, a: 4.5, re: 5.45 }
+    H1-L1: { De: 8.0, a: 3.8, re: 3.6 }
+    H1-L2: { De: 8.0, a: 3.8, re: 3.6 }
+    H2-L1: { De: 8.0, a: 3.8, re: 3.6 }
+    H2-L2: { De: 8.0, a: 3.8, re: 3.6 }
+    O-O: { De: 0.05, a: 4.0, re: 8.05 }
+
+annealing:
+  - name: "Assemble H2O"
+    duration_steps: 400
+    start_target_v2: 10.0
+    end_target_v2: 6.0
+    strength: 3.0
+  - name: "Condense Ice Ih"
+    duration_steps: 800
+    start_target_v2: 6.0
+    end_target_v2: 1.5
+    strength: 3.0
+  - name: "Equilibrate Ice"
+    duration_steps: 1000
+    start_target_v2: 1.5
+    end_target_v2: 1.5
+    strength: 3.0
+
+bond_rules:
+  - pair: "O-H1"
+    cutoff: 2.85
+    style: solid
+    color: "#e2e8f0"
+    radius: 0.24
+  - pair: "O-H2"
+    cutoff: 2.85
+    style: solid
+    color: "#e2e8f0"
+    radius: 0.24
+  - pair: "H1-L1"
+    cutoff: 4.1
+    style: dashed
+    color: "#38bdf8"
+    radius: 0.14
+  - pair: "H1-L2"
+    cutoff: 4.1
+    style: dashed
+    color: "#38bdf8"
+    radius: 0.14
+  - pair: "H2-L1"
+    cutoff: 4.1
+    style: dashed
+    color: "#38bdf8"
+    radius: 0.14
+  - pair: "H2-L2"
+    cutoff: 4.1
+    style: dashed
+    color: "#38bdf8"
+    radius: 0.14

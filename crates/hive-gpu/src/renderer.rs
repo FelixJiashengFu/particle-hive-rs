@@ -1,0 +1,1039 @@
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
+
+use anyhow::Context;
+use glam::Vec3;
+use hive_core::{BoundaryMode, ParticleSnapshot};
+use wgpu::util::DeviceExt;
+
+use crate::camera::Camera3D;
+use crate::engine::GpuSimulation;
+use crate::types::{BrushMode, CameraUniformsGpu, LineVertexGpu, VisualOptions, VisualUniformsGpu};
+
+const OFFSCREEN_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const OFFSCREEN_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const INITIAL_LINE_VERTEX_CAP: usize = 16_384;
+
+/// Offscreen 3D ray-impostor + bond + overlay renderer shared by `egui_wgpu` and headless PNG export.
+pub struct SceneRenderer {
+    target_format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+
+    color_tex: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_tex: wgpu::Texture,
+    depth_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+
+    camera_buf: wgpu::Buffer,
+    visual_buf: wgpu::Buffer,
+    blit_params_buf: wgpu::Buffer,
+
+    line_vbuf: wgpu::Buffer,
+    line_vbuf_cap: usize,
+    line_vertex_count: u32,
+
+    bgl_sphere: wgpu::BindGroupLayout,
+    bgl_bonds: wgpu::BindGroupLayout,
+    bgl_blit: wgpu::BindGroupLayout,
+
+    sphere_pipeline: wgpu::RenderPipeline,
+    bond_pipeline: wgpu::RenderPipeline,
+    lines_pipeline: wgpu::RenderPipeline,
+    blit_pipeline: wgpu::RenderPipeline,
+
+    bg_sphere: Option<wgpu::BindGroup>,
+    bg_bonds: Option<wgpu::BindGroup>,
+    bg_lines: wgpu::BindGroup,
+    bg_blit: wgpu::BindGroup,
+
+    bound_sim_id: u64,
+    bound_sim_gen: u64,
+
+    trail_sim_id: u64,
+    last_trail_step: u64,
+    trails: HashMap<u32, VecDeque<[f32; 3]>>,
+}
+
+impl SceneRenderer {
+    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let width = 1280;
+        let height = 720;
+
+        let (color_tex, color_view) = create_color_target(device, width, height);
+        let (depth_tex, depth_view) = create_depth_target(device, width, height);
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("offscreen_blit_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        let camera_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("render_camera_uniforms"),
+            contents: bytemuck::bytes_of(&CameraUniformsGpu::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let visual_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("render_visual_uniforms"),
+            contents: bytemuck::bytes_of(&VisualUniformsGpu::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let blit_flags: [f32; 4] = [
+            if target_format.is_srgb() { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+            0.0,
+        ];
+        let blit_params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("blit_params"),
+            contents: bytemuck::cast_slice(&blit_flags),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let line_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lines_vertex_buffer"),
+            size: (INITIAL_LINE_VERTEX_CAP * std::mem::size_of::<LineVertexGpu>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Layouts
+        let bgl_sphere = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_impostor_sphere"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                uniform_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                storage_ro_entry(2, wgpu::ShaderStages::VERTEX),
+                storage_ro_entry(3, wgpu::ShaderStages::VERTEX),
+            ],
+        });
+        let bgl_bonds = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_render_bonds"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                uniform_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                storage_ro_entry(2, wgpu::ShaderStages::VERTEX),
+            ],
+        });
+        let bgl_lines = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_render_lines"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+        });
+        let bgl_blit = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_blit"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+
+        let sphere_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("impostor_sphere_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/impostor_sphere.wgsl").into()),
+        });
+        let bonds_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bonds_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bonds.wgsl").into()),
+        });
+        let lines_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lines_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/lines.wgsl").into()),
+        });
+        let blit_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
+        });
+
+        let pl_sphere = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_sphere"),
+            bind_group_layouts: &[Some(&bgl_sphere)],
+            immediate_size: 0,
+        });
+        let pl_bonds = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_bonds"),
+            bind_group_layouts: &[Some(&bgl_bonds)],
+            immediate_size: 0,
+        });
+        let pl_lines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_lines"),
+            bind_group_layouts: &[Some(&bgl_lines)],
+            immediate_size: 0,
+        });
+        let pl_blit = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_blit"),
+            bind_group_layouts: &[Some(&bgl_blit)],
+            immediate_size: 0,
+        });
+
+        let depth_write_state = Some(wgpu::DepthStencilState {
+            format: OFFSCREEN_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+
+        let offscreen_target = [Some(wgpu::ColorTargetState {
+            format: OFFSCREEN_COLOR_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+
+        let sphere_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sphere_pipeline"),
+            layout: Some(&pl_sphere),
+            vertex: wgpu::VertexState {
+                module: &sphere_mod,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: depth_write_state.clone(),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &sphere_mod,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &offscreen_target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let bond_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bond_pipeline"),
+            layout: Some(&pl_bonds),
+            vertex: wgpu::VertexState {
+                module: &bonds_mod,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: depth_write_state,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &bonds_mod,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &offscreen_target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let line_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let lines_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lines_pipeline"),
+            layout: Some(&pl_lines),
+            vertex: wgpu::VertexState {
+                module: &lines_mod,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LineVertexGpu>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &line_attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: OFFSCREEN_DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &lines_mod,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &offscreen_target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let blit_target = [Some(wgpu::ColorTargetState {
+            format: target_format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit_pipeline"),
+            layout: Some(&pl_blit),
+            vertex: wgpu::VertexState {
+                module: &blit_mod,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &blit_mod,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &blit_target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let bg_lines = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_lines"),
+            layout: &bgl_lines,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buf.as_entire_binding(),
+            }],
+        });
+
+        let bg_blit = create_blit_bg(device, &bgl_blit, &color_view, &sampler, &blit_params_buf);
+
+        Self {
+            target_format,
+            width,
+            height,
+            color_tex,
+            color_view,
+            depth_tex,
+            depth_view,
+            sampler,
+            camera_buf,
+            visual_buf,
+            blit_params_buf,
+            line_vbuf,
+            line_vbuf_cap: INITIAL_LINE_VERTEX_CAP,
+            line_vertex_count: 0,
+            bgl_sphere,
+            bgl_bonds,
+            bgl_blit,
+            sphere_pipeline,
+            bond_pipeline,
+            lines_pipeline,
+            blit_pipeline,
+            bg_sphere: None,
+            bg_bonds: None,
+            bg_lines,
+            bg_blit,
+            bound_sim_id: 0,
+            bound_sim_gen: 0,
+            trail_sim_id: 0,
+            last_trail_step: u64::MAX,
+            trails: HashMap::new(),
+        }
+    }
+
+    pub fn target_format(&self) -> wgpu::TextureFormat {
+        self.target_format
+    }
+
+    pub fn offscreen_size(&self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+
+    fn ensure_offscreen_size(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.width == w && self.height == h {
+            return;
+        }
+        self.width = w;
+        self.height = h;
+        let (ct, cv) = create_color_target(device, w, h);
+        let (dt, dv) = create_depth_target(device, w, h);
+        self.color_tex = ct;
+        self.color_view = cv;
+        self.depth_tex = dt;
+        self.depth_view = dv;
+        self.bg_blit = create_blit_bg(
+            device,
+            &self.bgl_blit,
+            &self.color_view,
+            &self.sampler,
+            &self.blit_params_buf,
+        );
+    }
+
+    fn ensure_sim_bind_groups(&mut self, device: &wgpu::Device, sim: &GpuSimulation) {
+        if self.bound_sim_id == sim.id()
+            && self.bound_sim_gen == sim.buffer_generation()
+            && self.bg_sphere.is_some()
+        {
+            return;
+        }
+        self.bg_sphere = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_render_sphere"),
+            layout: &self.bgl_sphere,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.camera_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.visual_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: sim.buffers.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: sim.buffers.particle_colors.as_entire_binding(),
+                },
+            ],
+        }));
+        self.bg_bonds = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_render_bonds"),
+            layout: &self.bgl_bonds,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.camera_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.visual_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: sim.buffers.bond_instances.as_entire_binding(),
+                },
+            ],
+        }));
+        self.bound_sim_id = sim.id();
+        self.bound_sim_gen = sim.buffer_generation();
+    }
+
+    fn rebuild_overlay_lines(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sim: &GpuSimulation,
+        camera: &Camera3D,
+        visual: &VisualOptions,
+    ) {
+        let mut verts: Vec<LineVertexGpu> = Vec::with_capacity(1024);
+        let cfg = sim.config();
+        let is_3d = cfg.simulation.three_dimensions;
+        let box_arr = cfg.simulation.size.as_array(is_3d);
+
+        if visual.show_box {
+            push_box_wireframe(&mut verts, box_arr, is_3d);
+        }
+        if visual.show_grid {
+            let (g_size, cells) = cfg.effective_grid();
+            push_grid_lines(&mut verts, box_arr, g_size, cells, is_3d);
+        }
+        if let Some(bp) = visual.brush_preview {
+            if bp.active && bp.radius > 0.0 {
+                push_brush_ring(&mut verts, bp.position, bp.radius, bp.mode, camera, is_3d);
+            }
+        }
+
+        // Optional selected highlight or particle trails
+        let need_snap = visual.selected_orig_id.is_some()
+            || (visual.show_trails && sim.particle_count() <= 8192);
+        if need_snap && sim.particle_count() > 0 {
+            let snap = sim.readback_snapshot();
+            if let Some(sel_id) = visual.selected_orig_id {
+                push_selected_ring(&mut verts, &snap, sel_id, visual, camera);
+            }
+            if visual.show_trails && sim.particle_count() <= 8192 {
+                self.update_and_push_trails(&mut verts, sim.id(), &snap, visual.trail_length);
+            }
+        } else if !visual.show_trails && !self.trails.is_empty() {
+            self.trails.clear();
+            self.last_trail_step = u64::MAX;
+        }
+
+        self.line_vertex_count = verts.len() as u32;
+        if !verts.is_empty() {
+            if verts.len() > self.line_vbuf_cap {
+                self.line_vbuf_cap = verts.len().next_power_of_two();
+                self.line_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("lines_vertex_buffer"),
+                    size: (self.line_vbuf_cap * std::mem::size_of::<LineVertexGpu>()) as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+            }
+            queue.write_buffer(&self.line_vbuf, 0, bytemuck::cast_slice(&verts));
+        }
+    }
+
+    fn update_and_push_trails(
+        &mut self,
+        verts: &mut Vec<LineVertexGpu>,
+        sim_id: u64,
+        snap: &ParticleSnapshot,
+        trail_len: u32,
+    ) {
+        let max_len = (trail_len as usize).clamp(2, 128);
+        if self.trail_sim_id != sim_id || snap.step < self.last_trail_step {
+            self.trails.clear();
+            self.trail_sim_id = sim_id;
+            self.last_trail_step = u64::MAX;
+        }
+        if snap.step != self.last_trail_step {
+            for (&oid, &pos) in snap.orig_ids.iter().zip(snap.positions.iter()) {
+                let q = self.trails.entry(oid).or_default();
+                if q.back().copied() != Some(pos) {
+                    q.push_back(pos);
+                    while q.len() > max_len {
+                        q.pop_front();
+                    }
+                }
+            }
+            self.last_trail_step = snap.step;
+        }
+
+        let jump_thresh2 = if snap.boundary == BoundaryMode::Periodic {
+            let min_dim = if snap.is_3d {
+                snap.box_size[0].min(snap.box_size[1]).min(snap.box_size[2])
+            } else {
+                snap.box_size[0].min(snap.box_size[1])
+            };
+            (min_dim * 0.4).powi(2)
+        } else {
+            f32::INFINITY
+        };
+
+        for q in self.trails.values() {
+            if q.len() < 2 {
+                continue;
+            }
+            let denom = (q.len() - 1) as f32;
+            for i in 0..(q.len() - 1) {
+                let a = q[i];
+                let b = q[i + 1];
+                let dx = b[0] - a[0];
+                let dy = b[1] - a[1];
+                let dz = b[2] - a[2];
+                if dx * dx + dy * dy + dz * dz > jump_thresh2 {
+                    continue;
+                }
+                let t0 = i as f32 / denom;
+                let t1 = (i + 1) as f32 / denom;
+                verts.push(LineVertexGpu {
+                    pos: [a[0], a[1], a[2], 1.0],
+                    color: [0.35, 0.85, 1.0, 0.55 * t0],
+                });
+                verts.push(LineVertexGpu {
+                    pos: [b[0], b[1], b[2], 1.0],
+                    color: [0.35, 0.85, 1.0, 0.55 * t1],
+                });
+            }
+        }
+    }
+
+    /// Renders particles, dynamic bonds, and overlays into the owned offscreen texture + depth buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_to_offscreen(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        sim: &mut GpuSimulation,
+        camera: &Camera3D,
+        visual: &VisualOptions,
+        width: u32,
+        height: u32,
+    ) {
+        self.ensure_offscreen_size(device, width, height);
+        self.ensure_sim_bind_groups(device, sim);
+
+        let cam_u = camera.to_uniforms(self.width, self.height, visual.sphere_scale.max(0.05));
+        queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&cam_u));
+
+        let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
+        let vis_u = VisualUniformsGpu {
+            modes: [
+                visual.color_mode.as_u32(),
+                visual.colormap.as_u32(),
+                u32::from(visual.show_bonds),
+                u32::from(visual.show_hidden_sites),
+            ],
+            select_meta: [
+                visual.selected_orig_id.unwrap_or(u32::MAX),
+                u32::from(visual.selected_orig_id.is_some()),
+                crate::types::MAX_GPU_BONDS,
+                0,
+            ],
+            range_params: [
+                visual.color_range_min.unwrap_or(0.0),
+                visual.color_range_max.unwrap_or(1.0),
+                if use_manual { 1.0 } else { 0.0 },
+                visual.bond_radius_scale.max(0.1),
+            ],
+            lighting: [
+                visual.ambient,
+                visual.fog_strength,
+                visual.sphere_scale.max(0.05),
+                camera.distance.max(1.0),
+            ],
+            bg_color: visual.background_color,
+        };
+        queue.write_buffer(&self.visual_buf, 0, bytemuck::bytes_of(&vis_u));
+
+        sim.encode_color_and_bonds(encoder, visual, camera.distance);
+        self.rebuild_overlay_lines(device, queue, sim, camera, visual);
+
+        let bg = visual.background_color;
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("offscreen_scene_pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.color_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: bg[0] as f64,
+                        g: bg[1] as f64,
+                        b: bg[2] as f64,
+                        a: bg[3] as f64,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        let n_particles = sim.particle_count();
+        if n_particles > 0 {
+            if let Some(bg_sp) = &self.bg_sphere {
+                rpass.set_pipeline(&self.sphere_pipeline);
+                rpass.set_bind_group(0, bg_sp, &[]);
+                rpass.draw(0..6, 0..n_particles);
+            }
+            if visual.show_bonds && !sim.config().bond_rules.is_empty() {
+                if let Some(bg_bd) = &self.bg_bonds {
+                    rpass.set_pipeline(&self.bond_pipeline);
+                    rpass.set_bind_group(0, bg_bd, &[]);
+                    rpass.draw_indirect(&sim.buffers.bond_indirect, 0);
+                }
+            }
+        }
+
+        if self.line_vertex_count > 0 {
+            rpass.set_pipeline(&self.lines_pipeline);
+            rpass.set_bind_group(0, &self.bg_lines, &[]);
+            rpass.set_vertex_buffer(0, self.line_vbuf.slice(..));
+            rpass.draw(0..self.line_vertex_count, 0..1);
+        }
+    }
+
+    /// Blits the rendered offscreen scene texture into an active `RenderPass` (e.g. inside `egui_wgpu::CallbackTrait::paint`).
+    pub fn blit_to_pass(&self, render_pass: &mut wgpu::RenderPass<'_>) {
+        render_pass.set_pipeline(&self.blit_pipeline);
+        render_pass.set_bind_group(0, &self.bg_blit, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+
+    /// Renders the simulation to the offscreen target and saves a PNG image to `path`.
+    pub fn render_to_png(
+        &mut self,
+        sim: &mut GpuSimulation,
+        camera: &Camera3D,
+        visual: &VisualOptions,
+        width: u32,
+        height: u32,
+        path: &Path,
+    ) -> anyhow::Result<()> {
+        let device = sim.device().clone();
+        let queue = sim.queue().clone();
+        let w = width.max(1);
+        let h = height.max(1);
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.render_to_offscreen(&device, &queue, &mut encoder, sim, camera, visual, w, h);
+
+        let unpadded_bpr = w * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+        let readback_size = (padded_bpr as u64) * (h as u64);
+
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("png_readback_buffer"),
+            size: readback_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.color_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bpr),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit(Some(encoder.finish()));
+
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv()
+            .context("PNG readback channel closed")?
+            .context("Failed to map PNG readback buffer")?;
+
+        let mapped = slice
+            .get_mapped_range()
+            .context("Failed to map PNG staging buffer range")?;
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for row in 0..h as usize {
+            let start = row * (padded_bpr as usize);
+            pixels.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
+        }
+        drop(mapped);
+        staging.unmap();
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let img = image::RgbaImage::from_raw(w, h, pixels)
+            .context("Failed to construct RgbaImage from GPU readback")?;
+        img.save(path)
+            .with_context(|| format!("Failed to save PNG to {}", path.display()))?;
+        Ok(())
+    }
+}
+
+fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn storage_ro_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn create_color_target(
+    device: &wgpu::Device,
+    w: u32,
+    h: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen_color_tex"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OFFSCREEN_COLOR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    (tex, view)
+}
+
+fn create_depth_target(
+    device: &wgpu::Device,
+    w: u32,
+    h: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen_depth_tex"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OFFSCREEN_DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    (tex, view)
+}
+
+fn create_blit_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+    sampler: &wgpu::Sampler,
+    params: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bg_blit"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: params.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+fn push_line(verts: &mut Vec<LineVertexGpu>, a: [f32; 3], b: [f32; 3], color: [f32; 4]) {
+    verts.push(LineVertexGpu {
+        pos: [a[0], a[1], a[2], 1.0],
+        color,
+    });
+    verts.push(LineVertexGpu {
+        pos: [b[0], b[1], b[2], 1.0],
+        color,
+    });
+}
+
+fn push_box_wireframe(verts: &mut Vec<LineVertexGpu>, box_arr: [f32; 3], is_3d: bool) {
+    let c = [0.35, 0.48, 0.66, 0.72];
+    let w = box_arr[0];
+    let h = box_arr[1];
+    let d = if is_3d { box_arr[2] } else { 0.0 };
+
+    if !is_3d {
+        push_line(verts, [0.0, 0.0, 0.0], [w, 0.0, 0.0], c);
+        push_line(verts, [w, 0.0, 0.0], [w, h, 0.0], c);
+        push_line(verts, [w, h, 0.0], [0.0, h, 0.0], c);
+        push_line(verts, [0.0, h, 0.0], [0.0, 0.0, 0.0], c);
+    } else {
+        let pts = [
+            [0.0, 0.0, 0.0],
+            [w, 0.0, 0.0],
+            [w, h, 0.0],
+            [0.0, h, 0.0],
+            [0.0, 0.0, d],
+            [w, 0.0, d],
+            [w, h, d],
+            [0.0, h, d],
+        ];
+        let edges = [
+            (0, 1),
+            (1, 2),
+            (2, 3),
+            (3, 0),
+            (4, 5),
+            (5, 6),
+            (6, 7),
+            (7, 4),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
+        ];
+        for (i, j) in edges {
+            push_line(verts, pts[i], pts[j], c);
+        }
+        let ax_len = w.min(h).min(d) * 0.14;
+        push_line(
+            verts,
+            [0.0, 0.0, 0.0],
+            [ax_len, 0.0, 0.0],
+            [0.95, 0.35, 0.35, 0.9],
+        );
+        push_line(
+            verts,
+            [0.0, 0.0, 0.0],
+            [0.0, ax_len, 0.0],
+            [0.35, 0.90, 0.45, 0.9],
+        );
+        push_line(
+            verts,
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, ax_len],
+            [0.35, 0.65, 0.98, 0.9],
+        );
+    }
+}
+
+fn push_grid_lines(
+    verts: &mut Vec<LineVertexGpu>,
+    box_arr: [f32; 3],
+    grid_size: f32,
+    cells: [u32; 3],
+    is_3d: bool,
+) {
+    let c = [0.24, 0.32, 0.44, 0.28];
+    let w = box_arr[0];
+    let h = box_arr[1];
+    let step_x = (cells[0].div_ceil(40)).max(1);
+    let step_y = (cells[1].div_ceil(40)).max(1);
+
+    for ix in (step_x..cells[0]).step_by(step_x as usize) {
+        let x = (ix as f32 * grid_size).min(w);
+        push_line(verts, [x, 0.0, 0.0], [x, h, 0.0], c);
+    }
+    for iy in (step_y..cells[1]).step_by(step_y as usize) {
+        let y = (iy as f32 * grid_size).min(h);
+        push_line(verts, [0.0, y, 0.0], [w, y, 0.0], c);
+    }
+    if is_3d {
+        let d = box_arr[2];
+        let step_z = (cells[2].div_ceil(24)).max(1);
+        for iz in (step_z..cells[2]).step_by(step_z as usize) {
+            let z = (iz as f32 * grid_size).min(d);
+            push_line(verts, [0.0, 0.0, z], [w, 0.0, z], c);
+            push_line(verts, [0.0, 0.0, z], [0.0, h, z], c);
+        }
+    }
+}
+
+fn push_brush_ring(
+    verts: &mut Vec<LineVertexGpu>,
+    center: [f32; 3],
+    radius: f32,
+    mode: BrushMode,
+    camera: &Camera3D,
+    is_3d: bool,
+) {
+    let col = match mode {
+        BrushMode::Attract => [0.22, 0.90, 0.72, 0.90],
+        BrushMode::Repel => [0.98, 0.38, 0.38, 0.90],
+        BrushMode::Vortex => [0.75, 0.45, 0.98, 0.90],
+        BrushMode::Heat => [0.98, 0.68, 0.20, 0.90],
+        BrushMode::Freeze => [0.35, 0.82, 1.00, 0.90],
+        BrushMode::Off => [0.70, 0.75, 0.85, 0.55],
+    };
+    let (ax_u, ax_v) = if is_3d {
+        let (_, r, u, _) = camera.basis();
+        (r, u)
+    } else {
+        (Vec3::X, Vec3::Y)
+    };
+    let c = Vec3::from_array(center);
+    let segs = 48;
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let p0 = c + (ax_u * a0.cos() + ax_v * a0.sin()) * radius;
+        let p1 = c + (ax_u * a1.cos() + ax_v * a1.sin()) * radius;
+        push_line(verts, p0.to_array(), p1.to_array(), col);
+    }
+}
+
+fn push_selected_ring(
+    verts: &mut Vec<LineVertexGpu>,
+    snap: &ParticleSnapshot,
+    selected_orig_id: u32,
+    visual: &VisualOptions,
+    camera: &Camera3D,
+) {
+    let Some(idx) = snap.orig_ids.iter().position(|&id| id == selected_orig_id) else {
+        return;
+    };
+    let pos = Vec3::from_array(snap.positions[idx]);
+    let tid = snap.types[idx] as usize;
+    let raw_r = snap.species_radii.get(tid).copied().unwrap_or(1.0);
+    let r = if raw_r <= 0.0 {
+        0.55
+    } else {
+        raw_r * visual.sphere_scale.max(0.05) * 1.45
+    };
+    let (_, right, up, _) = camera.basis();
+    let col = [0.25, 0.95, 1.0, 0.95];
+    let segs = 36;
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
+        let p0 = pos + (right * a0.cos() + up * a0.sin()) * r;
+        let p1 = pos + (right * a1.cos() + up * a1.sin()) * r;
+        push_line(verts, p0.to_array(), p1.to_array(), col);
+    }
+}

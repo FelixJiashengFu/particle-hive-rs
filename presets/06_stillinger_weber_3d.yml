@@ -1,0 +1,48 @@
+name: "Stillinger-Weber Tetrahedral (3D)"
+description: "True 3-body angular Stillinger-Weber potential driving 3D tetrahedral network assembly."
+simulation:
+  count: 512
+  minGridSize: 4.5
+  dT: 0.003
+  conversionRate: 100
+  maxVelocity: 15.0
+  maxForce: 15000.0
+  targetVelocity: !param;min=0.05;max=4.0 0.65
+  targetVelocityStrength: 2.0
+  threeDimensions: true
+  passesPerFrame: 40
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  initTemperature: 0.6
+  size:
+    width: 24
+    height: 24
+    depth: 24
+
+particles:
+  Si:
+    color: "f59e0b"
+    radius: 0.95
+    distribution: 1
+
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: !param;min=0.2;max=6.0 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: !param;min=0.0;max=50.0 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+
+bond_rules:
+  - pair: "Si-Si"
+    cutoff: 2.95
+    style: solid
+    color: "#fcd34d"
+    radius: 0.22

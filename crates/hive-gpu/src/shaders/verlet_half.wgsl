@@ -1,0 +1,226 @@
+// First half of integration step: Velocity Verlet half-kick + drift,
+// Langevin BAOAB (B-A-O-A), or steepest-descent Minimize.
+// Updates AuxParticleGpu.unwrapped_local.xyz for exact MSD across periodic boundaries.
+
+struct SimUniformsGpu {
+    grid_cells: vec4<u32>,
+    counts: vec4<u32>,
+    modes: vec4<u32>,
+    flags: vec4<u32>,
+    box_size: vec4<f32>,
+    step_params: vec4<f32>,
+    thermo_params: vec4<f32>,
+    wall_cutoff: vec4<f32>,
+    brush_pos: vec4<f32>,
+    brush_dir: vec4<f32>,
+    global_gravity: vec4<f32>,
+    global_efield: vec4<f32>,
+    global_bfield: vec4<f32>,
+    global_vortex: vec4<f32>,
+    global_trap: vec4<f32>,
+};
+
+struct ParticleGpu {
+    pos_radius: vec4<f32>,
+    vel_inv_mass: vec4<f32>,
+    force_pot: vec4<f32>,
+    p_meta: vec4<u32>,
+};
+
+struct AuxParticleGpu {
+    unwrapped_local: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
+@group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;
+@group(0) @binding(2) var<storage, read_write> aux: array<AuxParticleGpu>;
+@group(0) @binding(3) var<storage, read> cluster_by_orig: array<i32>;
+
+@compute @workgroup_size(64, 1, 1)
+fn apply_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = gid.x;
+    if (id >= uniforms.counts.x) {
+        return;
+    }
+    let oid = particles[id].p_meta.y;
+    let cid = cluster_by_orig[oid];
+    particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
+}
+
+fn pcg_hash(input: u32) -> u32 {
+    var state = input * 747796405u + 2891336453u;
+    var word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+fn rand_f32(seed: u32) -> f32 {
+    return f32(pcg_hash(seed)) / 4294967296.0;
+}
+
+fn rand_normal2(s0: u32, s1: u32) -> vec2<f32> {
+    let u1 = clamp(rand_f32(s0), 1e-6, 0.999999);
+    let u2 = rand_f32(s1);
+    let r = sqrt(-2.0 * log(u1));
+    let ang = 6.28318530718 * u2;
+    return vec2<f32>(r * cos(ang), r * sin(ang));
+}
+
+fn wrap_periodic(x: f32, size: f32) -> f32 {
+    let s = max(size, 1e-3);
+    var w = x - floor(x / s) * s;
+    if (w >= s) {
+        w -= s;
+    }
+    return clamp(w, 0.0, s - 1e-6);
+}
+
+fn reflect_axis(pos_in: f32, vel_in: f32, size: f32) -> vec2<f32> {
+    let s = max(size, 1e-3);
+    var p = pos_in;
+    var v = vel_in;
+    if (p < 0.0) {
+        p = -p;
+        v = abs(v);
+    }
+    if (p >= s) {
+        p = 2.0 * s - p;
+        v = -abs(v);
+    }
+    p = clamp(p, 1e-5, s - 1e-5);
+    return vec2<f32>(p, v);
+}
+
+fn clamp_vel(vel: vec3<f32>, v_max: f32) -> vec3<f32> {
+    let vm = max(v_max, 1e-3);
+    let l = length(vel);
+    if (l > vm) {
+        return vel * (vm / l);
+    }
+    return vel;
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let id = gid.x;
+    if (id >= uniforms.counts.x) {
+        return;
+    }
+
+    var p = particles[id];
+    var a_data = aux[id];
+
+    let is_3d = uniforms.counts.z != 0u;
+    let boundary = uniforms.counts.w;
+    let integrator = uniforms.modes.x; // 0=Verlet, 1=Langevin, 2=Minimize
+    let step_idx = uniforms.modes.z;
+    let rng_seed = uniforms.modes.w;
+
+    let dt = uniforms.step_params.x;
+    let v_max = uniforms.step_params.y;
+    let gamma = max(uniforms.step_params.w, 0.0);
+    let target_v2 = max(uniforms.thermo_params.x, 0.0);
+
+    var pos = p.pos_radius.xyz;
+    let old_pos = pos;
+    var vel = p.vel_inv_mass.xyz;
+    let inv_mass = p.vel_inv_mass.w;
+    var force = p.force_pot.xyz;
+
+    if (!is_3d) {
+        pos.z = 0.0;
+        vel.z = 0.0;
+        force.z = 0.0;
+    }
+
+    if (integrator == 2u) {
+        // Minimize: steepest descent step proportional to force
+        let step_vec = force * inv_mass * dt;
+        let max_disp = max(v_max, 1e-3) * dt;
+        let d_len = length(step_vec);
+        var disp = step_vec;
+        if (d_len > max_disp) {
+            disp = step_vec * (max_disp / d_len);
+        }
+        pos += disp;
+        vel = vec3<f32>(0.0, 0.0, 0.0);
+    } else if (integrator == 1u) {
+        // Langevin BAOAB: B (half-kick), A (half-drift), O (OU noise), A (half-drift)
+        vel += 0.5 * dt * force * inv_mass;
+        vel = clamp_vel(vel, v_max);
+        pos += 0.5 * dt * vel;
+
+        let dim = select(2.0, 3.0, is_3d);
+        let kT = max(target_v2 / dim, 0.0);
+        let c1 = exp(-clamp(gamma * dt, 0.0, 40.0));
+        let sigma_v = sqrt(max((1.0 - c1 * c1) * kT * inv_mass, 0.0));
+
+        let orig_id = p.p_meta.y;
+        let mix0 = pcg_hash(orig_id ^ (step_idx * 747796405u) ^ rng_seed);
+        let mix1 = pcg_hash(mix0 ^ 0x9e3779b9u);
+        let mix2 = pcg_hash(mix1 ^ 0x85ebca6bu);
+        let mix3 = pcg_hash(mix2 ^ 0xc2b2ae35u);
+        let g01 = rand_normal2(mix0, mix1);
+        let g23 = rand_normal2(mix2, mix3);
+        let noise = vec3<f32>(g01.x, g01.y, select(0.0, g23.x, is_3d));
+
+        vel = c1 * vel + sigma_v * noise;
+        vel = clamp_vel(vel, v_max);
+        pos += 0.5 * dt * vel;
+    } else {
+        // Velocity Verlet: half-kick + full drift
+        vel += 0.5 * dt * force * inv_mass;
+        pos += dt * vel;
+    }
+
+    if (!is_3d) {
+        pos.z = 0.0;
+        vel.z = 0.0;
+    }
+
+    // Track unwrapped coordinates for exact MSD before wrapping/reflecting
+    let raw_disp = pos - old_pos;
+    var unwrapped = a_data.unwrapped_local.xyz + raw_disp;
+    if (!is_3d) {
+        unwrapped.z = 0.0;
+    }
+    a_data.unwrapped_local = vec4<f32>(unwrapped, a_data.unwrapped_local.w);
+
+    // Apply boundary conditions
+    let bx = max(uniforms.box_size.x, 1e-3);
+    let by = max(uniforms.box_size.y, 1e-3);
+    let bz = max(uniforms.box_size.z, 1e-3);
+
+    if (boundary == 0u) {
+        pos.x = wrap_periodic(pos.x, bx);
+        pos.y = wrap_periodic(pos.y, by);
+        if (is_3d) {
+            pos.z = wrap_periodic(pos.z, bz);
+        }
+    } else if (boundary == 2u) {
+        let rx = reflect_axis(pos.x, vel.x, bx);
+        pos.x = rx.x;
+        vel.x = rx.y;
+        let ry = reflect_axis(pos.y, vel.y, by);
+        pos.y = ry.x;
+        vel.y = ry.y;
+        if (is_3d) {
+            let rz = reflect_axis(pos.z, vel.z, bz);
+            pos.z = rz.x;
+            vel.z = rz.y;
+        }
+        unwrapped = pos;
+    } else {
+        // SoftWall: keep particles strictly inside the grid bounds if velocity carried them slightly out
+        pos.x = clamp(pos.x, 1e-4, bx - 1e-4);
+        pos.y = clamp(pos.y, 1e-4, by - 1e-4);
+        if (is_3d) {
+            pos.z = clamp(pos.z, 1e-4, bz - 1e-4);
+        }
+        unwrapped = pos;
+    }
+
+    p.pos_radius = vec4<f32>(pos, p.pos_radius.w);
+    p.vel_inv_mass = vec4<f32>(vel, inv_mass);
+    particles[id] = p;
+    aux[id] = a_data;
+}

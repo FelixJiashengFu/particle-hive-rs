@@ -1,0 +1,9 @@
+pub mod analytics_tab;
+pub mod annealing_tab;
+pub mod inspect_overlay;
+pub mod params_tab;
+pub mod presets_tab;
+pub mod theme;
+pub mod top_toolbar;
+pub mod visuals_tab;
+pub mod yaml_tab;

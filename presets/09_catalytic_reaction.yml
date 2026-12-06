@@ -1,0 +1,58 @@
+name: "Catalytic Reaction (2D)"
+description: "Proximity-triggered catalytic conversion A + C -> B + C alongside slow B -> A regeneration."
+simulation:
+  count: 900
+  minGridSize: 7.0
+  dT: 0.004
+  conversionRate: 10
+  maxVelocity: 8.0
+  maxForce: 4000.0
+  targetVelocity: !param;min=0.5;max=12.0 4.0
+  targetVelocityStrength: 2.0
+  threeDimensions: false
+  passesPerFrame: 30
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  size:
+    width: 140
+    height: 140
+    depth: 140
+
+particles:
+  A:
+    color: "f43f5e"
+    radius: 1.25
+    distribution: 6
+    mass: 1.0
+  B:
+    color: "22c55e"
+    radius: 1.25
+    distribution: 0
+    mass: 1.0
+    convertTo:
+      type: A
+      chance: 0.015
+  C:
+    color: "facc15"
+    radius: 2.1
+    distribution: 1
+    mass: 4.0
+
+interactions:
+  wca:
+    A-A: { sigma: 2.5, epsilon: 1.0 }
+    B-B: { sigma: 2.5, epsilon: 1.0 }
+    A-B: { sigma: 2.5, epsilon: 1.0 }
+    C-C: { sigma: 4.4, epsilon: 2.0 }
+    A-C: { sigma: 3.3, epsilon: 1.0 }
+    B-C: { sigma: 3.3, epsilon: 1.0 }
+  morse:
+    A-C: { De: 1.8, a: 1.4, re: 3.5 }
+
+reactions:
+  - reactants: ["A", "C"]
+    products: ["B", "C"]
+    cutoff: 4.0
+    probability: 0.85
+    energy_barrier: 0.0

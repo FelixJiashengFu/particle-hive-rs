@@ -1,0 +1,64 @@
+name: "Colloidal Rocksalt -> Striped (2D)"
+description: "Reproduces Pretti et al. (Science Advances 2019) fluid -> square rocksalt -> striped hexagonal phase transition."
+simulation:
+  count: 512
+  minGridSize: 10.0
+  dT: 0.0025
+  conversionRate: 100
+  maxVelocity: 10.0
+  maxForce: 5000.0
+  targetVelocity: !param;min=1.0;max=14.0 12.0
+  targetVelocityStrength: 3.0
+  threeDimensions: false
+  passesPerFrame: 40
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  size:
+    width: 80
+    height: 80
+    depth: 80
+
+particles:
+  A:
+    color: "ff4444"
+    radius: 1.32
+    distribution: 1
+  B:
+    color: "4499ff"
+    radius: 1.32
+    distribution: 1
+
+interactions:
+  lennardJones:
+    A-B: { sigma: 2.4, epsilon: 0.05 }
+    A-A: { sigma: 2.4, epsilon: 0.05 }
+    B-B: { sigma: 2.4, epsilon: 0.05 }
+  morse:
+    A-B: { De: 10.0, a: 8.0, re: 2.65 }
+    A-A: { De: 1.1, a: 8.0, re: 2.65 }
+    B-B: { De: 1.1, a: 8.0, re: 2.65 }
+
+annealing:
+  - name: "High-T Fluid"
+    duration_steps: 250
+    start_target_v2: 12.0
+    end_target_v2: 10.0
+    strength: 3.0
+  - name: "Cool to Rocksalt"
+    duration_steps: 650
+    start_target_v2: 6.5
+    end_target_v2: 4.3
+    strength: 3.5
+  - name: "Rocksalt -> Striped"
+    duration_steps: 900
+    start_target_v2: 4.3
+    end_target_v2: 2.6
+    strength: 3.5
+
+bond_rules:
+  - pair: "A-B"
+    cutoff: 3.05
+    style: solid
+    color: "#94a3b8"
+    radius: 0.22

@@ -1,0 +1,30 @@
+name: "100K GPU Benchmark (2D)"
+description: "100,000-particle argon Morse liquid benchmark for GPU spatial-hash throughput."
+simulation:
+  count: 100000
+  minGridSize: 10.0
+  dT: 0.008
+  conversionRate: 50
+  maxVelocity: 2.0
+  maxForce: 10000.0
+  targetVelocity: 1.0
+  targetVelocityStrength: 0.0
+  threeDimensions: false
+  passesPerFrame: 20
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size:
+    width: 1000
+    height: 1000
+    depth: 1000
+
+particles:
+  argon:
+    color: "e2e8f0"
+    radius: 1.0
+    distribution: 1
+
+interactions:
+  morse:
+    argon-argon: { De: 3.405, a: 1.0, re: 5.0 }

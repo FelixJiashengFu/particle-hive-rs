@@ -1,0 +1,463 @@
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// Backend selection for `run` and `bench` subcommands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum BackendChoice {
+    Gpu,
+    Cpu,
+}
+
+/// Particle coloring modes supported by renderer and UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorModeChoice {
+    Type,
+    Speed,
+    Force,
+    Energy,
+    Neighbors,
+    Cluster,
+    Order,
+}
+
+impl ColorModeChoice {
+    pub const ALL: [Self; 7] = [
+        Self::Type,
+        Self::Speed,
+        Self::Force,
+        Self::Energy,
+        Self::Neighbors,
+        Self::Cluster,
+        Self::Order,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Type => "Species Type",
+            Self::Speed => "Speed |v|",
+            Self::Force => "Force |F|",
+            Self::Energy => "Potential Energy",
+            Self::Neighbors => "Local Neighbors",
+            Self::Cluster => "Cluster ID",
+            Self::Order => "Order Parameter",
+        }
+    }
+
+    pub fn to_gpu(self) -> hive_gpu::ColorMode {
+        match self {
+            Self::Type => hive_gpu::ColorMode::Type,
+            Self::Speed => hive_gpu::ColorMode::Speed,
+            Self::Force => hive_gpu::ColorMode::Force,
+            Self::Energy => hive_gpu::ColorMode::PotentialEnergy,
+            Self::Neighbors => hive_gpu::ColorMode::Neighbors,
+            Self::Cluster => hive_gpu::ColorMode::Cluster,
+            Self::Order => hive_gpu::ColorMode::OrderParam,
+        }
+    }
+}
+
+/// Scientific colormaps supported by renderer and UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColormapChoice {
+    Inferno,
+    Viridis,
+    Plasma,
+    Magma,
+    Turbo,
+    Coolwarm,
+}
+
+impl ColormapChoice {
+    pub const ALL: [Self; 6] = [
+        Self::Inferno,
+        Self::Viridis,
+        Self::Plasma,
+        Self::Magma,
+        Self::Turbo,
+        Self::Coolwarm,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inferno => "Inferno",
+            Self::Viridis => "Viridis",
+            Self::Plasma => "Plasma",
+            Self::Magma => "Magma",
+            Self::Turbo => "Turbo",
+            Self::Coolwarm => "Coolwarm",
+        }
+    }
+
+    pub fn to_gpu(self) -> hive_gpu::Colormap {
+        match self {
+            Self::Inferno => hive_gpu::Colormap::Inferno,
+            Self::Viridis => hive_gpu::Colormap::Viridis,
+            Self::Plasma => hive_gpu::Colormap::Plasma,
+            Self::Magma => hive_gpu::Colormap::Magma,
+            Self::Turbo => hive_gpu::Colormap::Turbo,
+            Self::Coolwarm => hive_gpu::Colormap::Coolwarm,
+        }
+    }
+}
+
+/// Camera view presets for CLI render and GUI toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CameraPresetChoice {
+    Iso,
+    Xy,
+    Xz,
+    Yz,
+}
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "particle-hive-rs",
+    version,
+    about = "Next-generation GPU force-field & molecular dynamics simulator (wgpu + egui)",
+    args_conflicts_with_subcommands = true
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
+    #[command(flatten)]
+    pub gui: GuiArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Launch the interactive Scientific Studio GUI (default when no subcommand is given)
+    Gui(GuiArgs),
+    /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
+    Run(RunArgs),
+    /// Benchmark GPU or CPU simulation throughput across particle counts
+    Bench(BenchArgs),
+    /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline
+    Render(RenderArgs),
+    /// Parse and validate one or more YAML simulation configuration files
+    Validate(ValidateArgs),
+    /// List all 10 built-in simulation presets
+    Presets,
+}
+
+#[derive(Debug, Clone, Default, Args)]
+pub struct GuiArgs {
+    /// Optional YAML configuration file to open at startup
+    #[arg(value_name = "FILE_YML")]
+    pub file: Option<PathBuf>,
+
+    /// Built-in preset ID or substring to load at startup
+    #[arg(long)]
+    pub preset: Option<String>,
+
+    /// Automatically exit cleanly after rendering N frames (for automated QA)
+    #[arg(long, value_name = "N")]
+    pub exit_after_frames: Option<u64>,
+
+    /// Capture a PNG screenshot of the live GUI window before exiting
+    #[arg(long, value_name = "PATH")]
+    pub screenshot: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RunArgs {
+    /// Path to YAML simulation configuration file
+    #[arg(value_name = "CONFIG_YML")]
+    pub config: Option<PathBuf>,
+
+    /// Built-in preset ID (alternative to positional CONFIG_YML)
+    #[arg(long)]
+    pub preset: Option<String>,
+
+    /// Number of simulation steps to advance
+    #[arg(long, default_value_t = 1000)]
+    pub steps: u64,
+
+    /// Simulation execution backend
+    #[arg(long, value_enum, default_value_t = BackendChoice::Gpu)]
+    pub backend: BackendChoice,
+
+    /// Deterministic PRNG seed
+    #[arg(long, default_value_t = 42)]
+    pub seed: u64,
+
+    /// Export Extended XYZ trajectory/snapshot path
+    #[arg(long, value_name = "PATH")]
+    pub out_xyz: Option<PathBuf>,
+
+    /// Export thermodynamics time-series CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_csv: Option<PathBuf>,
+
+    /// Export run summary JSON path
+    #[arg(long, value_name = "PATH")]
+    pub out_json: Option<PathBuf>,
+
+    /// Render final frame to PNG path
+    #[arg(long, value_name = "PATH")]
+    pub render_png: Option<PathBuf>,
+
+    /// Output image width when `--render-png` is specified
+    #[arg(long, default_value_t = 1280)]
+    pub width: u32,
+
+    /// Output image height when `--render-png` is specified
+    #[arg(long, default_value_t = 720)]
+    pub height: u32,
+
+    /// Write an Extended XYZ frame every K steps (default: final frame only)
+    #[arg(long, value_name = "K")]
+    pub xyz_every: Option<u64>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct BenchArgs {
+    /// Comma-separated particle counts to benchmark
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_values_t = [1000_u32, 10000, 50000, 100000]
+    )]
+    pub counts: Vec<u32>,
+
+    /// Number of simulation steps per benchmark size
+    #[arg(long, default_value_t = 300)]
+    pub steps: u64,
+
+    /// Simulation backend to benchmark
+    #[arg(long, value_enum, default_value_t = BackendChoice::Gpu)]
+    pub backend: BackendChoice,
+
+    /// Deterministic PRNG seed
+    #[arg(long, default_value_t = 42)]
+    pub seed: u64,
+
+    /// Built-in preset ID to use as the benchmark system (defaults to 10_benchmark_100k)
+    #[arg(long)]
+    pub preset: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct RenderArgs {
+    /// Path to YAML simulation configuration file
+    #[arg(value_name = "CONFIG_YML")]
+    pub config: Option<PathBuf>,
+
+    /// Built-in preset ID (alternative to positional CONFIG_YML)
+    #[arg(long)]
+    pub preset: Option<String>,
+
+    /// Number of simulation steps to run before rendering
+    #[arg(long, default_value_t = 500)]
+    pub steps: u64,
+
+    /// Output PNG file path
+    #[arg(long, value_name = "PATH")]
+    pub out: PathBuf,
+
+    /// Output image width in pixels
+    #[arg(long, default_value_t = 1440)]
+    pub width: u32,
+
+    /// Output image height in pixels
+    #[arg(long, default_value_t = 900)]
+    pub height: u32,
+
+    /// Particle coloring mode
+    #[arg(long, value_enum, default_value_t = ColorModeChoice::Type)]
+    pub color_mode: ColorModeChoice,
+
+    /// Scientific colormap used for scalar coloring modes
+    #[arg(long, value_enum, default_value_t = ColormapChoice::Inferno)]
+    pub colormap: ColormapChoice,
+
+    /// Render dynamic covalent/hydrogen/weak bond cylinders
+    #[arg(long, default_value_t = false)]
+    pub bonds: bool,
+
+    /// Deterministic PRNG seed
+    #[arg(long, default_value_t = 42)]
+    pub seed: u64,
+
+    /// Optional camera preset override (`iso`, `xy`, `xz`, `yz`)
+    #[arg(long, value_enum)]
+    pub camera: Option<CameraPresetChoice>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct ValidateArgs {
+    /// One or more YAML simulation files to parse and validate
+    #[arg(value_name = "CONFIG_YML", required = true)]
+    pub configs: Vec<PathBuf>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_default_gui_no_args() {
+        let cli = Cli::try_parse_from(["particle-hive-rs"]).expect("parse empty");
+        assert!(cli.command.is_none());
+        assert!(cli.gui.file.is_none());
+        assert!(cli.gui.preset.is_none());
+    }
+
+    #[test]
+    fn parse_gui_subcommand_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "gui",
+            "--preset",
+            "water_hexagonal_ice",
+            "--exit-after-frames",
+            "20",
+            "--screenshot",
+            "docs/assets/studio_gui.png",
+        ])
+        .expect("parse gui");
+        match cli.command {
+            Some(Command::Gui(g)) => {
+                assert_eq!(g.preset.as_deref(), Some("water_hexagonal_ice"));
+                assert_eq!(g.exit_after_frames, Some(20));
+                assert_eq!(
+                    g.screenshot,
+                    Some(PathBuf::from("docs/assets/studio_gui.png"))
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_subcommand_all_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "presets/01_morse_liquids.yml",
+            "--steps",
+            "250",
+            "--backend",
+            "cpu",
+            "--seed",
+            "99",
+            "--out-xyz",
+            "out.xyz",
+            "--out-csv",
+            "thermo.csv",
+            "--out-json",
+            "summary.json",
+            "--render-png",
+            "frame.png",
+            "--width",
+            "1600",
+            "--height",
+            "900",
+            "--xyz-every",
+            "50",
+        ])
+        .expect("parse run");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(
+                    r.config,
+                    Some(PathBuf::from("presets/01_morse_liquids.yml"))
+                );
+                assert_eq!(r.steps, 250);
+                assert_eq!(r.backend, BackendChoice::Cpu);
+                assert_eq!(r.seed, 99);
+                assert_eq!(r.width, 1600);
+                assert_eq!(r.height, 900);
+                assert_eq!(r.xyz_every, Some(50));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_bench_defaults_and_custom() {
+        let cli = Cli::try_parse_from(["particle-hive-rs", "bench"]).expect("parse bench");
+        match cli.command {
+            Some(Command::Bench(b)) => {
+                assert_eq!(b.counts, vec![1000, 10000, 50000, 100000]);
+                assert_eq!(b.steps, 300);
+                assert_eq!(b.backend, BackendChoice::Gpu);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli2 = Cli::try_parse_from([
+            "particle-hive-rs",
+            "bench",
+            "--counts",
+            "500,2000",
+            "--steps",
+            "100",
+            "--backend",
+            "cpu",
+        ])
+        .expect("parse custom bench");
+        match cli2.command {
+            Some(Command::Bench(b)) => {
+                assert_eq!(b.counts, vec![500, 2000]);
+                assert_eq!(b.steps, 100);
+                assert_eq!(b.backend, BackendChoice::Cpu);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_render_with_preset_or_file() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "render",
+            "--preset",
+            "03_water_hexagonal_ice",
+            "--steps",
+            "1500",
+            "--out",
+            "docs/assets/water_ice.png",
+            "--color-mode",
+            "order",
+            "--colormap",
+            "viridis",
+            "--bonds",
+        ])
+        .expect("parse render preset");
+        match cli.command {
+            Some(Command::Render(r)) => {
+                assert!(r.config.is_none());
+                assert_eq!(r.preset.as_deref(), Some("03_water_hexagonal_ice"));
+                assert_eq!(r.steps, 1500);
+                assert_eq!(r.width, 1440);
+                assert_eq!(r.height, 900);
+                assert_eq!(r.color_mode, ColorModeChoice::Order);
+                assert_eq!(r.colormap, ColormapChoice::Viridis);
+                assert!(r.bonds);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_validate_and_presets() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "validate",
+            "presets/01_morse_liquids.yml",
+            "presets/02_ab_dimers.yml",
+        ])
+        .expect("parse validate");
+        match cli.command {
+            Some(Command::Validate(v)) => {
+                assert_eq!(v.configs.len(), 2);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli2 = Cli::try_parse_from(["particle-hive-rs", "presets"]).expect("parse presets");
+        assert!(matches!(cli2.command, Some(Command::Presets)));
+    }
+}

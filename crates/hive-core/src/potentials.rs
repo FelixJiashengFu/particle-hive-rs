@@ -1,0 +1,465 @@
+use glam::Vec3;
+
+use crate::gpu_types::{
+    PairInteractionGpu, SpeciesGpu, INDIV_ELECTRIC, INDIV_GRAVITY, INDIV_HARMONIC_TRAP,
+    INDIV_MAGNETIC, INDIV_VORTEX, PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC,
+    PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE, PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA,
+    PAIR_YUKAWA,
+};
+
+/// Smooth Tersoff cutoff `f_c(r)` and derivative `df_c/dr`.
+#[inline]
+pub fn tersoff_cutoff(r: f32, cutoff_r: f32, cutoff_d: f32) -> (f32, f32) {
+    let d = cutoff_d.max(1e-5);
+    let lower = cutoff_r - d;
+    let upper = cutoff_r + d;
+    if r <= lower {
+        (1.0, 0.0)
+    } else if r >= upper {
+        (0.0, 0.0)
+    } else {
+        let arg = std::f32::consts::FRAC_PI_2 * (r - cutoff_r) / d;
+        let fc = 0.5 - 0.5 * arg.sin();
+        let dfc = -(std::f32::consts::FRAC_PI_4 / d) * arg.cos();
+        (fc, dfc)
+    }
+}
+
+/// 1. Lennard-Jones 12-6 potential: `(V(r), F(r) = -dV/dr)`.
+#[inline]
+pub fn lennard_jones(r: f32, sigma: f32, epsilon: f32) -> (f32, f32) {
+    let r_safe = r.max(1e-4);
+    let sr = sigma / r_safe;
+    let sr2 = sr * sr;
+    let sr6 = sr2 * sr2 * sr2;
+    let sr12 = sr6 * sr6;
+    let v = 4.0 * epsilon * (sr12 - sr6);
+    let f = 24.0 * epsilon * (2.0 * sr12 - sr6) / r_safe;
+    (v, f)
+}
+
+/// 2. Morse potential: `V(r) = De * ((1 - exp(-a*(r - re)))^2 - 1)`, `F(r) = -dV/dr`.
+#[inline]
+pub fn morse(r: f32, de: f32, a: f32, re: f32) -> (f32, f32) {
+    let exp_arg = (-a * (r - re)).clamp(-60.0, 30.0);
+    let e = exp_arg.exp();
+    let one_minus_e = 1.0 - e;
+    let v = de * (one_minus_e * one_minus_e - 1.0);
+    let f = -2.0 * a * de * e * one_minus_e;
+    (v, f)
+}
+
+/// 3. Simplified Tersoff bond-order pair potential at fixed coordination `local_count`.
+///
+/// `V(r, z) = f_c(r) * (A exp(-lambda1 * r) - b_ij(z) * B exp(-lambda2 * r))`
+/// `F(r, z) = -dV/dr|_z`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn tersoff_simple(
+    r: f32,
+    local_count: f32,
+    big_a: f32,
+    big_b: f32,
+    lambda1: f32,
+    lambda2: f32,
+    beta: f32,
+    n: f32,
+    cutoff_r: f32,
+    cutoff_d: f32,
+) -> (f32, f32) {
+    let (fc, dfc) = tersoff_cutoff(r, cutoff_r, cutoff_d);
+    if fc <= 0.0 && dfc == 0.0 {
+        return (0.0, 0.0);
+    }
+    let z = local_count.max(0.0);
+    let n_safe = n.max(1e-3);
+    let bz_n = (beta.max(0.0) * z).powf(n_safe);
+    let b_ij = (1.0 + bz_n).powf(-1.0 / (2.0 * n_safe));
+
+    let vr = big_a * (-lambda1 * r).clamp(-60.0, 30.0).exp();
+    let dvr = -lambda1 * vr;
+    let va = -b_ij * big_b * (-lambda2 * r).clamp(-60.0, 30.0).exp();
+    let dva = -lambda2 * va;
+
+    let inner = vr + va;
+    let dinner = dvr + dva;
+    let v = fc * inner;
+    let f = -(dfc * inner + fc * dinner);
+    (v, f)
+}
+
+/// 4. Screened Coulomb / Yukawa potential: `V(r) = strength * exp(-kappa * r) / r` (shifted if `cutoff > 0`).
+#[inline]
+pub fn yukawa(r: f32, strength: f32, kappa: f32, cutoff: f32) -> (f32, f32) {
+    if cutoff > 0.0 && r >= cutoff {
+        return (0.0, 0.0);
+    }
+    let r_safe = r.max(1e-4);
+    let e = (-kappa.max(0.0) * r_safe).clamp(-60.0, 0.0).exp();
+    let vr = strength * e / r_safe;
+    let v_shift = if cutoff > 0.0 {
+        strength * (-kappa.max(0.0) * cutoff).clamp(-60.0, 0.0).exp() / cutoff
+    } else {
+        0.0
+    };
+    let f = vr * (1.0 / r_safe + kappa.max(0.0));
+    (vr - v_shift, f)
+}
+
+/// 5. Weeks-Chandler-Andersen purely repulsive potential (`r_cut = 2^(1/6) * sigma`).
+#[inline]
+pub fn wca(r: f32, sigma: f32, epsilon: f32) -> (f32, f32) {
+    // 2^(1/6) = 1.122462048309373
+    const TWO_POW_1_6: f32 = 1.122_462_1;
+    let r_cut = TWO_POW_1_6 * sigma;
+    if r >= r_cut {
+        return (0.0, 0.0);
+    }
+    let (v_lj, f_lj) = lennard_jones(r, sigma, epsilon);
+    (v_lj + epsilon, f_lj)
+}
+
+/// 6. Buckingham exp-6 potential: `V(r) = A * exp(-B * r) - C / r^6`.
+#[inline]
+pub fn buckingham(r: f32, a: f32, b: f32, c: f32, r_min: f32) -> (f32, f32) {
+    let r_safe = r.max(1e-4);
+    if r_min > 0.0 && r_safe < r_min {
+        let e_min = (-b * r_min).clamp(-60.0, 30.0).exp();
+        let inv6_min = 1.0 / r_min.powi(6);
+        let v_min = a * e_min - c * inv6_min;
+        let f_min = a * b * e_min - 6.0 * c * inv6_min / r_min;
+        let f_wall = f_min.max(10.0) + 500.0 * (r_min - r_safe);
+        let v_wall = v_min + f_min.max(10.0) * (r_min - r_safe) + 250.0 * (r_min - r_safe).powi(2);
+        return (v_wall, f_wall);
+    }
+    let e = (-b * r_safe).clamp(-60.0, 30.0).exp();
+    let inv6 = 1.0 / r_safe.powi(6);
+    let v = a * e - c * inv6;
+    let f = a * b * e - 6.0 * c * inv6 / r_safe;
+    (v, f)
+}
+
+/// 7. Harmonic spring potential: `V(r) = 0.5 * k * (r - r0)^2` inside `cutoff`.
+#[inline]
+pub fn harmonic(r: f32, k: f32, r0: f32, cutoff: f32) -> (f32, f32) {
+    if cutoff > 0.0 && r >= cutoff {
+        return (0.0, 0.0);
+    }
+    let dr = r - r0;
+    let v = 0.5 * k * dr * dr;
+    let f = -k * dr;
+    (v, f)
+}
+
+/// 8. Generalized Mie (n, m) potential: `V(r) = C * eps * ((sigma/r)^n - (sigma/r)^m)`.
+#[inline]
+pub fn mie(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32) -> (f32, f32) {
+    let (n, m) = if (n - m).abs() < 1e-3 || n <= 0.0 || m <= 0.0 {
+        (12.0, 6.0)
+    } else {
+        (n, m)
+    };
+    let r_safe = r.max(1e-4);
+    let c = (n / (n - m)) * (n / m).powf(m / (n - m));
+    let sr = sigma / r_safe;
+    let sr_n = sr.powf(n);
+    let sr_m = sr.powf(m);
+    let v = c * epsilon * (sr_n - sr_m);
+    let f = c * epsilon * (n * sr_n - m * sr_m) / r_safe;
+    (v, f)
+}
+
+/// 9. Gaussian potential: `V(r) = A * exp(-(r - r0)^2 / (2 * sigma^2))`.
+#[inline]
+pub fn gaussian(r: f32, a: f32, sigma: f32, r0: f32) -> (f32, f32) {
+    let s2 = (sigma * sigma).max(1e-8);
+    let d = r - r0;
+    let e = (-0.5 * d * d / s2).clamp(-60.0, 0.0).exp();
+    let v = a * e;
+    let f = a * (d / s2) * e;
+    (v, f)
+}
+
+/// 10a. Stillinger-Weber 2-body term: `(V2(r), F2(r) = -dV2/dr)`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn stillinger_weber_two_body(
+    r: f32,
+    epsilon: f32,
+    sigma: f32,
+    a_cut: f32,
+    big_a: f32,
+    big_b: f32,
+    p: f32,
+    q: f32,
+) -> (f32, f32) {
+    let sig = sigma.max(1e-4);
+    let r_cut = a_cut * sig;
+    if r >= r_cut {
+        return (0.0, 0.0);
+    }
+    let denom = r - r_cut;
+    if denom >= -1e-3 {
+        return (0.0, 0.0);
+    }
+    let r_safe = r.max(1e-4);
+    let s = r_safe / sig;
+    let g = big_b * s.powf(-p) - s.powf(-q);
+    let dg = (-p * big_b * s.powf(-p - 1.0) + q * s.powf(-q - 1.0)) / sig;
+    let exp_term = (sig / denom).clamp(-60.0, 0.0).exp();
+    let dexp = exp_term * (-sig / (denom * denom));
+
+    let pref = epsilon * big_a;
+    let v = pref * g * exp_term;
+    let f = -pref * (dg * exp_term + g * dexp);
+    (v, f)
+}
+
+/// 10b. Stillinger-Weber 3-body angular term for apex `i` with neighbors `j` (`u = x_j - x_i`)
+/// and `k` (`v = x_k - x_i`).
+/// Returns `(V3, force_on_i, force_on_j, force_on_k)`.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn stillinger_weber_three_body(
+    u: Vec3,
+    v: Vec3,
+    epsilon: f32,
+    sigma: f32,
+    a_cut: f32,
+    lambda: f32,
+    gamma: f32,
+    cos_theta0: f32,
+) -> (f32, Vec3, Vec3, Vec3) {
+    let sig = sigma.max(1e-4);
+    let r_cut = a_cut * sig;
+    let r_ij = u.length();
+    let r_ik = v.length();
+    if r_ij < 1e-5 || r_ik < 1e-5 || r_ij >= r_cut || r_ik >= r_cut {
+        return (0.0, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    }
+    let denom_ij = r_ij - r_cut;
+    let denom_ik = r_ik - r_cut;
+    if denom_ij >= -1e-3 || denom_ik >= -1e-3 {
+        return (0.0, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    }
+
+    let u_hat = u / r_ij;
+    let v_hat = v / r_ik;
+    let cos_t = u_hat.dot(v_hat).clamp(-1.0, 1.0);
+    let dc = cos_t - cos_theta0;
+
+    let e_ij = (gamma * sig / denom_ij).clamp(-60.0, 0.0).exp();
+    let e_ik = (gamma * sig / denom_ik).clamp(-60.0, 0.0).exp();
+    let pref = epsilon * lambda * e_ij * e_ik;
+    let energy = pref * dc * dc;
+
+    let alpha_ij = -gamma * sig / (denom_ij * denom_ij);
+    let alpha_ik = -gamma * sig / (denom_ik * denom_ik);
+
+    let grad_j = u_hat * (energy * alpha_ij) + (v_hat - u_hat * cos_t) * (2.0 * pref * dc / r_ij);
+    let grad_k = v_hat * (energy * alpha_ik) + (u_hat - v_hat * cos_t) * (2.0 * pref * dc / r_ik);
+
+    let f_j = -grad_j;
+    let f_k = -grad_k;
+    let f_i = -(f_j + f_k);
+    (energy, f_i, f_j, f_k)
+}
+
+/// Evaluates all active pairwise potentials (including SW 2-body) for a pair entry at distance `r`.
+/// Returns `(potential_energy, scalar_force)` where positive `scalar_force` is repulsive along `pos_i - pos_j`.
+pub fn eval_pairwise_entry(
+    entry: &PairInteractionGpu,
+    r: f32,
+    local_count: f32,
+    max_force_per_pair: f32,
+) -> (f32, f32) {
+    let flags = entry.meta[0];
+    if flags == 0 {
+        return (0.0, 0.0);
+    }
+    let mut total_v = 0.0f32;
+    let mut total_f = 0.0f32;
+
+    if flags & PAIR_LENNARD_JONES != 0 {
+        let (v, f) = lennard_jones(r, entry.lj_wca[0], entry.lj_wca[1]);
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_MORSE != 0 {
+        let (v, f) = morse(r, entry.morse[0], entry.morse[1], entry.morse[2]);
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_TERSOFF_SIMPLE != 0 {
+        let (v, f) = tersoff_simple(
+            r,
+            local_count,
+            entry.tersoff_a[0],
+            entry.tersoff_a[1],
+            entry.tersoff_a[2],
+            entry.tersoff_a[3],
+            entry.tersoff_b[0],
+            entry.tersoff_b[1],
+            entry.tersoff_b[2],
+            entry.tersoff_b[3],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_YUKAWA != 0 {
+        let (v, f) = yukawa(
+            r,
+            entry.yukawa_harm[0],
+            entry.yukawa_harm[1],
+            entry.yukawa_harm[2],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_WCA != 0 {
+        let (v, f) = wca(r, entry.lj_wca[2], entry.lj_wca[3]);
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_BUCKINGHAM != 0 {
+        let (v, f) = buckingham(
+            r,
+            entry.buckingham[0],
+            entry.buckingham[1],
+            entry.buckingham[2],
+            entry.sw_angle[2],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_HARMONIC != 0 {
+        let (v, f) = harmonic(
+            r,
+            entry.yukawa_harm[3],
+            entry.harm_gauss[0],
+            entry.harm_gauss[1],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_MIE != 0 {
+        let (v, f) = mie(
+            r,
+            entry.mie_gauss[0],
+            entry.mie_gauss[1],
+            entry.mie_gauss[2],
+            entry.mie_gauss[3],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_GAUSSIAN != 0 {
+        let (v, f) = gaussian(
+            r,
+            entry.harm_gauss[2],
+            entry.harm_gauss[3],
+            entry.buckingham[3],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+    if flags & PAIR_STILLINGER_WEBER != 0 {
+        let (v, f) = stillinger_weber_two_body(
+            r,
+            entry.sw_two[0],
+            entry.sw_two[1],
+            entry.sw_two[2],
+            entry.sw_two[3],
+            entry.sw_three[0],
+            entry.sw_three[1],
+            entry.sw_three[2],
+        );
+        total_v += v;
+        total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
+    }
+
+    (total_v, total_f)
+}
+
+/// Evaluates all 5 individual/external forces acting on a particle.
+/// Returns `(potential_energy_contrib, force_vec)`.
+pub fn eval_individual_forces(
+    species: &SpeciesGpu,
+    pos: Vec3,
+    vel: Vec3,
+    is_3d: bool,
+) -> (f32, Vec3) {
+    let flags = species.convert_meta[1] as u32;
+    if flags == 0 {
+        return (0.0, Vec3::ZERO);
+    }
+    let mass = species.phys[1];
+    let charge = species.phys[3];
+    let mut pe = 0.0f32;
+    let mut f = Vec3::ZERO;
+
+    if flags & INDIV_GRAVITY != 0 {
+        let g = Vec3::new(
+            species.gravity_vec[0],
+            species.gravity_vec[1],
+            species.gravity_vec[2],
+        );
+        let fg = g * mass;
+        f += fg;
+        pe -= fg.dot(pos);
+    }
+    if flags & INDIV_ELECTRIC != 0 {
+        let e = Vec3::new(
+            species.electric_vec[0],
+            species.electric_vec[1],
+            species.electric_vec[2],
+        );
+        let q = if charge.abs() > 1e-6 { charge } else { 1.0 };
+        let fe = e * q;
+        f += fe;
+        pe -= fe.dot(pos);
+    }
+    if flags & INDIV_MAGNETIC != 0 {
+        let b = Vec3::new(
+            species.magnetic_vec[0],
+            species.magnetic_vec[1],
+            species.magnetic_vec[2],
+        );
+        let q = if charge.abs() > 1e-6 { charge } else { 1.0 };
+        // Magnetic Lorentz force does zero work (no PE change)
+        f += vel.cross(b) * q;
+    }
+    if flags & INDIV_VORTEX != 0 {
+        let center = Vec3::new(
+            species.vortex_params[0],
+            species.vortex_params[1],
+            species.vortex_params[2],
+        );
+        let strength = species.vortex_params[3];
+        let inward = species.gravity_vec[3];
+        let d = pos - center;
+        // Swirl around Z axis in XY plane
+        let r_xy = Vec3::new(d.x, d.y, 0.0);
+        let dist2 = r_xy.length_squared().max(1.0);
+        let tang = Vec3::new(-d.y, d.x, 0.0) / dist2.sqrt();
+        f += tang * strength - r_xy * (inward / dist2.sqrt());
+    }
+    if flags & INDIV_HARMONIC_TRAP != 0 {
+        let center = Vec3::new(
+            species.trap_params[0],
+            species.trap_params[1],
+            species.trap_params[2],
+        );
+        let k = species.trap_params[3];
+        let mut d = pos - center;
+        if !is_3d {
+            d.z = 0.0;
+        }
+        f -= d * k;
+        pe += 0.5 * k * d.length_squared();
+    }
+    if !is_3d {
+        f.z = 0.0;
+    }
+    (pe, f)
+}

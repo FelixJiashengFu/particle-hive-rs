@@ -1,0 +1,45 @@
+name: "Tersoff Covalent Network (2D)"
+description: "Bond-order simplified Tersoff potential forming low-coordination covalent networks."
+simulation:
+  count: 800
+  minGridSize: 5.0
+  dT: 0.003
+  conversionRate: 100
+  maxVelocity: 8.0
+  maxForce: 20000.0
+  targetVelocity: !param;min=0.05;max=6.0 0.8
+  targetVelocityStrength: 2.0
+  threeDimensions: false
+  passesPerFrame: 40
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  cutoffR: 3.0
+  cutoffD: 0.2
+  size:
+    width: 110
+    height: 110
+    depth: 110
+
+particles:
+  silicon:
+    color: "38bdf8"
+    radius: 1.25
+    distribution: 1
+
+interactions:
+  tersoff_simple:
+    silicon-silicon:
+      beta: !param;min=0.05;max=2.0 0.33675
+      n: !param;min=1.0;max=40.0 22.956
+      A: !param;min=500.0;max=6000.0 3264.7
+      B: !param;min=10.0;max=300.0 95.373
+      lambda1: 3.2394
+      lambda2: 1.3258
+
+bond_rules:
+  - pair: "silicon-silicon"
+    cutoff: 2.75
+    style: solid
+    color: "#7dd3fc"
+    radius: 0.24

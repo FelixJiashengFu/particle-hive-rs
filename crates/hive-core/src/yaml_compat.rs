@@ -1,0 +1,739 @@
+use std::collections::{BTreeMap, HashSet};
+
+use anyhow::{Context, Result};
+use serde_yaml_ng::{Mapping, Value};
+
+use crate::config::{
+    split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
+    PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
+    ThreeBodyForceRule, MAX_GRID_CELLS,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidationLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationMessage {
+    pub level: ValidationLevel,
+    pub message: String,
+}
+
+/// Escapes `;` and `=` inside unquoted `!param...` YAML tags so `serde_yaml_ng`
+/// always parses them cleanly into `Value::Tagged` regardless of flow/block syntax.
+fn preprocess_param_tags(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_comment = false;
+
+    while i < bytes.len() {
+        let ch = bytes[i] as char;
+        if ch == '\n' {
+            in_comment = false;
+            in_single = false;
+            in_double = false;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if in_comment {
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            out.push(ch);
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if ch == '#' && (i == 0 || (bytes[i - 1] as char).is_whitespace()) {
+                in_comment = true;
+                out.push(ch);
+                i += 1;
+                continue;
+            }
+            if input[i..].starts_with("!param") {
+                out.push_str("!param");
+                i += "!param".len();
+                while i < bytes.len() {
+                    let tc = bytes[i] as char;
+                    if tc.is_whitespace() || tc == ',' || tc == '}' || tc == ']' {
+                        break;
+                    }
+                    match tc {
+                        ';' => out.push_str("__SC__"),
+                        '=' => out.push_str("__EQ__"),
+                        _ => out.push(tc),
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn value_as_f32(v: &Value) -> Option<f32> {
+    match v {
+        Value::Number(n) => n.as_f64().map(|x| x as f32),
+        Value::String(s) => s.trim().parse::<f32>().ok(),
+        _ => None,
+    }
+}
+
+fn parse_param_tag(tag_str: &str, path: &str, default: f32) -> LiveParamSpec {
+    let decoded = tag_str.replace("__SC__", ";").replace("__EQ__", "=");
+    let parts: Vec<&str> = decoded.trim_start_matches('!').split(';').collect();
+    let mut min: Option<f32> = None;
+    let mut max: Option<f32> = None;
+    let mut label: Option<String> = None;
+
+    for part in parts.iter().skip(1) {
+        if let Some(v) = part.strip_prefix("min=") {
+            min = v.parse::<f32>().ok();
+        } else if let Some(v) = part.strip_prefix("max=") {
+            max = v.parse::<f32>().ok();
+        } else if let Some(v) = part.strip_prefix("label=") {
+            label = Some(v.to_string());
+        }
+    }
+
+    let min_val = min.unwrap_or(0.0);
+    let max_val = max.unwrap_or_else(|| (default.abs() * 2.0).max(100.0));
+    let min_final = min_val.min(default);
+    let max_final = max_val.max(default);
+
+    let default_label = path
+        .split('.')
+        .rev()
+        .take(2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join(".");
+
+    LiveParamSpec {
+        path: path.to_string(),
+        label: label.unwrap_or(default_label),
+        min: min_final,
+        max: max_final,
+        default,
+    }
+}
+
+fn extract_tags_and_strip(val: &mut Value, path: &str, specs: &mut Vec<LiveParamSpec>) {
+    match val {
+        Value::Tagged(tagged) => {
+            let tag_str = tagged.tag.to_string();
+            extract_tags_and_strip(&mut tagged.value, path, specs);
+            if tag_str.starts_with("!param") {
+                if let Some(default) = value_as_f32(&tagged.value) {
+                    specs.push(parse_param_tag(&tag_str, path, default));
+                }
+            }
+            *val = tagged.value.clone();
+        }
+        Value::Mapping(map) => {
+            for (k, v) in map.iter_mut() {
+                let key_str = k.as_str().unwrap_or("?");
+                let child_path = if path.is_empty() {
+                    key_str.to_string()
+                } else {
+                    format!("{path}.{key_str}")
+                };
+                extract_tags_and_strip(v, &child_path, specs);
+            }
+        }
+        Value::Sequence(seq) => {
+            for (idx, item) in seq.iter_mut().enumerate() {
+                let child_path = format!("{path}[{idx}]");
+                extract_tags_and_strip(item, &child_path, specs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn mapping_to_ordered_particles(map: &Mapping) -> Result<Vec<(String, ParticleDef)>> {
+    let mut out = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        let name = k
+            .as_str()
+            .context("Particle key must be a string")?
+            .to_string();
+        let def: ParticleDef = serde_yaml_ng::from_value(v.clone())
+            .with_context(|| format!("Invalid particle `{name}`"))?;
+        out.push((name, def));
+    }
+    Ok(out)
+}
+
+fn extract_params_map(v: &Value) -> BTreeMap<String, f32> {
+    let mut params = BTreeMap::new();
+    if let Value::Mapping(map) = v {
+        for (pk, pv) in map {
+            if let Some(name) = pk.as_str() {
+                if let Some(num) = value_as_f32(pv) {
+                    params.insert(name.to_string(), num);
+                } else if let Value::Sequence(seq) = pv {
+                    // Support vector syntax like `vector: [0, -9.8, 0]` or `center: [50, 50, 0]`
+                    let lower = name.to_lowercase();
+                    let prefixes = if lower.contains("center") {
+                        ["cx", "cy", "cz"]
+                    } else if lower.contains("electric") {
+                        ["ex", "ey", "ez"]
+                    } else if lower.contains("magnetic") {
+                        ["bx", "by", "bz"]
+                    } else {
+                        ["fx", "fy", "fz"]
+                    };
+                    for (idx, item) in seq.iter().take(3).enumerate() {
+                        if let Some(num) = value_as_f32(item) {
+                            params.insert(prefixes[idx].to_string(), num);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    params
+}
+
+fn parse_interactions(
+    raw_interactions: &Value,
+    species_names: &[String],
+) -> (
+    Vec<PairwiseForceRule>,
+    Vec<ThreeBodyForceRule>,
+    Vec<IndividualForceRule>,
+) {
+    let mut pairwise = Vec::new();
+    let mut three_body = Vec::new();
+    let mut individual = Vec::new();
+
+    let Some(top_map) = raw_interactions.as_mapping() else {
+        return (pairwise, three_body, individual);
+    };
+
+    let push_force = |kind: ForceKind,
+                      scope: &str,
+                      raw_name: &str,
+                      val: &Value,
+                      pairwise: &mut Vec<PairwiseForceRule>,
+                      three_body: &mut Vec<ThreeBodyForceRule>,
+                      individual: &mut Vec<IndividualForceRule>| {
+        let mut params = extract_params_map(val);
+        // Handle `coulomb` alias -> Yukawa with default kappa=0.0
+        if raw_name.eq_ignore_ascii_case("coulomb") {
+            params.entry("kappa".to_string()).or_insert(0.0);
+        }
+
+        if kind.is_pairwise() {
+            if let Some((a, b)) = split_pair_name(scope, species_names) {
+                pairwise.push(PairwiseForceRule {
+                    pair: [a, b],
+                    kind,
+                    params,
+                });
+            }
+        } else if kind.is_three_body() {
+            let parts: Vec<&str> = scope.split('-').map(str::trim).collect();
+            let triplet = if matches!(scope, "global" | "all" | "*") {
+                None
+            } else if parts.len() == 3 {
+                Some([
+                    parts[0].to_string(),
+                    parts[1].to_string(),
+                    parts[2].to_string(),
+                ])
+            } else if parts.len() == 2 {
+                Some([
+                    parts[0].to_string(),
+                    parts[1].to_string(),
+                    parts[1].to_string(),
+                ])
+            } else if species_names.iter().any(|s| s == scope) {
+                Some([scope.to_string(), scope.to_string(), scope.to_string()])
+            } else {
+                None
+            };
+            three_body.push(ThreeBodyForceRule {
+                triplet,
+                kind,
+                params,
+            });
+        } else if kind.is_individual() {
+            let target = if matches!(scope, "global" | "all" | "*") {
+                None
+            } else {
+                Some(scope.to_string())
+            };
+            individual.push(IndividualForceRule {
+                target,
+                kind,
+                params,
+            });
+        }
+    };
+
+    for (k_val, v_val) in top_map {
+        let Some(top_key) = k_val.as_str() else {
+            continue;
+        };
+        // Layout A: interactions -> force_name -> scope_name -> { params }
+        // (Or for individual forces: interactions -> gravity -> { force: -0.05 } globally)
+        if let Some(kind) = ForceKind::from_yaml_name(top_key) {
+            if let Some(sub_map) = v_val.as_mapping() {
+                let looks_like_direct_params = sub_map.values().all(|sv| {
+                    matches!(sv, Value::Number(_) | Value::Sequence(_) | Value::String(_))
+                });
+                if kind.is_individual() && looks_like_direct_params && !sub_map.is_empty() {
+                    push_force(
+                        kind,
+                        "global",
+                        top_key,
+                        v_val,
+                        &mut pairwise,
+                        &mut three_body,
+                        &mut individual,
+                    );
+                } else {
+                    for (sk, sv) in sub_map {
+                        if let Some(scope) = sk.as_str() {
+                            push_force(
+                                kind,
+                                scope,
+                                top_key,
+                                sv,
+                                &mut pairwise,
+                                &mut three_body,
+                                &mut individual,
+                            );
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Layout B: interactions -> pair_or_species -> force_name -> { params }
+        if let Some(sub_map) = v_val.as_mapping() {
+            for (fk, fv) in sub_map {
+                if let Some(force_name) = fk.as_str() {
+                    if let Some(kind) = ForceKind::from_yaml_name(force_name) {
+                        push_force(
+                            kind,
+                            top_key,
+                            force_name,
+                            fv,
+                            &mut pairwise,
+                            &mut three_body,
+                            &mut individual,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    (pairwise, three_body, individual)
+}
+
+/// Parses any `particle-hive` or `particle-hive-rs` YAML configuration string.
+pub fn parse_yaml_config(yaml_str: &str) -> Result<SimulationConfig> {
+    let cleaned = preprocess_param_tags(yaml_str);
+    let mut root: Value =
+        serde_yaml_ng::from_str(&cleaned).context("Failed to parse YAML document")?;
+
+    let mut live_params = Vec::new();
+    extract_tags_and_strip(&mut root, "", &mut live_params);
+
+    let root_map = root
+        .as_mapping()
+        .context("Top-level YAML value must be a mapping")?;
+
+    let name = root_map
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let description = root_map
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let simulation: SimSettings = match root_map.get("simulation") {
+        Some(v) => serde_yaml_ng::from_value(v.clone()).context("Invalid `simulation` section")?,
+        None => SimSettings::default(),
+    };
+
+    let particles_ordered = match root_map.get("particles") {
+        Some(Value::Mapping(m)) => mapping_to_ordered_particles(m)?,
+        Some(_) => anyhow::bail!("`particles` must be a YAML mapping"),
+        None => Vec::new(),
+    };
+    let particles: Vec<SpeciesSpec> = particles_ordered
+        .into_iter()
+        .map(|(name, def)| SpeciesSpec { name, def })
+        .collect();
+    let species_names: Vec<String> = particles.iter().map(|s| s.name.clone()).collect();
+
+    let (pairwise, three_body, individual) = match root_map.get("interactions") {
+        Some(v) => parse_interactions(v, &species_names),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+
+    let annealing: Vec<AnnealStage> = match root_map.get("annealing") {
+        Some(v) => serde_yaml_ng::from_value(v.clone()).context("Invalid `annealing` section")?,
+        None => Vec::new(),
+    };
+
+    let reactions: Vec<ReactionDef> = match root_map.get("reactions") {
+        Some(v) => serde_yaml_ng::from_value(v.clone()).context("Invalid `reactions` section")?,
+        None => Vec::new(),
+    };
+
+    let bond_val = root_map
+        .get("bond_rules")
+        .or_else(|| root_map.get("bondRules"));
+    let bond_rules: Vec<BondRule> = match bond_val {
+        Some(v) => serde_yaml_ng::from_value(v.clone()).context("Invalid `bond_rules` section")?,
+        None => Vec::new(),
+    };
+
+    let cfg = SimulationConfig {
+        name,
+        description,
+        simulation,
+        particles,
+        pairwise,
+        three_body,
+        individual,
+        annealing,
+        reactions,
+        bond_rules,
+        live_params: Vec::new(),
+    };
+
+    // Normalize live_params paths to canonical form so RuntimeOverrides match editable sliders.
+    let mut normalized_live = Vec::with_capacity(live_params.len());
+    for mut spec in live_params {
+        if let Some(canon) = canonicalize_param_path(&spec.path, &cfg) {
+            spec.path = canon;
+        }
+        normalized_live.push(spec);
+    }
+
+    let mut cfg = cfg;
+    cfg.live_params = normalized_live;
+    Ok(cfg)
+}
+
+fn canonicalize_param_path(raw_path: &str, cfg: &SimulationConfig) -> Option<String> {
+    let parts: Vec<&str> = raw_path.split('.').collect();
+    if parts.len() == 4 && parts[0] == "interactions" {
+        let (kind, scope_str) = if let Some(k) = ForceKind::from_yaml_name(parts[1]) {
+            (k, parts[2])
+        } else {
+            let k = ForceKind::from_yaml_name(parts[2])?;
+            (k, parts[1])
+        };
+        let param = parts[3];
+        if kind.is_pairwise() {
+            let names = cfg.species_names();
+            if let Some((a, b)) = split_pair_name(scope_str, &names) {
+                return Some(SimulationConfig::canonical_pair_param_path(
+                    &[a, b],
+                    kind,
+                    param,
+                ));
+            }
+        } else if kind.is_three_body() {
+            return Some(format!(
+                "interactions.{}.{}.{}",
+                kind.canonical_name(),
+                scope_str,
+                param
+            ));
+        } else if kind.is_individual() {
+            let tgt = if matches!(scope_str, "global" | "all" | "*") {
+                None
+            } else {
+                Some(scope_str)
+            };
+            return Some(SimulationConfig::canonical_indiv_param_path(
+                tgt, kind, param,
+            ));
+        }
+    }
+    None
+}
+
+/// Serializes a `SimulationConfig` back to clean YAML (used when saving configs or presets).
+pub fn serialize_yaml_config(config: &SimulationConfig) -> Result<String> {
+    let mut root = Mapping::new();
+    if !config.name.is_empty() {
+        root.insert(
+            Value::String("name".into()),
+            Value::String(config.name.clone()),
+        );
+    }
+    if !config.description.is_empty() {
+        root.insert(
+            Value::String("description".into()),
+            Value::String(config.description.clone()),
+        );
+    }
+    root.insert(
+        Value::String("simulation".into()),
+        serde_yaml_ng::to_value(&config.simulation)?,
+    );
+
+    let mut pmap = Mapping::new();
+    for sp in &config.particles {
+        pmap.insert(
+            Value::String(sp.name.clone()),
+            serde_yaml_ng::to_value(&sp.def)?,
+        );
+    }
+    root.insert(Value::String("particles".into()), Value::Mapping(pmap));
+
+    let mut imap = Mapping::new();
+    for rule in &config.pairwise {
+        let fkey = Value::String(rule.kind.canonical_name().into());
+        let entry = imap
+            .entry(fkey)
+            .or_insert_with(|| Value::Mapping(Mapping::new()));
+        if let Value::Mapping(ref mut m) = entry {
+            let pkey = Value::String(format!("{}-{}", rule.pair[0], rule.pair[1]));
+            m.insert(pkey, serde_yaml_ng::to_value(&rule.params)?);
+        }
+    }
+    for rule in &config.three_body {
+        let fkey = Value::String(rule.kind.canonical_name().into());
+        let entry = imap
+            .entry(fkey)
+            .or_insert_with(|| Value::Mapping(Mapping::new()));
+        if let Value::Mapping(ref mut m) = entry {
+            let tkey = match &rule.triplet {
+                Some([a, b, c]) => format!("{a}-{b}-{c}"),
+                None => "global".to_string(),
+            };
+            m.insert(Value::String(tkey), serde_yaml_ng::to_value(&rule.params)?);
+        }
+    }
+    for rule in &config.individual {
+        let fkey = Value::String(rule.kind.canonical_name().into());
+        let entry = imap
+            .entry(fkey)
+            .or_insert_with(|| Value::Mapping(Mapping::new()));
+        if let Value::Mapping(ref mut m) = entry {
+            let tkey = rule.target.clone().unwrap_or_else(|| "global".to_string());
+            m.insert(Value::String(tkey), serde_yaml_ng::to_value(&rule.params)?);
+        }
+    }
+    root.insert(Value::String("interactions".into()), Value::Mapping(imap));
+
+    if !config.annealing.is_empty() {
+        root.insert(
+            Value::String("annealing".into()),
+            serde_yaml_ng::to_value(&config.annealing)?,
+        );
+    }
+    if !config.reactions.is_empty() {
+        root.insert(
+            Value::String("reactions".into()),
+            serde_yaml_ng::to_value(&config.reactions)?,
+        );
+    }
+    if !config.bond_rules.is_empty() {
+        root.insert(
+            Value::String("bond_rules".into()),
+            serde_yaml_ng::to_value(&config.bond_rules)?,
+        );
+    }
+
+    Ok(serde_yaml_ng::to_string(&Value::Mapping(root))?)
+}
+
+/// Validates a `SimulationConfig` for structural errors and physics/numerical stability warnings.
+pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
+    let mut msgs = Vec::new();
+    let names: HashSet<&str> = cfg.particles.iter().map(|s| s.name.as_str()).collect();
+
+    if cfg.particles.is_empty() {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: "No particle species defined under `particles`.".into(),
+        });
+    } else if cfg.simulation.count > 0 && cfg.particles.iter().all(|s| s.def.distribution <= 0.0) {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: "All species have `distribution <= 0`; cannot spawn particles.".into(),
+        });
+    }
+
+    if cfg.simulation.dt <= 0.0 {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: "`simulation.dT` must be > 0.".into(),
+        });
+    } else if cfg.simulation.dt > 0.02 {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Warning,
+            message: format!(
+                "`simulation.dT = {}` is large; steep potentials may become unstable.",
+                cfg.simulation.dt
+            ),
+        });
+    }
+
+    if cfg.simulation.min_grid_size <= 0.0 {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: "`simulation.minGridSize` must be > 0.".into(),
+        });
+    }
+
+    if cfg.simulation.size.width <= 0.0
+        || cfg.simulation.size.height <= 0.0
+        || (cfg.simulation.three_dimensions && cfg.simulation.size.depth <= 0.0)
+    {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: "Active `simulation.size` dimensions must be > 0.".into(),
+        });
+    }
+
+    for sp in &cfg.particles {
+        if sp.def.mass <= 0.0 {
+            msgs.push(ValidationMessage {
+                level: ValidationLevel::Error,
+                message: format!(
+                    "Species `{}` has non-positive mass {}.",
+                    sp.name, sp.def.mass
+                ),
+            });
+        }
+        if let Some(conv) = &sp.def.convert_to {
+            if !names.contains(conv.target_type.as_str()) {
+                msgs.push(ValidationMessage {
+                    level: ValidationLevel::Error,
+                    message: format!(
+                        "Species `{}` convertTo references unknown species `{}`.",
+                        sp.name, conv.target_type
+                    ),
+                });
+            }
+        }
+    }
+
+    for rule in &cfg.pairwise {
+        for p in &rule.pair {
+            if !names.contains(p.as_str()) {
+                msgs.push(ValidationMessage {
+                    level: ValidationLevel::Error,
+                    message: format!(
+                        "Pairwise interaction `{}` references unknown species `{p}`.",
+                        rule.kind.canonical_name()
+                    ),
+                });
+            }
+        }
+        if rule.kind == ForceKind::Mie {
+            let n = rule.params.get("n").copied().unwrap_or(12.0);
+            let m = rule.params.get("m").copied().unwrap_or(6.0);
+            if n <= m {
+                msgs.push(ValidationMessage {
+                    level: ValidationLevel::Warning,
+                    message: format!(
+                        "Mie potential requires repulsive exponent n ({n}) > m ({m})."
+                    ),
+                });
+            }
+        }
+    }
+
+    for rule in &cfg.individual {
+        if let Some(t) = &rule.target {
+            if !names.contains(t.as_str()) {
+                msgs.push(ValidationMessage {
+                    level: ValidationLevel::Error,
+                    message: format!(
+                        "Individual force `{}` references unknown species `{t}`.",
+                        rule.kind.canonical_name()
+                    ),
+                });
+            }
+        }
+    }
+
+    for rxn in &cfg.reactions {
+        for r in rxn.reactants.iter().chain(rxn.products.iter()) {
+            if !names.contains(r.as_str()) {
+                msgs.push(ValidationMessage {
+                    level: ValidationLevel::Error,
+                    message: format!("Reaction references unknown species `{r}`."),
+                });
+            }
+        }
+    }
+
+    let species_list = cfg.species_names();
+    for br in &cfg.bond_rules {
+        if split_pair_name(&br.pair, &species_list).is_none() {
+            msgs.push(ValidationMessage {
+                level: ValidationLevel::Warning,
+                message: format!("Bond rule `{}` does not match two known species.", br.pair),
+            });
+        }
+    }
+
+    // Grid cell cap info check
+    let is_3d = cfg.simulation.three_dimensions;
+    let bx = cfg.simulation.size.width.max(1e-3);
+    let by = cfg.simulation.size.height.max(1e-3);
+    let bz = if is_3d {
+        cfg.simulation.size.depth.max(1e-3)
+    } else {
+        1.0
+    };
+    let raw_nx = (bx / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
+    let raw_ny = (by / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
+    let raw_nz = if is_3d {
+        (bz / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64
+    } else {
+        1
+    };
+    if raw_nx * raw_ny * raw_nz > MAX_GRID_CELLS as u64 {
+        let eff = cfg.effective_grid_size();
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Info,
+            message: format!(
+                "Spatial grid auto-scaled from minGridSize={} to {:.2} to fit within {MAX_GRID_CELLS} cells.",
+                cfg.simulation.min_grid_size, eff
+            ),
+        });
+    }
+
+    msgs
+}

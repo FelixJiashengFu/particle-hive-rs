@@ -1,0 +1,184 @@
+use std::sync::OnceLock;
+
+use egui::{Color32, RichText, ScrollArea, Ui};
+use hive_core::{builtin_presets, parse_yaml_config, PresetInfo};
+
+use crate::ui::theme::{
+    card_frame, pill_badge, section_header, ACCENT_AMBER, ACCENT_AMBER_DIM, ACCENT_CYAN,
+    ACCENT_CYAN_DIM, ACCENT_EMERALD, ACCENT_EMERALD_DIM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+};
+
+struct PresetCardMeta {
+    preset: &'static PresetInfo,
+    is_3d: bool,
+    count: u32,
+    species_count: usize,
+    force_summary: String,
+    has_anneal: bool,
+    has_bonds: bool,
+}
+
+fn preset_meta_cache() -> &'static [PresetCardMeta] {
+    static CACHE: OnceLock<Vec<PresetCardMeta>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        builtin_presets()
+            .iter()
+            .map(|preset| {
+                if let Ok(cfg) = parse_yaml_config(preset.yaml) {
+                    let mut kinds: Vec<&'static str> = Vec::new();
+                    for rule in &cfg.pairwise {
+                        let name = rule.kind.canonical_name();
+                        if !kinds.contains(&name) {
+                            kinds.push(name);
+                        }
+                    }
+                    for rule in &cfg.three_body {
+                        let name = rule.kind.canonical_name();
+                        if !kinds.contains(&name) {
+                            kinds.push(name);
+                        }
+                    }
+                    for rule in &cfg.individual {
+                        let name = rule.kind.canonical_name();
+                        if !kinds.contains(&name) {
+                            kinds.push(name);
+                        }
+                    }
+                    let force_summary = if kinds.is_empty() {
+                        "free gas".to_string()
+                    } else {
+                        kinds.join(" + ")
+                    };
+                    PresetCardMeta {
+                        preset,
+                        is_3d: cfg.simulation.three_dimensions,
+                        count: cfg.simulation.count,
+                        species_count: cfg.species_count(),
+                        force_summary,
+                        has_anneal: !cfg.annealing.is_empty(),
+                        has_bonds: !cfg.bond_rules.is_empty(),
+                    }
+                } else {
+                    PresetCardMeta {
+                        preset,
+                        is_3d: false,
+                        count: 0,
+                        species_count: 0,
+                        force_summary: "yaml".to_string(),
+                        has_anneal: false,
+                        has_bonds: false,
+                    }
+                }
+            })
+            .collect()
+    })
+}
+
+/// Renders the Presets tab and returns the newly selected preset if clicked.
+pub fn show_presets_tab(
+    ui: &mut Ui,
+    active_preset_id: Option<&str>,
+) -> Option<&'static PresetInfo> {
+    section_header(ui, "Curated Scientific Presets (10)");
+    ui.label(
+        RichText::new("Click any preset card to initialize the GPU simulation and reset camera.")
+            .size(11.5)
+            .color(TEXT_SECONDARY),
+    );
+    ui.add_space(4.0);
+
+    let mut chosen: Option<&'static PresetInfo> = None;
+
+    ScrollArea::vertical()
+        .id_salt("presets_scroll")
+        .show(ui, |ui| {
+            for meta in preset_meta_cache() {
+                let is_active = active_preset_id == Some(meta.preset.id);
+                let resp = card_frame(is_active)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(meta.preset.name)
+                                    .strong()
+                                    .size(13.0)
+                                    .color(if is_active { ACCENT_CYAN } else { TEXT_PRIMARY }),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if meta.is_3d {
+                                        pill_badge(ui, "3D", ACCENT_CYAN, ACCENT_CYAN_DIM);
+                                    } else {
+                                        pill_badge(ui, "2D", ACCENT_EMERALD, ACCENT_EMERALD_DIM);
+                                    }
+                                    if meta.has_anneal {
+                                        pill_badge(ui, "ANNEAL", ACCENT_AMBER, ACCENT_AMBER_DIM);
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "N={}  |  {} sp  |  {}{}",
+                                    meta.count,
+                                    meta.species_count,
+                                    meta.force_summary,
+                                    if meta.has_bonds { "  |  bonds" } else { "" }
+                                ))
+                                .size(11.0)
+                                .monospace()
+                                .color(ACCENT_CYAN.linear_multiply(0.85)),
+                            );
+                        });
+
+                        ui.label(
+                            RichText::new(meta.preset.summary)
+                                .size(11.5)
+                                .color(TEXT_SECONDARY),
+                        );
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(meta.preset.id)
+                                    .size(10.0)
+                                    .monospace()
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let btn_label = if is_active {
+                                        "Active / Reload"
+                                    } else {
+                                        "Load Preset"
+                                    };
+                                    if ui
+                                        .small_button(RichText::new(btn_label).color(
+                                            if is_active {
+                                                Color32::WHITE
+                                            } else {
+                                                ACCENT_CYAN
+                                            },
+                                        ))
+                                        .clicked()
+                                    {
+                                        chosen = Some(meta.preset);
+                                    }
+                                },
+                            );
+                        });
+                    })
+                    .response;
+
+                if resp.interact(egui::Sense::click()).clicked() {
+                    chosen = Some(meta.preset);
+                }
+                ui.add_space(4.0);
+            }
+        });
+
+    chosen
+}

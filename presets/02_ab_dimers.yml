@@ -1,0 +1,43 @@
+name: "A-B Dimers (2D)"
+description: "Selective discrete A-B diatomic molecules formed via steric-shielded Morse attraction."
+simulation:
+  count: 512
+  minGridSize: 20.0
+  dT: 0.005
+  conversionRate: 100
+  maxVelocity: 6.0
+  maxForce: 2000.0
+  targetVelocity: !param;min=0.2;max=8.0 1.5
+  targetVelocityStrength: 2.5
+  threeDimensions: false
+  passesPerFrame: 30
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  size:
+    width: 180
+    height: 180
+    depth: 180
+
+particles:
+  A:
+    color: "ff4444"
+    radius: 1.25
+    distribution: 1
+  B:
+    color: "4499ff"
+    radius: 1.25
+    distribution: 1
+
+interactions:
+  morse:
+    A-B: { De: 20.0, a: 2.0, re: 2.5 }
+    A-A: { De: 0.05, a: 0.9, re: 10.5 }
+    B-B: { De: 0.05, a: 0.9, re: 10.5 }
+
+bond_rules:
+  - pair: "A-B"
+    cutoff: 3.4
+    style: solid
+    color: "#e2e8f0"
+    radius: 0.28

@@ -1,0 +1,60 @@
+name: "Ionic NaCl Crystal (3D)"
+description: "Charged Na+ and Cl- ions with WCA hard cores and screened Yukawa electrostatics crystallizing in 3D."
+simulation:
+  count: 512
+  minGridSize: 11.5
+  dT: 0.004
+  conversionRate: 100
+  maxVelocity: 10.0
+  maxForce: 5000.0
+  targetVelocity: !param;min=0.1;max=8.0 1.2
+  targetVelocityStrength: 2.5
+  threeDimensions: true
+  passesPerFrame: 40
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  size:
+    width: 34
+    height: 34
+    depth: 34
+
+particles:
+  Na:
+    color: "a855f7"
+    radius: 1.05
+    distribution: 1
+    charge: 1.0
+    mass: 1.0
+  Cl:
+    color: "22c55e"
+    radius: 1.35
+    distribution: 1
+    charge: -1.0
+    mass: 1.5
+
+interactions:
+  wca:
+    Na-Na: { sigma: 2.1, epsilon: 1.2 }
+    Cl-Cl: { sigma: 2.7, epsilon: 1.2 }
+    Na-Cl: { sigma: 2.4, epsilon: 1.2 }
+  yukawa:
+    Na-Cl:
+      strength: -18.0
+      kappa: !param;min=0.05;max=1.5 0.28
+      cutoff: 11.0
+    Na-Na:
+      strength: 18.0
+      kappa: 0.28
+      cutoff: 11.0
+    Cl-Cl:
+      strength: 18.0
+      kappa: 0.28
+      cutoff: 11.0
+
+bond_rules:
+  - pair: "Na-Cl"
+    cutoff: 3.25
+    style: glow
+    color: "#c084fc"
+    radius: 0.18

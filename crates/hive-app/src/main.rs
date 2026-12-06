@@ -1,0 +1,42 @@
+mod app_state;
+mod cli;
+mod config_io;
+mod export_helpers;
+mod headless;
+mod studio_app;
+mod ui;
+
+use clap::Parser;
+
+use crate::cli::{Cli, Command};
+use crate::config_io::load_config_source;
+use crate::studio_app::StudioApp;
+
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+
+    let cli = Cli::parse();
+    match cli.command {
+        None => {
+            let loaded = load_config_source(
+                cli.gui.file.as_deref(),
+                cli.gui.preset.as_deref(),
+                "01_morse_liquids",
+            )?;
+            StudioApp::launch(loaded, cli.gui)
+        }
+        Some(Command::Gui(gui_args)) => {
+            let loaded = load_config_source(
+                gui_args.file.as_deref(),
+                gui_args.preset.as_deref(),
+                "01_morse_liquids",
+            )?;
+            StudioApp::launch(loaded, gui_args)
+        }
+        Some(Command::Run(args)) => headless::cmd_run(args),
+        Some(Command::Bench(args)) => headless::cmd_bench(args),
+        Some(Command::Render(args)) => headless::cmd_render(args),
+        Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
+        Some(Command::Presets) => config_io::cmd_presets(),
+    }
+}

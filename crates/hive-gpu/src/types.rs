@@ -1,0 +1,339 @@
+use bytemuck::{Pod, Zeroable};
+
+pub use hive_core::GpuStatsOut;
+
+/// Maximum number of GPU-extracted bonds per frame.
+pub const MAX_GPU_BONDS: u32 = 262_144;
+
+/// 7 supported particle coloring modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum ColorMode {
+    #[default]
+    Type = 0,
+    Speed = 1,
+    Force = 2,
+    PotentialEnergy = 3,
+    Neighbors = 4,
+    Cluster = 5,
+    OrderParam = 6,
+}
+
+impl ColorMode {
+    pub const ALL: [Self; 7] = [
+        Self::Type,
+        Self::Speed,
+        Self::Force,
+        Self::PotentialEnergy,
+        Self::Neighbors,
+        Self::Cluster,
+        Self::OrderParam,
+    ];
+
+    pub fn as_u32(self) -> u32 {
+        self as u32
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Type => "Species Type",
+            Self::Speed => "Speed |v|",
+            Self::Force => "Force |F|",
+            Self::PotentialEnergy => "Potential Energy",
+            Self::Neighbors => "Local Neighbors",
+            Self::Cluster => "Cluster ID",
+            Self::OrderParam => "Order Parameter",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "type" | "species" => Some(Self::Type),
+            "speed" | "velocity" => Some(Self::Speed),
+            "force" => Some(Self::Force),
+            "energy" | "pe" | "potentialenergy" | "potential_energy" => Some(Self::PotentialEnergy),
+            "neighbors" | "coord" | "coordination" => Some(Self::Neighbors),
+            "cluster" | "clusters" => Some(Self::Cluster),
+            "order" | "orderparam" | "order_param" => Some(Self::OrderParam),
+            _ => None,
+        }
+    }
+}
+
+/// 6 scientific colormaps implemented identically on CPU (legend) and GPU (WGSL).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum Colormap {
+    #[default]
+    Inferno = 0,
+    Viridis = 1,
+    Plasma = 2,
+    Magma = 3,
+    Turbo = 4,
+    Coolwarm = 5,
+}
+
+impl Colormap {
+    pub const ALL: [Self; 6] = [
+        Self::Inferno,
+        Self::Viridis,
+        Self::Plasma,
+        Self::Magma,
+        Self::Turbo,
+        Self::Coolwarm,
+    ];
+
+    pub fn as_u32(self) -> u32 {
+        self as u32
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inferno => "Inferno",
+            Self::Viridis => "Viridis",
+            Self::Plasma => "Plasma",
+            Self::Magma => "Magma",
+            Self::Turbo => "Turbo",
+            Self::Coolwarm => "Coolwarm",
+        }
+    }
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "inferno" => Some(Self::Inferno),
+            "viridis" => Some(Self::Viridis),
+            "plasma" => Some(Self::Plasma),
+            "magma" => Some(Self::Magma),
+            "turbo" => Some(Self::Turbo),
+            "coolwarm" => Some(Self::Coolwarm),
+            _ => None,
+        }
+    }
+
+    /// Evaluates the sRGB color at `t in [0, 1]` using the same polynomial/stop ramps as WGSL.
+    pub fn sample_rgb(self, t: f32) -> [f32; 3] {
+        let x = t.clamp(0.0, 1.0);
+        let stops: &[[f32; 3]] = match self {
+            Self::Inferno => &[
+                [0.001, 0.000, 0.014],
+                [0.258, 0.039, 0.406],
+                [0.578, 0.148, 0.404],
+                [0.865, 0.317, 0.226],
+                [0.988, 0.645, 0.039],
+                [0.988, 0.998, 0.645],
+            ],
+            Self::Viridis => &[
+                [0.267, 0.005, 0.329],
+                [0.283, 0.141, 0.458],
+                [0.207, 0.372, 0.553],
+                [0.128, 0.567, 0.551],
+                [0.369, 0.789, 0.383],
+                [0.993, 0.906, 0.144],
+            ],
+            Self::Plasma => &[
+                [0.050, 0.030, 0.528],
+                [0.417, 0.001, 0.658],
+                [0.693, 0.165, 0.565],
+                [0.881, 0.393, 0.383],
+                [0.988, 0.653, 0.211],
+                [0.940, 0.975, 0.131],
+            ],
+            Self::Magma => &[
+                [0.001, 0.000, 0.014],
+                [0.233, 0.059, 0.438],
+                [0.549, 0.161, 0.506],
+                [0.870, 0.289, 0.407],
+                [0.994, 0.624, 0.427],
+                [0.987, 0.991, 0.749],
+            ],
+            Self::Turbo => &[
+                [0.190, 0.072, 0.232],
+                [0.172, 0.470, 0.937],
+                [0.101, 0.855, 0.641],
+                [0.642, 0.989, 0.235],
+                [0.985, 0.533, 0.114],
+                [0.480, 0.018, 0.010],
+            ],
+            Self::Coolwarm => &[
+                [0.230, 0.299, 0.754],
+                [0.440, 0.573, 0.949],
+                [0.672, 0.780, 0.992],
+                [0.865, 0.865, 0.865],
+                [0.958, 0.604, 0.482],
+                [0.706, 0.016, 0.150],
+            ],
+        };
+        let n = (stops.len() - 1) as f32;
+        let scaled = x * n;
+        let idx = (scaled.floor() as usize).min(stops.len() - 2);
+        let frac = scaled - idx as f32;
+        let a = stops[idx];
+        let b = stops[idx + 1];
+        [
+            a[0] + (b[0] - a[0]) * frac,
+            a[1] + (b[1] - a[1]) * frac,
+            a[2] + (b[2] - a[2]) * frac,
+        ]
+    }
+}
+
+/// Interactive mouse brush mode applied during physics steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum BrushMode {
+    #[default]
+    Off = 0,
+    Attract = 1,
+    Repel = 2,
+    Vortex = 3,
+    Heat = 4,
+    Freeze = 5,
+}
+
+impl BrushMode {
+    pub fn as_u32(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Active interactive mouse brush state uploaded to GPU uniforms.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BrushState {
+    pub mode: BrushMode,
+    pub position: [f32; 3],
+    pub direction: [f32; 3],
+    pub radius: f32,
+    pub strength: f32,
+}
+
+/// Visual preview ring for the interactive brush in the 3D/2D viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BrushPreview {
+    pub active: bool,
+    pub mode: BrushMode,
+    pub position: [f32; 3],
+    pub radius: f32,
+    pub strength: f32,
+}
+
+/// Visual configuration passed to `SceneRenderer::render_to_offscreen` and `render_to_png`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisualOptions {
+    pub color_mode: ColorMode,
+    pub colormap: Colormap,
+    pub sphere_scale: f32,
+    pub bond_radius_scale: f32,
+    pub show_bonds: bool,
+    pub show_box: bool,
+    pub show_grid: bool,
+    pub show_hidden_sites: bool,
+    pub show_trails: bool,
+    pub trail_length: u32,
+    pub ambient: f32,
+    pub fog_strength: f32,
+    pub background_color: [f32; 4],
+    pub selected_orig_id: Option<u32>,
+    pub brush_preview: Option<BrushPreview>,
+    pub color_range_min: Option<f32>,
+    pub color_range_max: Option<f32>,
+}
+
+impl Default for VisualOptions {
+    fn default() -> Self {
+        Self {
+            color_mode: ColorMode::Type,
+            colormap: Colormap::Inferno,
+            sphere_scale: 1.0,
+            bond_radius_scale: 1.0,
+            show_bonds: true,
+            show_box: true,
+            show_grid: false,
+            show_hidden_sites: false,
+            show_trails: false,
+            trail_length: 24,
+            ambient: 0.24,
+            fog_strength: 0.16,
+            background_color: [0.035, 0.045, 0.068, 1.0],
+            selected_orig_id: None,
+            brush_preview: None,
+            color_range_min: None,
+            color_range_max: None,
+        }
+    }
+}
+
+/// 80-byte GPU uniform struct for coloring, bond extraction, and fragment shading.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct VisualUniformsGpu {
+    /// `[color_mode, colormap, show_bonds, show_hidden_sites]`
+    pub modes: [u32; 4],
+    /// `[selected_orig_id, has_selected, max_bonds, 0]`
+    pub select_meta: [u32; 4],
+    /// `[color_min, color_max, use_manual_range (0/1), bond_radius_scale]`
+    pub range_params: [f32; 4],
+    /// `[ambient, fog_strength, sphere_scale, 0.0]`
+    pub lighting: [f32; 4],
+    /// `[r, g, b, a]` in sRGB 0..1
+    pub bg_color: [f32; 4],
+}
+
+/// 336-byte GPU camera uniform struct shared across sphere, bond, and line render passes.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct CameraUniformsGpu {
+    pub view: [[f32; 4]; 4],
+    pub proj: [[f32; 4]; 4],
+    pub view_proj: [[f32; 4]; 4],
+    pub inv_proj: [[f32; 4]; 4],
+    /// `[eye_x, eye_y, eye_z, is_ortho (0/1)]`
+    pub cam_pos: [f32; 4],
+    /// `[right_x, right_y, right_z, ortho_half_height]`
+    pub cam_right: [f32; 4],
+    /// `[up_x, up_y, up_z, aspect]`
+    pub cam_up: [f32; 4],
+    /// `[fwd_x, fwd_y, fwd_z, sphere_scale]`
+    pub cam_forward: [f32; 4],
+    /// `[width, height, near, far]`
+    pub viewport: [f32; 4],
+}
+
+/// 48-byte instanced GPU bond segment generated by `color_and_bonds.wgsl`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct BondInstanceGpu {
+    /// `[ax, ay, az, radius]`
+    pub pos_a_rad: [f32; 4],
+    /// `[bx, by, bz, f32::from_bits(style)]`
+    pub pos_b_style: [f32; 4],
+    /// `[r, g, b, a]`
+    pub color: [f32; 4],
+}
+
+/// 16-byte `wgpu` indirect draw arguments (`vertex_count`, `instance_count`, `first_vertex`, `first_instance`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct DrawIndirectArgsGpu {
+    pub vertex_count: u32,
+    pub instance_count: u32,
+    pub first_vertex: u32,
+    pub first_instance: u32,
+}
+
+/// 32-byte line vertex for simulation box, spatial grid, brush ring, highlight, and trails.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct LineVertexGpu {
+    pub pos: [f32; 4],
+    pub color: [f32; 4],
+}
+
+/// 32-byte dynamic GPU thermostat & reduction scratch state.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct ThermoStateGpu {
+    /// `[nose_hoover_xi, last_scale, last_target_v2, 0.0]`
+    pub state: [f32; 4],
+    /// `[metric_min, metric_max, 0, 0]` (reserved / debug)
+    pub bounds: [f32; 4],
+}
