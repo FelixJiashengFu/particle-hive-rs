@@ -1,303 +1,387 @@
 # particle-hive-rs
 
-**基于 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 加速力场与分子动力学交互式仿真平台**  
-**Next-generation GPU-accelerated force-field & molecular dynamics simulator in Rust (`wgpu 30` + `egui 0.38`)**
+🌐 **English** | [简体中文](README.zh-CN.md) | [Architecture Guide](docs/ARCHITECTURE.md) | [⬇️ Download v0.1.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 
+[![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-hive-rs?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 [![CI](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> 📐 **深度架构与着色器管线说明 / Deep-Dive Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)  
-> 🙏 **致敬 / Inspiration:** 受 [0ffz/particle-hive](https://github.com/0ffz/particle-hive) 启发并在其基础上以 Rust + WGSL 全面重构与扩展，**100% 向后兼容**原有 YAML 配置文件。
+**Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**  
+**基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**
 
 ---
 
-## 展示画廊 / Visual & Physics Gallery
+## ⬇️ Release Download & Quickstart
 
-### Pro Scientific Studio 实时交互界面 / Live GPU Studio (`03_water_hexagonal_ice`)
+Download a prebuilt archive from [**GitHub Releases (v0.1.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
+
+| Platform | Architecture / GPU Backend | Archive |
+| --- | --- | --- |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.1.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.1.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/SHA256SUMS.txt) |
+
+**Unzip & Launch:**
+
+```powershell
+# Windows (PowerShell)
+Expand-Archive .\particle-hive-rs-v0.1.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.1.0-windows-x86_64
+.\particle-hive-rs.exe
+```
+
+```bash
+# macOS / Linux
+tar -xzf particle-hive-rs-v0.1.0-<platform>.tar.gz
+cd particle-hive-rs-v0.1.0-<platform>
+./particle-hive-rs
+```
+
+> **Dive Deeper:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 4-crate design, WGSL compute/render pipeline, GPU Blelloch prefix-sum spatial hash, and memory layout. Inspired by [0ffz/particle-hive](https://github.com/0ffz/particle-hive) with **100% backward YAML compatibility**.
+
+---
+
+## Visual & Physics Gallery
+
+### Pro Scientific Studio (`03_water_hexagonal_ice`, RTX 2080)
 
 ![particle-hive-rs Pro Scientific Studio](docs/assets/studio_gui.png)
 
-*上图：在 NVIDIA GeForce RTX 2080 上运行 5-位点 TIP5P 3D 水分子退火仿真，展示暗色科研工作台、实时 3D 光线追踪球体、实线共价 O–H 键与虚线氢键、预设卡片以及可调节的染色/光学面板。*  
-*Above: Live 5-site TIP5P 3D water annealing inside the dark scientific studio on an NVIDIA GeForce RTX 2080, showing analytic ray-cast spheres, solid covalent O–H bonds, dashed hydrogen bonds, preset cards, and live visual controls.*
+*Live 5-site TIP5P 3D water annealing in the dark Scientific Studio on an NVIDIA GeForce RTX 2080: analytic view-space ray-cast spheres, solid covalent O–H bonds, dashed hydrogen bonds, preset cards, live parameter controls, and visual settings.*
 
-### 自组装与相变高清渲染 / High-Resolution Physics Renders (`1440×900`, RTX 2080)
+### High-Resolution Physics Renders (`1440×900`, RTX 2080)
 
-| A–B 选择性二聚体 (2D, `800 steps`) | TIP5P 3D 六方冰 Ice Ih (`1500 steps`) |
+| A–B Selective Dimers (2D, `800 steps`) | TIP5P 3D Hexagonal Ice Ih (`1500 steps`) |
 | :---: | :---: |
 | ![A-B Dimers](docs/assets/ab_dimers.png) | ![Water Hexagonal Ice](docs/assets/water_ice.png) |
-| 强短程 A–B 莫尔斯成键 + 宽程同种空间位阻屏蔽，自发形成离散 A–B 双原子分子 (`02_ab_dimers.yml`) | 5-位点水分子（O + H1/H2 + 隐藏孤对电子 L1/L2）退火组装为四面体氢键网络 (`03_water_hexagonal_ice.yml`) |
+| Strong short-range A–B Morse bond + wide A–A/B–B steric shield forming discrete AB dimers (`02_ab_dimers.yml`) | 5-site TIP5P water (O + H1/H2 + hidden lone pairs L1/L2) annealing into a tetrahedral H-bond network (`03_water_hexagonal_ice.yml`) |
 
-| 胶体岩石盐 $\to$ 条纹六方相变 (2D, `1500 steps`) | NaCl 离子晶体自组装 (3D, `1500 steps`) |
+| Colloidal Rocksalt → Striped (2D, `1500 steps`) | Ionic NaCl Crystal Self-Assembly (3D, `1500 steps`) |
 | :---: | :---: |
 | ![Rocksalt to Striped](docs/assets/rocksalt_striped.png) | ![Ionic NaCl Crystal](docs/assets/ionic_nacl.png) |
-| 复现 Pretti 等人 (Science Advances 2019)：高温流体 $\to$ 正方岩盐棋盘格 $\to$ 条纹六方晶格相变 (`04_rocksalt_striped.yml`) | $\text{Na}^+$/$\text{Cl}^-$ WCA 硬核 + 屏蔽 Yukawa 静电相互作用在周期盒中自发结晶 (`07_ionic_nacl_crystal.yml`) |
+| Reproduces Pretti et al. (*Science Advances*, 2019): fluid → square rocksalt → striped hexagonal phase (`04_rocksalt_striped.yml`) | Charged Na⁺/Cl⁻ ions with WCA hard cores and screened Yukawa electrostatics crystallizing under PBC (`07_ionic_nacl_crystal.yml`) |
 
 ---
 
-## 与 `0ffz/particle-hive` 的能力对比 / Capability Comparison vs `0ffz/particle-hive`
+## Capability Comparison vs `0ffz/particle-hive`
 
-| 维度 / Dimension | `0ffz/particle-hive` | `particle-hive-rs` (本项目 / This Repo) |
+| Capability | `0ffz/particle-hive` | `particle-hive-rs` |
 | --- | --- | --- |
-| **技术栈 / Stack** | TypeScript + 浏览器 WebGPU | **纯 Rust (`wgpu 30` + `eframe`/`egui 0.38` + `egui_plot 0.39`)**，原生窗口 + 无头 CLI |
-| **物理双引擎 / Backends** | 仅浏览器 GPU | **GPU (WGSL) + 多核 CPU 参考引擎 (Rayon `CpuSimulation`)**，严格交叉验证 |
-| **两体势能 / Pairwise Potentials** | 基础 LJ / Morse / 简化 Tersoff 等 | **9 种完整两体势**：LJ, Morse, TersoffSimple, Yukawa/Coulomb, WCA, Buckingham (含短距软核保护), Harmonic, Mie $(n,m)$, Gaussian |
-| **多体角势 / 3-Body Potential** | 无真三体角势 | **真三体 Stillinger–Weber**（精确解析梯度，零原子锁 32 邻缓存） |
-| **个体外力 / External Forces** | 基础重力/常量力 | **5 种外力**：Gravity, ElectricField, MagneticField (Lorentz), Vortex, HarmonicTrap |
-| **边界条件 / Boundaries** | 软墙 / 基础盒约束 | **Periodic (MIC 周期边界 + 连续未包裹坐标)**, **SoftWall (WCA)**, **Reflect (镜面反射)** |
-| **积分器与控温 / Integrators & Thermostats** | Velocity Verlet + 速度标定 | **VelocityVerlet / Langevin (BAOAB) / Minimize**；**None (NVE) / Berendsen / Langevin / Nose-Hoover** + 多阶段温度退火 |
-| **化学反应 / Reactions** | 单物种随机 `convertTo` | **`convertTo` + 临近双分子反应 $A + B \to C + D$**（双端原子 CAS 抢占，支持能量势垒） |
-| **空间哈希与归约 / Grid & Reduction** | CPU 参与或单帧回传统计（issue #11） | **全 GPU 3 级 Blelloch 前缀和**（支持 $\le 262,144$ 单元，零 CPU 回传）+ **GPU 树形归约** (`16 B` 输出) |
-| **小体系安全 / Small-$N$ Safety** | $< 64$ 粒子易越界（issue #8） | 全部计算着色器入口严格拦截 `id >= particle_count`，**$N \in \{0, 1, 2, 7, 31\}$ 零崩溃、零 NaN** |
-| **3D 渲染 / 3D Rendering** | 2D / 基础 3D 绘制 | **视角空间解析光线球替身 (`frag_depth`)** + Blinn-Phong/Fresnel/AO/雾化 + **12 棱柱间接绘制键**（Solid / Dashed / Glow） |
-| **着色与科学色表 / Color & Maps** | 基础类型着色 | **7 种着色模式**（Type, Speed, Force, PotentialEnergy, Neighbors, Cluster, OrderParam）$\times$ **6 种科学色表**（Inferno, Viridis, Plasma, Magma, Turbo, Coolwarm） |
-| **统计物理与聚类 / Analytics** | 预设 `"monomer"` 易崩溃 | 实时 $E_k, E_p, E_{\text{tot}}, T, \langle v^2 \rangle, P$；速率直方图 + 2D/3D Maxwell-Boltzmann；MIC $g(r)$；MSD & $D$；**2D $\psi_4, \psi_6$ & 3D $q_4, q_6$**；**通用任意物种空间网格 DBSCAN** |
-| **配置与导出 / Config & Export** | YAML 加载（部分特性受限） | **100% 兼容 `0ffz/particle-hive` YAML** + `!param` 滑块提取 + 实时编辑热重载 + **Extended XYZ / CSV / JSON / 1080p PNG** |
+| **Architecture & UI Stack** | Kotlin Multiplatform + Kool (JVM Vulkan/OpenGL & JS WebGPU) | **Pure Rust (`wgpu 30` + `eframe`/`egui 0.38` + `egui_plot 0.39`)**, native studio GUI + headless CLI |
+| **Compute Backends** | GPU shader simulation | **WGSL GPU compute + Rayon multi-core CPU reference (`CpuSimulation`)** with cross-backend parity tests |
+| **Pairwise Potentials** | Core pairwise potentials (LJ, Morse, simplified Tersoff, etc.) | **9 full pairwise potentials**: Lennard-Jones, Morse, TersoffSimple, Yukawa/Coulomb, WCA, Buckingham (with $`C^1`$ short-range wall guard), Harmonic, Mie $`(n, m)`$, Gaussian |
+| **Many-Body Angular Potential** | Coordination-based simplified Tersoff | **True 3-body Stillinger–Weber** (exact analytical gradients, lock-free 32-neighbor cache) |
+| **External / Individual Forces** | Gravity / constant force | **5 external forces**: Gravity, ElectricField, MagneticField (Lorentz), Vortex, HarmonicTrap |
+| **Boundary Conditions** | Box constraints / soft walls | **Periodic (MIC + continuous unwrapped coordinates)**, **SoftWall (WCA)**, **Reflect (specular)** |
+| **Integrators & Thermostats** | Velocity Verlet + target $`\langle v^2 \rangle`$ scaling | **VelocityVerlet / Langevin (BAOAB) / Minimize**; **None (NVE) / Berendsen / Langevin / Nose–Hoover** + multi-stage annealing |
+| **Reactions** | Spontaneous per-species `convertTo` | **`convertTo` + proximity pair reactions (`A + B → C + D`)** with dual-end atomic CAS claims & energy barriers |
+| **Spatial Grid & Reductions** | CPU-assisted / full-frame stats readback (issue #11) | **On-GPU 3-level Blelloch exclusive prefix sum** (up to `262,144` cells, zero CPU roundtrip) + **GPU tree reduction** (`16 B` stats readback) |
+| **Small $`N`$ Safety** | `< 64` particle dispatch bounds hazard (issue #8) | Explicit `id >= particle_count` guards on all compute entry points; **`N ∈ {0, 1, 2, 7, 31}` verified panic-free & NaN-free** |
+| **3D Rendering** | Kool 2D/3D particle rendering | **Analytic view-space ray-sphere impostors (`frag_depth`)**, dual-light Blinn-Phong + Fresnel + AO + fog, **indirect 3D bond cylinders** (`Solid` / `Dashed` / `Glow`) |
+| **Coloring & Colormaps** | Basic species/property coloring | **7 coloring modes** (`Type`, `Speed`, `Force`, `PotentialEnergy`, `Neighbors`, `Cluster`, `OrderParam`) × **6 scientific colormaps** (`Inferno`, `Viridis`, `Plasma`, `Magma`, `Turbo`, `Coolwarm`) |
+| **Analytics & Clustering** | Hardcoded `"monomer"` cluster target | Live $`E_k, E_p, E_{\text{tot}}, T, \langle v^2 \rangle, P`$; speed histogram + 2D/3D Maxwell–Boltzmann; MIC $`g(r)`$; MSD & $`D`$; **2D ψ₄/ψ₆ & 3D Steinhardt q₄/q₆**; **universal spatial-grid DBSCAN** |
+| **Config & Export** | YAML scenes + `!param` sliders | **100% `0ffz/particle-hive` YAML compatibility** (with UTF-8 BOM & multilingual comments) + live YAML hot-reload + **Extended XYZ / CSV / JSON / PNG** |
 
 ---
 
-## 实测性能基准 / Measured Benchmarks (NVIDIA GeForce RTX 2080 vs Rayon CPU)
+## Measured Performance Benchmarks (RTX 2080 vs Rayon CPU)
 
-以下数据全部来自发行版二进制 `target\release\particle-hive-rs.exe bench` 在测试机上的真实计时输出（测试预设：`10_benchmark_100k`，2D Morse 氩流体，保持粒子数密度恒定按 $\sqrt{N}$ 缩放盒子；GPU 为 **NVIDIA GeForce RTX 2080**，CPU 为 **AMD Ryzen 9 9950X3D 16-Core / 32-Thread** + Rayon 并行）：
+Measured directly with `target\release\particle-hive-rs.exe bench` on `10_benchmark_100k` (constant-density 2D Morse argon, box scaled by $`\sqrt{N}`$). Hardware: **NVIDIA GeForce RTX 2080** GPU vs **AMD Ryzen 9 9950X3D (16 cores / 32 threads)** Rayon CPU.
 
-> Measured directly with `target\release\particle-hive-rs.exe bench` using `10_benchmark_100k` (constant-density 2D Morse argon) on **NVIDIA GeForce RTX 2080** vs **AMD Ryzen 9 9950X3D (16C / 32T, Rayon)**:
-
-| 粒子数 $N$ | 后端 / Backend | 步数 / Steps | 总耗时 / Wall (ms) | 单步耗时 / ms/step | 吞吐量 / M particle-steps/s | 相对 10K CPU 加速比 |
+| Particle Count $`N`$ | Backend | Steps | Wall Time (ms) | ms / step | Throughput (M particle-steps/s) | GPU vs CPU Speedup (Same $`N`$) |
 | ---: | :---: | ---: | ---: | ---: | ---: | :---: |
-| `1,000` | GPU (RTX 2080) | 300 | `73.70` | `0.2457` | `4.07` | — |
-| `1,000` | CPU (Rayon 32T) | 100 | `23.73` | `0.2373` | `4.21` | `1.00×` (小体系调度主导) |
-| `10,000` | GPU (RTX 2080) | 300 | `83.53` | `0.2784` | `35.91` | **`5.30×` vs CPU** |
+| `1,000` | GPU (RTX 2080) | 300 | `73.70` | `0.2457` | `4.07` | `0.97×` *(dispatch-bound)* |
+| `1,000` | CPU (Rayon 32T) | 100 | `23.73` | `0.2373` | `4.21` | `1.00×` |
+| `10,000` | GPU (RTX 2080) | 300 | `83.53` | `0.2784` | `35.91` | **`5.30×`** |
 | `10,000` | CPU (Rayon 32T) | 100 | `147.50` | `1.4750` | `6.78` | `1.00×` |
 | `50,000` | GPU (RTX 2080) | 300 | `245.24` | `0.8175` | `61.17` | — |
 | `100,000` | GPU (RTX 2080) | 300 | `422.45` | `1.4082` | **`71.01`** | — |
 
 ---
 
-## 数学模型与物理方程 / Mathematical Formulation
+## Mathematical Formulation
 
-以下全部公式均直接对照 [potentials.rs](crates/hive-core/src/potentials.rs)、[cpu_sim.rs](crates/hive-core/src/cpu_sim.rs)、[forces_and_step.wgsl](crates/hive-gpu/src/shaders/forces_and_step.wgsl)、[verlet_half.wgsl](crates/hive-gpu/src/shaders/verlet_half.wgsl)、[reduce_stats.wgsl](crates/hive-gpu/src/shaders/reduce_stats.wgsl) 及 [crates/hive-analytics/src](crates/hive-analytics/src) 中的实际实现核实。
+All equations below are verified directly against [potentials.rs](crates/hive-core/src/potentials.rs), [cpu_sim.rs](crates/hive-core/src/cpu_sim.rs), [forces_and_step.wgsl](crates/hive-gpu/src/shaders/forces_and_step.wgsl), [verlet_half.wgsl](crates/hive-gpu/src/shaders/verlet_half.wgsl), [reduce_stats.wgsl](crates/hive-gpu/src/shaders/reduce_stats.wgsl), and [crates/hive-analytics/src](crates/hive-analytics/src).
 
-### 1. 符号与最小镜像约定 / Sign & Minimum Image Convention
+### 1. Sign & Minimum Image Convention
 
-设粒子 $i$ 与 $j$ 的分离向量为 $\mathbf{r}_{ij} = \mathbf{x}_i - \mathbf{x}_j$；当边界为 `Periodic` 时施加最小镜像约定（MIC）：
+For particles $`i`$ and $`j`$, let $`\mathbf{r}_{ij} = \mathbf{x}_i - \mathbf{x}_j`$. Under `Periodic` boundaries, the Minimum Image Convention (MIC) wraps each active axis:
 
-$$\Delta x_\alpha \leftarrow \Delta x_\alpha - L_\alpha \operatorname{round}\!\left(\frac{\Delta x_\alpha}{L_\alpha}\right), \qquad r = \|\mathbf{r}_{ij}\|, \qquad \hat{\mathbf{r}}_{ij} = \frac{\mathbf{r}_{ij}}{r}$$
+```math
+\Delta x_\alpha \leftarrow \Delta x_\alpha - L_\alpha \operatorname{round}\left(\frac{\Delta x_\alpha}{L_\alpha}\right), \qquad r = \|\mathbf{r}_{ij}\|, \qquad \hat{\mathbf{r}}_{ij} = \frac{\mathbf{r}_{ij}}{r}
+```
 
-所有两体标量力采用正值表示**排斥**、负值表示**吸引**：
+Positive scalar force $`F(r) \gt 0`$ is **repulsive** (pushes $`i`$ along $`+\hat{\mathbf{r}}_{ij}`$), and negative $`F(r) \lt 0`$ is **attractive**:
 
-$$F(r) = -\frac{\mathrm{d}V(r)}{\mathrm{d}r}, \qquad \mathbf{F}_{ij} = F(r)\,\hat{\mathbf{r}}_{ij}, \qquad U_i \mathrel{+}= \frac{1}{2}V(r), \qquad W_i \mathrel{+}= \frac{1}{2}r F(r)$$
+```math
+F(r) = -\frac{\mathrm{d}V(r)}{\mathrm{d}r}, \qquad \mathbf{F}_{ij} = F(r)\,\hat{\mathbf{r}}_{ij}, \qquad U_i \mathrel{+}= \frac{1}{2}V(r), \qquad W_i \mathrel{+}= \frac{1}{2}r F(r)
+```
 
-### 2. 九种两体势能 / All 9 Pairwise Potentials
+### 2. All 9 Pairwise Potentials
 
-1. **Lennard-Jones (12-6)**（`lennardJones`）：
+1. **Lennard-Jones (12-6)** (`lennardJones`):
 
-   $$V_{\text{LJ}}(r) = 4\varepsilon\left[\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right], \qquad F_{\text{LJ}}(r) = \frac{24\varepsilon}{r}\left[2\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right]$$
+```math
+V_{\text{LJ}}(r) = 4\varepsilon\left[\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right], \qquad F_{\text{LJ}}(r) = \frac{24\varepsilon}{r}\left[2\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right]
+```
 
-   *(代码安全下限 $r \ge 10^{-4}$；WGSL 计算中另对 $\sigma/r \le 20$ 做上界保护以避免单精度溢出。)*
+*(Clamped with $`r \ge 10^{-4}`$; the WGSL kernel additionally caps $`\sigma/r \le 20.0`$ to avoid single-precision overflow.)*
 
-2. **Morse**（`morse`，以 $-D_e$ 平移使 $V(\infty) = 0$）：
+2. **Morse** (`morse`, shifted by $`-D_e`$ so $`V(\infty) = 0`$ and $`V(r_e) = -D_e`$):
 
-   $$V_{\text{Morse}}(r) = D_e\left[\left(1 - e^{-a(r - r_e)}\right)^2 - 1\right], \qquad F_{\text{Morse}}(r) = -2 a D_e e^{-a(r - r_e)}\left(1 - e^{-a(r - r_e)}\right)$$
+```math
+V_{\text{Morse}}(r) = D_e\left[\left(1 - e^{-a(r - r_e)}\right)^2 - 1\right], \qquad F_{\text{Morse}}(r) = -2 a D_e e^{-a(r - r_e)}\left(1 - e^{-a(r - r_e)}\right)
+```
 
-3. **Simplified Bond-Order Tersoff**（`tersoff_simple`）：  
-   平滑截断函数 $f_c(r)$（参数 `cutoffR` $= R$，`cutoffD` $= D$）：
+3. **Simplified Bond-Order Tersoff** (`tersoff_simple`):  
+   Smooth cutoff $`f_c(r)`$ with `cutoffR` $`= R`$ and `cutoffD` $`= D`$:
 
-   $$f_c(r) = \begin{cases} 1, & r \le R - D \\ \dfrac{1}{2} - \dfrac{1}{2}\sin\!\left(\dfrac{\pi}{2}\dfrac{r - R}{D}\right), & R - D < r < R + D \\ 0, & r \ge R + D \end{cases}$$
+```math
+f_c(r) = \begin{cases} 1, & r \le R - D \\ \dfrac{1}{2} - \dfrac{1}{2}\sin\left(\dfrac{\pi}{2}\dfrac{r - R}{D}\right), & R - D < r < R + D \\ 0, & r \ge R + D \end{cases}
+```
 
-   局部配位数 $z_i = \sum_{j \ne i} f_c(r_{ij})$ 与键序系数 $b_{ij}(z_i) = \left(1 + (\beta z_i)^n\right)^{-1/(2n)}$：
+   Local coordination number $`z_i = \sum_{j \ne i} f_c(r_{ij})`$ and bond-order factor $`b_{ij}(z_i) = \left(1 + (\beta z_i)^n\right)^{-1/(2n)}`$:
 
-   $$V_{\text{Tersoff}}(r, z_i) = f_c(r)\left(A e^{-\lambda_1 r} - b_{ij}(z_i) B e^{-\lambda_2 r}\right), \qquad F_{\text{Tersoff}}(r, z_i) = -\left.\frac{\partial V_{\text{Tersoff}}}{\partial r}\right|_{z_i}$$
+```math
+V_{\text{Tersoff}}(r, z_i) = f_c(r)\left(A e^{-\lambda_1 r} - b_{ij}(z_i) B e^{-\lambda_2 r}\right), \qquad F_{\text{Tersoff}}(r, z_i) = -\left.\frac{\partial V_{\text{Tersoff}}}{\partial r}\right|_{z_i}
+```
 
-   *(注：与 `0ffz/particle-hive` 一致，力计算在固定局部配位数 $z_i$ 下对 $r$ 求偏导。)*
+   *(Evaluates the radial derivative at fixed $`z_i`$, matching `0ffz/particle-hive`.)*
 
-4. **Screened Coulomb / Yukawa**（`yukawa` / `coulomb`）：  
-   若 YAML 使用 `coulomb: { k }` 而未显式指定 `strength`，则自动取 $S = k q_a q_b$、$\kappa = 0$：
+4. **Screened Coulomb / Yukawa** (`yukawa` / `coulomb`):  
+   When YAML specifies `coulomb: { k }` without an explicit `strength`, `hive-core` sets $`S = k q_a q_b`$ and $`\kappa = 0`$.
 
-   $$V_{\text{Yukawa}}(r) = \begin{cases} S\dfrac{e^{-\kappa r}}{r} - V_{\text{shift}}, & r < r_{\text{cut}} \text{ 或 } r_{\text{cut}} \le 0 \\ 0, & r \ge r_{\text{cut}} > 0 \end{cases}, \qquad F_{\text{Yukawa}}(r) = S\frac{e^{-\kappa r}}{r}\left(\frac{1}{r} + \kappa\right)$$
+```math
+V_{\text{Yukawa}}(r) = \begin{cases} S\dfrac{e^{-\kappa r}}{r} - V_{\text{shift}}, & r < r_{\text{cut}} \text{ or } r_{\text{cut}} \le 0 \\ 0, & r \ge r_{\text{cut}} > 0 \end{cases}, \qquad F_{\text{Yukawa}}(r) = S\frac{e^{-\kappa r}}{r}\left(\frac{1}{r} + \kappa\right)
+```
 
-   其中当 $r_{\text{cut}} > 0$ 时 $V_{\text{shift}} = S e^{-\kappa r_{\text{cut}}} / r_{\text{cut}}$，当 $r_{\text{cut}} \le 0$ 时 $V_{\text{shift}} = 0$。
+   where $`V_{\text{shift}} = S e^{-\kappa r_{\text{cut}}} / r_{\text{cut}}`$ when $`r_{\text{cut}} \gt 0`$, and $`0`$ otherwise.
 
-5. **Weeks–Chandler–Andersen (WCA)**（`wca`）：
+5. **Weeks–Chandler–Andersen (WCA)** (`wca`):
 
-   $$r_{\text{cut}} = 2^{1/6}\sigma, \qquad V_{\text{WCA}}(r) = \begin{cases} V_{\text{LJ}}(r) + \varepsilon, & r < r_{\text{cut}} \\ 0, & r \ge r_{\text{cut}} \end{cases}, \qquad F_{\text{WCA}}(r) = \begin{cases} F_{\text{LJ}}(r), & r < r_{\text{cut}} \\ 0, & r \ge r_{\text{cut}} \end{cases}$$
+```math
+r_{\text{cut}} = 2^{1/6}\sigma, \qquad V_{\text{WCA}}(r) = \begin{cases} V_{\text{LJ}}(r) + \varepsilon, & r < r_{\text{cut}} \\ 0, & r \ge r_{\text{cut}} \end{cases}, \qquad F_{\text{WCA}}(r) = \begin{cases} F_{\text{LJ}}(r), & r < r_{\text{cut}} \\ 0, & r \ge r_{\text{cut}} \end{cases}
+```
 
-6. **Buckingham (exp-6) 含短距防塌缩软墙**（`buckingham`）：  
-   在 $r \ge r_{\min}$ 区域为经典 Buckingham 势：
+6. **Buckingham (exp-6) with Soft-Core Wall Guard** (`buckingham`):  
+   For $`r \ge r_{\min}`$:
 
-   $$V_{\text{Buck}}(r) = A e^{-Br} - \frac{C}{r^6}, \qquad F_{\text{Buck}}(r) = A B e^{-Br} - \frac{6C}{r^7}$$
+```math
+V_{\text{Buck}}(r) = A e^{-Br} - \frac{C}{r^6}, \qquad F_{\text{Buck}}(r) = A B e^{-Br} - \frac{6C}{r^7}
+```
 
-   为防止 $r \to 0$ 时 $-C/r^6 \to -\infty$ 引发的数值塌缩，当 $r_{\min} > 0$ 且 $r < r_{\min}$ 时连续切换为二次排斥墙（$F_0 = \max(F_{\text{Buck}}(r_{\min}), 10)$）：
+   When $`r_{\min} \gt 0`$ and $`r \lt r_{\min}`$, the potential switches to a $`C^1`$-continuous quadratic wall ($`F_0 = \max(F_{\text{Buck}}(r_{\min}), 10)`$) to prevent short-range collapse from $`-C/r^6`$:
 
-   $$V_{\text{wall}}(r) = V_{\text{Buck}}(r_{\min}) + F_0(r_{\min} - r) + 250(r_{\min} - r)^2, \qquad F_{\text{wall}}(r) = F_0 + 500(r_{\min} - r)$$
+```math
+V_{\text{wall}}(r) = V_{\text{Buck}}(r_{\min}) + F_0(r_{\min} - r) + 250(r_{\min} - r)^2, \qquad F_{\text{wall}}(r) = F_0 + 500(r_{\min} - r)
+```
 
-7. **Harmonic Spring**（`harmonic`）：
+7. **Harmonic Spring** (`harmonic`, active for $`r \lt r_{\text{cut}}`$ or all $`r`$ if $`r_{\text{cut}} \le 0`$):
 
-   $$V_{\text{Harm}}(r) = \frac{1}{2}k(r - r_0)^2, \qquad F_{\text{Harm}}(r) = -k(r - r_0) \qquad (r < r_{\text{cut}} \text{ 或 } r_{\text{cut}} \le 0)$$
+```math
+V_{\text{Harm}}(r) = \frac{1}{2}k(r - r_0)^2, \qquad F_{\text{Harm}}(r) = -k(r - r_0)
+```
 
-8. **Generalized Mie $(n, m)$**（`mie`）：  
-   当 $n, m > 0$ 且 $|n - m| \ge 10^{-3}$ 时（否则回退为 $(12, 6)$）：
+8. **Generalized Mie** $`(n, m)`$ (`mie`, falls back to $`(12, 6)`$ if $`n, m \le 0`$ or $`|n - m| \lt 10^{-3}`$):
 
-   $$C(n, m) = \frac{n}{n - m}\left(\frac{n}{m}\right)^{\frac{m}{n - m}}, \qquad V_{\text{Mie}}(r) = C\varepsilon\left[\left(\frac{\sigma}{r}\right)^n - \left(\frac{\sigma}{r}\right)^m\right], \qquad F_{\text{Mie}}(r) = \frac{C\varepsilon}{r}\left[n\left(\frac{\sigma}{r}\right)^n - m\left(\frac{\sigma}{r}\right)^m\right]$$
+```math
+C(n, m) = \frac{n}{n - m}\left(\frac{n}{m}\right)^{\frac{m}{n - m}}, \qquad V_{\text{Mie}}(r) = C\varepsilon\left[\left(\frac{\sigma}{r}\right)^n - \left(\frac{\sigma}{r}\right)^m\right], \qquad F_{\text{Mie}}(r) = \frac{C\varepsilon}{r}\left[n\left(\frac{\sigma}{r}\right)^n - m\left(\frac{\sigma}{r}\right)^m\right]
+```
 
-9. **Gaussian Core / Well**（`gaussian`）：
+9. **Gaussian Core / Well** (`gaussian`):
 
-   $$V_{\text{Gauss}}(r) = A \exp\!\left(-\frac{(r - r_0)^2}{2\sigma^2}\right), \qquad F_{\text{Gauss}}(r) = A \frac{r - r_0}{\sigma^2} \exp\!\left(-\frac{(r - r_0)^2}{2\sigma^2}\right)$$
+```math
+V_{\text{Gauss}}(r) = A \exp\left(-\frac{(r - r_0)^2}{2\sigma^2}\right), \qquad F_{\text{Gauss}}(r) = A \frac{r - r_0}{\sigma^2} \exp\left(-\frac{(r - r_0)^2}{2\sigma^2}\right)
+```
 
-### 3. 真三体角势 / True 3-Body Stillinger–Weber (`stillinger_weber`)
+### 3. True 3-Body Stillinger–Weber (`stillinger_weber`)
 
-截断半径为 $r_{\text{cut}} = a\sigma$。在 $r < a\sigma$ 内同时包含两体项 $V_2$ 与顶点 $i$ – 邻臂 $(j, k)$ 三体角项 $V_3$（其中 $\mathbf{u} = \mathbf{x}_j - \mathbf{x}_i$，$\mathbf{v} = \mathbf{x}_k - \mathbf{x}_i$，$\cos\theta_{jik} = \hat{\mathbf{u}}\cdot\hat{\mathbf{v}}$）：
+Within cutoff $`r_{\text{cut}} = a\sigma`$, Stillinger–Weber sums a two-body term $`V_2(r)`$ and a three-body angular term $`V_3(\mathbf{u}, \mathbf{v})`$ around apex $`i`$ with neighbors $`j, k`$ ($`\mathbf{u} = \mathbf{x}_j - \mathbf{x}_i`$, $`\mathbf{v} = \mathbf{x}_k - \mathbf{x}_i`$, $`\cos\theta_{jik} = \hat{\mathbf{u}}\cdot\hat{\mathbf{v}}`$):
 
-$$V_2(r) = \varepsilon A \left[B\left(\frac{r}{\sigma}\right)^{-p} - \left(\frac{r}{\sigma}\right)^{-q}\right]\exp\!\left(\frac{\sigma}{r - a\sigma}\right)$$
+```math
+V_2(r) = \varepsilon A \left[B\left(\frac{r}{\sigma}\right)^{-p} - \left(\frac{r}{\sigma}\right)^{-q}\right]\exp\left(\frac{\sigma}{r - a\sigma}\right)
+```
 
-$$V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\!\left(\frac{\gamma\sigma}{r_{ij} - a\sigma} + \frac{\gamma\sigma}{r_{ik} - a\sigma}\right)\left(\cos\theta_{jik} - \cos\theta_0\right)^2$$
+```math
+V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\left(\frac{\gamma\sigma}{r_{ij} - a\sigma} + \frac{\gamma\sigma}{r_{ik} - a\sigma}\right)\left(\cos\theta_{jik} - \cos\theta_0\right)^2
+```
 
-CPU 与 WGSL 均直接计算精确解析梯度 $\mathbf{F}_j = -\nabla_{\mathbf{u}} V_3$、$\mathbf{F}_k = -\nabla_{\mathbf{v}} V_3$ 及 $\mathbf{F}_i = -(\mathbf{F}_j + \mathbf{F}_k)$，严格满足动量守恒与 NVE 能量守恒（维里贡献 $W_3 = \mathbf{u}\cdot\mathbf{F}_j + \mathbf{v}\cdot\mathbf{F}_k$，势能均分为 $V_3/3$）。
+Both `CpuSimulation` and `forces_and_step.wgsl` evaluate exact analytical gradients $`\mathbf{F}_j = -\nabla_{\mathbf{u}} V_3`$, $`\mathbf{F}_k = -\nabla_{\mathbf{v}} V_3`$, and $`\mathbf{F}_i = -(\mathbf{F}_j + \mathbf{F}_k)`$, conserving linear momentum and NVE energy (`< 0.3%` drift in tests; virial $`W_3 = \mathbf{u}\cdot\mathbf{F}_j + \mathbf{v}\cdot\mathbf{F}_k`$, PE split $`V_3/3`$ per atom).
 
-### 4. 五种个体外力 / 5 Individual / External Forces
+### 4. All 5 Individual / External Forces
 
-1. **Gravity**（`gravity`）：$\mathbf{F} = m\mathbf{g}$，$V = -m\mathbf{g}\cdot\mathbf{x}$（若仅给标量 `force`，默认沿 $Y$ 轴方向以兼容上游 `ConstantForce`）。
-2. **Electric Field**（`electric_field`）：$\mathbf{F} = q_{\text{eff}}\mathbf{E}$，$V = -q_{\text{eff}}\mathbf{E}\cdot\mathbf{x}$，其中 $q_{\text{eff}} = q$（$|q| > 10^{-6}$）否则取 $1$。
-3. **Magnetic Field**（`magnetic_field`）：Lorentz 力 $\mathbf{F} = q_{\text{eff}}(\mathbf{v}\times\mathbf{B})$，$V = 0$（不做功，严格保持动能）。
-4. **Vortex**（`vortex`）：绕过中心 $\mathbf{c}$ 的 $Z$ 轴旋转，令 $\mathbf{d}_{xy} = (x - c_x, y - c_y, 0)$，$\rho = \sqrt{\max(\|\mathbf{d}_{xy}\|^2, 1)}$：
+1. **Gravity** (`gravity`): $`\mathbf{F} = m\mathbf{g}`$, $`V = -m\mathbf{g}\cdot\mathbf{x}`$ (scalar `force` acts along $`Y`$ for `ConstantForce` compatibility).
+2. **Electric Field** (`electric_field`): $`\mathbf{F} = q_{\text{eff}}\mathbf{E}`$, $`V = -q_{\text{eff}}\mathbf{E}\cdot\mathbf{x}`$, where $`q_{\text{eff}} = q`$ if $`|q| \gt 10^{-6}`$, else $`1`$.
+3. **Magnetic Field** (`magnetic_field`): Lorentz force $`\mathbf{F} = q_{\text{eff}}(\mathbf{v}\times\mathbf{B})`$, $`V = 0`$ (zero work; preserves kinetic energy).
+4. **Vortex** (`vortex`): Swirls around the $`Z`$ axis centered at $`\mathbf{c}`$, with $`\mathbf{d}_{xy} = (x - c_x, y - c_y, 0)`$ and $`\rho = \sqrt{\max(\|\mathbf{d}_{xy}\|^2, 1)}`$:
 
-   $$\mathbf{F}_{\text{vortex}} = s_{\text{tang}}\frac{(-d_y, d_x, 0)}{\rho} - s_{\text{inward}}\frac{\mathbf{d}_{xy}}{\rho}$$
+```math
+\mathbf{F}_{\text{vortex}} = s_{\text{tang}}\frac{(-d_y, d_x, 0)}{\rho} - s_{\text{inward}}\frac{\mathbf{d}_{xy}}{\rho}
+```
 
-5. **Harmonic Trap**（`harmonic_trap`）：$\mathbf{F} = -k(\mathbf{x} - \mathbf{c})$，$V = \frac{1}{2}k\|\mathbf{x} - \mathbf{c}\|^2$（2D 时 $z$ 分量置零）。
+5. **Harmonic Trap** (`harmonic_trap`): $`\mathbf{F} = -k(\mathbf{x} - \mathbf{c})`$, $`V = \frac{1}{2}k\|\mathbf{x} - \mathbf{c}\|^2`$ ($`z`$ zeroed in 2D).
 
-### 5. 积分器与控温器 / Integrators & Thermostats
+### 5. Integrators & Thermostats
 
-所有温度/能量采用约化 MD 单位（$k_B = 1$）；在兼容上游 `targetVelocity` 定义下，`targetVelocity` 表示目标均方速度 $v_{\text{target}}^2 = \langle v^2 \rangle = d \cdot k_B T$（$d \in \{2, 3\}$）：
+All units are reduced MD units ($`k_B = 1`$). Following `0ffz/particle-hive`, `targetVelocity` specifies target mean-squared velocity $`v_{\text{target}}^2 = \langle v^2 \rangle = d \cdot k_B T`$ ($`d \in \{2, 3\}`$).
 
-- **`VelocityVerlet`**：标准两半步踢 + 全步漂移，NVE 漂移 $< 1\%$。
-- **`Langevin` (BAOAB)**：按 $\text{B}(\frac{\Delta t}{2}) \to \text{A}(\frac{\Delta t}{2}) \to \text{O} \to \text{A}(\frac{\Delta t}{2}) \to \text{B}(\frac{\Delta t}{2})$ 分裂，O 步使用 Ornstein–Uhlenbeck 精确更新：
+- **`VelocityVerlet`**: Symplectic two-half-kick + drift (`< 1%` NVE drift).
+- **`Langevin` (BAOAB)**: Splitting $`\text{B}(\Delta t/2) \to \text{A}(\Delta t/2) \to \text{O} \to \text{A}(\Delta t/2) \to \text{B}(\Delta t/2)`$, where the O-step applies exact Ornstein–Uhlenbeck noise:
 
-  $$c_1 = e^{-\gamma \Delta t}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{k_B T}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)$$
+```math
+c_1 = e^{-\gamma \Delta t}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{k_B T}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
+```
 
-- **`Minimize`**：能量最速下降，$\Delta\mathbf{x} = \operatorname{clip}\!\left(\frac{\Delta t}{m}\mathbf{F}, v_{\max}\Delta t\right)$，$\mathbf{v} = \mathbf{0}$。
-- **控温器**（在 `VelocityVerlet` 下生效）：
-  - **Berendsen**：$\lambda = \sqrt{\max\!\left(1 + \Delta t \cdot s_{\text{couple}}\left(\dfrac{v_{\text{target}}^2}{\max(\langle v^2 \rangle, 0.1)} - 1\right), 0.01\right)}$，$\mathbf{v} \leftarrow \lambda\mathbf{v}$。
-  - **Nose–Hoover**：$Q = \max(d N \max(k_B T, 0.05) \cdot 10, 1)$，$\dot{\xi} = \dfrac{2K - d N k_B T}{Q}$，$\xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)$，$\mathbf{v} \leftarrow \exp(\operatorname{clamp}(-\xi\Delta t, -0.5, 0.5))\mathbf{v}$。
-  - **Langevin**：步末施加 OU 随机控温。
+- **`Minimize`**: Steepest descent $`\Delta\mathbf{x} = \operatorname{clip}\left(\frac{\Delta t}{m}\mathbf{F},\, v_{\max}\Delta t\right)`$, $`\mathbf{v} = \mathbf{0}`$.
+- **Thermostats** (active under `VelocityVerlet`):
+  - **Berendsen**:
 
-### 6. 统计物理与结构分析 / Statistical Mechanics & Structural Analytics
+```math
+\lambda = \sqrt{\max\left(1 + \Delta t \cdot s_{\text{couple}}\left(\frac{v_{\text{target}}^2}{\max(\langle v^2 \rangle, 0.1)} - 1\right),\, 0.01\right)}, \qquad \mathbf{v} \leftarrow \lambda\mathbf{v}
+```
 
-- **热力学与维里压强**（[thermo.rs](crates/hive-analytics/src/thermo.rs)）：
+  - **Nose–Hoover**:
 
-  $$K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \qquad P = \frac{2K + W}{d V}$$
+```math
+Q = \max\left(d N \max(k_B T, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N k_B T}{Q}, \qquad \xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
+```
 
-- **麦克斯韦–玻尔兹曼速率分布**（[velocity.rs](crates/hive-analytics/src/velocity.rs)）：对质量为 $m_s$ 的物种（$T_{\text{eff}} = T / m_s$）：
+```math
+\mathbf{v} \leftarrow \exp\left(\operatorname{clamp}(-\xi\Delta t, -0.5, 0.5)\right)\mathbf{v}
+```
 
-  $$f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\!\left(-\frac{v^2}{2 T_{\text{eff}}}\right), \qquad f_{\text{3D}}(v) = \sqrt{\frac{2}{\pi}}\frac{v^2}{T_{\text{eff}}^{3/2}} \exp\!\left(-\frac{v^2}{2 T_{\text{eff}}}\right)$$
+  - **Langevin**: Applies the OU velocity update at the end of each Verlet step.
 
-- **径向分布函数 $g(r)$**（[rdf.rs](crates/hive-analytics/src/rdf.rs)）：MIC 空间网格加速统计，$V_{\text{shell}}^{\text{2D}} = 2\pi r_{\text{mid}}\Delta r$，$V_{\text{shell}}^{\text{3D}} = \frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)$（当 $N > 8000$ 时均匀抽样 8000 个中心原子）。
-- **均方位移与爱因斯坦扩散系数**（[msd.rs](crates/hive-analytics/src/msd.rs)）：按持久 `orig_id` 追踪连续未包裹位移：
+### 6. Statistical Mechanics & Structural Analytics
 
-  $$\text{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D = \frac{\text{MSD}(t)}{2 d (t - t_0)}$$
+- **Thermodynamics & Virial Pressure** ([thermo.rs](crates/hive-analytics/src/thermo.rs)):
 
-- **键取向序参量 $\psi_4, \psi_6$ 与 3D Steinhardt $q_4, q_6$**（[order.rs](crates/hive-analytics/src/order.rs)）：自动估计第一配位壳截断半径 $r_c = 1.30 \cdot \operatorname{median}(d_{\min})$：
+```math
+K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \qquad P = \frac{2K + W}{d V}
+```
 
-  $$\psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})$$
+- **Maxwell–Boltzmann Speed Distribution** ([velocity.rs](crates/hive-analytics/src/velocity.rs)): For species mass $`m_s`$ ($`T_{\text{eff}} = T / m_s`$):
 
-- **通用 DBSCAN 聚类**（[clustering.rs](crates/hive-analytics/src/clustering.rs)）：MIC 空间网格加速，支持指定单物种或全物种（`species_filter: None`），输出按簇大小降序编号（`0` 为最大簇，`-1` 为噪声）及尺寸直方图。
+```math
+f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right), \qquad f_{\text{3D}}(v) = \sqrt{\frac{2}{\pi}}\frac{v^2}{T_{\text{eff}}^{3/2}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right)
+```
+
+- **Radial Distribution Function $`g(r)`$** ([rdf.rs](crates/hive-analytics/src/rdf.rs)): Spatial-grid MIC histogram normalized by exact 2D shell $`2\pi r_{\text{mid}}\Delta r`$ or 3D shell $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ (samples up to `8,000` reference centers when $`N \gt 8,000`$).
+- **Mean Squared Displacement & Diffusion** ([msd.rs](crates/hive-analytics/src/msd.rs)): Keyed by persistent `orig_id` over unwrapped coordinates:
+
+```math
+\operatorname{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D = \frac{\operatorname{MSD}(t)}{2 d (t - t_0)}
+```
+
+- **Orientational Order Parameters** ([order.rs](crates/hive-analytics/src/order.rs)): Automatic first-shell cutoff $`r_c = 1.30 \cdot \operatorname{median}(d_{\min})`$:
+
+```math
+\psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
+```
+
+- **Universal DBSCAN Clustering** ([clustering.rs](crates/hive-analytics/src/clustering.rs)): MIC spatial-grid DBSCAN supporting `species_filter: None` (all species) or specific species, returning cluster IDs ordered descending by size (`0` = largest cluster, `-1` = noise) and cluster size histograms.
 
 ---
 
-## 安装与构建 / Build & Installation
+## Build from Source
 
-### 环境要求 / Prerequisites
-- **Rust 工具链**：1.78+（测试环境已通过 `rustc 1.99.1`），含 `rustfmt` 与 `clippy`。
-- **GPU**：支持 Vulkan / DirectX 12 / Metal 的显卡（用于 `hive-gpu` 计算与 GUI 渲染；CPU `cpu_sim` 与 `hive-analytics` 无需 GPU 亦可编译运行）。
-- **Linux 桌面构建依赖（仅 Ubuntu/Debian 编译 GUI 需要）**：
+### Prerequisites
+- **Rust Toolchain**: **Rust 1.95+** (required by `eframe`/`egui 0.38` & `egui_plot 0.39`; verified on `rustc 1.99.1`), including `rustfmt` and `clippy`.
+- **GPU**: Vulkan, DirectX 12, or Metal compatible GPU for `hive-gpu` and the GUI (`hive-core` and `hive-analytics` also run headless on CPU without a GPU).
+- **Linux Desktop Dependencies (Ubuntu/Debian)**:
   ```bash
-  sudo apt-get update && sudo apt-get install -y \
+  sudo apt-get update && sudo apt-get install -y --no-install-recommends \
     pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev \
     libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
   ```
 
-### 编译与测试 / Build & Test
+### Compile & Test
 
 ```bash
 git clone https://github.com/FelixJiashengFu/particle-hive-rs.git
 cd particle-hive-rs
 
-# 编译发行版二进制 / Build release binary
+# Build optimized release binary
 cargo build --release -p hive-app
 
-# 运行全工作区测试 / Run all 45 workspace tests (needs GPU adapter for hive-gpu)
+# Run full workspace test suite (46 tests; requires GPU adapter for hive-gpu)
 cargo test --workspace
 ```
 
 ---
 
-## 使用指南 / CLI & GUI Usage Guide
+## CLI & GUI Usage Guide
 
-### 1. 交互式科学工作室 / Interactive GUI Mode
+### 1. Interactive Scientific Studio GUI
 
 ```bash
-# 默认启动（加载 01_morse_liquids 2D 预设）
+# Default launch (opens 01_morse_liquids)
 ./target/release/particle-hive-rs
 
-# 启动时直接加载内置预设或外部 YAML 文件
+# Launch directly with a preset or custom YAML
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice
-./target/release/particle-hive-rs path/to/custom.yml
+./target/release/particle-hive-rs path/to/config.yml
 
-# 自动化截图与退出（用于 headless / QA 检查）
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot out.png
+# Automated headless-style window screenshot & clean exit
+./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
 ```
 
-**常用快捷键与鼠标交互 / Shortcuts & Viewport Controls:**
-- `Space`：播放 / 暂停；`.`：单步前进 1 pass；`R`：重置粒子与统计；`Esc`：取消选中粒子。
-- 数字键 `1`–`8` 切换工具：`1` Orbit、`2` Inspect（左键点击任意粒子弹出 HUD 显示 ID/位置/速度/受力/势能/配位数/簇 ID/序参量）、`3` Attract、`4` Repel、`5` Vortex、`6` Heat、`7` Freeze、`8` Spawn。
-- **3D 视图**：左键拖拽旋转（Orbit），右键/中键平移（Pan），滚轮缩放；在笔刷工具下滚轮直接调节笔刷半径，右键旋转视角。
-- **拖拽加载**：直接将本地 `.yml` / `.yaml` 文件拖入窗口即可热加载。
+**Keyboard Shortcuts & Viewport Controls:**
+- `Space`: Play / Pause simulation; `.`: Step 1 pass; `R`: Reset simulation; `Esc`: Clear particle selection.
+- Number keys `1`–`8`: Switch tool (`1` Orbit, `2` Inspect, `3` Attract, `4` Repel, `5` Vortex, `6` Heat, `7` Freeze, `8` Spawn).
+- **3D Viewport**: Left-drag to orbit, Right/Middle-drag to pan, scroll wheel to zoom; when a brush tool is active, scroll wheel adjusts brush radius and right-drag orbits.
+- **Drag & Drop**: Drop any `.yml` / `.yaml` file onto the window to hot-load it immediately.
 
-### 2. 无头命令行模式 / Headless CLI Subcommands
+### 2. Headless CLI Subcommands
 
 ```bash
-# 列出全部 10 个内置预设 / List all 10 curated presets
+# List all 10 built-in presets
 particle-hive-rs presets
 
-# 校验一个或多个 YAML 文件（包含 0ffz/particle-hive 原生配置）
+# Validate YAML files (including 0ffz/particle-hive scenes, UTF-8 BOM & multilingual comments)
 particle-hive-rs validate presets/*.yml custom.yml
 
-# 无头运行并导出 Extended XYZ (OVITO)、热力学 CSV、汇总 JSON 与最终 PNG
+# Run headless simulation and export Extended XYZ (OVITO), thermo CSV, summary JSON, and PNG
 particle-hive-rs run presets/03_water_hexagonal_ice.yml \
   --steps 1500 --backend gpu --seed 42 \
   --out-xyz water.xyz --xyz-every 100 \
   --out-csv thermo.csv --out-json summary.json \
   --render-png water.png --width 1440 --height 900
 
-# 渲染高分辨率图像（支持按簇 Cluster / 序参量 Order / 速度 / 受力 / 势能着色）
+# Render a high-res PNG with custom coloring mode & colormap
 particle-hive-rs render --preset 07_ionic_nacl_crystal \
   --steps 1500 --bonds --color-mode type --colormap inferno \
   --width 1440 --height 900 --out nacl.png
 
-# 运行 GPU vs CPU 性能基准 / Run GPU & CPU benchmarks
+# Run GPU vs CPU benchmarks
 particle-hive-rs bench --counts 1000,10000,50000,100000 --steps 300 --backend gpu
 particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 ```
 
 ---
 
-## 10 个内置科学预设 / 10 Built-in Curated Presets
+## 10 Built-in Curated Presets
 
-| ID | 维度 | 默认 $N$ | 核心物理 / 亮点 |
+| ID | Dim | Default $`N`$ | Physics & Highlights |
 | --- | :---: | ---: | --- |
-| `01_morse_liquids` | 2D | 2,048 | 配体–单体双组分 Morse 液体混合 + `!param` 实时滑块 + 键渲染 |
-| `02_ab_dimers` | 2D | 512 | 短程强 A–B Morse 键 + 宽程同种空间屏蔽，形成离散 A–B 二聚体 |
-| `03_water_hexagonal_ice` | 3D | 500 | 5-位点 TIP5P 水分子（含隐藏孤对电子 L1/L2）+ 3 阶段退火成六方冰 Ice Ih |
-| `04_rocksalt_striped` | 2D | 512 | Pretti et al. (2019) 胶体相变：高温流体 $\to$ 正方岩盐 $\to$ 条纹六方相 |
-| `05_tersoff_covalent` | 2D | 800 | 简化 Tersoff 键序共价网络（含 $\beta, n, A, B$ 实时调参滑块） |
-| `06_stillinger_weber_3d` | 3D | 512 | 真三体角势 Stillinger–Weber 驱动 3D 四面体硅网络自组装 |
-| `07_ionic_nacl_crystal` | 3D | 512 | $\text{Na}^+/\text{Cl}^-$ WCA 硬核 + 屏蔽 Yukawa 静电结晶 + 发光离子键 |
-| `08_gravity_sedimentation` | 2D | 1,500 | 软墙盒子内重/轻双物种在向下重力下的沉降分层（Langevin BAOAB） |
-| `09_catalytic_reaction` | 2D | 900 | 临近催化反应 $A + C \to B + C$ 与自发衰变 $B \to A$ 动态稳态 |
-| `10_benchmark_100k` | 2D | 100,000 | 10 万粒子氩 Morse 流体 GPU 空间哈希高吞吐基准 |
+| `01_morse_liquids` | 2D | 2,048 | Ligand–monomer Morse liquid mixing with `!param` sliders & dynamic bonds |
+| `02_ab_dimers` | 2D | 512 | Selective discrete A–B diatomic molecules via steric-shielded Morse attraction |
+| `03_water_hexagonal_ice` | 3D | 500 | 5-site TIP5P water (`O + H1/H2 + hidden L1/L2`) annealing into Ice Ih |
+| `04_rocksalt_striped` | 2D | 512 | Pretti et al. (2019) fluid → square rocksalt → striped hexagonal phase transition |
+| `05_tersoff_covalent` | 2D | 800 | Bond-order simplified Tersoff covalent network with live $`\beta, n, A, B`$ sliders |
+| `06_stillinger_weber_3d` | 3D | 512 | True 3-body angular Stillinger–Weber 3D tetrahedral network assembly |
+| `07_ionic_nacl_crystal` | 3D | 512 | Charged Na⁺/Cl⁻ screened Yukawa + WCA ionic crystal self-assembly |
+| `08_gravity_sedimentation` | 2D | 1,500 | Heavy & light Morse species stratifying under gravity inside soft walls (`BAOAB`) |
+| `09_catalytic_reaction` | 2D | 900 | Proximity catalytic reaction `A + C → B + C` alongside `B → A` regeneration |
+| `10_benchmark_100k` | 2D | 100,000 | 100,000-particle argon Morse liquid benchmark for GPU spatial-hash throughput |
 
 ---
 
-## YAML 配置格式与 `!param` / 退火 / 反应指南
+## YAML Configuration Guide (`!param`, Annealing, Reactions & Bonds)
 
-`particle-hive-rs` 完全兼容上游 `0ffz/particle-hive` 的所有 YAML（包括 `interactions -> force -> pair` 与 `interactions -> pair -> force` 两种写法、`coulomb` 别名以及 6 位十六进制颜色），同时新增了退火、双分子反应与成键规则配置：
+`particle-hive-rs` natively reads all `0ffz/particle-hive` YAML files (both `interactions -> force -> pair` and `interactions -> pair -> force` layouts, `coulomb` aliases, and hex colors) alongside extended multi-stage annealing, pair reactions, and bond rules:
 
 ```yaml
 name: "Custom Reactive Crystal"
@@ -308,12 +392,12 @@ simulation:
   conversionRate: 50
   maxVelocity: 10.0
   maxForce: 5000.0
-  targetVelocity: !param;min=0.5;max=14.0 4.2   # 自动生成 Live Params 滑块 / Auto UI slider
+  targetVelocity: !param;min=0.5;max=14.0 4.2   # Generates a live UI slider
   targetVelocityStrength: 3.0
   threeDimensions: false
-  boundary: periodic        # periodic | softWall | reflect
+  boundary: periodic         # periodic | softWall | reflect
   integrator: velocityVerlet # velocityVerlet | langevin | minimize
-  thermostat: berendsen     # none | berendsen | langevin | noseHoover
+  thermostat: berendsen      # none | berendsen | langevin | noseHoover
   size: { width: 80, height: 80, depth: 80 }
 
 particles:
@@ -347,14 +431,14 @@ reactions:
 bond_rules:
   - pair: "A-B"
     cutoff: 3.05
-    style: solid            # solid | dashed | glow
+    style: solid             # solid | dashed | glow
     color: "#94a3b8"
     radius: 0.22
 ```
 
 ---
 
-## 开源许可与致敬 / License & Acknowledgment
+## License & Acknowledgment
 
-- 本项目采用 **MIT License** 开源，详见 [LICENSE](LICENSE)（Copyright © 2026 FelixJiashengFu）。
-- 感谢 [0ffz/particle-hive](https://github.com/0ffz/particle-hive) 开创性的基于 YAML + WebGPU 的交互式粒子物理沙盒设计；本项目在保持 YAML 生态完全兼容的前提下，使用 Rust、`wgpu 30`、`egui 0.38` 与多级 WGSL 计算管线重新实现并大幅拓展了其物理力场、真三体相互作用、3D 光线渲染及科研统计分析能力。
+- Licensed under the **MIT License** — see [LICENSE](LICENSE) (Copyright © 2026 FelixJiashengFu).
+- Inspired by [0ffz/particle-hive](https://github.com/0ffz/particle-hive), whose pioneering YAML-driven force-field sandbox design made this Rust + `wgpu` + `egui` implementation possible while preserving full YAML compatibility.

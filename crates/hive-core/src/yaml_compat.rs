@@ -25,52 +25,73 @@ pub struct ValidationMessage {
 /// Escapes `;` and `=` inside unquoted `!param...` YAML tags so `serde_yaml_ng`
 /// always parses them cleanly into `Value::Tagged` regardless of flow/block syntax.
 fn preprocess_param_tags(input: &str) -> String {
-    let bytes = input.as_bytes();
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
     let mut in_single = false;
     let mut in_double = false;
+    let mut in_double_escape = false;
     let mut in_comment = false;
+    let mut prev_was_ws = true;
 
-    while i < bytes.len() {
-        let ch = bytes[i] as char;
+    while let Some(ch) = input[i..].chars().next() {
+        let ch_len = ch.len_utf8();
         if ch == '\n' {
             in_comment = false;
             in_single = false;
             in_double = false;
+            in_double_escape = false;
+            prev_was_ws = true;
             out.push(ch);
-            i += 1;
+            i += ch_len;
             continue;
         }
         if in_comment {
+            prev_was_ws = ch.is_whitespace();
             out.push(ch);
-            i += 1;
+            i += ch_len;
             continue;
         }
-        if ch == '\'' && !in_double {
-            in_single = !in_single;
+        if in_double {
+            if in_double_escape {
+                in_double_escape = false;
+            } else if ch == '\\' {
+                in_double_escape = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            prev_was_ws = ch.is_whitespace();
             out.push(ch);
-            i += 1;
+            i += ch_len;
+            continue;
+        }
+        if ch == '\'' {
+            in_single = !in_single;
+            prev_was_ws = ch.is_whitespace();
+            out.push(ch);
+            i += ch_len;
             continue;
         }
         if ch == '"' && !in_single {
-            in_double = !in_double;
+            in_double = true;
+            prev_was_ws = false;
             out.push(ch);
-            i += 1;
+            i += ch_len;
             continue;
         }
-        if !in_single && !in_double {
-            if ch == '#' && (i == 0 || (bytes[i - 1] as char).is_whitespace()) {
+        if !in_single {
+            if ch == '#' && prev_was_ws {
                 in_comment = true;
+                prev_was_ws = false;
                 out.push(ch);
-                i += 1;
+                i += ch_len;
                 continue;
             }
             if input[i..].starts_with("!param") {
                 out.push_str("!param");
                 i += "!param".len();
-                while i < bytes.len() {
-                    let tc = bytes[i] as char;
+                prev_was_ws = false;
+                while let Some(tc) = input[i..].chars().next() {
                     if tc.is_whitespace() || tc == ',' || tc == '}' || tc == ']' {
                         break;
                     }
@@ -79,13 +100,15 @@ fn preprocess_param_tags(input: &str) -> String {
                         '=' => out.push_str("__EQ__"),
                         _ => out.push(tc),
                     }
-                    i += 1;
+                    prev_was_ws = tc.is_whitespace();
+                    i += tc.len_utf8();
                 }
                 continue;
             }
         }
+        prev_was_ws = ch.is_whitespace();
         out.push(ch);
-        i += 1;
+        i += ch_len;
     }
     out
 }

@@ -1,0 +1,214 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (defaults to ref name)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform: windows-x86_64
+            archive_ext: zip
+            bin_name: particle-hive-rs.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x86_64
+            archive_ext: tar.gz
+            bin_name: particle-hive-rs
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            platform: macos-aarch64
+            archive_ext: tar.gz
+            bin_name: particle-hive-rs
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            platform: macos-x86_64
+            archive_ext: tar.gz
+            bin_name: particle-hive-rs
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.platform }}
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev
+
+      - name: Build release binary
+        run: cargo build --release -p hive-app --target ${{ matrix.target }}
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
+          $pkgName = "particle-hive-rs-$tag-${{ matrix.platform }}"
+          $stage = Join-Path $env:RUNNER_TEMP $pkgName
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
+          Copy-Item -Recurse "presets" "$stage\presets"
+          Copy-Item "README.md", "README.zh-CN.md", "LICENSE" "$stage\"
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+          $zipPath = "dist\$pkgName.zip"
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+
+      - name: Package Unix archive
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          PKG_NAME="particle-hive-rs-${TAG}-${{ matrix.platform }}"
+          STAGE="${RUNNER_TEMP}/${PKG_NAME}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE" dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
+          chmod +x "${STAGE}/${{ matrix.bin_name }}"
+          cp -R presets "${STAGE}/presets"
+          cp README.md README.zh-CN.md LICENSE "${STAGE}/"
+          tar -C "${RUNNER_TEMP}" -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.platform }}
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all release archives
+        uses: actions/download-artifact@v4
+        with:
+          pattern: asset-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          sha256sum particle-hive-rs-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write bilingual release notes
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          export TAG
+          python3 - <<'PY'
+          import os, textwrap
+          tag = os.environ["TAG"]
+          notes = textwrap.dedent(f"""\
+          # particle-hive-rs {tag}
+
+          **Next-generation GPU force-field & molecular dynamics simulator in Rust (`wgpu 30` + `egui 0.38`)**
+          **基于 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台**
+
+          ---
+
+          ## Downloads & Quickstart / 下载与快速启动
+
+          Each archive contains the `particle-hive-rs` executable, all 10 curated `presets/*.yml`, `README.md`, `README.zh-CN.md`, and `LICENSE`.
+
+          | Platform | Architecture | Archive |
+          | --- | --- | --- |
+          | **Windows** | x86_64 (Vulkan / DX12) | `particle-hive-rs-{tag}-windows-x86_64.zip` |
+          | **macOS** | Apple Silicon M1–M4 (Metal) | `particle-hive-rs-{tag}-macos-aarch64.tar.gz` |
+          | **macOS** | Intel x86_64 (Metal) | `particle-hive-rs-{tag}-macos-x86_64.tar.gz` |
+          | **Linux** | x86_64 (Vulkan) | `particle-hive-rs-{tag}-linux-x86_64.tar.gz` |
+          | **Checksums** | SHA-256 | `SHA256SUMS.txt` |
+
+          ### Quick Run / 解压即运行
+
+          ```powershell
+          # Windows (PowerShell)
+          Expand-Archive particle-hive-rs-{tag}-windows-x86_64.zip -DestinationPath .
+          cd particle-hive-rs-{tag}-windows-x86_64
+          .\\particle-hive-rs.exe
+          ```
+
+          ```bash
+          # macOS / Linux
+          tar -xzf particle-hive-rs-{tag}-<platform>.tar.gz
+          cd particle-hive-rs-{tag}-<platform>
+          ./particle-hive-rs
+          ```
+
+          ---
+
+          ## Highlights / 核心亮点
+
+          - **9 Pairwise + True 3-Body Stillinger–Weber + 5 External Forces** with exact analytical gradients verified against central finite differences and a Rayon CPU reference engine.
+          - **Full GPU Spatial-Hash & Tree Reduction** via a 3-level Blelloch exclusive prefix sum (up to 262,144 cells, zero CPU roundtrip) — sustaining **71.01 M particle-steps/s** at 100,000 particles on an NVIDIA RTX 2080 (**5.30×** faster than 32-thread Ryzen 9 9950X3D CPU at 10,000 particles).
+          - **Pro Scientific Studio GUI & Headless CLI**: analytic ray-cast 3D spheres, solid/dashed/glow dynamic bonds, 7 coloring modes × 6 scientific colormaps, live `!param` & annealing editors, real-time thermodynamics / Maxwell–Boltzmann / MIC `g(r)` / MSD / ψ₄, ψ₆, q₄, q₆ / universal DBSCAN, and Extended XYZ / CSV / JSON / PNG export.
+          - **100% YAML Compatibility** with `0ffz/particle-hive` configs (plus UTF-8 BOM & multilingual comments).
+
+          See [README.md](https://github.com/FelixJiashengFu/particle-hive-rs/blob/{tag}/README.md) ([简体中文](https://github.com/FelixJiashengFu/particle-hive-rs/blob/{tag}/README.zh-CN.md)) and [docs/ARCHITECTURE.md](https://github.com/FelixJiashengFu/particle-hive-rs/blob/{tag}/docs/ARCHITECTURE.md) for full mathematical derivations and documentation.
+          """)
+          with open("release-notes.md", "w", encoding="utf-8") as f:
+              f.write(notes)
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+            gh release edit "$TAG" --title "particle-hive-rs ${TAG}" --notes-file release-notes.md
+          else
+            gh release create "$TAG" release-assets/* --title "particle-hive-rs ${TAG}" --notes-file release-notes.md
+          fi

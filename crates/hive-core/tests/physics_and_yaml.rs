@@ -601,3 +601,102 @@ interactions:
     assert_eq!(std::mem::size_of::<GpuStatsOut>(), 16);
     assert_eq!(std::mem::size_of::<ReactionRuleGpu>(), 32);
 }
+
+#[test]
+fn utf8_bom_chinese_comments_and_extended_schema_roundtrip() {
+    // a) UTF-8 BOM + b) Chinese comments, Chinese name/description, and !param;min=0.5;max=14.0
+    let bom_chinese_yaml = format!(
+        "\u{feff}{}",
+        r##"# 中文顶行注释：测试 UTF-8 BOM 与多字节字符
+name: "二元胶体退火仿真"
+description: "包含中文注释与实时 !param 参数标签的扩展配置"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.0025
+  threeDimensions: false
+  boundary: periodic # 周期性边界
+  integrator: velocityVerlet
+  thermostat: berendsen
+  targetVelocity: !param;min=0.5;max=14.0 4.3
+  targetVelocityStrength: 3.0
+  size:
+    width: 60
+    height: 60
+    depth: 60
+particles:
+  A:
+    color: "#ff4444"
+    radius: 1.2
+    distribution: 1
+  B:
+    color: "4499ff"
+    radius: 1.2
+    distribution: 1
+interactions:
+  morse:
+    A-B: { De: !param;min=0.5;max=14.0 8.5, a: 2.0, re: 2.6 } # 行内中文注释
+  gravity:
+    global: { force: -0.25 }
+annealing:
+  - name: "高温熔融 -> 退火"
+    duration_steps: 200
+    start_target_v2: 12.0
+    end_target_v2: 4.3
+    strength: 3.0
+reactions:
+  - reactants: ["A", "B"]
+    products: ["B", "B"]
+    cutoff: 2.8
+    probability: 0.1
+    energy_barrier: 0.2
+bond_rules:
+  - pair: "A-B"
+    cutoff: 3.1
+    style: dashed
+    color: "#38bdf8"
+    radius: 0.2
+"##
+    );
+
+    let cfg = parse_yaml_config(&bom_chinese_yaml).unwrap();
+    assert_eq!(cfg.name, "二元胶体退火仿真");
+    assert_eq!(cfg.simulation.boundary, BoundaryMode::Periodic);
+    assert_eq!(cfg.simulation.integrator, IntegratorMode::VelocityVerlet);
+    assert_eq!(cfg.simulation.thermostat, ThermostatMode::Berendsen);
+    assert_eq!(cfg.live_params.len(), 2);
+
+    let tv_param = cfg
+        .live_params
+        .iter()
+        .find(|p| p.path == "simulation.targetVelocity")
+        .unwrap();
+    assert!((tv_param.min - 0.5).abs() < 1e-6);
+    assert!((tv_param.max - 14.0).abs() < 1e-6);
+    assert!((tv_param.default - 4.3).abs() < 1e-6);
+
+    let de_param = cfg
+        .live_params
+        .iter()
+        .find(|p| p.path.ends_with(".De"))
+        .unwrap();
+    assert!((de_param.min - 0.5).abs() < 1e-6);
+    assert!((de_param.max - 14.0).abs() < 1e-6);
+    assert!((de_param.default - 8.5).abs() < 1e-6);
+
+    // c) Extended schema round-trip preservation
+    let yaml_out = serialize_yaml_config(&cfg).unwrap();
+    let cfg_rt = parse_yaml_config(&yaml_out).unwrap();
+    assert_eq!(cfg_rt.name, cfg.name);
+    assert_eq!(cfg_rt.description, cfg.description);
+    assert_eq!(cfg_rt.simulation.boundary, cfg.simulation.boundary);
+    assert_eq!(cfg_rt.simulation.integrator, cfg.simulation.integrator);
+    assert_eq!(cfg_rt.simulation.thermostat, cfg.simulation.thermostat);
+    assert_eq!(cfg_rt.annealing, cfg.annealing);
+    assert_eq!(cfg_rt.reactions, cfg.reactions);
+    assert_eq!(cfg_rt.bond_rules, cfg.bond_rules);
+    assert_eq!(cfg_rt.individual.len(), 1);
+    assert_eq!(cfg_rt.individual[0].target, None);
+    assert_eq!(cfg_rt.individual[0].kind, ForceKind::Gravity);
+    assert!((cfg_rt.individual[0].params.get("force").copied().unwrap() - (-0.25)).abs() < 1e-6);
+}
