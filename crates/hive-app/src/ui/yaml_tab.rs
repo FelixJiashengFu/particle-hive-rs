@@ -2,6 +2,7 @@ use egui::{Key, Modifiers, RichText, ScrollArea, TextEdit, Ui};
 use hive_core::{serialize_yaml_config, ValidationLevel};
 
 use crate::app_state::StudioState;
+use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
     card_frame, pill_badge, section_header, ACCENT_AMBER, ACCENT_AMBER_DIM, ACCENT_CYAN,
     ACCENT_EMERALD, ACCENT_EMERALD_DIM, ACCENT_ROSE, ACCENT_ROSE_DIM, TEXT_SECONDARY,
@@ -19,20 +20,27 @@ pub enum YamlAction {
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
 pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
     let mut action = YamlAction::None;
+    let lang = state.lang;
 
-    section_header(ui, "Live YAML Configuration Editor");
+    section_header(
+        ui,
+        lang.tr("YAML 实时编辑器", "Live YAML Configuration Editor"),
+    );
 
     // Action toolbar
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Open...").clicked() {
+        if ui.button(lang.tr("打开...", "Open...")).clicked() {
             action = YamlAction::OpenFileDialog;
         }
-        if ui.button("Save...").clicked() {
+        if ui.button(lang.tr("保存...", "Save...")).clicked() {
             action = YamlAction::SaveFileDialog;
         }
         if ui
-            .button("Sync UI -> YAML")
-            .on_hover_text("Serialize current effective configuration (including live overrides) into the editor")
+            .button(lang.tr("同步 UI → YAML", "Sync UI -> YAML"))
+            .on_hover_text(lang.tr(
+                "将当前生效参数（含实时覆写）序列化写回编辑器",
+                "Serialize current effective configuration (including live overrides) into the editor",
+            ))
             .clicked()
         {
             match serialize_yaml_config(&state.effective_config) {
@@ -41,12 +49,15 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     state.revalidate_yaml_buffer();
                 }
                 Err(e) => {
-                    state.set_status(format!("YAML serialize failed: {e}"), true);
+                    state.set_status(
+                        format!("{}: {e}", lang.tr("YAML 序列化失败", "YAML serialize failed")),
+                        true,
+                    );
                 }
             }
         }
         if ui
-            .add_enabled(state.yaml_dirty, egui::Button::new("Revert"))
+            .add_enabled(state.yaml_dirty, egui::Button::new(lang.tr("还原", "Revert")))
             .clicked()
         {
             action = YamlAction::RevertToActive;
@@ -56,7 +67,10 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         if ui
             .add_enabled(
                 can_apply,
-                egui::Button::new(RichText::new("Apply (Ctrl+Enter)").color(ACCENT_CYAN)),
+                egui::Button::new(
+                    RichText::new(lang.tr("热重载 (Ctrl+Enter)", "Apply (Ctrl+Enter)"))
+                        .color(ACCENT_CYAN),
+                ),
             )
             .clicked()
         {
@@ -88,42 +102,59 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         ui.set_width(ui.available_width());
         if let Some(err) = &state.yaml_parse_error {
             ui.horizontal(|ui| {
-                pill_badge(ui, "SYNTAX ERROR", ACCENT_ROSE, ACCENT_ROSE_DIM);
+                pill_badge(
+                    ui,
+                    lang.tr("语法错误", "SYNTAX ERROR"),
+                    ACCENT_ROSE,
+                    ACCENT_ROSE_DIM,
+                );
                 if state.yaml_dirty {
-                    pill_badge(ui, "UNAPPLIED", ACCENT_AMBER, ACCENT_AMBER_DIM);
+                    pill_badge(
+                        ui,
+                        lang.tr("未应用", "UNAPPLIED"),
+                        ACCENT_AMBER,
+                        ACCENT_AMBER_DIM,
+                    );
                 }
             });
             ui.label(RichText::new(err).size(11.0).monospace().color(ACCENT_ROSE));
         } else if err_count > 0 {
             ui.horizontal(|ui| {
-                pill_badge(
-                    ui,
-                    &format!("{err_count} ERROR(S)"),
-                    ACCENT_ROSE,
-                    ACCENT_ROSE_DIM,
-                );
+                let err_txt = match lang {
+                    UiLang::Zh => format!("{err_count} 个错误"),
+                    UiLang::En => format!("{err_count} ERROR(S)"),
+                };
+                pill_badge(ui, &err_txt, ACCENT_ROSE, ACCENT_ROSE_DIM);
                 if warn_count > 0 {
-                    pill_badge(
-                        ui,
-                        &format!("{warn_count} WARN"),
-                        ACCENT_AMBER,
-                        ACCENT_AMBER_DIM,
-                    );
+                    let w_txt = match lang {
+                        UiLang::Zh => format!("{warn_count} 个警告"),
+                        UiLang::En => format!("{warn_count} WARN"),
+                    };
+                    pill_badge(ui, &w_txt, ACCENT_AMBER, ACCENT_AMBER_DIM);
                 }
             });
         } else {
             ui.horizontal(|ui| {
-                pill_badge(ui, "VALID YAML", ACCENT_EMERALD, ACCENT_EMERALD_DIM);
+                pill_badge(
+                    ui,
+                    lang.tr("配置有效", "VALID YAML"),
+                    ACCENT_EMERALD,
+                    ACCENT_EMERALD_DIM,
+                );
                 if warn_count > 0 {
+                    let w_txt = match lang {
+                        UiLang::Zh => format!("{warn_count} 个警告"),
+                        UiLang::En => format!("{warn_count} WARN"),
+                    };
+                    pill_badge(ui, &w_txt, ACCENT_AMBER, ACCENT_AMBER_DIM);
+                }
+                if state.yaml_dirty {
                     pill_badge(
                         ui,
-                        &format!("{warn_count} WARN"),
+                        lang.tr("已修改", "MODIFIED"),
                         ACCENT_AMBER,
                         ACCENT_AMBER_DIM,
                     );
-                }
-                if state.yaml_dirty {
-                    pill_badge(ui, "MODIFIED", ACCENT_AMBER, ACCENT_AMBER_DIM);
                 }
             });
         }

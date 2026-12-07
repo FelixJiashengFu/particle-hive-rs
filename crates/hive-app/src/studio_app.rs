@@ -26,6 +26,7 @@ use crate::export_helpers::{
 };
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
+use crate::ui::i18n::{preset_text, studio_window_title, UiLang};
 use crate::ui::inspect_overlay::show_viewport_overlays;
 use crate::ui::params_tab::show_params_tab;
 use crate::ui::presets_tab::show_presets_tab;
@@ -33,6 +34,20 @@ use crate::ui::theme::{apply_studio_theme, ACCENT_CYAN, BG_OBSIDIAN, BG_PANEL, T
 use crate::ui::top_toolbar::{show_top_toolbar, CameraAction, ToolbarAction};
 use crate::ui::visuals_tab::show_visuals_tab;
 use crate::ui::yaml_tab::{show_yaml_tab, YamlAction};
+
+static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+fn load_app_icon() -> Result<egui::IconData> {
+    let img = image::load_from_memory(APP_ICON_PNG)
+        .context("Failed to decode embedded assets/icon.png")?
+        .to_rgba8();
+    let (width, height) = img.dimensions();
+    Ok(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
 
 struct ScenePaintCallback {
     sim: Arc<Mutex<GpuSimulation>>,
@@ -99,13 +114,18 @@ pub struct StudioApp {
 }
 
 impl StudioApp {
-    pub fn launch(loaded: LoadedConfig, gui_args: GuiArgs) -> Result<()> {
+    pub fn launch(loaded: LoadedConfig, gui_args: GuiArgs, lang: UiLang) -> Result<()> {
+        let mut viewport = egui::ViewportBuilder::default()
+            .with_inner_size([1480.0, 920.0])
+            .with_min_inner_size([960.0, 620.0])
+            .with_title(studio_window_title(lang))
+            .with_drag_and_drop(true);
+        if let Ok(icon) = load_app_icon() {
+            viewport = viewport.with_icon(Arc::new(icon));
+        }
+
         let mut native_options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1480.0, 920.0])
-                .with_min_inner_size([960.0, 620.0])
-                .with_title("particle-hive-rs · GPU Scientific Studio")
-                .with_drag_and_drop(true),
+            viewport,
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         };
@@ -123,8 +143,15 @@ impl StudioApp {
             "particle-hive-rs",
             native_options,
             Box::new(move |cc| {
-                let app = StudioApp::new(cc, &initial_yaml, initial_preset, initial_file, gui_args)
-                    .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+                let app = StudioApp::new(
+                    cc,
+                    &initial_yaml,
+                    initial_preset,
+                    initial_file,
+                    gui_args,
+                    lang,
+                )
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
                 Ok(Box::new(app))
             }),
         )
@@ -138,6 +165,7 @@ impl StudioApp {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         gui_args: GuiArgs,
+        lang: UiLang,
     ) -> Result<Self> {
         apply_studio_theme(&cc.egui_ctx);
 
@@ -146,7 +174,7 @@ impl StudioApp {
             .clone()
             .context("eframe CreationContext did not provide wgpu_render_state")?;
 
-        let state = StudioState::from_yaml(yaml, preset_id, file_path, 42)?;
+        let state = StudioState::from_yaml(yaml, preset_id, file_path, 42, lang)?;
         let is_3d = state.effective_config.simulation.three_dimensions;
         let box_arr = state.effective_config.simulation.size.as_array(is_3d);
 
@@ -248,9 +276,9 @@ impl StudioApp {
         file_path: Option<PathBuf>,
         reset_camera: bool,
     ) {
-        match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed) {
+        let lang = self.state.lang;
+        match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed, lang) {
             Ok(mut new_state) => {
-                // Keep sidebar layout preferences
                 new_state.left_panel_open = self.state.left_panel_open;
                 new_state.right_panel_open = self.state.right_panel_open;
                 new_state.left_tab = self.state.left_tab;
@@ -287,16 +315,20 @@ impl StudioApp {
                 self.state = new_state;
             }
             Err(err) => {
-                self.state
-                    .set_status(format!("Failed to load YAML: {err}"), true);
+                self.state.set_status(
+                    format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
+                    true,
+                );
             }
         }
     }
 
     fn load_preset(&mut self, preset: &'static PresetInfo) {
         self.reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true);
+        let lang = self.state.lang;
+        let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
         self.state
-            .set_status(format!("Loaded {}", preset.name), false);
+            .set_status(format!("{}: {title}", lang.tr("已载入", "Loaded")), false);
     }
 
     fn reset_simulation(&mut self) {
@@ -319,7 +351,12 @@ impl StudioApp {
         }
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
-        self.state.set_status("Simulation reset", false);
+        let msg = self
+            .state
+            .lang
+            .tr("模拟已重置", "Simulation reset")
+            .to_string();
+        self.state.set_status(msg, false);
     }
 
     fn step_once(&mut self) {
@@ -401,6 +438,7 @@ impl StudioApp {
     }
 
     fn handle_yaml_open_dialog(&mut self) {
+        let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("YAML Config", &["yml", "yaml"])
             .pick_file()
@@ -408,15 +446,20 @@ impl StudioApp {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state
-                        .set_status(format!("Opened {}", path.display()), false);
+                    self.state.set_status(
+                        format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
+                        false,
+                    );
                 }
-                Err(e) => self.state.set_status(format!("Open failed: {e}"), true),
+                Err(e) => self
+                    .state
+                    .set_status(format!("{}: {e}", lang.tr("打开失败", "Open failed")), true),
             }
         }
     }
 
     fn handle_yaml_save_dialog(&mut self) {
+        let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("YAML Config", &["yml", "yaml"])
             .set_file_name("simulation.yml")
@@ -431,15 +474,20 @@ impl StudioApp {
             match std::fs::write(&path, text) {
                 Ok(()) => {
                     self.state.active_file_path = Some(path.clone());
-                    self.state
-                        .set_status(format!("Saved {}", path.display()), false);
+                    self.state.set_status(
+                        format!("{}: {}", lang.tr("已保存", "Saved"), path.display()),
+                        false,
+                    );
                 }
-                Err(e) => self.state.set_status(format!("Save failed: {e}"), true),
+                Err(e) => self
+                    .state
+                    .set_status(format!("{}: {e}", lang.tr("保存失败", "Save failed")), true),
             }
         }
     }
 
     fn handle_save_png_dialog(&mut self) {
+        let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG Image", &["png"])
             .set_file_name("render.png")
@@ -461,15 +509,20 @@ impl StudioApp {
                 Err(anyhow::anyhow!("No render_state"))
             };
             match res {
-                Ok(()) => self
-                    .state
-                    .set_status(format!("Saved PNG {}", path.display()), false),
-                Err(e) => self.state.set_status(format!("PNG save failed: {e}"), true),
+                Ok(()) => self.state.set_status(
+                    format!("{}: {}", lang.tr("已保存截图", "Saved PNG"), path.display()),
+                    false,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("截图保存失败", "PNG save failed")),
+                    true,
+                ),
             }
         }
     }
 
     fn handle_export_xyz(&mut self) {
+        let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("Extended XYZ", &["xyz"])
             .set_file_name("particles.xyz")
@@ -481,34 +534,40 @@ impl StudioApp {
                 return;
             };
             match save_xyz(&path, &snap, &self.state.effective_config, false) {
-                Ok(()) => self
-                    .state
-                    .set_status(format!("Exported {}", path.display()), false),
-                Err(e) => self
-                    .state
-                    .set_status(format!("XYZ export failed: {e}"), true),
+                Ok(()) => self.state.set_status(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    false,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("XYZ 导出失败", "XYZ export failed")),
+                    true,
+                ),
             }
         }
     }
 
     fn handle_export_csv(&mut self) {
+        let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("CSV", &["csv"])
             .set_file_name("thermodynamics.csv")
             .save_file()
         {
             match save_thermo_csv(&path, &self.analytics.thermo_history) {
-                Ok(()) => self
-                    .state
-                    .set_status(format!("Exported {}", path.display()), false),
-                Err(e) => self
-                    .state
-                    .set_status(format!("CSV export failed: {e}"), true),
+                Ok(()) => self.state.set_status(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    false,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("CSV 导出失败", "CSV export failed")),
+                    true,
+                ),
             }
         }
     }
 
     fn handle_export_json(&mut self) {
+        let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("JSON", &["json"])
             .set_file_name("summary.json")
@@ -530,17 +589,20 @@ impl StudioApp {
                 wall_secs: None,
             });
             match save_summary_json(&path, &summary) {
-                Ok(()) => self
-                    .state
-                    .set_status(format!("Exported {}", path.display()), false),
-                Err(e) => self
-                    .state
-                    .set_status(format!("JSON export failed: {e}"), true),
+                Ok(()) => self.state.set_status(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    false,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("JSON 导出失败", "JSON export failed")),
+                    true,
+                ),
             }
         }
     }
 
     fn handle_export_clusters_csv(&mut self) {
+        let lang = self.state.lang;
         let Some(cl) = &self.analytics.clusters else {
             return;
         };
@@ -550,12 +612,17 @@ impl StudioApp {
             .save_file()
         {
             match save_clusters_csv(&path, cl) {
-                Ok(()) => self
-                    .state
-                    .set_status(format!("Exported {}", path.display()), false),
-                Err(e) => self
-                    .state
-                    .set_status(format!("Clusters CSV failed: {e}"), true),
+                Ok(()) => self.state.set_status(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    false,
+                ),
+                Err(e) => self.state.set_status(
+                    format!(
+                        "{}: {e}",
+                        lang.tr("聚类 CSV 导出失败", "Clusters CSV failed")
+                    ),
+                    true,
+                ),
             }
         }
     }
@@ -598,6 +665,7 @@ impl StudioApp {
     }
 
     fn process_global_inputs(&mut self, ctx: &egui::Context) {
+        let lang = self.state.lang;
         // 1. Drag-and-drop .yml loading
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
@@ -614,12 +682,19 @@ impl StudioApp {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state
-                        .set_status(format!("Loaded dropped {}", path.display()), false);
+                    self.state.set_status(
+                        format!(
+                            "{}: {}",
+                            lang.tr("已拖入加载", "Loaded dropped"),
+                            path.display()
+                        ),
+                        false,
+                    );
                 }
-                Err(e) => self
-                    .state
-                    .set_status(format!("Drop read failed: {e}"), true),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
+                    true,
+                ),
             }
         }
 
@@ -698,7 +773,6 @@ impl StudioApp {
                     || self.state.frame_count >= target_frames.saturating_add(45))
             {
                 if !saved {
-                    // Fallback: capture simulation offscreen scene directly if OS compositor blocked surface capture
                     let vis = self.build_visual_options(None);
                     if let Some(rs) = &self.render_state {
                         let mut guard = rs.renderer.write();
@@ -820,7 +894,14 @@ impl eframe::App for StudioApp {
             ToolbarAction::ExportCsv => self.handle_export_csv(),
             ToolbarAction::ExportJson => self.handle_export_json(),
             ToolbarAction::Camera(cam_act) => self.handle_camera_action(cam_act),
+            ToolbarAction::LanguageToggled => {
+                ctx.send_viewport_cmd(ViewportCommand::Title(
+                    studio_window_title(self.state.lang).to_string(),
+                ));
+            }
         }
+
+        let lang = self.state.lang;
 
         // 3. Left Sidebar (Presets | Live Params | Annealing | YAML Editor)
         if self.state.left_panel_open {
@@ -831,10 +912,10 @@ impl eframe::App for StudioApp {
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (tab, label) in [
-                            (LeftTab::Presets, "Presets"),
-                            (LeftTab::LiveParams, "Live Params"),
-                            (LeftTab::Annealing, "Annealing"),
-                            (LeftTab::YamlEditor, "YAML Editor"),
+                            (LeftTab::Presets, lang.tr("预设库", "Presets")),
+                            (LeftTab::LiveParams, lang.tr("实时参数", "Live Params")),
+                            (LeftTab::Annealing, lang.tr("退火调度", "Annealing")),
+                            (LeftTab::YamlEditor, lang.tr("YAML 编辑", "YAML Editor")),
                         ] {
                             let active = self.state.left_tab == tab;
                             if ui
@@ -857,7 +938,7 @@ impl eframe::App for StudioApp {
                     match self.state.left_tab {
                         LeftTab::Presets => {
                             if let Some(p) =
-                                show_presets_tab(ui, self.state.active_preset_id.as_deref())
+                                show_presets_tab(ui, lang, self.state.active_preset_id.as_deref())
                             {
                                 self.load_preset(p);
                             }
@@ -880,8 +961,13 @@ impl eframe::App for StudioApp {
                                 let file = self.state.active_file_path.clone();
                                 if parse_yaml_config(&yaml).is_ok() {
                                     self.reload_simulation_from_yaml(&yaml, None, file, false);
-                                    self.state
-                                        .set_status("Hot-reloaded YAML configuration", false);
+                                    self.state.set_status(
+                                        lang.tr(
+                                            "YAML 配置已热重载",
+                                            "Hot-reloaded YAML configuration",
+                                        ),
+                                        false,
+                                    );
                                 }
                             }
                             YamlAction::OpenFileDialog => self.handle_yaml_open_dialog(),
@@ -907,8 +993,8 @@ impl eframe::App for StudioApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         for (tab, label) in [
-                            (RightTab::Visuals, "Visuals"),
-                            (RightTab::Analytics, "Analytics"),
+                            (RightTab::Visuals, lang.tr("视觉渲染", "Visuals")),
+                            (RightTab::Analytics, lang.tr("统计分析", "Analytics")),
                         ] {
                             let active = self.state.right_tab == tab;
                             if ui
@@ -1189,7 +1275,6 @@ fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     if w == 0 || h == 0 {
         anyhow::bail!("Screenshot image has zero dimensions ({w}x{h})");
     }
-    // Composite over obsidian background and ensure full opacity for clean PNG files.
     let bg = [
         BG_OBSIDIAN.r() as u16,
         BG_OBSIDIAN.g() as u16,
@@ -1199,7 +1284,6 @@ fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     for px in img.pixels() {
         let a = px.a() as u16;
         let inv_a = 255u16.saturating_sub(a);
-        // egui Color32 stores premultiplied RGB
         let r = (px.r() as u16 + (bg[0] * inv_a + 127) / 255).min(255) as u8;
         let g = (px.g() as u16 + (bg[1] * inv_a + 127) / 255).min(255) as u8;
         let b = (px.b() as u16 + (bg[2] * inv_a + 127) / 255).min(255) as u8;
@@ -1239,5 +1323,18 @@ mod tests {
             assert_eq!(p[3], 255);
         }
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn embedded_app_icon_has_transparent_corners_and_opaque_center() {
+        let icon = load_app_icon().expect("decode embedded app icon");
+        assert_eq!(icon.width, 256);
+        assert_eq!(icon.height, 256);
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+        // Top-left corner (0, 0) must be fully transparent
+        assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
+        // Center (128, 128) must be fully opaque
+        let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
+        assert_eq!(center_alpha, 255, "center alpha must be 255");
     }
 }

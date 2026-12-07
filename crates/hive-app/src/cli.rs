@@ -2,6 +2,24 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use crate::ui::i18n::UiLang;
+
+/// GUI interface language override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LangChoice {
+    Zh,
+    En,
+}
+
+impl LangChoice {
+    pub fn to_ui_lang(self) -> UiLang {
+        match self {
+            Self::Zh => UiLang::Zh,
+            Self::En => UiLang::En,
+        }
+    }
+}
+
 /// Backend selection for `run` and `bench` subcommands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum BackendChoice {
@@ -158,6 +176,10 @@ pub struct GuiArgs {
     /// Capture a PNG screenshot of the live GUI window before exiting
     #[arg(long, value_name = "PATH")]
     pub screenshot: Option<PathBuf>,
+
+    /// Interface display language (`zh` or `en`); defaults to OS locale detection
+    #[arg(long, value_enum)]
+    pub lang: Option<LangChoice>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -325,6 +347,30 @@ mod tests {
                     g.screenshot,
                     Some(PathBuf::from("docs/assets/studio_gui.png"))
                 );
+                assert!(g.lang.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_gui_lang_override() {
+        let cli_zh =
+            Cli::try_parse_from(["particle-hive-rs", "gui", "--lang", "zh"]).expect("parse zh");
+        match cli_zh.command {
+            Some(Command::Gui(g)) => {
+                assert_eq!(g.lang, Some(LangChoice::Zh));
+                assert_eq!(g.lang.unwrap().to_ui_lang(), UiLang::Zh);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_en =
+            Cli::try_parse_from(["particle-hive-rs", "gui", "--lang", "en"]).expect("parse en");
+        match cli_en.command {
+            Some(Command::Gui(g)) => {
+                assert_eq!(g.lang, Some(LangChoice::En));
+                assert_eq!(g.lang.unwrap().to_ui_lang(), UiLang::En);
             }
             other => panic!("unexpected command: {other:?}"),
         }

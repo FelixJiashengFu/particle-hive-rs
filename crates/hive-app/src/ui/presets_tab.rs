@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use egui::{Color32, RichText, ScrollArea, Ui};
 use hive_core::{builtin_presets, parse_yaml_config, PresetInfo};
 
+use crate::ui::i18n::{preset_text, UiLang};
 use crate::ui::theme::{
     card_frame, pill_badge, section_header, ACCENT_AMBER, ACCENT_AMBER_DIM, ACCENT_CYAN,
     ACCENT_CYAN_DIM, ACCENT_EMERALD, ACCENT_EMERALD_DIM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -77,13 +78,20 @@ fn preset_meta_cache() -> &'static [PresetCardMeta] {
 /// Renders the Presets tab and returns the newly selected preset if clicked.
 pub fn show_presets_tab(
     ui: &mut Ui,
+    lang: UiLang,
     active_preset_id: Option<&str>,
 ) -> Option<&'static PresetInfo> {
-    section_header(ui, "Curated Scientific Presets (10)");
+    section_header(
+        ui,
+        lang.tr("精选科学仿真预设 (10)", "Curated Scientific Presets (10)"),
+    );
     ui.label(
-        RichText::new("Click any preset card to initialize the GPU simulation and reset camera.")
-            .size(11.5)
-            .color(TEXT_SECONDARY),
+        RichText::new(lang.tr(
+            "点击任意预设卡片即可在 GPU 上初始化模拟并重置相机视角。",
+            "Click any preset card to initialize the GPU simulation and reset camera.",
+        ))
+        .size(11.5)
+        .color(TEXT_SECONDARY),
     );
     ui.add_space(4.0);
 
@@ -94,12 +102,15 @@ pub fn show_presets_tab(
         .show(ui, |ui| {
             for meta in preset_meta_cache() {
                 let is_active = active_preset_id == Some(meta.preset.id);
+                let (title, summary) =
+                    preset_text(lang, meta.preset.id, meta.preset.name, meta.preset.summary);
+
                 let resp = card_frame(is_active)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new(meta.preset.name)
+                                RichText::new(title)
                                     .strong()
                                     .size(13.0)
                                     .color(if is_active { ACCENT_CYAN } else { TEXT_PRIMARY }),
@@ -113,20 +124,28 @@ pub fn show_presets_tab(
                                         pill_badge(ui, "2D", ACCENT_EMERALD, ACCENT_EMERALD_DIM);
                                     }
                                     if meta.has_anneal {
-                                        pill_badge(ui, "ANNEAL", ACCENT_AMBER, ACCENT_AMBER_DIM);
+                                        pill_badge(
+                                            ui,
+                                            lang.tr("退火", "ANNEAL"),
+                                            ACCENT_AMBER,
+                                            ACCENT_AMBER_DIM,
+                                        );
                                     }
                                 },
                             );
                         });
 
                         ui.horizontal_wrapped(|ui| {
+                            let sp_unit = lang.tr("物种", "sp");
+                            let bonds_tag = if meta.has_bonds {
+                                lang.tr("  |  成键", "  |  bonds")
+                            } else {
+                                ""
+                            };
                             ui.label(
                                 RichText::new(format!(
-                                    "N={}  |  {} sp  |  {}{}",
-                                    meta.count,
-                                    meta.species_count,
-                                    meta.force_summary,
-                                    if meta.has_bonds { "  |  bonds" } else { "" }
+                                    "N={}  |  {} {sp_unit}  |  {}{}",
+                                    meta.count, meta.species_count, meta.force_summary, bonds_tag
                                 ))
                                 .size(11.0)
                                 .monospace()
@@ -134,11 +153,7 @@ pub fn show_presets_tab(
                             );
                         });
 
-                        ui.label(
-                            RichText::new(meta.preset.summary)
-                                .size(11.5)
-                                .color(TEXT_SECONDARY),
-                        );
+                        ui.label(RichText::new(summary).size(11.5).color(TEXT_SECONDARY));
 
                         ui.horizontal(|ui| {
                             ui.label(
@@ -151,9 +166,9 @@ pub fn show_presets_tab(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let btn_label = if is_active {
-                                        "Active / Reload"
+                                        lang.tr("当前预设 · 重载", "Active / Reload")
                                     } else {
-                                        "Load Preset"
+                                        lang.tr("载入预设", "Load Preset")
                                     };
                                     if ui
                                         .small_button(RichText::new(btn_label).color(

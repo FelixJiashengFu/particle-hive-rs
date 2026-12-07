@@ -1,7 +1,13 @@
-use egui::{epaint::CornerRadius, Color32, FontFamily, Frame, Margin, Stroke, TextStyle, Ui, Vec2};
+use std::sync::Arc;
+
+use egui::{
+    epaint::CornerRadius, Color32, FontData, FontDefinitions, FontFamily, Frame, Margin, Stroke,
+    TextStyle, Ui, Vec2,
+};
 
 use crate::app_state::sample_colormap_rgb;
 use crate::cli::ColormapChoice;
+use crate::ui::i18n::UiLang;
 
 // Dark Scientific Studio Palette
 pub const BG_OBSIDIAN: Color32 = Color32::from_rgb(9, 13, 20);
@@ -26,8 +32,62 @@ pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(226, 232, 240);
 pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(148, 163, 184);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(100, 116, 139);
 
-/// Applies the Dark Scientific Studio theme across egui's Dark visuals and spacing.
+const CJK_FONT_CANDIDATES: &[&str] = &[
+    // Windows
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\Deng.ttf",
+    r"C:\Windows\Fonts\simhei.ttf",
+    r"C:\Windows\Fonts\simsun.ttc",
+    // macOS
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/Library/Fonts/Arial Unicode.ttf",
+    // Linux
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+];
+
+/// Probes OS CJK font paths and installs the first available font as a fallback for both
+/// `Proportional` and `Monospace` while preserving egui's built-in Latin/Monospace fonts first.
+pub fn install_cjk_fonts(ctx: &egui::Context) -> Option<&'static str> {
+    for &path in CJK_FONT_CANDIDATES {
+        if let Ok(bytes) = std::fs::read(path) {
+            if bytes.is_empty() {
+                continue;
+            }
+            let mut fonts = FontDefinitions::default();
+            fonts.font_data.insert(
+                "cjk_fallback".to_owned(),
+                Arc::new(FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .push("cjk_fallback".to_owned());
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .push("cjk_fallback".to_owned());
+            ctx.set_fonts(fonts);
+            log::info!("Loaded CJK fallback font from `{path}`");
+            return Some(path);
+        }
+    }
+    log::warn!("No OS CJK fallback font found; Chinese glyphs may rely on system font provider");
+    None
+}
+
+/// Applies the Dark Scientific Studio theme across egui's Dark visuals, spacing, and CJK fallback fonts.
 pub fn apply_studio_theme(ctx: &egui::Context) {
+    let _ = install_cjk_fonts(ctx);
     ctx.set_theme(egui::Theme::Dark);
 
     let mut visuals = egui::Visuals::dark();
@@ -141,7 +201,7 @@ pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
 }
 
 /// Draws a continuous multi-stop scientific colormap gradient bar with min/max labels.
-pub fn colormap_legend_bar(ui: &mut Ui, colormap: ColormapChoice) {
+pub fn colormap_legend_bar(ui: &mut Ui, colormap: ColormapChoice, lang: UiLang) {
     let desired = Vec2::new(ui.available_width().max(120.0), 16.0);
     let (rect, _) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -173,14 +233,14 @@ pub fn colormap_legend_bar(ui: &mut Ui, colormap: ColormapChoice) {
 
     ui.horizontal(|ui| {
         ui.label(
-            egui::RichText::new("min (0.0)")
+            egui::RichText::new(lang.tr("最小值 (0.0)", "min (0.0)"))
                 .size(10.0)
                 .monospace()
                 .color(TEXT_MUTED),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
-                egui::RichText::new("max (1.0)")
+                egui::RichText::new(lang.tr("最大值 (1.0)", "max (1.0)"))
                     .size(10.0)
                     .monospace()
                     .color(TEXT_MUTED),

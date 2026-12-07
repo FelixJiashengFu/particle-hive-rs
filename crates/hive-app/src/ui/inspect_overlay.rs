@@ -3,6 +3,7 @@ use hive_analytics::{ClusterResult, OrderMetrics};
 use hive_core::ParticleSnapshot;
 
 use crate::app_state::{InteractiveTool, StudioState};
+use crate::ui::i18n::{tool_label, UiLang};
 use crate::ui::theme::{
     pill_badge, ACCENT_CYAN, ACCENT_CYAN_DIM, ACCENT_EMERALD, ACCENT_EMERALD_DIM, BG_CARD,
     BORDER_STRONG, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -17,6 +18,8 @@ pub fn show_viewport_overlays(
     order: Option<&OrderMetrics>,
     clusters: Option<&ClusterResult>,
 ) {
+    let lang = state.lang;
+
     // 1. Selected Particle Inspection Card (top-left of viewport)
     if let (Some(sel_oid), Some(snap)) = (state.selected_orig_id, snapshot) {
         if let Some(idx) = snap.orig_ids.iter().position(|&oid| oid == sel_oid) {
@@ -37,15 +40,15 @@ pub fn show_viewport_overlays(
             let cluster_str = if let Some(cl) = clusters {
                 match cl.assignments_by_orig_id.get(sel_oid as usize).copied() {
                     Some(c) if c >= 0 => format!("#{c}"),
-                    _ => "Noise (-1)".to_string(),
+                    _ => lang.tr("噪声 (-1)", "Noise (-1)").to_string(),
                 }
             } else if let Some(cids) = &snap.cluster_ids {
                 match cids.get(idx).copied() {
                     Some(c) if c != u32::MAX => format!("#{c}"),
-                    _ => "Unassigned".to_string(),
+                    _ => lang.tr("未分配", "Unassigned").to_string(),
                 }
             } else {
-                "Unassigned".to_string()
+                lang.tr("未分配", "Unassigned").to_string()
             };
 
             let order_str = if let Some(ord) = order {
@@ -59,7 +62,7 @@ pub fn show_viewport_overlays(
                     format!("psi4={p4:.3}, psi6={p6:.3}")
                 }
             } else {
-                "n/a".to_string()
+                lang.tr("暂无", "n/a").to_string()
             };
 
             let sp_color = state
@@ -91,11 +94,11 @@ pub fn show_viewport_overlays(
                                     egui::Sense::hover(),
                                 );
                                 ui.painter().circle_filled(dot_rect.center(), 5.0, swatch);
-                                ui.label(
-                                    RichText::new(format!("Particle #{sel_oid} ({sp_name})"))
-                                        .strong()
-                                        .color(ACCENT_CYAN),
-                                );
+                                let title = match lang {
+                                    UiLang::Zh => format!("粒子 #{sel_oid} ({sp_name})"),
+                                    UiLang::En => format!("Particle #{sel_oid} ({sp_name})"),
+                                };
+                                ui.label(RichText::new(title).strong().color(ACCENT_CYAN));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -110,7 +113,11 @@ pub fn show_viewport_overlays(
                                 .num_columns(2)
                                 .spacing([10.0, 3.0])
                                 .show(ui, |ui| {
-                                    ui.label(RichText::new("Pos").size(11.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(lang.tr("坐标", "Pos"))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                    );
                                     ui.label(
                                         RichText::new(format!(
                                             "({:.2}, {:.2}, {:.2})",
@@ -122,7 +129,11 @@ pub fn show_viewport_overlays(
                                     );
                                     ui.end_row();
 
-                                    ui.label(RichText::new("Vel").size(11.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(lang.tr("速度", "Vel"))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                    );
                                     ui.label(
                                         RichText::new(format!(
                                             "({:.2}, {:.2}, {:.2}) |v|={speed:.2}",
@@ -134,7 +145,11 @@ pub fn show_viewport_overlays(
                                     );
                                     ui.end_row();
 
-                                    ui.label(RichText::new("Force").size(11.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(lang.tr("受力", "Force"))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                    );
                                     ui.label(
                                         RichText::new(format!(
                                             "({:.1}, {:.1}, {:.1}) |F|={fmag:.1}",
@@ -146,7 +161,11 @@ pub fn show_viewport_overlays(
                                     );
                                     ui.end_row();
 
-                                    ui.label(RichText::new("PE").size(11.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(lang.tr("势能", "PE"))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                    );
                                     ui.label(
                                         RichText::new(format!("{pe:.4}"))
                                             .size(11.0)
@@ -156,7 +175,9 @@ pub fn show_viewport_overlays(
                                     ui.end_row();
 
                                     ui.label(
-                                        RichText::new("Neighbors").size(11.0).color(TEXT_MUTED),
+                                        RichText::new(lang.tr("局部配位数", "Neighbors"))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
                                     );
                                     ui.label(
                                         RichText::new(format!("{local_n:.2}"))
@@ -166,7 +187,11 @@ pub fn show_viewport_overlays(
                                     );
                                     ui.end_row();
 
-                                    ui.label(RichText::new("Cluster").size(11.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(lang.tr("簇编号", "Cluster"))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                    );
                                     ui.label(
                                         RichText::new(&cluster_str)
                                             .size(11.0)
@@ -175,7 +200,11 @@ pub fn show_viewport_overlays(
                                     );
                                     ui.end_row();
 
-                                    ui.label(RichText::new("Order").size(11.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(lang.tr("序参量", "Order"))
+                                            .size(11.0)
+                                            .color(TEXT_MUTED),
+                                    );
                                     ui.label(
                                         RichText::new(&order_str)
                                             .size(11.0)
@@ -195,7 +224,12 @@ pub fn show_viewport_overlays(
         .interactable(false)
         .show(ui.ctx(), |ui| {
             Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(BG_CARD.r(), BG_CARD.g(), BG_CARD.b(), 205))
+                .fill(Color32::from_rgba_unmultiplied(
+                    BG_CARD.r(),
+                    BG_CARD.g(),
+                    BG_CARD.b(),
+                    205,
+                ))
                 .stroke(Stroke::new(1.0, BORDER_STRONG))
                 .corner_radius(CornerRadius::same(5))
                 .inner_margin(Margin::symmetric(8, 3))
@@ -203,24 +237,32 @@ pub fn show_viewport_overlays(
                     ui.horizontal(|ui| {
                         pill_badge(
                             ui,
-                            state.active_tool.label(),
+                            tool_label(lang, state.active_tool),
                             ACCENT_CYAN,
                             ACCENT_CYAN_DIM,
                         );
                         let hint = match state.active_tool {
                             InteractiveTool::Orbit => {
                                 if state.effective_config.simulation.three_dimensions {
-                                    "LMB: Orbit  |  RMB/MMB: Pan  |  Scroll: Zoom  |  Click: Inspect  |  Drop .yml to load"
+                                    lang.tr(
+                                        "左键旋转 | 右键平移 | 滚轮缩放 | 点击粒子查看属性 | 拖入 .yml 热加载",
+                                        "LMB: Orbit  |  RMB/MMB: Pan  |  Scroll: Zoom  |  Click: Inspect  |  Drop .yml to load",
+                                    )
                                 } else {
-                                    "Drag: Pan  |  Scroll: Zoom  |  Click: Inspect  |  Drop .yml to load"
+                                    lang.tr(
+                                        "拖拽平移 | 滚轮缩放 | 点击粒子查看属性 | 拖入 .yml 热加载",
+                                        "Drag: Pan  |  Scroll: Zoom  |  Click: Inspect  |  Drop .yml to load",
+                                    )
                                 }
                             }
-                            InteractiveTool::Inspect => {
-                                "Click particle to inspect properties  |  RMB: Orbit/Pan"
-                            }
-                            _ if state.active_tool.is_brush() => {
-                                "Hold + Drag LMB: Apply brush  |  Scroll: Adjust brush radius  |  RMB: Orbit/Pan"
-                            }
+                            InteractiveTool::Inspect => lang.tr(
+                                "点击粒子查看实时属性  |  右键拖拽调整视角",
+                                "Click particle to inspect properties  |  RMB: Orbit/Pan",
+                            ),
+                            _ if state.active_tool.is_brush() => lang.tr(
+                                "左键按住拖拽施加画刷  |  滚轮调节半径  |  右键旋转/平移",
+                                "Hold + Drag LMB: Apply brush  |  Scroll: Adjust brush radius  |  RMB: Orbit/Pan",
+                            ),
                             _ => "",
                         };
                         ui.label(RichText::new(hint).size(10.5).color(TEXT_SECONDARY));

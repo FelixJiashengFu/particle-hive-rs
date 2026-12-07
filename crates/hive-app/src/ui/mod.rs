@@ -1,5 +1,6 @@
 pub mod analytics_tab;
 pub mod annealing_tab;
+pub mod i18n;
 pub mod inspect_overlay;
 pub mod params_tab;
 pub mod presets_tab;

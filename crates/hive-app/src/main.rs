@@ -11,6 +11,7 @@ use clap::Parser;
 use crate::cli::{Cli, Command};
 use crate::config_io::load_config_source;
 use crate::studio_app::StudioApp;
+use crate::ui::i18n::UiLang;
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -23,7 +24,12 @@ fn main() -> anyhow::Result<()> {
                 cli.gui.preset.as_deref(),
                 "01_morse_liquids",
             )?;
-            StudioApp::launch(loaded, cli.gui)
+            let lang = cli
+                .gui
+                .lang
+                .map(|l| l.to_ui_lang())
+                .unwrap_or_else(UiLang::detect_system);
+            StudioApp::launch(loaded, cli.gui, lang)
         }
         Some(Command::Gui(gui_args)) => {
             let loaded = load_config_source(
@@ -31,7 +37,11 @@ fn main() -> anyhow::Result<()> {
                 gui_args.preset.as_deref(),
                 "01_morse_liquids",
             )?;
-            StudioApp::launch(loaded, gui_args)
+            let lang = gui_args
+                .lang
+                .map(|l| l.to_ui_lang())
+                .unwrap_or_else(UiLang::detect_system);
+            StudioApp::launch(loaded, gui_args, lang)
         }
         Some(Command::Run(args)) => headless::cmd_run(args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),

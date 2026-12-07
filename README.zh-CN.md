@@ -1,6 +1,8 @@
+<p align="center"><img src="docs/assets/icon.png" width="128" height="128" alt="particle-hive-rs 应用图标"></p>
+
 # particle-hive-rs
 
-🌐 [English](README.md) | **简体中文** | [架构设计文档](docs/ARCHITECTURE.md) | [⬇️ 下载 v0.1.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+🌐 [English](README.md) | **简体中文** | [架构设计文档](docs/ARCHITECTURE.md) | [⬇️ 下载 v0.2.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 
 [![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-hive-rs?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 [![CI](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml)
@@ -9,33 +11,35 @@
 **基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**  
 **Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**
 
+> **v0.2.0 新特性——实时中英双语工作室界面：** 顶部工具栏 **`中文 / EN`** 一键切换；自动检测系统语言（Windows 调用 `GetUserDefaultUILanguage`，其他平台读取 `LC_ALL` / `LC_MESSAGES` / `LANG`）；支持 `--lang zh|en` 命令行覆盖；跨平台 CJK 字体回退（微软雅黑 / 苹方 / Noto Sans CJK 等），汉字不再显示为方框；并新增自定义应用图标，同时嵌入为运行时窗口图标与 Windows `.exe` 资源。
+
 ---
 
 ## ⬇️ Release 下载与快速启动
 
-可直接从 [**GitHub Releases (v0.1.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
+可直接从 [**GitHub Releases (v0.2.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.1.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.1.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.2.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.2.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.2.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.2.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/SHA256SUMS.txt) |
 
 **解压即运行：**
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.1.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.1.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.2.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.2.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # macOS / Linux
-tar -xzf particle-hive-rs-v0.1.0-<platform>.tar.gz
-cd particle-hive-rs-v0.1.0-<platform>
+tar -xzf particle-hive-rs-v0.2.0-<platform>.tar.gz
+cd particle-hive-rs-v0.2.0-<platform>
 ./particle-hive-rs
 ```
 
@@ -47,9 +51,16 @@ cd particle-hive-rs-v0.1.0-<platform>
 
 ### Pro Scientific Studio 实时交互界面（`03_water_hexagonal_ice`，RTX 2080）
 
-![particle-hive-rs Pro Scientific Studio](docs/assets/studio_gui.png)
+![particle-hive-rs 中文科研工作室界面](docs/assets/studio_gui_zh.png)
 
-*上图：在 NVIDIA GeForce RTX 2080 上运行 5-位点 TIP5P 3D 水分子退火仿真，展示暗色科研工作台、视角空间解析光线追踪球体、实线共价 O–H 键与虚线氢键、预设卡片以及实时参数与光学面板。*
+*上图：在 NVIDIA GeForce RTX 2080 上以简体中文界面（`--lang zh`）运行 5-位点 TIP5P 3D 水分子退火仿真，展示暗色科研工作台、视角空间解析光线追踪球体、实线共价 O–H 键与虚线氢键、预设卡片以及实时参数与光学面板。*
+
+<details>
+<summary><b>英文界面（<code>--lang en</code> 或点击工具栏 <code>中文 / EN</code> 切换）</b></summary>
+
+![particle-hive-rs English Studio](docs/assets/studio_gui.png)
+
+</details>
 
 ### 自组装与相变高清渲染（`1440×900`，RTX 2080）
 
@@ -82,6 +93,7 @@ cd particle-hive-rs-v0.1.0-<platform>
 | **3D 渲染** | Kool 2D/3D 粒子渲染 | **视角空间解析光线球替身 (`frag_depth`)**、双光源 Blinn-Phong + Fresnel + AO + 雾化、**间接绘制 3D 成键圆柱**（`Solid` / `Dashed` / `Glow`） |
 | **着色与科学色表** | 基础物种/属性着色 | **7 种着色模式**（`Type`、`Speed`、`Force`、`PotentialEnergy`、`Neighbors`、`Cluster`、`OrderParam`）× **6 种科学色表**（`Inferno`、`Viridis`、`Plasma`、`Magma`、`Turbo`、`Coolwarm`） |
 | **统计物理与聚类** | 硬编码 `"monomer"` 聚类目标 | 实时 $`E_k, E_p, E_{\text{tot}}, T, \langle v^2 \rangle, P`$ ；速率直方图 + 2D/3D Maxwell–Boltzmann；MIC $`g(r)`$ ；MSD 与 $`D`$ ；**2D ψ₄/ψ₆ 与 3D Steinhardt q₄/q₆**；**通用空间网格 DBSCAN** |
+| **界面语言** | 仅英文界面 | **实时中英双语界面**：工具栏一键切换、自动检测系统语言、`--lang zh\|en` 命令行覆盖、跨平台 CJK 字体回退 |
 | **配置与导出** | YAML 场景 + `!param` 滑块 | **100% 兼容 `0ffz/particle-hive` YAML**（支持 UTF-8 BOM 与多语言注释）+ 实时 YAML 热重载 + **Extended XYZ / CSV / JSON / PNG** |
 
 ---
@@ -324,6 +336,10 @@ cargo test --workspace
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice
 ./target/release/particle-hive-rs path/to/config.yml
 
+# 指定界面语言（默认根据系统语言自动选择）
+./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang zh
+./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang en
+
 # 自动化截图并优雅退出（用于无人工值守 / QA 验收）
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
 ```
@@ -333,6 +349,7 @@ cargo test --workspace
 - 数字键 `1`–`8` 切换工具：`1` Orbit（视角旋转）、`2` Inspect（点选粒子弹出实时 HUD）、`3` Attract、`4` Repel、`5` Vortex、`6` Heat、`7` Freeze、`8` Spawn。
 - **3D 视口控制**：左键拖拽旋转（Orbit），右键/中键平移（Pan），滚轮缩放；激活笔刷工具时，滚轮直接调节笔刷半径，右键旋转视角。
 - **拖拽热加载**：将任意 `.yml` / `.yaml` 文件拖入窗口即可立即加载运行。
+- **界面语言**：点击顶部工具栏 **`中文 / EN`** 按钮，即可在简体中文与英文之间实时切换所有面板、曲线与 HUD 标签，窗口标题同步切换。
 
 ### 2. 无头命令行模式 (CLI)
 

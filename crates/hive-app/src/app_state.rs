@@ -7,6 +7,7 @@ use hive_core::{
 };
 
 use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::ui::i18n::UiLang;
 
 /// Active tab in the left studio sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +164,7 @@ impl Default for AnalyticsUiState {
 
 /// Pure UI/simulation controller state independent of `wgpu` handles.
 pub struct StudioState {
+    pub lang: UiLang,
     pub left_panel_open: bool,
     pub right_panel_open: bool,
     pub left_tab: LeftTab,
@@ -208,6 +210,7 @@ impl StudioState {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         seed: u64,
+        lang: UiLang,
     ) -> anyhow::Result<Self> {
         let cfg = parse_yaml_config(yaml)?;
         let validation = validate_config(&cfg);
@@ -234,6 +237,7 @@ impl StudioState {
         };
 
         Ok(Self {
+            lang,
             left_panel_open: true,
             right_panel_open: true,
             left_tab: LeftTab::Presets,
@@ -404,8 +408,14 @@ mod tests {
     #[test]
     fn studio_state_initializes_from_all_presets() {
         for preset in builtin_presets() {
-            let state = StudioState::from_yaml(preset.yaml, Some(preset.id.to_string()), None, 42)
-                .unwrap_or_else(|e| panic!("failed to init StudioState for {}: {e}", preset.id));
+            let state = StudioState::from_yaml(
+                preset.yaml,
+                Some(preset.id.to_string()),
+                None,
+                42,
+                UiLang::En,
+            )
+            .unwrap_or_else(|e| panic!("failed to init StudioState for {}: {e}", preset.id));
             assert_eq!(state.active_preset_id.as_deref(), Some(preset.id));
             assert!(state.yaml_can_apply());
         }
@@ -414,8 +424,14 @@ mod tests {
     #[test]
     fn override_and_reset_roundtrip() {
         let preset = &builtin_presets()[0];
-        let mut state = StudioState::from_yaml(preset.yaml, Some(preset.id.to_string()), None, 42)
-            .expect("preset load");
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::Zh,
+        )
+        .expect("preset load");
         assert!(!state.base_config.live_params.is_empty());
         let first_path = state.base_config.live_params[0].path.clone();
         let default_val = state.base_config.live_params[0].default;

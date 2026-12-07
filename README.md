@@ -1,6 +1,8 @@
+<p align="center"><img src="docs/assets/icon.png" width="128" height="128" alt="particle-hive-rs app icon"></p>
+
 # particle-hive-rs
 
-🌐 **English** | [简体中文](README.zh-CN.md) | [Architecture Guide](docs/ARCHITECTURE.md) | [⬇️ Download v0.1.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+🌐 **English** | [简体中文](README.zh-CN.md) | [Architecture Guide](docs/ARCHITECTURE.md) | [⬇️ Download v0.2.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 
 [![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-hive-rs?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 [![CI](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml)
@@ -9,33 +11,35 @@
 **Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**  
 **基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**
 
+> **New in v0.2.0 — Live Bilingual Studio GUI:** one-click **`EN / 中文`** toolbar toggle, automatic OS-locale detection (`GetUserDefaultUILanguage` on Windows, `LC_ALL` / `LC_MESSAGES` / `LANG` elsewhere), a `--lang zh|en` override, cross-platform CJK font fallback (Microsoft YaHei / PingFang / Noto Sans CJK, …) with no tofu boxes, plus a custom app icon embedded as both the runtime window icon and the Windows `.exe` resource.
+
 ---
 
 ## ⬇️ Release Download & Quickstart
 
-Download a prebuilt archive from [**GitHub Releases (v0.1.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
+Download a prebuilt archive from [**GitHub Releases (v0.2.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.1.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.1.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.1.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.1.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/particle-hive-rs-v0.1.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.1.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.2.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.2.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.2.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.2.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/SHA256SUMS.txt) |
 
 **Unzip & Launch:**
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.1.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.1.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.2.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.2.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # macOS / Linux
-tar -xzf particle-hive-rs-v0.1.0-<platform>.tar.gz
-cd particle-hive-rs-v0.1.0-<platform>
+tar -xzf particle-hive-rs-v0.2.0-<platform>.tar.gz
+cd particle-hive-rs-v0.2.0-<platform>
 ./particle-hive-rs
 ```
 
@@ -49,7 +53,14 @@ cd particle-hive-rs-v0.1.0-<platform>
 
 ![particle-hive-rs Pro Scientific Studio](docs/assets/studio_gui.png)
 
-*Live 5-site TIP5P 3D water annealing in the dark Scientific Studio on an NVIDIA GeForce RTX 2080: analytic view-space ray-cast spheres, solid covalent O–H bonds, dashed hydrogen bonds, preset cards, live parameter controls, and visual settings.*
+*Live 5-site TIP5P 3D water annealing in the dark Scientific Studio on an NVIDIA GeForce RTX 2080 (`--lang en`): analytic view-space ray-cast spheres, solid covalent O–H bonds, dashed hydrogen bonds, preset cards, live parameter controls, and visual settings.*
+
+<details>
+<summary><b>Simplified Chinese interface (<code>--lang zh</code> or the <code>EN / 中文</code> toolbar toggle)</b></summary>
+
+![particle-hive-rs Studio in Simplified Chinese](docs/assets/studio_gui_zh.png)
+
+</details>
 
 ### High-Resolution Physics Renders (`1440×900`, RTX 2080)
 
@@ -82,6 +93,7 @@ cd particle-hive-rs-v0.1.0-<platform>
 | **3D Rendering** | Kool 2D/3D particle rendering | **Analytic view-space ray-sphere impostors (`frag_depth`)**, dual-light Blinn-Phong + Fresnel + AO + fog, **indirect 3D bond cylinders** (`Solid` / `Dashed` / `Glow`) |
 | **Coloring & Colormaps** | Basic species/property coloring | **7 coloring modes** (`Type`, `Speed`, `Force`, `PotentialEnergy`, `Neighbors`, `Cluster`, `OrderParam`) × **6 scientific colormaps** (`Inferno`, `Viridis`, `Plasma`, `Magma`, `Turbo`, `Coolwarm`) |
 | **Analytics & Clustering** | Hardcoded `"monomer"` cluster target | Live $`E_k, E_p, E_{\text{tot}}, T, \langle v^2 \rangle, P`$; speed histogram + 2D/3D Maxwell–Boltzmann; MIC $`g(r)`$; MSD & $`D`$; **2D ψ₄/ψ₆ & 3D Steinhardt q₄/q₆**; **universal spatial-grid DBSCAN** |
+| **GUI Localization** | English-only interface | **Live bilingual English / 简体中文 UI**: one-click toolbar toggle, OS-locale auto-detection, `--lang zh\|en` override, cross-platform CJK font fallback |
 | **Config & Export** | YAML scenes + `!param` sliders | **100% `0ffz/particle-hive` YAML compatibility** (with UTF-8 BOM & multilingual comments) + live YAML hot-reload + **Extended XYZ / CSV / JSON / PNG** |
 
 ---
@@ -324,6 +336,10 @@ cargo test --workspace
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice
 ./target/release/particle-hive-rs path/to/config.yml
 
+# Force the interface language (default: auto-detect from the OS locale)
+./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang zh
+./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang en
+
 # Automated headless-style window screenshot & clean exit
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
 ```
@@ -333,6 +349,7 @@ cargo test --workspace
 - Number keys `1`–`8`: Switch tool (`1` Orbit, `2` Inspect, `3` Attract, `4` Repel, `5` Vortex, `6` Heat, `7` Freeze, `8` Spawn).
 - **3D Viewport**: Left-drag to orbit, Right/Middle-drag to pan, scroll wheel to zoom; when a brush tool is active, scroll wheel adjusts brush radius and right-drag orbits.
 - **Drag & Drop**: Drop any `.yml` / `.yaml` file onto the window to hot-load it immediately.
+- **Language**: Click the **`EN / 中文`** button in the top toolbar to switch every panel, plot, and HUD label between English and Simplified Chinese live; the window title follows the selected language.
 
 ### 2. Headless CLI Subcommands
 

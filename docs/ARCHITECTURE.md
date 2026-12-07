@@ -1,6 +1,6 @@
 # Architecture Guide / 架构设计文档
 
-> 🌐 [English README](../README.md) | [简体中文 README](../README.zh-CN.md) | **Architecture Guide** | [⬇️ v0.1.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+> 🌐 [English README](../README.md) | [简体中文 README](../README.zh-CN.md) | **Architecture Guide** | [⬇️ v0.2.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 >
 > **particle-hive-rs** — 基于 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台。  
 > **particle-hive-rs** — A next-generation GPU force-field & molecular dynamics interactive simulator in Rust (`wgpu 30` + `egui 0.38`).
