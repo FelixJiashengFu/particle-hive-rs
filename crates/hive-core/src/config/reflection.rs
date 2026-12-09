@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::bonds::split_pair_name;
 use super::schema::{ForceKind, IntegratorMode, SimulationConfig, ThermostatMode};
 use super::spatial::BoundaryMode;
+use super::MAX_PASSES_PER_FRAME;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveParamSpec {
@@ -112,6 +113,7 @@ impl SimulationConfig {
         if let Some(v) = o.passes_per_frame {
             s.passes_per_frame = v;
         }
+        s.passes_per_frame = s.passes_per_frame.clamp(1, MAX_PASSES_PER_FRAME);
         if let Some(v) = o.boundary {
             s.boundary = v;
         }
@@ -277,7 +279,13 @@ impl SimulationConfig {
                 SimField::CutoffD => self.simulation.cutoff_d = value,
                 SimField::MinGridSize => self.simulation.min_grid_size = value,
                 SimField::PassesPerFrame => {
-                    self.simulation.passes_per_frame = value.max(1.0) as u32
+                    let cur = self.simulation.passes_per_frame;
+                    let clamped = if value.is_nan() {
+                        cur
+                    } else {
+                        value.clamp(1.0, MAX_PASSES_PER_FRAME as f32) as u32
+                    };
+                    self.simulation.passes_per_frame = clamped.clamp(1, MAX_PASSES_PER_FRAME);
                 }
                 SimField::ConversionRate => self.simulation.conversion_rate = value.max(1.0) as u32,
             },

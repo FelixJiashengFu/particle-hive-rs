@@ -12,3 +12,6 @@ pub use schema::{
     ThreeBodyForceRule,
 };
 pub use spatial::{BoundaryMode, BoxSize, MAX_GRID_CELLS};
+
+/// Maximum simulation passes per rendered frame allowed by validation and GUI.
+pub const MAX_PASSES_PER_FRAME: u32 = 200;

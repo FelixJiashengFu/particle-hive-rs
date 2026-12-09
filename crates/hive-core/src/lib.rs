@@ -12,6 +12,7 @@ pub use config::{
     IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
     ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings, SimSettingsOverrides,
     SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule, MAX_GRID_CELLS,
+    MAX_PASSES_PER_FRAME,
 };
 pub use cpu_sim::CpuSimulation;
 pub use gpu_types::{
@@ -23,4 +24,5 @@ pub use presets::{builtin_presets, find_preset, PresetInfo};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
     parse_yaml_config, serialize_yaml_config, validate_config, ValidationLevel, ValidationMessage,
+    MAX_YAML_BYTES,
 };

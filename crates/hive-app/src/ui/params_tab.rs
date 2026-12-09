@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
 use egui::{CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
-use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode};
+use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRAME};
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::theme::{
-    amber, amber_dim, pill_badge, section_header, text_muted, text_primary, text_secondary,
+    amber, amber_dim, compact_button, pill_badge, section_header, text_muted, text_primary,
+    text_secondary,
 };
 
 fn override_badge_and_reset<T: PartialEq>(
@@ -18,8 +19,7 @@ fn override_badge_and_reset<T: PartialEq>(
     let mut changed = false;
     if overridden {
         pill_badge(ui, "(*)", amber(), amber_dim());
-        if ui
-            .small_button(lang.tr("重置", "Reset"))
+        if compact_button(ui, lang.tr("重置", "Reset"))
             .on_hover_text(lang.tr("恢复 YAML 中的默认值", "Restore default value from YAML"))
             .clicked()
         {
@@ -156,7 +156,10 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let mut val = eff_sim.passes_per_frame;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("每帧步数", "Passes/frame"));
-                    if ui.add(Slider::new(&mut val, 1..=200)).changed() {
+                    if ui
+                        .add(Slider::new(&mut val, 1..=MAX_PASSES_PER_FRAME))
+                        .changed()
+                    {
                         state.overrides.sim.passes_per_frame = Some(val);
                         changed = true;
                     }
