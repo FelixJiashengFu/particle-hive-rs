@@ -2,9 +2,9 @@ use std::f32::consts::SQRT_2;
 
 use hive_analytics::{
     compute_order_metrics, compute_order_metrics_with_options, compute_rdf, compute_thermo,
-    compute_velocity_histogram, dbscan_clusters, detect_bonds, write_clusters_csv,
+    compute_velocity_histogram, dbscan_clusters, density_profile, detect_bonds, write_clusters_csv,
     write_extended_xyz, write_summary_json, write_thermo_csv, ClusterOptions, MsdTracker,
-    OrderKind, OrderOptions, ThermoHistory, ThermoPoint,
+    OrderKind, OrderMetrics, OrderOptions, ThermoHistory, ThermoPoint,
 };
 use hive_core::{
     BondRule, BondStyle, BoundaryMode, BoxSize, ParticleDef, ParticleSnapshot, SimulationConfig,
@@ -1207,12 +1207,202 @@ fn test_edge_cases_empty_and_small_counts() {
 }
 
 #[test]
+fn test_spatial_grid_hardening_extreme_domains_and_hash_keys() {
+    // 1) Extreme periodic box (would overflow unchecked dims[0] * dims[1] * dims[2] in cap_dims)
+    let periodic_snap = make_snapshot_from_positions(
+        vec![[1.0, 1.0, 1.0], [1.5, 1.0, 1.0], [2.0, 1.0, 1.0]],
+        true,
+        BoundaryMode::Periodic,
+        [1e38, 1e38, 1e38],
+    );
+    let cl_p = dbscan_clusters(
+        &periodic_snap,
+        &ClusterOptions {
+            species_filter: None,
+            radius: 1.0,
+            min_points: 2,
+        },
+    );
+    assert_eq!(cl_p.num_clusters, 1);
+    assert_eq!(cl_p.largest_cluster, 3);
+
+    // 2) Non-periodic saturated span (max - min = inf) and i32::MAX / i32::MIN hash coordinates
+    let non_periodic_snap = make_snapshot_from_positions(
+        vec![
+            [-1e38, -1e38, -1e38],
+            [1e38, 1e38, 1e38],
+            [1e38, 1e38, 1e38],
+        ],
+        true,
+        BoundaryMode::SoftWall,
+        [100.0, 100.0, 100.0],
+    );
+    let cl_np = dbscan_clusters(
+        &non_periodic_snap,
+        &ClusterOptions {
+            species_filter: None,
+            radius: 1.0,
+            min_points: 2,
+        },
+    );
+    assert_eq!(cl_np.num_clusters, 1);
+    assert_eq!(cl_np.largest_cluster, 2);
+    assert_eq!(cl_np.noise_count, 1);
+
+    let cfg = default_test_config(true, BoundaryMode::SoftWall, [100.0, 100.0, 100.0]);
+    let rdf = compute_rdf(&non_periodic_snap, &cfg, 5.0, 10);
+    assert_eq!(rdf.total_gr.len(), 10);
+    assert!(rdf.total_gr.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn test_position_only_and_corrupt_velocities_in_thermo_and_histogram() {
+    // Position-only snapshot: velocities is empty while positions has 3 particles
+    let mut snap = make_empty_snapshot(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+    snap.positions = vec![[1.0, 1.0, 0.0], [2.0, 2.0, 0.0], [3.0, 3.0, 0.0]];
+    snap.types = vec![0, 0, 0];
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+
+    let tp = compute_thermo(&snap, &cfg, 0.0);
+    assert_eq!(tp.kinetic_energy, 0.0);
+    assert_eq!(tp.temperature, 0.0);
+    assert_eq!(tp.msqv, 0.0);
+    assert!(tp.pressure.is_finite());
+
+    let vh = compute_velocity_histogram(&snap, 8);
+    assert_eq!(vh.bin_centers.len(), 8);
+    assert_eq!(vh.mean_speed, 0.0);
+    assert_eq!(vh.rms_speed, 0.0);
+    assert!(vh.densities.iter().all(|v| v.is_finite()));
+    assert!(vh.maxwell_boltzmann.iter().all(|v| v.is_finite()));
+
+    // Non-finite velocities must not poison aggregates
+    snap.velocities = vec![
+        [2.0, 0.0, 0.0],
+        [f32::NAN, 1.0, 0.0],
+        [f32::INFINITY, 0.0, 0.0],
+    ];
+    let tp_bad = compute_thermo(&snap, &cfg, 0.0);
+    assert!(tp_bad.kinetic_energy.is_finite());
+    assert!(tp_bad.temperature.is_finite());
+    assert!(tp_bad.msqv.is_finite());
+    assert!(tp_bad.per_species_msqv.iter().all(|v| v.is_finite()));
+    assert!((tp_bad.kinetic_energy - 2.0).abs() < 1e-5);
+    assert!((tp_bad.per_species_msqv[0] - 4.0).abs() < 1e-5);
+
+    let vh_bad = compute_velocity_histogram(&snap, 8);
+    assert!(vh_bad.mean_speed.is_finite());
+    assert!(vh_bad.rms_speed.is_finite());
+    assert!(vh_bad.densities.iter().all(|v| v.is_finite()));
+    assert!(vh_bad.maxwell_boltzmann.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn test_sparse_u32_max_ids_and_many_species_caps() {
+    // 1) Sparse u32::MAX orig_ids and types across dbscan, order remap, rdf, thermo, density_profile
+    let mut snap = make_snapshot_from_positions(
+        vec![
+            [1.0, 1.0, 0.0],
+            [1.5, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [8.0, 8.0, 0.0],
+        ],
+        false,
+        BoundaryMode::Periodic,
+        [10.0, 10.0, 0.0],
+    );
+    snap.orig_ids = vec![0, 1, u32::MAX, 2];
+    snap.types = vec![0, u32::MAX, 0, u32::MAX];
+    snap.velocities = vec![
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+
+    let cl = dbscan_clusters(
+        &snap,
+        &ClusterOptions {
+            species_filter: None,
+            radius: 1.0,
+            min_points: 2,
+        },
+    );
+    assert_eq!(cl.num_clusters, 1);
+    assert_eq!(cl.largest_cluster, 3);
+    assert_eq!(cl.noise_count, 1);
+    assert_eq!(cl.assignments_by_orig_id[0], 0);
+    assert_eq!(cl.assignments_by_orig_id[1], 0);
+    assert_eq!(cl.assignments_by_orig_id[2], -1);
+
+    let remapped = OrderMetrics::values_by_orig_id(&snap, &[0.1, 0.2, 0.3, 0.4]);
+    assert!((remapped[0] - 0.1).abs() < 1e-6);
+    assert!((remapped[1] - 0.2).abs() < 1e-6);
+    assert!((remapped[2] - 0.4).abs() < 1e-6);
+
+    let tp = compute_thermo(&snap, &cfg, 0.0);
+    // All 4 particles have v^2 = 4, mass = 1 -> KE = 4 * 0.5 * 4 = 8.0, msqv = 4.0
+    assert!((tp.kinetic_energy - 8.0).abs() < 1e-5);
+    assert!((tp.msqv - 4.0).abs() < 1e-5);
+    assert!(tp.per_species_msqv.len() <= 256);
+
+    let rdf = compute_rdf(&snap, &cfg, 3.0, 10);
+    assert_eq!(rdf.total_gr.len(), 10);
+    assert_eq!(rdf.pair_gr.len(), 3); // 2 compacted species: 0 and u32::MAX -> 3 pairs
+    assert!(rdf.total_gr.iter().any(|&g| g > 0.0));
+
+    let dp = density_profile(&snap, 0, 5).unwrap();
+    assert_eq!(dp.per_species.len(), 2);
+    let slab_vol = (10.0 / 5.0) * 10.0;
+    let total_particles: f64 = dp.total.iter().sum::<f64>() * slab_vol;
+    assert!((total_particles - 4.0).abs() < 1e-6);
+
+    // 2) Many distinct species (> caps) still preserve exact total_gr, total density, and global thermo
+    let many_n = 300usize;
+    let many_pos: Vec<[f32; 3]> = (0..many_n)
+        .map(|i| {
+            [
+                (i as f32 * 0.03) % 10.0,
+                ((i * 7) as f32 * 0.05) % 10.0,
+                0.0,
+            ]
+        })
+        .collect();
+    let mut many_snap =
+        make_snapshot_from_positions(many_pos, false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+    many_snap.types = (0..many_n as u32).map(|i| i * 1000).collect();
+    many_snap.velocities = vec![[1.0, 0.0, 0.0]; many_n];
+
+    let many_tp = compute_thermo(&many_snap, &cfg, 0.0);
+    assert!((many_tp.kinetic_energy - 0.5 * many_n as f32).abs() < 1e-3);
+    assert!((many_tp.msqv - 1.0).abs() < 1e-5);
+    assert!(many_tp.per_species_msqv.len() <= 256);
+
+    let many_rdf = compute_rdf(&many_snap, &cfg, 2.0, 10);
+    assert!(many_rdf.pair_gr.len() <= 32 * 33 / 2);
+    // Compare total_gr against identical geometry with a single species ID
+    let mut single_sp_snap = many_snap.clone();
+    single_sp_snap.types = vec![0; many_n];
+    let single_rdf = compute_rdf(&single_sp_snap, &cfg, 2.0, 10);
+    assert_eq!(many_rdf.total_gr, single_rdf.total_gr);
+
+    let many_dp = density_profile(&many_snap, 0, 10).unwrap();
+    assert!(many_dp.per_species.len() <= 256);
+    let many_total: f64 = many_dp.total.iter().sum::<f64>() * (10.0 / 10.0) * 10.0;
+    assert!((many_total - many_n as f64).abs() < 1e-6);
+}
+
+#[test]
 fn test_compute_rdf_enforces_species_limit() {
+    // #27 compacts RDF species to at most 32 observed/configured IDs, so huge species counts
+    // (#26's concern) stay bounded in memory while the total g(r) is still computed.
     use hive_core::{ParticleDef, SpeciesSpec, MAX_SPECIES_COUNT};
+    const MAX_RDF_PAIRS: usize = 32 * 33 / 2;
 
     let base_positions = vec![[2.0, 2.0, 0.0], [4.0, 2.0, 0.0], [6.0, 2.0, 0.0]];
 
-    // At MAX_SPECIES_COUNT: succeeds cleanly
+    // At MAX_SPECIES_COUNT: succeeds with a bounded pair table
     let mut cfg_at = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
     cfg_at.particles = (0..MAX_SPECIES_COUNT)
         .map(|i| SpeciesSpec {
@@ -1228,23 +1418,20 @@ fn test_compute_rdf_enforces_species_limit() {
     );
     let rdf_at = compute_rdf(&snap_at, &cfg_at, 6.0, 12);
     assert_eq!(rdf_at.r_bins.len(), 12);
-    assert_eq!(
-        rdf_at.pair_gr.len(),
-        MAX_SPECIES_COUNT * (MAX_SPECIES_COUNT + 1) / 2
-    );
+    assert_eq!(rdf_at.total_gr.len(), 12);
+    assert!(!rdf_at.pair_gr.is_empty() && rdf_at.pair_gr.len() <= MAX_RDF_PAIRS);
 
-    // Above MAX_SPECIES_COUNT via config: returns empty without OOM
+    // Above MAX_SPECIES_COUNT via config: bounded, no OOM
     let mut cfg_over = cfg_at.clone();
     cfg_over.particles.push(SpeciesSpec {
         name: "Overflow".into(),
         def: ParticleDef::default(),
     });
     let rdf_over = compute_rdf(&snap_at, &cfg_over, 6.0, 12);
-    assert!(rdf_over.r_bins.is_empty());
-    assert!(rdf_over.total_gr.is_empty());
-    assert!(rdf_over.pair_gr.is_empty());
+    assert_eq!(rdf_over.total_gr.len(), 12);
+    assert!(rdf_over.pair_gr.len() <= MAX_RDF_PAIRS);
 
-    // Above MAX_SPECIES_COUNT via adversarial snapshot.types: returns empty without OOM
+    // Adversarial snapshot.types: bounded, no OOM
     let mut snap_bad_types = make_snapshot_from_positions(
         base_positions,
         false,
@@ -1254,8 +1441,8 @@ fn test_compute_rdf_enforces_species_limit() {
     snap_bad_types.types[0] = 5000;
     let cfg_small = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
     let rdf_bad = compute_rdf(&snap_bad_types, &cfg_small, 6.0, 12);
-    assert!(rdf_bad.r_bins.is_empty());
-    assert!(rdf_bad.pair_gr.is_empty());
+    assert_eq!(rdf_bad.total_gr.len(), 12);
+    assert!(rdf_bad.pair_gr.len() <= MAX_RDF_PAIRS);
 }
 
 #[test]
