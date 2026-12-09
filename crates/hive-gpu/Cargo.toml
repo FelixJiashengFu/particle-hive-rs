@@ -13,3 +13,6 @@ image.workspace = true
 pollster.workspace = true
 anyhow.workspace = true
 log.workspace = true
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }

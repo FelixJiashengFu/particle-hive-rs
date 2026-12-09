@@ -4,8 +4,8 @@ use hive_core::{serialize_yaml_config, ValidationLevel};
 use crate::app_state::StudioState;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
-    card_frame, pill_badge, section_header, ACCENT_AMBER, ACCENT_AMBER_DIM, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_EMERALD_DIM, ACCENT_ROSE, ACCENT_ROSE_DIM, TEXT_SECONDARY,
+    accent, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose, rose_dim,
+    section_header, text_secondary,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                 can_apply,
                 egui::Button::new(
                     RichText::new(lang.tr("热重载 (Ctrl+Enter)", "Apply (Ctrl+Enter)"))
-                        .color(ACCENT_CYAN),
+                        .color(accent()),
                 ),
             )
             .clicked()
@@ -102,35 +102,25 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         ui.set_width(ui.available_width());
         if let Some(err) = &state.yaml_parse_error {
             ui.horizontal(|ui| {
-                pill_badge(
-                    ui,
-                    lang.tr("语法错误", "SYNTAX ERROR"),
-                    ACCENT_ROSE,
-                    ACCENT_ROSE_DIM,
-                );
+                pill_badge(ui, lang.tr("语法错误", "SYNTAX ERROR"), rose(), rose_dim());
                 if state.yaml_dirty {
-                    pill_badge(
-                        ui,
-                        lang.tr("未应用", "UNAPPLIED"),
-                        ACCENT_AMBER,
-                        ACCENT_AMBER_DIM,
-                    );
+                    pill_badge(ui, lang.tr("未应用", "UNAPPLIED"), amber(), amber_dim());
                 }
             });
-            ui.label(RichText::new(err).size(11.0).monospace().color(ACCENT_ROSE));
+            ui.label(RichText::new(err).size(11.0).monospace().color(rose()));
         } else if err_count > 0 {
             ui.horizontal(|ui| {
                 let err_txt = match lang {
                     UiLang::Zh => format!("{err_count} 个错误"),
                     UiLang::En => format!("{err_count} ERROR(S)"),
                 };
-                pill_badge(ui, &err_txt, ACCENT_ROSE, ACCENT_ROSE_DIM);
+                pill_badge(ui, &err_txt, rose(), rose_dim());
                 if warn_count > 0 {
                     let w_txt = match lang {
                         UiLang::Zh => format!("{warn_count} 个警告"),
                         UiLang::En => format!("{warn_count} WARN"),
                     };
-                    pill_badge(ui, &w_txt, ACCENT_AMBER, ACCENT_AMBER_DIM);
+                    pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
             });
         } else {
@@ -138,23 +128,18 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                 pill_badge(
                     ui,
                     lang.tr("配置有效", "VALID YAML"),
-                    ACCENT_EMERALD,
-                    ACCENT_EMERALD_DIM,
+                    emerald(),
+                    emerald_dim(),
                 );
                 if warn_count > 0 {
                     let w_txt = match lang {
                         UiLang::Zh => format!("{warn_count} 个警告"),
                         UiLang::En => format!("{warn_count} WARN"),
                     };
-                    pill_badge(ui, &w_txt, ACCENT_AMBER, ACCENT_AMBER_DIM);
+                    pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
                 if state.yaml_dirty {
-                    pill_badge(
-                        ui,
-                        lang.tr("已修改", "MODIFIED"),
-                        ACCENT_AMBER,
-                        ACCENT_AMBER_DIM,
-                    );
+                    pill_badge(ui, lang.tr("已修改", "MODIFIED"), amber(), amber_dim());
                 }
             });
         }
@@ -162,9 +147,9 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         if !has_parse_err && !state.yaml_validation.is_empty() {
             for msg in state.yaml_validation.iter().take(4) {
                 let col = match msg.level {
-                    ValidationLevel::Error => ACCENT_ROSE,
-                    ValidationLevel::Warning => ACCENT_AMBER,
-                    ValidationLevel::Info => TEXT_SECONDARY,
+                    ValidationLevel::Error => rose(),
+                    ValidationLevel::Warning => amber(),
+                    ValidationLevel::Info => text_secondary(),
                 };
                 ui.label(
                     RichText::new(format!("• {}", msg.message))

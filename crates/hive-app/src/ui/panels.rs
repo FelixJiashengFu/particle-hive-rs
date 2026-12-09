@@ -1,0 +1,1421 @@
+//! Dockable glass panels: the Workbench (presets, parameters, annealing, YAML) and the Inspector
+//! (visuals, analytics, appearance) can each dock to any edge of the window or float, share an
+//! edge with a draggable divider, be resized from the edge that faces the scene, be flicked off
+//! the screen and pulled back from a peek tab. This module is the geometry: pure and tested.
+//! The interaction lives in `studio_app` and `dock`.
+
+use egui::{Pos2, Rect, Vec2};
+use serde::{Deserialize, Serialize};
+
+use crate::ui::dock::{BAR_HEIGHT, GAP, MARGIN};
+
+/// The two panels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PanelId {
+    Workbench,
+    Inspector,
+}
+
+impl PanelId {
+    pub const ALL: [Self; 2] = [Self::Workbench, Self::Inspector];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Workbench => 0,
+            Self::Inspector => 1,
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Workbench => Self::Inspector,
+            Self::Inspector => Self::Workbench,
+        }
+    }
+
+    pub fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::Workbench, true) => "工作台",
+            (Self::Workbench, false) => "Workbench",
+            (Self::Inspector, true) => "检视器",
+            (Self::Inspector, false) => "Inspector",
+        }
+    }
+}
+
+/// Where a panel lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSide {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+    Float,
+}
+
+impl DockSide {
+    pub const EDGES: [Self; 4] = [Self::Left, Self::Right, Self::Top, Self::Bottom];
+
+    pub fn is_vertical_edge(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    pub fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::Left, true) => "停靠左侧",
+            (Self::Left, false) => "Dock left",
+            (Self::Right, true) => "停靠右侧",
+            (Self::Right, false) => "Dock right",
+            (Self::Top, true) => "停靠顶部",
+            (Self::Top, false) => "Dock top",
+            (Self::Bottom, true) => "停靠底部",
+            (Self::Bottom, false) => "Dock bottom",
+            (Self::Float, true) => "浮动",
+            (Self::Float, false) => "Float",
+        }
+    }
+
+    /// The unit vector pointing out of the window through this edge.
+    pub fn outward(self) -> Vec2 {
+        match self {
+            Self::Left => Vec2::new(-1.0, 0.0),
+            Self::Right => Vec2::new(1.0, 0.0),
+            Self::Top => Vec2::new(0.0, -1.0),
+            Self::Bottom => Vec2::new(0.0, 1.0),
+            Self::Float => Vec2::ZERO,
+        }
+    }
+}
+
+/// Which side of the scene the tool rail sits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RailSide {
+    #[default]
+    Left,
+    Right,
+}
+
+pub const MIN_WIDTH: f32 = 250.0;
+pub const MAX_WIDTH: f32 = 720.0;
+pub const MIN_HEIGHT: f32 = 170.0;
+pub const MAX_HEIGHT: f32 = 900.0;
+pub const MIN_FLOAT: Vec2 = Vec2::new(260.0, 220.0);
+
+/// How one panel is placed (persisted).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelPlacement {
+    pub open: bool,
+    pub side: DockSide,
+    /// The edge it goes back to when it stops floating.
+    pub last_edge: DockSide,
+    /// Width when docked left or right, height when docked top or bottom (points).
+    pub width: f32,
+    pub height: f32,
+    /// Floating: top-left corner relative to the window, and size (points).
+    pub float_pos: [f32; 2],
+    pub float_size: [f32; 2],
+}
+
+impl Default for PanelPlacement {
+    fn default() -> Self {
+        Self {
+            open: true,
+            side: DockSide::Left,
+            last_edge: DockSide::Left,
+            width: 340.0,
+            height: 300.0,
+            float_pos: [120.0, 110.0],
+            float_size: [360.0, 560.0],
+        }
+    }
+}
+
+impl PanelPlacement {
+    fn docked(side: DockSide, width: f32) -> Self {
+        Self {
+            side,
+            last_edge: side,
+            width,
+            ..Default::default()
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let fix =
+            |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        let d = Self::default();
+        self.width = fix(self.width, MIN_WIDTH, MAX_WIDTH, d.width);
+        self.height = fix(self.height, MIN_HEIGHT, MAX_HEIGHT, d.height);
+        self.float_pos = [
+            fix(self.float_pos[0], -4000.0, 8000.0, d.float_pos[0]),
+            fix(self.float_pos[1], -4000.0, 8000.0, d.float_pos[1]),
+        ];
+        self.float_size = [
+            fix(self.float_size[0], MIN_FLOAT.x, 1600.0, d.float_size[0]),
+            fix(self.float_size[1], MIN_FLOAT.y, 1400.0, d.float_size[1]),
+        ];
+        if self.last_edge == DockSide::Float {
+            self.last_edge = DockSide::Left;
+        }
+        self
+    }
+}
+
+/// Ready-made arrangements (the Layout menu and the command palette).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutPreset {
+    /// Workbench left, inspector right.
+    Classic,
+    /// Inspector left, workbench right.
+    Mirrored,
+    /// Workbench left, inspector across the bottom: wide plots.
+    BottomDrawer,
+    /// Both stacked on the right: the scene keeps the whole left.
+    StackedRight,
+    /// Both float above the scene.
+    Floating,
+    /// Both hidden.
+    Focus,
+}
+
+impl LayoutPreset {
+    pub const ALL: [Self; 6] = [
+        Self::Classic,
+        Self::Mirrored,
+        Self::BottomDrawer,
+        Self::StackedRight,
+        Self::Floating,
+        Self::Focus,
+    ];
+
+    pub fn label(self, zh: bool) -> &'static str {
+        match (self, zh) {
+            (Self::Classic, true) => "经典：左右两栏",
+            (Self::Classic, false) => "Classic: left & right",
+            (Self::Mirrored, true) => "镜像：左右互换",
+            (Self::Mirrored, false) => "Mirrored: swapped sides",
+            (Self::BottomDrawer, true) => "底部抽屉：检视器在下方",
+            (Self::BottomDrawer, false) => "Bottom drawer: inspector below",
+            (Self::StackedRight, true) => "右侧堆叠：两面板同在右侧",
+            (Self::StackedRight, false) => "Stacked right: both on the right",
+            (Self::Floating, true) => "浮动：面板悬浮于场景之上",
+            (Self::Floating, false) => "Floating: panels over the scene",
+            (Self::Focus, true) => "专注：隐藏全部面板",
+            (Self::Focus, false) => "Focus: hide both panels",
+        }
+    }
+}
+
+/// Where both panels and the rail go (persisted).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelPrefs {
+    pub workbench: PanelPlacement,
+    pub inspector: PanelPlacement,
+    /// When both share an edge: the workbench's share of it (0.2..=0.8).
+    pub split: f32,
+    pub rail: RailSide,
+}
+
+impl Default for PanelPrefs {
+    fn default() -> Self {
+        Self {
+            workbench: PanelPlacement::docked(DockSide::Left, 340.0),
+            inspector: PanelPlacement {
+                float_pos: [-1.0, -1.0], // resolved to the right half on first float
+                ..PanelPlacement::docked(DockSide::Right, 360.0)
+            },
+            split: 0.5,
+            rail: RailSide::Left,
+        }
+    }
+}
+
+impl PanelPrefs {
+    pub fn get(&self, id: PanelId) -> &PanelPlacement {
+        match id {
+            PanelId::Workbench => &self.workbench,
+            PanelId::Inspector => &self.inspector,
+        }
+    }
+
+    pub fn get_mut(&mut self, id: PanelId) -> &mut PanelPlacement {
+        match id {
+            PanelId::Workbench => &mut self.workbench,
+            PanelId::Inspector => &mut self.inspector,
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        self.workbench = self.workbench.sanitized();
+        self.inspector = self.inspector.sanitized();
+        self.split = if self.split.is_finite() {
+            self.split.clamp(0.2, 0.8)
+        } else {
+            0.5
+        };
+        self
+    }
+
+    pub fn toggle(&mut self, id: PanelId) {
+        let p = self.get_mut(id);
+        p.open = !p.open;
+    }
+
+    /// Moves a panel to `side`. A panel joining another on an edge takes its thickness, so
+    /// the two share one column (or row). Floating keeps `float_rect` when given.
+    pub fn dock(&mut self, id: PanelId, side: DockSide, float_rect: Option<Rect>) {
+        let other = *self.get(id.other());
+        let p = self.get_mut(id);
+        p.side = side;
+        p.open = true;
+        match side {
+            DockSide::Float => {
+                if let Some(r) = float_rect {
+                    p.float_pos = [r.left(), r.top()];
+                    p.float_size = [r.width().max(MIN_FLOAT.x), r.height().max(MIN_FLOAT.y)];
+                }
+            }
+            edge => {
+                p.last_edge = edge;
+                if other.side == edge {
+                    if edge.is_vertical_edge() {
+                        p.width = other.width;
+                    } else {
+                        p.height = other.height;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn apply_preset(&mut self, preset: LayoutPreset) {
+        let (wb, ins) = (self.workbench, self.inspector);
+        let keep = |mut p: PanelPlacement, side: DockSide| {
+            p.open = true;
+            p.side = side;
+            if side != DockSide::Float {
+                p.last_edge = side;
+            }
+            p
+        };
+        match preset {
+            LayoutPreset::Classic => {
+                self.workbench = keep(wb, DockSide::Left);
+                self.inspector = keep(ins, DockSide::Right);
+            }
+            LayoutPreset::Mirrored => {
+                self.workbench = keep(wb, DockSide::Right);
+                self.inspector = keep(ins, DockSide::Left);
+            }
+            LayoutPreset::BottomDrawer => {
+                self.workbench = keep(wb, DockSide::Left);
+                self.inspector = keep(ins, DockSide::Bottom);
+                self.inspector.height = self.inspector.height.max(280.0);
+            }
+            LayoutPreset::StackedRight => {
+                self.workbench = keep(wb, DockSide::Right);
+                self.inspector = keep(ins, DockSide::Right);
+                let w = wb.width.max(ins.width);
+                self.workbench.width = w;
+                self.inspector.width = w;
+                self.split = 0.45;
+            }
+            LayoutPreset::Floating => {
+                self.workbench = keep(wb, DockSide::Float);
+                self.inspector = keep(ins, DockSide::Float);
+                self.workbench.float_pos = [70.0, 76.0];
+                // A negative position means "the right half of whatever window this is".
+                self.inspector.float_pos = [-1.0, -1.0];
+            }
+            LayoutPreset::Focus => {
+                self.workbench.open = false;
+                self.inspector.open = false;
+            }
+        }
+    }
+}
+
+/// One panel's place this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PanelFrame {
+    /// Where it is drawn (already slid out by `1 - shown`).
+    pub rect: Rect,
+    /// Where it is when fully shown.
+    pub home: Rect,
+    pub shown: f32,
+    pub side: DockSide,
+}
+
+/// The arrangement of a frame (points).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockLayout {
+    pub screen: Rect,
+    /// Everything under the top bar, inside the margins.
+    pub area: Rect,
+    /// The part of the scene no docked panel covers.
+    pub free: Rect,
+    pub frames: [PanelFrame; 2],
+    /// The divider between two panels sharing an edge, when both are shown.
+    pub divider: Option<(DockSide, Rect)>,
+    pub rail: RailSide,
+}
+
+impl DockLayout {
+    pub fn frame(&self, id: PanelId) -> &PanelFrame {
+        &self.frames[id.index()]
+    }
+
+    /// Lays out the panels. `shown` animates each panel in (1) and out (0); a panel in
+    /// `dragging` floats at that rect and covers nothing.
+    pub fn compute(
+        screen: Rect,
+        prefs: &PanelPrefs,
+        shown: [f32; 2],
+        dragging: Option<(PanelId, Rect)>,
+    ) -> Self {
+        let area = Rect::from_min_max(
+            Pos2::new(
+                screen.left() + MARGIN,
+                screen.top() + MARGIN + BAR_HEIGHT + GAP,
+            ),
+            Pos2::new(
+                (screen.right() - MARGIN).max(screen.left() + MARGIN + 80.0),
+                (screen.bottom() - MARGIN).max(screen.top() + MARGIN + BAR_HEIGHT + GAP + 80.0),
+            ),
+        );
+        let side_of = |id: PanelId| match dragging {
+            Some((d, _)) if d == id => DockSide::Float,
+            _ => prefs.get(id).side,
+        };
+        let s = |id: PanelId| shown[id.index()].clamp(0.0, 1.0);
+        let members = |side: DockSide| -> Vec<PanelId> {
+            PanelId::ALL
+                .into_iter()
+                .filter(|&id| side_of(id) == side)
+                .collect()
+        };
+        // One thickness per edge: the larger of its panels'.
+        let thickness = |side: DockSide| -> (f32, f32) {
+            let m = members(side);
+            let full = m
+                .iter()
+                .map(|&id| {
+                    let p = prefs.get(id);
+                    if side.is_vertical_edge() {
+                        p.width
+                    } else {
+                        p.height
+                    }
+                })
+                .fold(0.0_f32, f32::max);
+            let vis = m.iter().map(|&id| s(id)).fold(0.0_f32, f32::max);
+            (full, vis)
+        };
+        let (wl, sl) = thickness(DockSide::Left);
+        let (wr, sr) = thickness(DockSide::Right);
+        let (ht, st) = thickness(DockSide::Top);
+        let (hb, sb) = thickness(DockSide::Bottom);
+        // Narrow or short windows squeeze the panels but keep some scene.
+        let budget_x = (area.width() - 2.0 * GAP - 280.0).max(200.0);
+        let want_x = wl * sl + wr * sr;
+        let kx = if want_x > budget_x {
+            budget_x / want_x
+        } else {
+            1.0
+        };
+        let (wl, wr) = (wl * kx, wr * kx);
+        let budget_y = (area.height() - 2.0 * GAP - 180.0).max(120.0);
+        let want_y = ht * st + hb * sb;
+        let ky = if want_y > budget_y {
+            budget_y / want_y
+        } else {
+            1.0
+        };
+        let (ht, hb) = (ht * ky, hb * ky);
+
+        let carve_l = (wl + GAP) * sl;
+        let carve_r = (wr + GAP) * sr;
+        let carve_t = (ht + GAP) * st;
+        let carve_b = (hb + GAP) * sb;
+        let free = Rect::from_min_max(
+            Pos2::new(area.left() + carve_l, area.top() + carve_t),
+            Pos2::new(area.right() - carve_r, area.bottom() - carve_b),
+        );
+        let free = Rect::from_min_max(
+            free.min,
+            Pos2::new(
+                free.right().max(free.left() + 40.0),
+                free.bottom().max(free.top() + 40.0),
+            ),
+        );
+
+        let mut frames = [PanelFrame {
+            rect: Rect::NOTHING,
+            home: Rect::NOTHING,
+            shown: 0.0,
+            side: DockSide::Float,
+        }; 2];
+        let mut divider = None;
+        let workbench_share = prefs.split.clamp(0.2, 0.8);
+        let slide = MARGIN + 28.0;
+        for side in DockSide::EDGES {
+            let m = members(side);
+            if m.is_empty() {
+                continue;
+            }
+            // The strip this edge's panels share.
+            let strip = match side {
+                DockSide::Left => {
+                    Rect::from_min_max(area.min, Pos2::new(area.left() + wl, area.bottom()))
+                }
+                DockSide::Right => {
+                    Rect::from_min_max(Pos2::new(area.right() - wr, area.top()), area.max)
+                }
+                // Top and bottom run between the side columns.
+                DockSide::Top => Rect::from_min_max(
+                    Pos2::new(area.left() + carve_l, area.top()),
+                    Pos2::new(area.right() - carve_r, area.top() + ht),
+                ),
+                DockSide::Bottom => Rect::from_min_max(
+                    Pos2::new(area.left() + carve_l, area.bottom() - hb),
+                    Pos2::new(area.right() - carve_r, area.bottom()),
+                ),
+                DockSide::Float => unreachable!(),
+            };
+            let along_vertical = side.is_vertical_edge();
+            let len = if along_vertical {
+                strip.height()
+            } else {
+                strip.width()
+            };
+            let start = if along_vertical {
+                strip.top()
+            } else {
+                strip.left()
+            };
+            // Shares of the strip: weights fade with `shown`, so one panel leaving gives the
+            // other its room smoothly.
+            let weights: Vec<f32> = m
+                .iter()
+                .map(|&id| {
+                    let share = if m.len() == 1 {
+                        1.0
+                    } else if id == PanelId::Workbench {
+                        workbench_share
+                    } else {
+                        1.0 - workbench_share
+                    };
+                    share * s(id)
+                })
+                .collect();
+            let total_w: f32 = weights.iter().sum();
+            // Two panels split the strip only while both are (at least partly) shown.
+            let both = m.len() == 2 && total_w > 1e-6 && weights.iter().all(|w| *w > 0.0);
+            let gap = if both {
+                GAP * s(m[0]).min(s(m[1]))
+            } else {
+                0.0
+            };
+            let usable = len - gap;
+            let mut cursor = start;
+            for (k, &id) in m.iter().enumerate() {
+                let shown_k = s(id);
+                // A panel that is (nearly) alone takes the whole strip.
+                let l = if both && shown_k > 1e-3 {
+                    usable * weights[k] / total_w
+                } else {
+                    len
+                };
+                let from = if both && shown_k > 1e-3 {
+                    cursor
+                } else {
+                    start
+                };
+                let home = if along_vertical {
+                    Rect::from_min_max(
+                        Pos2::new(strip.left(), from),
+                        Pos2::new(strip.right(), from + l),
+                    )
+                } else {
+                    Rect::from_min_max(
+                        Pos2::new(from, strip.top()),
+                        Pos2::new(from + l, strip.bottom()),
+                    )
+                };
+                if both && shown_k > 1e-3 {
+                    cursor = from + l + gap;
+                }
+                let thick = if along_vertical {
+                    home.width()
+                } else {
+                    home.height()
+                };
+                let out = side.outward() * (thick + slide) * (1.0 - shown_k);
+                frames[id.index()] = PanelFrame {
+                    rect: home.translate(out),
+                    home,
+                    shown: shown_k,
+                    side,
+                };
+            }
+            if both && s(m[0]) > 0.5 && s(m[1]) > 0.5 {
+                let a = frames[m[0].index()].home;
+                let r = if along_vertical {
+                    Rect::from_min_max(
+                        Pos2::new(a.left(), a.bottom()),
+                        Pos2::new(a.right(), a.bottom() + gap),
+                    )
+                } else {
+                    Rect::from_min_max(
+                        Pos2::new(a.right(), a.top()),
+                        Pos2::new(a.right() + gap, a.bottom()),
+                    )
+                };
+                divider = Some((side, r));
+            }
+        }
+        for id in PanelId::ALL {
+            if side_of(id) != DockSide::Float {
+                continue;
+            }
+            let home = match dragging {
+                Some((d, r)) if d == id => r,
+                _ => float_rect(screen, prefs.get(id), id),
+            };
+            let shown_k = s(id);
+            frames[id.index()] = PanelFrame {
+                // Floating panels rise a little as they appear.
+                rect: home.translate(Vec2::new(0.0, 18.0 * (1.0 - shown_k))),
+                home,
+                shown: shown_k,
+                side: DockSide::Float,
+            };
+        }
+        Self {
+            screen,
+            area,
+            free,
+            frames,
+            divider,
+            rail: prefs.rail,
+        }
+    }
+
+    /// The free space as a share of the screen: `(centre, size)` for camera framing.
+    pub fn free_region_normalized(&self) -> ([f32; 2], [f32; 2]) {
+        let s = self.screen;
+        let f = self.free;
+        (
+            [
+                (f.center().x - s.left()) / s.width().max(1.0),
+                (f.center().y - s.top()) / s.height().max(1.0),
+            ],
+            [
+                f.width() / s.width().max(1.0),
+                f.height() / s.height().max(1.0),
+            ],
+        )
+    }
+
+    /// Small tabs on the window's edges for panels that are docked there but hidden: click
+    /// or pull one to slide its panel back.
+    pub fn peek_tabs(&self, prefs: &PanelPrefs) -> Vec<(PanelId, Rect, DockSide)> {
+        let mut tabs = Vec::new();
+        for id in PanelId::ALL {
+            let p = prefs.get(id);
+            let f = self.frame(id);
+            if p.open || f.side == DockSide::Float || f.shown > 0.02 {
+                continue;
+            }
+            let (thick, long) = (12.0, 72.0);
+            let c = f.home.center();
+            let s = self.screen;
+            let r = match f.side {
+                DockSide::Left => Rect::from_center_size(
+                    Pos2::new(s.left() + thick * 0.5 + 2.0, c.y),
+                    Vec2::new(thick, long),
+                ),
+                DockSide::Right => Rect::from_center_size(
+                    Pos2::new(s.right() - thick * 0.5 - 2.0, c.y),
+                    Vec2::new(thick, long),
+                ),
+                DockSide::Top => Rect::from_center_size(
+                    Pos2::new(c.x, self.area.top() + thick * 0.5 - GAP * 0.5),
+                    Vec2::new(long, thick),
+                ),
+                DockSide::Bottom => Rect::from_center_size(
+                    Pos2::new(c.x, s.bottom() - thick * 0.5 - 2.0),
+                    Vec2::new(long, thick),
+                ),
+                DockSide::Float => continue,
+            };
+            tabs.push((id, r, f.side));
+        }
+        tabs
+    }
+}
+
+/// A floating panel's rect, kept on the window (a negative stored position means "place it
+/// in the right half").
+pub fn float_rect(screen: Rect, p: &PanelPlacement, id: PanelId) -> Rect {
+    let max = Vec2::new(
+        (screen.width() - 2.0 * MARGIN).max(MIN_FLOAT.x),
+        (screen.height() - 2.0 * MARGIN - BAR_HEIGHT - GAP).max(MIN_FLOAT.y),
+    );
+    let size = Vec2::new(p.float_size[0], p.float_size[1]).min(max);
+    let pos = if p.float_pos[0] < 0.0 || p.float_pos[1] < 0.0 {
+        let x = match id {
+            PanelId::Workbench => screen.left() + 70.0,
+            PanelId::Inspector => screen.right() - size.x - 70.0,
+        };
+        Pos2::new(x, screen.top() + MARGIN + BAR_HEIGHT + GAP + 24.0)
+    } else {
+        screen.min + Vec2::new(p.float_pos[0], p.float_pos[1])
+    };
+    clamp_onto(screen, Rect::from_min_size(pos, size))
+}
+
+/// Moves `r` (not resizing it) so it lies inside the window below the top bar.
+pub fn clamp_onto(screen: Rect, r: Rect) -> Rect {
+    let lo = Pos2::new(
+        screen.left() + 4.0,
+        screen.top() + MARGIN + BAR_HEIGHT + 4.0,
+    );
+    let hi = Pos2::new(screen.right() - 4.0, screen.bottom() - 4.0);
+    let x = r.left().clamp(lo.x, (hi.x - r.width()).max(lo.x));
+    let y = r.top().clamp(lo.y, (hi.y - r.height()).max(lo.y));
+    Rect::from_min_size(Pos2::new(x, y), r.size())
+}
+
+/// The edge a panel dropped at `pointer` docks to: near an edge of the window docks there,
+/// anywhere else floats.
+pub fn drop_target(screen: Rect, pointer: Pos2) -> DockSide {
+    let zone_x = (screen.width() * 0.1).clamp(56.0, 120.0);
+    let zone_y = (screen.height() * 0.12).clamp(56.0, 120.0);
+    let top = screen.top() + MARGIN + BAR_HEIGHT;
+    let d = [
+        (DockSide::Left, (pointer.x - screen.left()) / zone_x),
+        (DockSide::Right, (screen.right() - pointer.x) / zone_x),
+        (DockSide::Top, (pointer.y - top) / zone_y),
+        (DockSide::Bottom, (screen.bottom() - pointer.y) / zone_y),
+    ];
+    d.into_iter()
+        .filter(|(_, v)| *v < 1.0)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(side, _)| side)
+        .unwrap_or(DockSide::Float)
+}
+
+/// A flick at the end of a drag: fast enough toward an edge, the panel is put away there.
+pub fn flick_edge(velocity: Vec2, travelled: Vec2) -> Option<DockSide> {
+    let speed = velocity.length();
+    if speed < 1100.0 || travelled.length() < 36.0 {
+        return None;
+    }
+    let side = if velocity.x.abs() > velocity.y.abs() * 1.3 {
+        if velocity.x < 0.0 {
+            DockSide::Left
+        } else {
+            DockSide::Right
+        }
+    } else if velocity.y.abs() > velocity.x.abs() * 1.3 {
+        if velocity.y < 0.0 {
+            DockSide::Top
+        } else {
+            DockSide::Bottom
+        }
+    } else {
+        return None;
+    };
+    // It must also have moved that way, not just twitched at the end.
+    (travelled.dot(side.outward()) > 24.0).then_some(side)
+}
+
+/// Which edges of a panel can be dragged to resize it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Edges {
+    pub left: bool,
+    pub right: bool,
+    pub top: bool,
+    pub bottom: bool,
+}
+
+impl Edges {
+    /// The edge that faces the scene, or all of them for a floating panel.
+    pub fn for_side(side: DockSide) -> Self {
+        match side {
+            DockSide::Left => Self {
+                right: true,
+                ..Self::default()
+            },
+            DockSide::Right => Self {
+                left: true,
+                ..Self::default()
+            },
+            DockSide::Top => Self {
+                bottom: true,
+                ..Self::default()
+            },
+            DockSide::Bottom => Self {
+                top: true,
+                ..Self::default()
+            },
+            DockSide::Float => Self {
+                left: true,
+                right: true,
+                top: true,
+                bottom: true,
+            },
+        }
+    }
+}
+
+/// `rect` resized by dragging `grab` edges by `delta`, respecting the minimum size.
+pub fn resize_rect(rect: Rect, grab: Edges, delta: Vec2) -> Rect {
+    let mut r = rect;
+    if grab.left {
+        r.min.x = (r.min.x + delta.x).min(r.max.x - MIN_FLOAT.x.min(MIN_WIDTH));
+    }
+    if grab.right {
+        r.max.x = (r.max.x + delta.x).max(r.min.x + MIN_FLOAT.x.min(MIN_WIDTH));
+    }
+    if grab.top {
+        r.min.y = (r.min.y + delta.y).min(r.max.y - MIN_HEIGHT);
+    }
+    if grab.bottom {
+        r.max.y = (r.max.y + delta.y).max(r.min.y + MIN_HEIGHT);
+    }
+    r
+}
+
+// ---- Interaction: grips, edges, dividers, peek tabs and the drop preview. ----
+
+/// What happened on a panel's chrome this frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChromeEvents {
+    pub drag_started: Option<Pos2>,
+    pub dragging: Option<Pos2>,
+    pub drag_stopped: Option<Pos2>,
+    pub double_clicked: bool,
+    /// A dock side chosen from the grip's menu; `None` inside means "hide".
+    pub menu: Option<Option<DockSide>>,
+    /// Edges dragged to resize, and by how much this frame.
+    pub resize: Option<(Edges, Vec2)>,
+}
+
+/// The grip at the top of a panel (drag to move, double-click to float or dock, right-click
+/// for a menu) and the resize edges. Call inside the panel's card.
+pub fn chrome(
+    ui: &mut egui::Ui,
+    id: PanelId,
+    rect: Rect,
+    side: DockSide,
+    zh: bool,
+) -> ChromeEvents {
+    use crate::ui::theme::{accent, wash};
+    use egui::{CursorIcon, Sense, Stroke};
+    let mut ev = ChromeEvents::default();
+    let base = egui::Id::unique(("panel_chrome", id.index()));
+
+    // Grip: the strip above the tabs.
+    let grip = Rect::from_min_max(
+        Pos2::new(rect.left() + 22.0, rect.top() + 1.0),
+        Pos2::new(rect.right() - 22.0, rect.top() + 13.0),
+    );
+    let resp = ui
+        .interact(grip, base.with("grip"), Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::Grab)
+        .on_hover_text(if zh {
+            "拖动停靠到任意边缘 · 双击浮动/停靠 · 右键更多 · 快速甩向边缘可收起"
+        } else {
+            "Drag to dock to any edge · double-click to float/dock · right-click for more · flick to an edge to hide"
+        });
+    let active = resp.hovered() || resp.dragged();
+    let bar = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.top() + 7.0),
+        Vec2::new(if active { 46.0 } else { 34.0 }, 4.0),
+    );
+    ui.painter()
+        .rect_filled(bar, 2.0, if active { accent() } else { wash(70) });
+    if resp.dragged() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    let pointer = ui.ctx().pointer_interact_pos();
+    if resp.drag_started() {
+        ev.drag_started = pointer;
+    }
+    if resp.dragged() {
+        ev.dragging = pointer;
+    }
+    if resp.drag_stopped() {
+        ev.drag_stopped = pointer.or(ui.ctx().input(|i| i.pointer.latest_pos()));
+    }
+    if resp.double_clicked() {
+        ev.double_clicked = true;
+    }
+    resp.context_menu(|ui| {
+        for s in [
+            DockSide::Left,
+            DockSide::Right,
+            DockSide::Top,
+            DockSide::Bottom,
+            DockSide::Float,
+        ] {
+            if ui
+                .add_enabled(s != side, egui::Button::new(s.label(zh)))
+                .clicked()
+            {
+                ev.menu = Some(Some(s));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui
+            .button(if zh { "隐藏面板" } else { "Hide panel" })
+            .clicked()
+        {
+            ev.menu = Some(None);
+            ui.close();
+        }
+    });
+
+    // Resize edges: thin strips inside the card, corners first so they win.
+    let edges = Edges::for_side(side);
+    let t = 6.0;
+    let c = 14.0;
+    let mut zones: Vec<(Rect, Edges, CursorIcon)> = Vec::new();
+    if side == DockSide::Float {
+        let corner = |x: f32, y: f32| Rect::from_center_size(Pos2::new(x, y), Vec2::splat(c));
+        zones.push((
+            corner(rect.right() - c * 0.5, rect.bottom() - c * 0.5),
+            Edges {
+                right: true,
+                bottom: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNwSe,
+        ));
+        zones.push((
+            corner(rect.left() + c * 0.5, rect.bottom() - c * 0.5),
+            Edges {
+                left: true,
+                bottom: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNeSw,
+        ));
+        zones.push((
+            corner(rect.right() - c * 0.5, rect.top() + c * 0.5),
+            Edges {
+                right: true,
+                top: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNeSw,
+        ));
+        zones.push((
+            corner(rect.left() + c * 0.5, rect.top() + c * 0.5),
+            Edges {
+                left: true,
+                top: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNwSe,
+        ));
+    }
+    if edges.right {
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.right() - t, rect.top() + c),
+                Pos2::new(rect.right(), rect.bottom() - c),
+            ),
+            Edges {
+                right: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeHorizontal,
+        ));
+    }
+    if edges.left {
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.left(), rect.top() + c),
+                Pos2::new(rect.left() + t, rect.bottom() - c),
+            ),
+            Edges {
+                left: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeHorizontal,
+        ));
+    }
+    if edges.bottom {
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.left() + c, rect.bottom() - t),
+                Pos2::new(rect.right() - c, rect.bottom()),
+            ),
+            Edges {
+                bottom: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeVertical,
+        ));
+    }
+    if edges.top {
+        // Below the grip, so the two never fight.
+        let top = if side == DockSide::Float {
+            rect.top() + 13.0
+        } else {
+            rect.top()
+        };
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.left() + c, top),
+                Pos2::new(rect.right() - c, top + t),
+            ),
+            Edges {
+                top: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeVertical,
+        ));
+    }
+    for (k, (zone, e, cursor)) in zones.into_iter().enumerate() {
+        let r = ui
+            .interact(zone, base.with(("edge", k)), Sense::drag())
+            .on_hover_cursor(cursor);
+        if r.hovered() || r.dragged() {
+            let p = ui.painter();
+            let line = |a: Pos2, b: Pos2| {
+                p.line_segment([a, b], Stroke::new(2.0, accent().gamma_multiply(0.7)))
+            };
+            if e.right && !e.top && !e.bottom {
+                line(
+                    Pos2::new(rect.right() - 2.0, rect.center().y - 22.0),
+                    Pos2::new(rect.right() - 2.0, rect.center().y + 22.0),
+                );
+            } else if e.left && !e.top && !e.bottom {
+                line(
+                    Pos2::new(rect.left() + 2.0, rect.center().y - 22.0),
+                    Pos2::new(rect.left() + 2.0, rect.center().y + 22.0),
+                );
+            } else if e.bottom && !e.left && !e.right {
+                line(
+                    Pos2::new(rect.center().x - 22.0, rect.bottom() - 2.0),
+                    Pos2::new(rect.center().x + 22.0, rect.bottom() - 2.0),
+                );
+            } else if e.top && !e.left && !e.right {
+                line(
+                    Pos2::new(rect.center().x - 22.0, rect.top() + 2.0),
+                    Pos2::new(rect.center().x + 22.0, rect.top() + 2.0),
+                );
+            }
+        }
+        if r.dragged() {
+            ui.ctx().set_cursor_icon(cursor);
+            let d = r.drag_delta();
+            if d != Vec2::ZERO {
+                ev.resize = Some((e, d));
+            }
+        }
+    }
+    ev
+}
+
+/// The divider between two panels sharing an edge. Returns the drag along the edge.
+pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect) -> Option<f32> {
+    use crate::ui::theme::{accent, wash};
+    let vertical_stack = side.is_vertical_edge();
+    let hit = if vertical_stack {
+        rect.expand2(Vec2::new(0.0, 3.0))
+    } else {
+        rect.expand2(Vec2::new(3.0, 0.0))
+    };
+    let mut out = None;
+    egui::Area::new(egui::Id::unique("panel_divider"))
+        .order(egui::Order::Middle)
+        .fixed_pos(hit.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let r = ui
+                .allocate_rect(hit, egui::Sense::drag())
+                .on_hover_cursor(if vertical_stack {
+                    egui::CursorIcon::ResizeRow
+                } else {
+                    egui::CursorIcon::ResizeColumn
+                });
+            let active = r.hovered() || r.dragged();
+            let c = hit.center();
+            let bar = if vertical_stack {
+                Rect::from_center_size(c, Vec2::new(if active { 52.0 } else { 36.0 }, 4.0))
+            } else {
+                Rect::from_center_size(c, Vec2::new(4.0, if active { 52.0 } else { 36.0 }))
+            };
+            ui.painter()
+                .rect_filled(bar, 2.0, if active { accent() } else { wash(60) });
+            if r.dragged() {
+                let d = r.drag_delta();
+                out = Some(if vertical_stack { d.y } else { d.x });
+            }
+        });
+    out
+}
+
+/// A peek tab for a hidden panel. Returns `true` when it is clicked or pulled inward.
+pub fn peek_tab(ctx: &egui::Context, id: PanelId, rect: Rect, side: DockSide, zh: bool) -> bool {
+    use crate::ui::glass::{self, GlassKind, SPRING_SLIDE};
+    use crate::ui::theme::{accent, text_secondary};
+    let key = egui::Id::unique(("peek_tab", id.index()));
+    let hovered_before = ctx.data(|d| d.get_temp::<bool>(key.with("hot")).unwrap_or(false));
+    let grow = glass::spring(
+        ctx,
+        key.with("grow"),
+        if hovered_before { 1.0 } else { 0.0 },
+        SPRING_SLIDE,
+    )
+    .clamp(0.0, 1.5);
+    let inward = -side.outward();
+    let extra = 10.0 * grow;
+    // Grow inward from the edge.
+    let r = match side {
+        DockSide::Left => Rect::from_min_max(rect.min, rect.max + Vec2::new(extra, 0.0)),
+        DockSide::Right => Rect::from_min_max(rect.min - Vec2::new(extra, 0.0), rect.max),
+        DockSide::Top => Rect::from_min_max(rect.min, rect.max + Vec2::new(0.0, extra)),
+        _ => Rect::from_min_max(rect.min - Vec2::new(0.0, extra), rect.max),
+    };
+    glass::push(
+        ctx,
+        r,
+        r.width().min(r.height()) * 0.5,
+        GlassKind::Dock,
+        1.0,
+    );
+    let mut open = false;
+    egui::Area::new(key)
+        .order(egui::Order::Middle)
+        .fixed_pos(r.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let resp = ui
+                .allocate_rect(r, egui::Sense::click_and_drag())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(match (id, zh) {
+                    (PanelId::Workbench, true) => "展开工作台（点击或向内拉）",
+                    (PanelId::Workbench, false) => "Show the workbench (click or pull)",
+                    (PanelId::Inspector, true) => "展开检视器（点击或向内拉）",
+                    (PanelId::Inspector, false) => "Show the inspector (click or pull)",
+                });
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(key.with("hot"), resp.hovered() || resp.dragged()));
+            if resp.clicked() {
+                open = true;
+            }
+            if resp.dragged() {
+                let pulled: f32 = ui
+                    .ctx()
+                    .data(|d| d.get_temp(key.with("pull")).unwrap_or(0.0));
+                let pulled = pulled + resp.drag_delta().dot(inward);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(key.with("pull"), pulled));
+                if pulled > 22.0 {
+                    open = true;
+                }
+            } else {
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(key.with("pull"), 0.0_f32));
+            }
+            // A chevron pointing into the window.
+            let c = r.center();
+            let n = Vec2::new(-inward.y, inward.x);
+            let col = if resp.hovered() {
+                accent()
+            } else {
+                text_secondary()
+            };
+            ui.painter().add(egui::Shape::line(
+                vec![
+                    c - inward * 2.0 + n * 4.0,
+                    c + inward * 2.0,
+                    c - inward * 2.0 - n * 4.0,
+                ],
+                egui::Stroke::new(1.6, col),
+            ));
+        });
+    if open {
+        ctx.data_mut(|d| d.insert_temp(key.with("hot"), false));
+    }
+    open
+}
+
+/// While a panel is dragged: where it would land, and magnets on the window's edges.
+pub fn paint_drop_preview(
+    ctx: &egui::Context,
+    screen: Rect,
+    area: Rect,
+    target: DockSide,
+    preview: Option<Rect>,
+) {
+    use crate::ui::theme::{accent, wash};
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("dock_preview"),
+    ));
+    let a = accent();
+    if let Some(r) = preview {
+        painter.rect_filled(
+            r,
+            22.0,
+            egui::Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 40),
+        );
+        painter.rect_stroke(
+            r,
+            22.0,
+            egui::Stroke::new(1.5, a.gamma_multiply(0.85)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let magnets = [
+        (
+            DockSide::Left,
+            Rect::from_center_size(
+                Pos2::new(screen.left() + 8.0, area.center().y),
+                Vec2::new(5.0, 64.0),
+            ),
+        ),
+        (
+            DockSide::Right,
+            Rect::from_center_size(
+                Pos2::new(screen.right() - 8.0, area.center().y),
+                Vec2::new(5.0, 64.0),
+            ),
+        ),
+        (
+            DockSide::Top,
+            Rect::from_center_size(
+                Pos2::new(area.center().x, area.top() + 4.0),
+                Vec2::new(64.0, 5.0),
+            ),
+        ),
+        (
+            DockSide::Bottom,
+            Rect::from_center_size(
+                Pos2::new(area.center().x, screen.bottom() - 8.0),
+                Vec2::new(64.0, 5.0),
+            ),
+        ),
+    ];
+    for (side, r) in magnets {
+        let on = side == target;
+        painter.rect_filled(
+            r.expand(if on { 2.0 } else { 0.0 }),
+            3.0,
+            if on { a } else { wash(90) },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen() -> Rect {
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(1480.0, 920.0))
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    #[test]
+    fn classic_layout_leaves_free_space_between_open_cards() {
+        let p = PanelPrefs::default();
+        let l = DockLayout::compute(screen(), &p, [1.0, 1.0], None);
+        let (wb, ins) = (
+            l.frame(PanelId::Workbench).rect,
+            l.frame(PanelId::Inspector).rect,
+        );
+        assert!(approx(wb.left(), MARGIN));
+        assert!(approx(ins.right(), 1480.0 - MARGIN));
+        assert!(approx(l.free.left(), wb.right() + GAP));
+        assert!(approx(l.free.right(), ins.left() - GAP));
+        assert!(l.free.top() > BAR_HEIGHT);
+        assert!(l.divider.is_none());
+        let (c, s) = l.free_region_normalized();
+        assert!(c[0] > 0.0 && c[0] < 1.0 && s[0] < 1.0);
+    }
+
+    #[test]
+    fn hidden_panels_slide_off_screen_and_free_the_scene() {
+        let mut p = PanelPrefs::default();
+        p.apply_preset(LayoutPreset::Focus);
+        let l = DockLayout::compute(screen(), &p, [0.0, 0.0], None);
+        assert!(l.frame(PanelId::Workbench).rect.right() < 0.0);
+        assert!(l.frame(PanelId::Inspector).rect.left() > 1480.0);
+        assert!(approx(l.free.left(), MARGIN));
+        assert!(approx(l.free.right(), 1480.0 - MARGIN));
+        // And each hidden edge panel gets a peek tab on its own edge.
+        let tabs = l.peek_tabs(&p);
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.iter().any(|(id, r, side)| *id == PanelId::Workbench
+            && *side == DockSide::Left
+            && r.left() < 10.0));
+        assert!(tabs
+            .iter()
+            .any(|(_, r, side)| *side == DockSide::Right && r.right() > 1470.0));
+    }
+
+    #[test]
+    fn narrow_windows_squeeze_the_panels_but_keep_a_scene() {
+        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
+        let mut p = PanelPrefs::default();
+        p.workbench.width = 500.0;
+        p.inspector.width = 500.0;
+        let l = DockLayout::compute(narrow, &p, [1.0, 1.0], None);
+        assert!(l.free.width() >= 279.0, "free {}", l.free.width());
+        assert!(l.frame(PanelId::Workbench).rect.width() < 500.0);
+    }
+
+    #[test]
+    fn bottom_drawer_runs_between_the_columns_and_lifts_the_scene() {
+        let mut p = PanelPrefs::default();
+        p.apply_preset(LayoutPreset::BottomDrawer);
+        let l = DockLayout::compute(screen(), &p, [1.0, 1.0], None);
+        let wb = l.frame(PanelId::Workbench).rect;
+        let ins = l.frame(PanelId::Inspector).rect;
+        assert_eq!(l.frame(PanelId::Inspector).side, DockSide::Bottom);
+        assert!(approx(ins.bottom(), 920.0 - MARGIN));
+        assert!(
+            approx(ins.left(), wb.right() + GAP),
+            "drawer starts after the column"
+        );
+        assert!(approx(ins.right(), 1480.0 - MARGIN));
+        assert!(approx(l.free.bottom(), ins.top() - GAP));
+        assert!(
+            approx(wb.bottom(), 920.0 - MARGIN),
+            "the column keeps the full height"
+        );
+    }
+
+    #[test]
+    fn panels_sharing_an_edge_split_it_with_a_divider() {
+        let mut p = PanelPrefs::default();
+        p.apply_preset(LayoutPreset::StackedRight);
+        p.split = 0.3;
+        let l = DockLayout::compute(screen(), &p, [1.0, 1.0], None);
+        let wb = l.frame(PanelId::Workbench).rect;
+        let ins = l.frame(PanelId::Inspector).rect;
+        assert!(approx(wb.left(), ins.left()) && approx(wb.width(), ins.width()));
+        assert!(approx(ins.top(), wb.bottom() + GAP));
+        let total = wb.height() + ins.height();
+        assert!((wb.height() / total - 0.3).abs() < 1e-3);
+        let (side, div) = l.divider.expect("a divider");
+        assert_eq!(side, DockSide::Right);
+        assert!(approx(div.top(), wb.bottom()) && approx(div.bottom(), ins.top()));
+        assert!(
+            approx(l.free.left(), MARGIN),
+            "the scene keeps the left edge"
+        );
+        // Hiding one gives the other the whole column.
+        let l = DockLayout::compute(screen(), &p, [1.0, 0.0], None);
+        let wb = l.frame(PanelId::Workbench).rect;
+        assert!(approx(wb.height(), l.area.height()));
+        assert!(l.divider.is_none());
+    }
+
+    #[test]
+    fn a_dragged_panel_floats_and_covers_nothing() {
+        let p = PanelPrefs::default();
+        let ghost = Rect::from_min_size(Pos2::new(600.0, 300.0), Vec2::new(360.0, 500.0));
+        let l = DockLayout::compute(screen(), &p, [1.0, 1.0], Some((PanelId::Workbench, ghost)));
+        assert_eq!(l.frame(PanelId::Workbench).rect, ghost);
+        assert!(approx(l.free.left(), MARGIN));
+    }
+
+    #[test]
+    fn floating_panels_stay_on_the_window() {
+        let mut p = PanelPrefs::default();
+        p.apply_preset(LayoutPreset::Floating);
+        p.workbench.float_pos = [5000.0, -300.0];
+        let l = DockLayout::compute(screen(), &p, [1.0, 1.0], None);
+        for id in PanelId::ALL {
+            let r = l.frame(id).rect;
+            assert!(screen().contains_rect(r), "{id:?} {r:?}");
+            assert!(r.top() >= MARGIN + BAR_HEIGHT);
+        }
+        // The inspector's default float sits in the right half.
+        assert!(l.frame(PanelId::Inspector).rect.center().x > 740.0);
+        assert!(approx(l.free.width(), l.area.width()));
+    }
+
+    #[test]
+    fn drop_zones_and_flicks() {
+        let s = screen();
+        assert_eq!(drop_target(s, Pos2::new(20.0, 400.0)), DockSide::Left);
+        assert_eq!(drop_target(s, Pos2::new(1460.0, 400.0)), DockSide::Right);
+        assert_eq!(drop_target(s, Pos2::new(700.0, 900.0)), DockSide::Bottom);
+        assert_eq!(drop_target(s, Pos2::new(700.0, 90.0)), DockSide::Top);
+        assert_eq!(drop_target(s, Pos2::new(700.0, 450.0)), DockSide::Float);
+        assert_eq!(
+            flick_edge(Vec2::new(-2400.0, 100.0), Vec2::new(-120.0, 0.0)),
+            Some(DockSide::Left)
+        );
+        assert_eq!(
+            flick_edge(Vec2::new(0.0, 2000.0), Vec2::new(0.0, 80.0)),
+            Some(DockSide::Bottom)
+        );
+        assert_eq!(
+            flick_edge(Vec2::new(-300.0, 0.0), Vec2::new(-120.0, 0.0)),
+            None,
+            "too slow"
+        );
+        assert_eq!(
+            flick_edge(Vec2::new(-2400.0, 0.0), Vec2::new(60.0, 0.0)),
+            None,
+            "moved the other way"
+        );
+    }
+
+    #[test]
+    fn joining_an_edge_shares_its_thickness_and_resizing_respects_minimums() {
+        let mut p = PanelPrefs::default();
+        p.inspector.width = 420.0;
+        p.dock(PanelId::Workbench, DockSide::Right, None);
+        assert_eq!(p.workbench.width, 420.0);
+        assert_eq!(p.workbench.last_edge, DockSide::Right);
+        let ghost = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(100.0, 90.0));
+        p.dock(PanelId::Workbench, DockSide::Float, Some(ghost));
+        assert_eq!(p.workbench.float_size, [MIN_FLOAT.x, MIN_FLOAT.y]);
+        assert_eq!(p.workbench.last_edge, DockSide::Right);
+
+        let r = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 400.0));
+        let small = resize_rect(
+            r,
+            Edges::for_side(DockSide::Float),
+            Vec2::new(-900.0, -900.0),
+        );
+        assert!(small.width() >= 249.0 && small.height() >= MIN_HEIGHT);
+        let wider = resize_rect(r, Edges::for_side(DockSide::Left), Vec2::new(50.0, 0.0));
+        assert_eq!(wider.width(), 450.0);
+        assert_eq!(wider.height(), 400.0);
+
+        let garbage = PanelPrefs {
+            split: f32::NAN,
+            workbench: PanelPlacement {
+                width: -3.0,
+                last_edge: DockSide::Float,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(garbage.split, 0.5);
+        assert_eq!(garbage.workbench.width, MIN_WIDTH);
+        assert_eq!(garbage.workbench.last_edge, DockSide::Left);
+    }
+}

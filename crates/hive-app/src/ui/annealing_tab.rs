@@ -4,8 +4,8 @@ use hive_core::AnnealStage;
 use crate::app_state::StudioState;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
-    card_frame, pill_badge, section_header, ACCENT_AMBER, ACCENT_AMBER_DIM, ACCENT_CYAN,
-    ACCENT_EMERALD, ACCENT_EMERALD_DIM, ACCENT_ROSE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose, section_header,
+    text_muted, text_primary, text_secondary,
 };
 
 /// Renders the multi-stage Annealing schedule editor and live progress indicator.
@@ -70,13 +70,13 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                 pill_badge(
                     ui,
                     lang.tr("进行中", "ACTIVE"),
-                    ACCENT_EMERALD,
-                    ACCENT_EMERALD_DIM,
+                    emerald(),
+                    emerald_dim(),
                 );
                 ui.label(
                     RichText::new(format!("#{}: {stage_name}", stage_idx + 1))
                         .strong()
-                        .color(TEXT_PRIMARY),
+                        .color(text_primary()),
                 );
             });
             let info_text = match lang {
@@ -91,20 +91,20 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                 RichText::new(info_text)
                     .size(11.5)
                     .monospace()
-                    .color(ACCENT_CYAN),
+                    .color(accent()),
             );
             ui.add(
                 ProgressBar::new(frac.clamp(0.0, 1.0))
                     .text(format!("{:.0}%", frac.clamp(0.0, 1.0) * 100.0))
-                    .fill(ACCENT_CYAN),
+                    .fill(accent()),
             );
         } else {
             ui.horizontal(|ui| {
                 pill_badge(
                     ui,
                     lang.tr("空闲", "IDLE"),
-                    ACCENT_AMBER,
-                    ACCENT_AMBER_DIM,
+                    amber(),
+                    amber_dim(),
                 );
                 ui.label(
                     RichText::new(if state.base_config.annealing.is_empty() {
@@ -113,7 +113,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                         lang.tr("退火调度已暂停或关闭", "Schedule paused or disabled")
                     })
                     .size(11.5)
-                    .color(TEXT_SECONDARY),
+                    .color(text_secondary()),
                 );
             });
         }
@@ -138,7 +138,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                         ui.label(
                             RichText::new(format!("#{}", idx + 1))
                                 .monospace()
-                                .color(TEXT_MUTED),
+                                .color(text_muted()),
                         );
                         if ui
                             .add(
@@ -153,7 +153,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
                                 .small_button(
-                                    RichText::new(lang.tr("删除", "Delete")).color(ACCENT_ROSE),
+                                    RichText::new(lang.tr("删除", "Delete")).color(rose()),
                                 )
                                 .clicked()
                             {

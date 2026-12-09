@@ -6,8 +6,7 @@ use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode};
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::theme::{
-    pill_badge, section_header, ACCENT_AMBER, ACCENT_AMBER_DIM, TEXT_MUTED, TEXT_PRIMARY,
-    TEXT_SECONDARY,
+    amber, amber_dim, pill_badge, section_header, text_muted, text_primary, text_secondary,
 };
 
 fn override_badge_and_reset<T: PartialEq>(
@@ -18,7 +17,7 @@ fn override_badge_and_reset<T: PartialEq>(
 ) -> bool {
     let mut changed = false;
     if overridden {
-        pill_badge(ui, "(*)", ACCENT_AMBER, ACCENT_AMBER_DIM);
+        pill_badge(ui, "(*)", amber(), amber_dim());
         if ui
             .small_button(lang.tr("重置", "Reset"))
             .on_hover_text(lang.tr("恢复 YAML 中的默认值", "Restore default value from YAML"))
@@ -44,7 +43,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 UiLang::Zh => format!("已修改 {count} 项"),
                 UiLang::En => format!("{count} modified"),
             };
-            pill_badge(ui, &badge_txt, ACCENT_AMBER, ACCENT_AMBER_DIM);
+            pill_badge(ui, &badge_txt, amber(), amber_dim());
         } else {
             ui.label(
                 RichText::new(lang.tr(
@@ -52,7 +51,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                     "All parameters at YAML defaults",
                 ))
                 .size(11.5)
-                .color(TEXT_MUTED),
+                .color(text_muted()),
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -85,9 +84,9 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&spec.label).size(12.0).color(if is_ov {
-                            ACCENT_AMBER
+                            amber()
                         } else {
-                            TEXT_PRIMARY
+                            text_primary()
                         }));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
@@ -103,7 +102,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                 RichText::new(def_txt)
                                     .size(10.0)
                                     .monospace()
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                         });
                     });
@@ -438,9 +437,9 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         group.clone()
                     };
                     CollapsingHeader::new(RichText::new(header_title).color(if any_overridden {
-                        ACCENT_AMBER
+                        amber()
                     } else {
-                        TEXT_PRIMARY
+                        text_primary()
                     }))
                     .id_salt(format!("fg_{group}"))
                     .default_open(any_overridden)
@@ -453,7 +452,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                     RichText::new(&item.label)
                                         .size(11.5)
                                         .monospace()
-                                        .color(if is_ov { ACCENT_AMBER } else { TEXT_SECONDARY }),
+                                        .color(if is_ov { amber() } else { text_secondary() }),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),

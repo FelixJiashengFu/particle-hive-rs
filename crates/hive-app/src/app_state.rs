@@ -1,13 +1,19 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use clap::ValueEnum;
 use hive_core::{
     parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
     ValidationMessage,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::ui::glass::GlassPrefs;
 use crate::ui::i18n::UiLang;
+use crate::ui::panels::PanelPrefs;
+use crate::ui::themes::{AppearanceState, ThemeGroup};
+use crate::ui::toasts::{push_toast, Toast, ToastKind};
 
 /// Active tab in the left studio sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +29,7 @@ pub enum LeftTab {
 pub enum RightTab {
     Visuals,
     Analytics,
+    Appearance,
 }
 
 /// Interactive viewport tool mode.
@@ -99,6 +106,10 @@ pub struct VisualSettingsState {
     pub trail_length: u32,
     pub show_box: bool,
     pub show_grid: bool,
+    /// Lock the colormap to `[range_min, range_max]` instead of the live data range.
+    pub range_lock: bool,
+    pub range_min: f32,
+    pub range_max: f32,
 }
 
 impl Default for VisualSettingsState {
@@ -116,8 +127,23 @@ impl Default for VisualSettingsState {
             trail_length: 24,
             show_box: true,
             show_grid: false,
+            range_lock: false,
+            range_min: 0.0,
+            range_max: 1.0,
         }
     }
+}
+
+/// A PNG frame sequence being written while the simulation runs.
+#[derive(Debug, Clone)]
+pub struct RecordingState {
+    pub dir: PathBuf,
+    /// Write one frame every `every` rendered frames.
+    pub every: u32,
+    pub frames_written: u32,
+    pub frame_counter: u32,
+    /// Stop after this many frames (0 = until stopped).
+    pub max_frames: u32,
 }
 
 /// Analytics panel controls and cached visualization flags.
@@ -138,6 +164,17 @@ pub struct AnalyticsUiState {
     pub dbscan_min_points: usize,
     pub dbscan_auto: bool,
     pub auto_order: bool,
+    /// Thermo plot y-axis ignores start-up spikes.
+    pub robust_y: bool,
+    /// Share of the history treated as equilibration and left out of the statistics.
+    pub stats_discard: f32,
+    /// Share of the MSD's time span skipped (ballistic regime) before fitting D.
+    pub msd_fit_skip: f32,
+    /// Density profile: axis (0 = x, 1 = y, 2 = z) and slabs.
+    pub density_axis: usize,
+    pub density_bins: usize,
+    /// A section to scroll to (the quick-jump chips); consumed when reached.
+    pub jump_to: Option<u8>,
 }
 
 impl Default for AnalyticsUiState {
@@ -158,6 +195,12 @@ impl Default for AnalyticsUiState {
             dbscan_min_points: 3,
             dbscan_auto: false,
             auto_order: true,
+            robust_y: true,
+            stats_discard: 0.2,
+            msd_fit_skip: 0.3,
+            density_axis: 0,
+            density_bins: 40,
+            jump_to: None,
         }
     }
 }
@@ -165,8 +208,8 @@ impl Default for AnalyticsUiState {
 /// Pure UI/simulation controller state independent of `wgpu` handles.
 pub struct StudioState {
     pub lang: UiLang,
-    pub left_panel_open: bool,
-    pub right_panel_open: bool,
+    /// Where the two panels and the tool rail are, and whether they are open.
+    pub panels: PanelPrefs,
     pub left_tab: LeftTab,
     pub right_tab: RightTab,
 
@@ -201,7 +244,21 @@ pub struct StudioState {
     pub frame_count: u64,
     pub last_frame_time: Option<Instant>,
 
-    pub status_message: Option<(String, bool, Instant)>,
+    /// Theme, accent and backdrop.
+    pub appearance: AppearanceState,
+    /// The group the theme picker shows (`None` = all).
+    pub theme_filter: Option<ThemeGroup>,
+    /// Turntable: the camera turns about the box at `auto_rotate_speed` degrees per second.
+    pub auto_rotate: bool,
+    pub auto_rotate_speed: f32,
+    /// Keep the camera centred on the selected particle.
+    pub follow_selected: bool,
+    pub help_open: bool,
+    pub glass: GlassPrefs,
+    pub recording: Option<RecordingState>,
+
+    pub toasts: Vec<Toast>,
+    pub next_toast_id: u64,
 }
 
 impl StudioState {
@@ -238,8 +295,7 @@ impl StudioState {
 
         Ok(Self {
             lang,
-            left_panel_open: true,
-            right_panel_open: true,
+            panels: PanelPrefs::default(),
             left_tab: LeftTab::Presets,
             right_tab: RightTab::Visuals,
 
@@ -274,7 +330,17 @@ impl StudioState {
             frame_count: 0,
             last_frame_time: None,
 
-            status_message: None,
+            appearance: AppearanceState::default(),
+            theme_filter: None,
+            auto_rotate: false,
+            auto_rotate_speed: 12.0,
+            follow_selected: false,
+            help_open: false,
+            glass: GlassPrefs::default(),
+            recording: None,
+
+            toasts: Vec::new(),
+            next_toast_id: 0,
         })
     }
 
@@ -349,9 +415,56 @@ impl StudioState {
                 .any(|m| m.level == ValidationLevel::Error)
     }
 
-    /// Records a brief status notification in the UI.
+    /// Shows a brief notice (a glass toast); errors stay on screen longer.
     pub fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
-        self.status_message = Some((msg.into(), is_error, Instant::now()));
+        let kind = if is_error {
+            ToastKind::Error
+        } else {
+            ToastKind::Info
+        };
+        self.notify(msg, kind);
+    }
+
+    pub fn notify(&mut self, msg: impl Into<String>, kind: ToastKind) {
+        push_toast(&mut self.toasts, &mut self.next_toast_id, msg.into(), kind);
+    }
+
+    /// Carries the interface (not the simulation) over to a state built from new YAML.
+    pub fn carry_interface_to(&self, next: &mut StudioState) {
+        next.panels = self.panels;
+        next.appearance = self.appearance.clone();
+        next.theme_filter = self.theme_filter;
+        next.left_tab = self.left_tab;
+        next.right_tab = self.right_tab;
+        next.fps_calibration = self.fps_calibration;
+        next.target_fps = self.target_fps;
+        next.auto_rotate = self.auto_rotate;
+        next.auto_rotate_speed = self.auto_rotate_speed;
+        next.glass = self.glass;
+        next.recording = self.recording.clone();
+        next.toasts = self.toasts.clone();
+        next.next_toast_id = self.next_toast_id;
+        next.frame_count = self.frame_count;
+        next.last_frame_time = self.last_frame_time;
+        next.fps_smoothed = self.fps_smoothed;
+        let show_bonds = next.visuals.show_bonds;
+        next.visuals = self.visuals.clone();
+        // Bonds follow the new configuration: on when it defines bond rules.
+        next.visuals.show_bonds = show_bonds;
+        next.visuals.range_lock = false;
+        next.analytics.velocity_bins = self.analytics.velocity_bins;
+        next.analytics.rdf_bins = self.analytics.rdf_bins;
+        next.analytics.auto_order = self.analytics.auto_order;
+        next.analytics.show_ke = self.analytics.show_ke;
+        next.analytics.show_pe = self.analytics.show_pe;
+        next.analytics.show_tot = self.analytics.show_tot;
+        next.analytics.show_temp = self.analytics.show_temp;
+        next.analytics.show_msqv = self.analytics.show_msqv;
+        next.analytics.show_pressure = self.analytics.show_pressure;
+        next.analytics.robust_y = self.analytics.robust_y;
+        next.analytics.stats_discard = self.analytics.stats_discard;
+        next.analytics.msd_fit_skip = self.analytics.msd_fit_skip;
+        next.analytics.density_bins = self.analytics.density_bins;
     }
 
     /// Updates smoothed FPS, sims/sec, and optional FPS calibration on `passes_per_frame`.
@@ -392,6 +505,130 @@ impl StudioState {
         self.last_frame_time = Some(now);
         self.frame_count = self.frame_count.saturating_add(1);
         passes_changed
+    }
+}
+
+/// Interface preferences kept between sessions (eframe storage). Never the simulation itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPrefs {
+    pub lang: Option<String>,
+    pub panels: PanelPrefs,
+    pub appearance: AppearanceState,
+    pub left_tab: u8,
+    pub right_tab: u8,
+    pub glass: GlassPrefs,
+    pub color_mode: String,
+    pub colormap: String,
+    pub sphere_scale: f32,
+    pub ambient: f32,
+    pub fog_strength: f32,
+    pub auto_rotate_speed: f32,
+    pub fps_calibration: bool,
+    pub target_fps: f32,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        let v = VisualSettingsState::default();
+        Self {
+            lang: None,
+            panels: PanelPrefs::default(),
+            appearance: AppearanceState::default(),
+            left_tab: 0,
+            right_tab: 0,
+            glass: GlassPrefs::default(),
+            color_mode: "type".into(),
+            colormap: "inferno".into(),
+            sphere_scale: v.sphere_scale,
+            ambient: v.ambient,
+            fog_strength: v.fog_strength,
+            auto_rotate_speed: 12.0,
+            fps_calibration: false,
+            target_fps: 60.0,
+        }
+    }
+}
+
+fn value_name<T: ValueEnum>(v: &T) -> String {
+    v.to_possible_value()
+        .map(|p| p.get_name().to_string())
+        .unwrap_or_default()
+}
+
+impl UiPrefs {
+    pub const STORAGE_KEY: &'static str = "hive_ui_prefs";
+
+    pub fn from_state(state: &StudioState) -> Self {
+        Self {
+            lang: Some(match state.lang {
+                UiLang::Zh => "zh".into(),
+                UiLang::En => "en".into(),
+            }),
+            panels: state.panels,
+            appearance: state.appearance.clone(),
+            left_tab: match state.left_tab {
+                LeftTab::Presets => 0,
+                LeftTab::LiveParams => 1,
+                LeftTab::Annealing => 2,
+                LeftTab::YamlEditor => 3,
+            },
+            right_tab: match state.right_tab {
+                RightTab::Visuals => 0,
+                RightTab::Analytics => 1,
+                RightTab::Appearance => 2,
+            },
+            glass: state.glass,
+            color_mode: value_name(&state.visuals.color_mode),
+            colormap: value_name(&state.visuals.colormap),
+            sphere_scale: state.visuals.sphere_scale,
+            ambient: state.visuals.ambient,
+            fog_strength: state.visuals.fog_strength,
+            auto_rotate_speed: state.auto_rotate_speed,
+            fps_calibration: state.fps_calibration,
+            target_fps: state.target_fps,
+        }
+    }
+
+    /// The saved language, if any.
+    pub fn saved_lang(&self) -> Option<UiLang> {
+        match self.lang.as_deref() {
+            Some("zh") => Some(UiLang::Zh),
+            Some("en") => Some(UiLang::En),
+            _ => None,
+        }
+    }
+
+    /// Applies the preferences, clamping anything out of range a hand-edited file might hold.
+    pub fn apply_to(&self, state: &mut StudioState) {
+        let finite =
+            |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+        state.panels = self.panels.sanitized();
+        state.appearance = self.appearance.clone().sanitized();
+        state.left_tab = match self.left_tab {
+            1 => LeftTab::LiveParams,
+            2 => LeftTab::Annealing,
+            3 => LeftTab::YamlEditor,
+            _ => LeftTab::Presets,
+        };
+        state.right_tab = match self.right_tab {
+            1 => RightTab::Analytics,
+            2 => RightTab::Appearance,
+            _ => RightTab::Visuals,
+        };
+        state.glass = self.glass.sanitized();
+        if let Ok(mode) = ColorModeChoice::from_str(&self.color_mode, true) {
+            state.visuals.color_mode = mode;
+        }
+        if let Ok(map) = ColormapChoice::from_str(&self.colormap, true) {
+            state.visuals.colormap = map;
+        }
+        state.visuals.sphere_scale = finite(self.sphere_scale, 0.2, 3.0, 1.0);
+        state.visuals.ambient = finite(self.ambient, 0.0, 1.0, 0.25);
+        state.visuals.fog_strength = finite(self.fog_strength, 0.0, 1.0, 0.14);
+        state.auto_rotate_speed = finite(self.auto_rotate_speed, -120.0, 120.0, 12.0);
+        state.fps_calibration = self.fps_calibration;
+        state.target_fps = finite(self.target_fps, 24.0, 144.0, 60.0);
     }
 }
 
@@ -454,6 +691,66 @@ mod tests {
         assert!(
             (state.effective_config.simulation.dt - state.base_config.simulation.dt).abs() < 1e-6
         );
+    }
+
+    #[test]
+    fn ui_prefs_roundtrip_through_json_and_clamp_garbage() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::Zh).expect("preset");
+        state.panels.workbench.width = 420.0;
+        state.panels.inspector.side = crate::ui::panels::DockSide::Bottom;
+        state.appearance.theme_id = "rice_paper".into();
+        state.right_tab = RightTab::Appearance;
+        state.visuals.colormap = ColormapChoice::Turbo;
+        state.glass.frost = 0.5;
+        let prefs = UiPrefs::from_state(&state);
+        let json = serde_json::to_string(&prefs).unwrap();
+        let back: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, prefs);
+        assert_eq!(back.saved_lang(), Some(UiLang::Zh));
+
+        let mut fresh = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
+        back.apply_to(&mut fresh);
+        assert_eq!(fresh.panels.workbench.width, 420.0);
+        assert_eq!(
+            fresh.panels.inspector.side,
+            crate::ui::panels::DockSide::Bottom
+        );
+        assert_eq!(fresh.appearance.theme_id, "rice_paper");
+        assert!(!fresh.appearance.is_dark());
+        assert_eq!(fresh.right_tab, RightTab::Appearance);
+        assert_eq!(fresh.visuals.colormap, ColormapChoice::Turbo);
+
+        // Missing fields fall back to defaults; nonsense is clamped.
+        let partial: UiPrefs =
+            serde_json::from_str(r#"{"panels": {"workbench": {"width": 1e9}}, "appearance": {"theme_id": "no-such-theme"}, "sphere_scale": -4}"#).unwrap();
+        partial.apply_to(&mut fresh);
+        assert_eq!(fresh.panels.workbench.width, crate::ui::panels::MAX_WIDTH);
+        assert_eq!(
+            fresh.panels.inspector.side,
+            crate::ui::panels::DockSide::Right,
+            "missing = default"
+        );
+        assert_eq!(fresh.appearance.theme_id, "studio_navy");
+        assert_eq!(fresh.visuals.sphere_scale, 0.2);
+        assert_eq!(UiPrefs::default().saved_lang(), None);
+    }
+
+    #[test]
+    fn carrying_the_interface_keeps_widths_and_toasts_but_not_bonds() {
+        let a = &builtin_presets()[2]; // water: has bond rules
+        let b = &builtin_presets()[9]; // benchmark: none
+        let mut old = StudioState::from_yaml(a.yaml, None, None, 1, UiLang::En).unwrap();
+        old.panels.workbench.width = 300.0;
+        old.appearance.theme_id = "linen".into();
+        old.set_status("hello", false);
+        let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
+        old.carry_interface_to(&mut next);
+        assert_eq!(next.panels.workbench.width, 300.0);
+        assert_eq!(next.appearance.theme_id, "linen");
+        assert_eq!(next.toasts.len(), 1);
+        assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod actions;
 mod app_state;
 mod cli;
 mod config_io;
@@ -11,7 +12,6 @@ use clap::Parser;
 use crate::cli::{Cli, Command};
 use crate::config_io::load_config_source;
 use crate::studio_app::StudioApp;
-use crate::ui::i18n::UiLang;
 
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -24,11 +24,7 @@ fn main() -> anyhow::Result<()> {
                 cli.gui.preset.as_deref(),
                 "01_morse_liquids",
             )?;
-            let lang = cli
-                .gui
-                .lang
-                .map(|l| l.to_ui_lang())
-                .unwrap_or_else(UiLang::detect_system);
+            let lang = cli.gui.lang.map(|l| l.to_ui_lang());
             StudioApp::launch(loaded, cli.gui, lang)
         }
         Some(Command::Gui(gui_args)) => {
@@ -37,10 +33,7 @@ fn main() -> anyhow::Result<()> {
                 gui_args.preset.as_deref(),
                 "01_morse_liquids",
             )?;
-            let lang = gui_args
-                .lang
-                .map(|l| l.to_ui_lang())
-                .unwrap_or_else(UiLang::detect_system);
+            let lang = gui_args.lang.map(|l| l.to_ui_lang());
             StudioApp::launch(loaded, gui_args, lang)
         }
         Some(Command::Run(args)) => headless::cmd_run(args),
@@ -48,5 +41,6 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
         Some(Command::Presets) => config_io::cmd_presets(),
+        Some(Command::Themes) => config_io::cmd_themes(),
     }
 }

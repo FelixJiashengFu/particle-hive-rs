@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["FelixJiashengFu"]
@@ -20,7 +20,7 @@ hive-analytics = { path = "crates/hive-analytics" }
 hive-gpu = { path = "crates/hive-gpu" }
 
 wgpu = "30.0"
-eframe = { version = "0.38.0", default-features = true }
+eframe = { version = "0.38.0", default-features = true, features = ["persistence"] }
 egui = "0.38.0"
 egui-wgpu = "0.38.0"
 egui_plot = "0.39.0"

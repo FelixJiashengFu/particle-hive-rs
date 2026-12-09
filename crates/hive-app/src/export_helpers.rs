@@ -2,8 +2,9 @@ use std::path::Path;
 
 use anyhow::Result;
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, write_clusters_csv, write_extended_xyz,
-    write_summary_json, write_thermo_csv, ClusterResult, OrderMetrics, ThermoHistory,
+    compute_order_metrics, compute_thermo, diffusion_fit, number_density, rdf_shells,
+    structure_factor, thermo_summary, write_clusters_csv, write_extended_xyz, write_summary_json,
+    write_thermo_csv, ClusterResult, MsdPoint, OrderMetrics, RdfResult, ThermoHistory,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use serde_json::json;
@@ -18,7 +19,16 @@ pub struct SummaryContext<'a> {
     pub clusters: Option<&'a ClusterResult>,
     pub backend: &'a str,
     pub wall_secs: Option<f64>,
+    /// MSD history for the diffusion fit, when one was tracked.
+    pub msd: Option<&'a [MsdPoint]>,
+    /// `g(r)` for the shell analysis and `S(q)`.
+    pub rdf: Option<&'a RdfResult>,
+    /// An annealing schedule ran (fluctuations are then not canonical).
+    pub annealing: bool,
 }
+
+/// Share of the history treated as equilibration in exported statistics.
+pub const EXPORT_DISCARD: f64 = 0.2;
 
 /// Builds a rich structured JSON summary combining config metadata, thermodynamics, order metrics, and clustering.
 pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
@@ -32,6 +42,25 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .order
         .cloned()
         .unwrap_or_else(|| compute_order_metrics(ctx.snapshot, None));
+
+    let is_3d = ctx.snapshot.is_3d;
+    let (ensemble, canonical) = crate::ui::analytics_tab::ensemble_of(ctx.config, ctx.annealing);
+    let thermo_stats = thermo_summary(
+        ctx.history.points(),
+        ctx.snapshot.len(),
+        is_3d,
+        ensemble,
+        EXPORT_DISCARD,
+    );
+    let diffusion = ctx.msd.and_then(|m| diffusion_fit(m, is_3d, 0.3));
+    let rho = number_density(ctx.snapshot);
+    let shells = ctx
+        .rdf
+        .and_then(|r| rdf_shells(&r.r_bins, &r.total_gr, rho, is_3d));
+    let sq_peak = ctx
+        .rdf
+        .and_then(|r| structure_factor(&r.r_bins, &r.total_gr, rho, is_3d, 140))
+        .and_then(|sq| sq.peak);
 
     json!({
         "name": ctx.config.name,
@@ -60,6 +89,16 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
             "psi6_global": computed_order.psi6_global,
             "q4_global": computed_order.q4_global,
             "q6_global": computed_order.q6_global,
+        },
+        "statistics": {
+            "equilibration_discard": EXPORT_DISCARD,
+            "number_density": rho,
+            "ensemble": ensemble,
+            "canonical_fluctuations": canonical,
+            "thermo": thermo_stats,
+            "diffusion": diffusion,
+            "rdf_shells": shells,
+            "structure_factor_peak": sq_peak.map(|(q, s)| json!({"q": q, "s": s})),
         },
         "clusters": ctx.clusters.map(|c| json!({
             "num_clusters": c.num_clusters,
@@ -112,6 +151,9 @@ mod tests {
             clusters: None,
             backend: "cpu",
             wall_secs: Some(0.12),
+            msd: None,
+            rdf: None,
+            annealing: false,
         });
         assert_eq!(val["backend"], "cpu");
         assert_eq!(val["particle_count"], cfg.simulation.count);

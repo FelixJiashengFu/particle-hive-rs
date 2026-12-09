@@ -4,21 +4,23 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use egui::{Key, Modifiers, RichText, ViewportCommand};
+use egui::{Key, Modifiers, Pos2, Rect, ViewportCommand};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
     dbscan_clusters, ClusterOptions,
 };
 use hive_core::{
-    parse_yaml_config, serialize_yaml_config, ParticleSnapshot, PresetInfo, RuntimeOverrides,
+    parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
+    RuntimeOverrides, ThermostatMode,
 };
 use hive_gpu::{
-    BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GpuSimulation, GpuStatsOut,
-    SceneRenderer, VisualOptions,
+    BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
+    GlassShape, GpuSimulation, GpuStatsOut, SceneRenderer, VisualOptions,
 };
 
-use crate::app_state::{InteractiveTool, LeftTab, RightTab, StudioState};
-use crate::cli::GuiArgs;
+use crate::actions::{CameraAction, StudioAction};
+use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs};
+use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
@@ -26,16 +28,28 @@ use crate::export_helpers::{
 };
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
+use crate::ui::appearance_tab::show_appearance_tab;
+use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
+use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{preset_text, studio_window_title, UiLang};
-use crate::ui::inspect_overlay::show_viewport_overlays;
+use crate::ui::inspect_overlay::{show_inspector, InspectAction};
+use crate::ui::palette::{show_help, show_palette, PaletteState};
+use crate::ui::panels::{self, DockSide, PanelId};
 use crate::ui::params_tab::show_params_tab;
 use crate::ui::presets_tab::show_presets_tab;
-use crate::ui::theme::{apply_studio_theme, ACCENT_CYAN, BG_OBSIDIAN, BG_PANEL, TEXT_PRIMARY};
-use crate::ui::top_toolbar::{show_top_toolbar, CameraAction, ToolbarAction};
-use crate::ui::visuals_tab::show_visuals_tab;
+use crate::ui::theme::{apply_palette, install_fonts, BG_OBSIDIAN};
+use crate::ui::themes::{find_theme, Palette, UiTone};
+use crate::ui::toasts::{show_toasts, ToastKind};
+use crate::ui::visuals_tab::{show_visuals_tab, LegendRange};
 use crate::ui::yaml_tab::{show_yaml_tab, YamlAction};
 
 static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+/// The NVE energy-drift readout measures from the first sample at or after this step.
+const ENERGY_REFERENCE_STEP: u64 = 200;
+
+/// How long a camera move (fit, view presets) glides.
+const CAMERA_GLIDE: Duration = Duration::from_millis(480);
 
 fn load_app_icon() -> Result<egui::IconData> {
     let img = image::load_from_memory(APP_ICON_PNG)
@@ -49,12 +63,21 @@ fn load_app_icon() -> Result<egui::IconData> {
     })
 }
 
+/// GPU objects of the studio, kept in egui_wgpu's callback resources.
+struct StudioGpu {
+    scene: SceneRenderer,
+    glass: GlassCompositor,
+}
+
+/// Renders the scene to the whole window, then the liquid glass of this frame over it.
 struct ScenePaintCallback {
     sim: Arc<Mutex<GpuSimulation>>,
     camera: Camera3D,
     visual: VisualOptions,
-    width_px: u32,
-    height_px: u32,
+    glass: Vec<GlassShape>,
+    pixels_per_point: f32,
+    frost_taps: u32,
+    surface: [f32; 3],
 }
 
 impl egui_wgpu::CallbackTrait for ScenePaintCallback {
@@ -62,23 +85,40 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        screen: &egui_wgpu::ScreenDescriptor,
         egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(renderer) = callback_resources.get_mut::<SceneRenderer>() {
+        let [w, h] = screen.size_in_pixels;
+        let (w, h) = (w.max(1), h.max(1));
+        if let Some(gpu) = callback_resources.get_mut::<StudioGpu>() {
             if let Ok(mut sim) = self.sim.lock() {
-                renderer.render_to_offscreen(
+                gpu.scene.render_to_offscreen(
                     device,
                     queue,
                     egui_encoder,
                     &mut sim,
                     &self.camera,
                     &self.visual,
-                    self.width_px.max(1),
-                    self.height_px.max(1),
+                    w,
+                    h,
                 );
             }
+            let frame = GlassFrame {
+                target_px: [w, h],
+                scene_rect_px: [0.0, 0.0, w as f32, h as f32],
+                pixels_per_point: self.pixels_per_point,
+                surface: self.surface,
+                frost_taps: self.frost_taps,
+            };
+            gpu.glass.prepare(
+                device,
+                queue,
+                egui_encoder,
+                gpu.scene.color_texture(),
+                &frame,
+                &self.glass,
+            );
         }
         Vec::new()
     }
@@ -89,23 +129,65 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
         render_pass: &mut wgpu::RenderPass<'static>,
         callback_resources: &egui_wgpu::CallbackResources,
     ) {
-        if let Some(renderer) = callback_resources.get::<SceneRenderer>() {
-            renderer.blit_to_pass(render_pass);
+        if let Some(gpu) = callback_resources.get::<StudioGpu>() {
+            gpu.scene.blit_to_pass(render_pass);
+            gpu.glass.paint(render_pass);
         }
     }
 }
 
-/// Interactive `eframe` + `wgpu` Pro Scientific Studio application.
+#[derive(Debug, Clone, Copy)]
+struct CameraGlide {
+    from: Camera3D,
+    to: Camera3D,
+    start: Instant,
+}
+
+type PendingResult = Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>;
+
+/// Panels glide into place on this spring when docked, undocked or dropped.
+const SPRING_DOCK: (f32, f32) = (19.0, 0.86);
+
+/// A panel held by its grip.
+#[derive(Debug, Clone, Copy)]
+struct PanelDrag {
+    id: PanelId,
+    /// Where the pointer holds the ghost: x as a share of its width, y in points from its top.
+    grab: egui::Vec2,
+    size: egui::Vec2,
+    start: Pos2,
+    ghost: Rect,
+}
+
+/// Interactive `eframe` + `wgpu` Liquid Glass Studio application.
 pub struct StudioApp {
     gpu_sim: Arc<Mutex<GpuSimulation>>,
     render_state: Option<egui_wgpu::RenderState>,
     state: StudioState,
     camera: Camera3D,
+    camera_glide: Option<CameraGlide>,
+    /// Frame the camera into the free space once the layout is known (startup, new preset).
+    pending_fit: bool,
+    layout: Option<StudioLayout>,
+    /// The panel being dragged by its grip.
+    panel_drag: Option<PanelDrag>,
+    /// The panel drawn on top: the last one touched.
+    front_panel: PanelId,
+    /// The palette egui was last styled with (restyled only when the theme changes).
+    applied_palette: Option<Palette>,
+    /// Of the last frame: the backdrop's patterns are drawn in physical pixels.
+    pixels_per_point: f32,
+    /// The free region the panels settle on (normalised centre and size): when it changes,
+    /// the camera glides so the scene keeps its place in it.
+    settled_free: Option<([f32; 2], [f32; 2])>,
     analytics: AnalyticsCache,
     cached_snapshot: Option<ParticleSnapshot>,
     last_stats: GpuStatsOut,
     last_spawn_time: Instant,
     last_analytics_poll: Instant,
+    last_inspect_poll: Instant,
+    palette: PaletteState,
+    studio_shot: PendingResult,
 
     gui_args: GuiArgs,
     screenshot_requested: bool,
@@ -114,11 +196,13 @@ pub struct StudioApp {
 }
 
 impl StudioApp {
-    pub fn launch(loaded: LoadedConfig, gui_args: GuiArgs, lang: UiLang) -> Result<()> {
+    pub fn launch(loaded: LoadedConfig, gui_args: GuiArgs, lang: Option<UiLang>) -> Result<()> {
+        let title_lang = lang.unwrap_or_else(UiLang::detect_system);
         let mut viewport = egui::ViewportBuilder::default()
             .with_inner_size([1480.0, 920.0])
             .with_min_inner_size([960.0, 620.0])
-            .with_title(studio_window_title(lang))
+            .with_title(studio_window_title(title_lang))
+            .with_app_id("particle-hive-rs")
             .with_drag_and_drop(true);
         if let Ok(icon) = load_app_icon() {
             viewport = viewport.with_icon(Arc::new(icon));
@@ -127,6 +211,7 @@ impl StudioApp {
         let mut native_options = eframe::NativeOptions {
             viewport,
             renderer: eframe::Renderer::Wgpu,
+            persist_window: !gui_args.fresh && gui_args.exit_after_frames.is_none(),
             ..Default::default()
         };
         if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) =
@@ -165,16 +250,60 @@ impl StudioApp {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         gui_args: GuiArgs,
-        lang: UiLang,
+        lang: Option<UiLang>,
     ) -> Result<Self> {
-        apply_studio_theme(&cc.egui_ctx);
+        install_fonts(&cc.egui_ctx);
 
         let rs = cc
             .wgpu_render_state
             .clone()
             .context("eframe CreationContext did not provide wgpu_render_state")?;
 
-        let state = StudioState::from_yaml(yaml, preset_id, file_path, 42, lang)?;
+        let use_saved = !gui_args.fresh && gui_args.exit_after_frames.is_none();
+        if !use_saved {
+            // eframe restores egui's own memory (scroll offsets, popups, areas) regardless:
+            // a fresh or automated session starts from none of it.
+            cc.egui_ctx.memory_mut(|m| *m = egui::Memory::default());
+        }
+        let saved: Option<UiPrefs> = if use_saved {
+            cc.storage
+                .and_then(|s| eframe::get_value(s, UiPrefs::STORAGE_KEY))
+        } else {
+            None
+        };
+        let lang = lang
+            .or_else(|| saved.as_ref().and_then(UiPrefs::saved_lang))
+            .unwrap_or_else(UiLang::detect_system);
+        cc.egui_ctx.send_viewport_cmd(ViewportCommand::Title(
+            studio_window_title(lang).to_string(),
+        ));
+
+        let mut state = StudioState::from_yaml(yaml, preset_id, file_path, 42, lang)?;
+        if let Some(prefs) = &saved {
+            prefs.apply_to(&mut state);
+        }
+        if let Some(theme) = &gui_args.theme {
+            match find_theme(theme) {
+                Some(t) => state.appearance.theme_id = t.id.to_string(),
+                None => log::warn!("unknown theme {theme:?}; see `particle-hive-rs themes`"),
+            }
+        }
+        if let Some(layout) = gui_args.layout {
+            state.panels.apply_preset(layout.to_preset());
+        }
+        let mut palette = PaletteState::default();
+        match gui_args.ui_demo {
+            Some(UiDemo::Palette) => palette.open(),
+            Some(UiDemo::Help) => state.help_open = true,
+            Some(UiDemo::Analytics) => state.right_tab = RightTab::Analytics,
+            Some(UiDemo::Brush) => state.active_tool = InteractiveTool::Vortex,
+            Some(UiDemo::Appearance) => state.right_tab = RightTab::Appearance,
+            Some(UiDemo::Stats) => {
+                state.right_tab = RightTab::Analytics;
+                state.analytics.jump_to = Some(1);
+            }
+            Some(UiDemo::Inspect) | None => {}
+        }
         let is_3d = state.effective_config.simulation.three_dimensions;
         let box_arr = state.effective_config.simulation.size.as_array(is_3d);
 
@@ -186,12 +315,14 @@ impl StudioApp {
         )?;
         let snap = sim.readback_snapshot();
         let stats = sim.readback_stats();
+        if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
+            state.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);
+        }
 
-        let scene_renderer = SceneRenderer::new(&rs.device, rs.target_format);
-        rs.renderer
-            .write()
-            .callback_resources
-            .insert(scene_renderer);
+        rs.renderer.write().callback_resources.insert(StudioGpu {
+            scene: SceneRenderer::new(&rs.device, rs.target_format),
+            glass: GlassCompositor::new(&rs.device, rs.target_format),
+        });
 
         let mut analytics = AnalyticsCache::new();
         analytics.thermo_history.push(compute_thermo(
@@ -204,36 +335,58 @@ impl StudioApp {
             &snap,
             state.analytics.velocity_bins,
         ));
+        analytics.n_particles = snap.len();
+        analytics.set_density(
+            &snap,
+            state.analytics.density_axis,
+            state.analytics.density_bins,
+        );
         if state.effective_config.simulation.count <= 8000 {
-            analytics.rdf = Some(compute_rdf(
+            let rdf = compute_rdf(
                 &snap,
                 &state.effective_config,
                 state.analytics.rdf_r_max,
                 state.analytics.rdf_bins,
-            ));
+            );
+            analytics.set_rdf(rdf, &snap);
             if state.analytics.auto_order {
-                analytics.order = Some(compute_order_metrics(&snap, None));
+                let ord = compute_order_metrics(&snap, None);
+                analytics.set_order(ord, &snap);
             }
         }
 
         let mut cam = Camera3D::for_box(box_arr, is_3d);
         cam.apply_preset(CameraPreset::AutoFit, box_arr, is_3d);
 
-        Ok(Self {
+        let mut app = Self {
             gpu_sim: Arc::new(Mutex::new(sim)),
             render_state: Some(rs),
             state,
             camera: cam,
+            camera_glide: None,
+            pending_fit: true,
+            layout: None,
+            panel_drag: None,
+            front_panel: PanelId::Inspector,
+            applied_palette: None,
+            pixels_per_point: cc.egui_ctx.pixels_per_point(),
+            settled_free: None,
             analytics,
             cached_snapshot: Some(snap),
             last_stats: stats,
             last_spawn_time: Instant::now(),
             last_analytics_poll: Instant::now(),
+            last_inspect_poll: Instant::now(),
+            palette,
+            studio_shot: Arc::new(Mutex::new(None)),
             gui_args,
             screenshot_requested: false,
             screenshot_saved: Arc::new(AtomicBool::new(false)),
             exit_sent: false,
-        })
+        };
+        // A saved colour mode may need order parameters or clusters before its first frame.
+        app.on_color_mode_changed();
+        Ok(app)
     }
 
     fn effective_overrides_for_gpu(&self, step: u64) -> RuntimeOverrides {
@@ -269,6 +422,29 @@ impl StudioApp {
         }
     }
 
+    /// Fresh analytics for a just-(re)initialised simulation: thermo, MSD origin and velocity
+    /// histogram. (The drift readout takes its reference once the start-up has relaxed.)
+    fn restart_analytics(&mut self, snap: &ParticleSnapshot, stats: GpuStatsOut) {
+        self.analytics.clear_all();
+        self.analytics.thermo_history.push(compute_thermo(
+            snap,
+            &self.state.effective_config,
+            stats.sum_virial,
+        ));
+        self.analytics.msd_tracker.reset(snap);
+        self.analytics.velocity_hist = Some(compute_velocity_histogram(
+            snap,
+            self.state.analytics.velocity_bins.max(8),
+        ));
+        self.analytics.n_particles = snap.len();
+        self.analytics.set_density(
+            snap,
+            self.state.analytics.density_axis,
+            self.state.analytics.density_bins,
+        );
+        self.last_stats = stats;
+    }
+
     fn reload_simulation_from_yaml(
         &mut self,
         yaml: &str,
@@ -279,40 +455,23 @@ impl StudioApp {
         let lang = self.state.lang;
         match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed, lang) {
             Ok(mut new_state) => {
-                new_state.left_panel_open = self.state.left_panel_open;
-                new_state.right_panel_open = self.state.right_panel_open;
-                new_state.left_tab = self.state.left_tab;
-                new_state.right_tab = self.state.right_tab;
-                new_state.fps_calibration = self.state.fps_calibration;
-                new_state.target_fps = self.state.target_fps;
-
-                if let Ok(mut sim) = self.gpu_sim.lock() {
-                    sim.update_overrides(&RuntimeOverrides::default());
-                    sim.reload_config(&new_state.effective_config, new_state.seed);
-                    let snap = sim.readback_snapshot();
-                    let stats = sim.readback_stats();
-                    self.analytics.clear_all();
-                    self.analytics.thermo_history.push(compute_thermo(
-                        &snap,
-                        &new_state.effective_config,
-                        stats.sum_virial,
-                    ));
-                    self.analytics.msd_tracker.reset(&snap);
-                    self.analytics.velocity_hist = Some(compute_velocity_histogram(
-                        &snap,
-                        new_state.analytics.velocity_bins,
-                    ));
-                    self.cached_snapshot = Some(snap);
-                    self.last_stats = stats;
-                }
-
-                if reset_camera {
-                    let is_3d = new_state.effective_config.simulation.three_dimensions;
-                    let box_arr = new_state.effective_config.simulation.size.as_array(is_3d);
-                    self.camera
-                        .apply_preset(CameraPreset::AutoFit, box_arr, is_3d);
-                }
+                self.state.carry_interface_to(&mut new_state);
                 self.state = new_state;
+                let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
+                    sim.update_overrides(&RuntimeOverrides::default());
+                    sim.reload_config(&self.state.effective_config, self.state.seed);
+                    Some((sim.readback_snapshot(), sim.readback_stats()))
+                } else {
+                    None
+                };
+                if let Some((snap, stats)) = snap_stats {
+                    self.restart_analytics(&snap, stats);
+                    self.cached_snapshot = Some(snap);
+                }
+                if reset_camera {
+                    self.frame_camera(CameraPreset::AutoFit, false);
+                    self.pending_fit = true;
+                }
             }
             Err(err) => {
                 self.state.set_status(
@@ -327,30 +486,33 @@ impl StudioApp {
         self.reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true);
         let lang = self.state.lang;
         let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
-        self.state
-            .set_status(format!("{}: {title}", lang.tr("已载入", "Loaded")), false);
+        self.state.notify(
+            format!("{}: {title}", lang.tr("已载入", "Loaded")),
+            ToastKind::Success,
+        );
     }
 
     fn reset_simulation(&mut self) {
         let cfg = self.state.base_config.clone();
         let ov = self.effective_overrides_for_gpu(0);
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.update_overrides(&ov);
             sim.reload_config(&cfg, self.state.seed);
-            let snap = sim.readback_snapshot();
-            let stats = sim.readback_stats();
-            self.analytics.clear_all();
-            self.analytics.thermo_history.push(compute_thermo(
-                &snap,
-                &self.state.effective_config,
-                stats.sum_virial,
-            ));
-            self.analytics.msd_tracker.reset(&snap);
+            Some((sim.readback_snapshot(), sim.readback_stats()))
+        } else {
+            None
+        };
+        if let Some((snap, stats)) = snap_stats {
+            self.restart_analytics(&snap, stats);
+            if self.state.analytics.auto_order && snap.len() <= 12_000 {
+                let ord = compute_order_metrics(&snap, None);
+                self.analytics.set_order(ord, &snap);
+            }
             self.cached_snapshot = Some(snap);
-            self.last_stats = stats;
         }
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
+        self.state.follow_selected = false;
         let msg = self
             .state
             .lang
@@ -376,36 +538,47 @@ impl StudioApp {
 
     fn refresh_analytics_from_snapshot(&mut self, snap: &ParticleSnapshot, force_heavy: bool) {
         let cfg = &self.state.effective_config;
-        self.analytics
-            .thermo_history
-            .push(compute_thermo(snap, cfg, self.last_stats.sum_virial));
+        let point = compute_thermo(snap, cfg, self.last_stats.sum_virial);
+        // Random starts overlap and relax violently (forces are clipped, so energy is not
+        // conserved then): the NVE drift is measured from the first sample after that.
+        if self.analytics.energy_reference.is_none() && snap.step >= ENERGY_REFERENCE_STEP {
+            self.analytics.energy_reference = Some(point.total_energy as f64);
+        }
+        self.analytics.thermo_history.push(point);
         self.analytics.msd_tracker.sample(snap);
         self.analytics.last_sample_step = snap.step;
+        self.analytics.n_particles = snap.len();
 
         let analytics_visible =
-            self.state.right_panel_open && self.state.right_tab == RightTab::Analytics;
+            self.state.panels.inspector.open && self.state.right_tab == RightTab::Analytics;
         if analytics_visible || force_heavy {
             self.analytics.velocity_hist =
                 Some(compute_velocity_histogram(snap, self.analytics_bins_vel()));
             if snap.len() <= 12_000 || force_heavy {
-                self.analytics.rdf = Some(compute_rdf(
+                let rdf = compute_rdf(
                     snap,
                     cfg,
                     self.state.analytics.rdf_r_max,
                     self.state.analytics.rdf_bins,
-                ));
+                );
+                self.analytics.set_rdf(rdf, snap);
             }
+            self.analytics.set_density(
+                snap,
+                self.state.analytics.density_axis,
+                self.state.analytics.density_bins,
+            );
         }
 
         let need_order = (self.state.analytics.auto_order && analytics_visible)
-            || self.state.visuals.color_mode == crate::cli::ColorModeChoice::Order
+            || self.state.visuals.color_mode == ColorModeChoice::Order
             || self.state.selected_orig_id.is_some();
         if need_order && (snap.len() <= 12_000 || force_heavy) {
             let ord = compute_order_metrics(snap, None);
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.upload_order_params(&ord.primary_by_orig_id(snap));
             }
-            self.analytics.order = Some(ord);
+            self.analytics.set_order(ord, snap);
         }
 
         if self.state.analytics.dbscan_auto && (analytics_visible || force_heavy) {
@@ -446,9 +619,9 @@ impl StudioApp {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.set_status(
+                    self.state.notify(
                         format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
-                        false,
+                        ToastKind::Success,
                     );
                 }
                 Err(e) => self
@@ -474,9 +647,9 @@ impl StudioApp {
             match std::fs::write(&path, text) {
                 Ok(()) => {
                     self.state.active_file_path = Some(path.clone());
-                    self.state.set_status(
+                    self.state.notify(
                         format!("{}: {}", lang.tr("已保存", "Saved"), path.display()),
-                        false,
+                        ToastKind::Success,
                     );
                 }
                 Err(e) => self
@@ -486,6 +659,35 @@ impl StudioApp {
         }
     }
 
+    /// Renders the scene offscreen at `size` and writes it to `path`.
+    /// The camera for images of the scene alone (PNG export, recordings): the view is framed
+    /// into the space the panels leave free, which a picture without panels does not need.
+    fn export_camera(&self) -> Camera3D {
+        let mut cam = self.camera;
+        if let (Some(free), Some(layout)) = (self.settled_free, self.layout.as_ref()) {
+            let aspect = layout.screen.width() / layout.screen.height().max(1.0);
+            cam.reframe_region(free, ([0.5, 0.5], [1.0, 1.0]), aspect);
+        }
+        cam
+    }
+
+    fn render_scene_png(&self, path: &Path, size: [u32; 2]) -> Result<()> {
+        let vis = self.build_visual_options(None);
+        let camera = self.export_camera();
+        let rs = self.render_state.as_ref().context("No render_state")?;
+        let mut guard = rs.renderer.write();
+        let gpu = guard
+            .callback_resources
+            .get_mut::<StudioGpu>()
+            .context("Studio GPU resources missing")?;
+        let mut sim = self
+            .gpu_sim
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GPU simulation locked"))?;
+        gpu.scene
+            .render_to_png(&mut sim, &camera, &vis, size[0], size[1], path)
+    }
+
     fn handle_save_png_dialog(&mut self) {
         let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
@@ -493,25 +695,10 @@ impl StudioApp {
             .set_file_name("render.png")
             .save_file()
         {
-            let vis = self.build_visual_options(None);
-            let res = if let Some(rs) = &self.render_state {
-                let mut guard = rs.renderer.write();
-                if let Some(renderer) = guard.callback_resources.get_mut::<SceneRenderer>() {
-                    if let Ok(mut sim) = self.gpu_sim.lock() {
-                        renderer.render_to_png(&mut sim, &self.camera, &vis, 1920, 1080, &path)
-                    } else {
-                        Err(anyhow::anyhow!("GPU simulation locked"))
-                    }
-                } else {
-                    Err(anyhow::anyhow!("SceneRenderer missing"))
-                }
-            } else {
-                Err(anyhow::anyhow!("No render_state"))
-            };
-            match res {
-                Ok(()) => self.state.set_status(
+            match self.render_scene_png(&path, [1920, 1080]) {
+                Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已保存截图", "Saved PNG"), path.display()),
-                    false,
+                    ToastKind::Success,
                 ),
                 Err(e) => self.state.set_status(
                     format!("{}: {e}", lang.tr("截图保存失败", "PNG save failed")),
@@ -519,6 +706,28 @@ impl StudioApp {
                 ),
             }
         }
+    }
+
+    /// Saves the whole window, glass included, once egui has the next frame's pixels.
+    fn handle_studio_screenshot(&mut self, ctx: &egui::Context) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG Image", &["png"])
+            .set_file_name("studio.png")
+            .save_file()
+        else {
+            return;
+        };
+        let slot = Arc::clone(&self.studio_shot);
+        let ctx_c = ctx.clone();
+        ctx.request_screenshot(move |img: Arc<egui::ColorImage>| {
+            let res = save_color_image_png(&path, &img)
+                .map(|()| path.clone())
+                .map_err(|e| format!("{e:#}"));
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(res);
+            }
+            ctx_c.request_repaint();
+        });
     }
 
     fn handle_export_xyz(&mut self) {
@@ -534,9 +743,9 @@ impl StudioApp {
                 return;
             };
             match save_xyz(&path, &snap, &self.state.effective_config, false) {
-                Ok(()) => self.state.set_status(
+                Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
-                    false,
+                    ToastKind::Success,
                 ),
                 Err(e) => self.state.set_status(
                     format!("{}: {e}", lang.tr("XYZ 导出失败", "XYZ export failed")),
@@ -554,9 +763,9 @@ impl StudioApp {
             .save_file()
         {
             match save_thermo_csv(&path, &self.analytics.thermo_history) {
-                Ok(()) => self.state.set_status(
+                Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
-                    false,
+                    ToastKind::Success,
                 ),
                 Err(e) => self.state.set_status(
                     format!("{}: {e}", lang.tr("CSV 导出失败", "CSV export failed")),
@@ -587,11 +796,14 @@ impl StudioApp {
                 clusters: self.analytics.clusters.as_ref(),
                 backend: "gpu",
                 wall_secs: None,
+                msd: Some(self.analytics.msd_tracker.history()),
+                rdf: self.analytics.rdf.as_ref(),
+                annealing: self.state.annealing_enabled,
             });
             match save_summary_json(&path, &summary) {
-                Ok(()) => self.state.set_status(
+                Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
-                    false,
+                    ToastKind::Success,
                 ),
                 Err(e) => self.state.set_status(
                     format!("{}: {e}", lang.tr("JSON 导出失败", "JSON export failed")),
@@ -612,9 +824,9 @@ impl StudioApp {
             .save_file()
         {
             match save_clusters_csv(&path, cl) {
-                Ok(()) => self.state.set_status(
+                Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
-                    false,
+                    ToastKind::Success,
                 ),
                 Err(e) => self.state.set_status(
                     format!(
@@ -627,9 +839,142 @@ impl StudioApp {
         }
     }
 
-    fn handle_camera_action(&mut self, action: CameraAction) {
+    fn toggle_recording(&mut self) {
+        let lang = self.state.lang;
+        if let Some(rec) = self.state.recording.take() {
+            self.state.notify(
+                format!(
+                    "{} {} {} → {}",
+                    lang.tr("录制完成：", "Recorded"),
+                    rec.frames_written,
+                    lang.tr("帧", "frames"),
+                    rec.dir.display()
+                ),
+                ToastKind::Success,
+            );
+            return;
+        }
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            self.state.recording = Some(RecordingState {
+                dir: dir.clone(),
+                every: 2,
+                frames_written: 0,
+                frame_counter: 0,
+                max_frames: 0,
+            });
+            self.state.paused = false;
+            self.state.notify(
+                format!("{}: {}", lang.tr("开始录制", "Recording to"), dir.display()),
+                ToastKind::Info,
+            );
+        }
+    }
+
+    /// Writes the next frame of a recording, if one is due.
+    fn record_frame(&mut self, size: [u32; 2]) {
+        let Some(rec) = self.state.recording.as_mut() else {
+            return;
+        };
+        if self.state.paused {
+            return;
+        }
+        rec.frame_counter += 1;
+        if rec.frame_counter % rec.every.max(1) != 0 {
+            return;
+        }
+        let path = rec.dir.join(format!("frame_{:05}.png", rec.frames_written));
+        // The window's own size: the scene and glass textures are not reallocated per frame.
+        match self.render_scene_png(&path, size) {
+            Ok(()) => {
+                if let Some(rec) = self.state.recording.as_mut() {
+                    rec.frames_written += 1;
+                    if rec.max_frames > 0 && rec.frames_written >= rec.max_frames {
+                        self.toggle_recording();
+                    }
+                }
+            }
+            Err(e) => {
+                self.state.recording = None;
+                let lang = self.state.lang;
+                self.state.set_status(
+                    format!("{}: {e}", lang.tr("录制失败", "Recording failed")),
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Points the camera at a view preset, framed into the space the glass cards leave free.
+    fn frame_camera(&mut self, preset: CameraPreset, glide: bool) {
         let is_3d = self.state.effective_config.simulation.three_dimensions;
         let box_arr = self.state.effective_config.simulation.size.as_array(is_3d);
+        let mut target = self.camera;
+        target.apply_preset(preset, box_arr, is_3d);
+        if let Some(layout) = &self.layout {
+            let (center, size) = self.settled_free_region(layout.screen);
+            let aspect = layout.screen.width() / layout.screen.height().max(1.0);
+            target.frame_in_region(center, size, aspect);
+            self.settled_free = Some((center, size));
+        }
+        if glide && self.state.glass.motion {
+            self.camera_glide = Some(CameraGlide {
+                from: self.camera,
+                to: target,
+                start: Instant::now(),
+            });
+        } else {
+            self.camera = target;
+            self.camera_glide = None;
+        }
+    }
+
+    /// The free region once the panels have finished moving (normalised centre and size).
+    fn settled_free_region(&self, screen: Rect) -> ([f32; 2], [f32; 2]) {
+        let target_shown = PanelId::ALL.map(|id| {
+            if self.state.panels.get(id).open {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        StudioLayout::compute(screen, &self.state.panels, target_shown, None)
+            .free_region_normalized()
+    }
+
+    /// When panels dock, undock, hide or the window resizes, the free part of the scene
+    /// moves: carry the view along (gliding) so what was centred stays centred.
+    fn follow_free_region(&mut self, screen: Rect) {
+        if self.panel_drag.is_some() {
+            return;
+        }
+        let settled = self.settled_free_region(screen);
+        let Some(prev) = self.settled_free.replace(settled) else {
+            return;
+        };
+        let moved = (0..2).any(|k| {
+            (prev.0[k] - settled.0[k]).abs() > 1e-3 || (prev.1[k] - settled.1[k]).abs() > 1e-3
+        });
+        if !moved {
+            return;
+        }
+        let aspect = screen.width() / screen.height().max(1.0);
+        let from_cam = self.camera;
+        // Mid-glide, aim from where the glide was going.
+        let mut to = self.camera_glide.as_ref().map_or(self.camera, |g| g.to);
+        to.reframe_region(prev, settled, aspect);
+        if self.state.glass.motion {
+            self.camera_glide = Some(CameraGlide {
+                from: from_cam,
+                to,
+                start: Instant::now(),
+            });
+        } else {
+            self.camera = to;
+            self.camera_glide = None;
+        }
+    }
+
+    fn handle_camera_action(&mut self, action: CameraAction) {
         let preset = match action {
             CameraAction::Iso => CameraPreset::Iso,
             CameraAction::Xy => CameraPreset::TopXY,
@@ -637,36 +982,123 @@ impl StudioApp {
             CameraAction::Yz => CameraPreset::SideYZ,
             CameraAction::Fit => CameraPreset::AutoFit,
         };
-        self.camera.apply_preset(preset, box_arr, is_3d);
+        self.state.follow_selected = false;
+        self.frame_camera(preset, true);
     }
 
-    fn build_visual_options(&self, brush_preview: Option<BrushPreview>) -> VisualOptions {
-        VisualOptions {
-            color_mode: self.state.visuals.color_mode.to_gpu(),
-            colormap: self.state.visuals.colormap.to_gpu(),
-            sphere_scale: self.state.visuals.sphere_scale,
-            bond_radius_scale: self.state.visuals.bond_radius_scale,
-            show_bonds: self.state.visuals.show_bonds,
-            show_box: self.state.visuals.show_box,
-            show_grid: self.state.visuals.show_grid,
-            show_hidden_sites: self.state.visuals.show_hidden_sites,
-            show_trails: self.state.visuals.show_trails,
-            trail_length: self.state.visuals.trail_length,
-            ambient: self.state.visuals.ambient,
-            fog_strength: if self.state.effective_config.simulation.three_dimensions {
-                self.state.visuals.fog_strength
-            } else {
-                self.state.visuals.fog_strength * 0.25
-            },
-            selected_orig_id: self.state.selected_orig_id,
-            brush_preview,
-            ..Default::default()
+    /// Glides, turns (auto-rotate) and follows, once per frame.
+    fn animate_camera(&mut self, dt: f32) {
+        if let Some(g) = self.camera_glide {
+            let t = (g.start.elapsed().as_secs_f32() / CAMERA_GLIDE.as_secs_f32()).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            self.camera = Camera3D::lerp(&g.from, &g.to, eased);
+            if t >= 1.0 {
+                self.camera_glide = None;
+            }
+        }
+        let is_3d = self.state.effective_config.simulation.three_dimensions;
+        if self.state.auto_rotate && is_3d && self.camera_glide.is_none() {
+            self.camera
+                .orbit(-self.state.auto_rotate_speed.to_radians() * dt, 0.0);
+        }
+        if self.state.follow_selected {
+            let target = self.state.selected_orig_id.and_then(|oid| {
+                let snap = self.cached_snapshot.as_ref()?;
+                let idx = snap.orig_ids.iter().position(|&o| o == oid)?;
+                Some(glam::Vec3::from_array(snap.positions[idx]))
+            });
+            match target {
+                Some(p) => {
+                    let box_size = self.state.effective_config.simulation.size;
+                    let jump = (p - self.camera.target).length();
+                    // A particle wrapping through a periodic boundary jumps across the box:
+                    // cut to it instead of flying through the whole box.
+                    if jump > 0.5 * box_size.width.min(box_size.height) {
+                        self.camera.target = p;
+                    } else {
+                        let k = 1.0 - (-dt * 7.0).exp();
+                        self.camera.target += (p - self.camera.target) * k;
+                    }
+                }
+                None => self.state.follow_selected = false,
+            }
         }
     }
 
-    fn process_global_inputs(&mut self, ctx: &egui::Context) {
+    fn build_visual_options(&self, brush_preview: Option<BrushPreview>) -> VisualOptions {
+        let v = &self.state.visuals;
+        let style = self.state.appearance.backdrop_style(self.pixels_per_point);
+        let bg = style.stops[1];
+        VisualOptions {
+            color_mode: v.color_mode.to_gpu(),
+            colormap: v.colormap.to_gpu(),
+            sphere_scale: v.sphere_scale,
+            bond_radius_scale: v.bond_radius_scale,
+            show_bonds: v.show_bonds,
+            show_box: v.show_box,
+            show_grid: v.show_grid,
+            show_hidden_sites: v.show_hidden_sites,
+            show_trails: v.show_trails,
+            trail_length: v.trail_length,
+            ambient: v.ambient,
+            fog_strength: if self.state.effective_config.simulation.three_dimensions {
+                v.fog_strength
+            } else {
+                v.fog_strength * 0.25
+            },
+            background_color: [bg[0], bg[1], bg[2], 1.0],
+            background: hive_gpu::SceneBackground::Styled(style),
+            selected_orig_id: self.state.selected_orig_id,
+            brush_preview,
+            color_range_min: v.range_lock.then_some(v.range_min),
+            color_range_max: v.range_lock.then_some(v.range_max),
+        }
+    }
+
+    /// The live data range of the current colour mode, from the cached snapshot.
+    fn legend_range(&self) -> LegendRange {
+        let v = &self.state.visuals;
+        if v.range_lock {
+            return LegendRange::Locked(v.range_min, v.range_max);
+        }
+        let Some(snap) = &self.cached_snapshot else {
+            return LegendRange::Unknown;
+        };
+        let mag = |a: &[f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let values: Vec<f32> = match v.color_mode {
+            ColorModeChoice::Type => return LegendRange::Species,
+            ColorModeChoice::Cluster => return LegendRange::Discrete,
+            ColorModeChoice::Speed => snap.velocities.iter().map(mag).collect(),
+            ColorModeChoice::Force => snap.forces.iter().map(mag).collect(),
+            ColorModeChoice::Energy => snap.potential_energies.clone(),
+            ColorModeChoice::Neighbors => snap.local_counts.clone(),
+            ColorModeChoice::Order => match &self.analytics.order {
+                Some(o) if snap.is_3d => o.per_particle_q6.clone(),
+                Some(o) => o.per_particle_psi6.clone(),
+                None => return LegendRange::Unknown,
+            },
+        };
+        let (lo, hi) = values
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        if lo.is_finite() && hi.is_finite() {
+            // The shader keeps order parameters on 0..1 when they fit in it.
+            if v.color_mode == ColorModeChoice::Order && lo >= 0.0 && hi <= 1.0 {
+                return LegendRange::Auto(0.0, 1.0);
+            }
+            LegendRange::Auto(lo, hi)
+        } else {
+            LegendRange::Unknown
+        }
+    }
+
+    /// Drag-and-drop and keyboard shortcuts.
+    fn process_global_inputs(&mut self, ctx: &egui::Context) -> StudioAction {
         let lang = self.state.lang;
-        // 1. Drag-and-drop .yml loading
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             i.raw
                 .dropped_files
@@ -682,13 +1114,13 @@ impl StudioApp {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.set_status(
+                    self.state.notify(
                         format!(
                             "{}: {}",
                             lang.tr("已拖入加载", "Loaded dropped"),
                             path.display()
                         ),
-                        false,
+                        ToastKind::Success,
                     );
                 }
                 Err(e) => self.state.set_status(
@@ -698,15 +1130,32 @@ impl StudioApp {
             }
         }
 
-        // 2. Keyboard shortcuts (when not typing into text fields)
-        if ctx.egui_wants_keyboard_input() {
-            return;
+        // Command shortcuts work even while a text field has focus.
+        let cmd = ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND, Key::K) {
+                StudioAction::OpenPalette
+            } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+                StudioAction::SaveStudioScreenshot
+            } else if i.consume_key(Modifiers::COMMAND, Key::S) {
+                StudioAction::SaveYaml
+            } else if i.consume_key(Modifiers::COMMAND, Key::O) {
+                StudioAction::OpenYaml
+            } else if i.consume_key(Modifiers::NONE, Key::F1) {
+                StudioAction::ToggleHelp
+            } else {
+                StudioAction::None
+            }
+        });
+        if !cmd.is_none() {
+            return cmd;
         }
-        let (toggle_pause, do_reset, do_step, clear_sel, new_tool) = ctx.input(|i| {
-            let toggle_pause = i.key_pressed(Key::Space);
-            let do_reset = i.key_pressed(Key::R) && i.modifiers == Modifiers::NONE;
-            let do_step = i.key_pressed(Key::Period);
-            let clear_sel = i.key_pressed(Key::Escape);
+        if ctx.egui_wants_keyboard_input() || self.palette.open {
+            return StudioAction::None;
+        }
+        // A focused button takes Space itself (egui clicks it); don't toggle twice.
+        let space_taken = ctx.memory(|m| m.focused().is_some());
+        ctx.input(|i| {
+            let plain = i.modifiers.is_none();
             let tool_keys = [
                 (Key::Num1, InteractiveTool::Orbit),
                 (Key::Num2, InteractiveTool::Inspect),
@@ -717,27 +1166,772 @@ impl StudioApp {
                 (Key::Num7, InteractiveTool::Freeze),
                 (Key::Num8, InteractiveTool::Spawn),
             ];
-            let new_tool = tool_keys
+            if let Some(tool) = tool_keys
                 .into_iter()
-                .find_map(|(k, t)| i.key_pressed(k).then_some(t));
-            (toggle_pause, do_reset, do_step, clear_sel, new_tool)
-        });
+                .find_map(|(k, t)| (plain && i.key_pressed(k)).then_some(t))
+            {
+                return StudioAction::SetTool(tool);
+            }
+            let help = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Text(t) if t == "?"));
+            if help {
+                StudioAction::ToggleHelp
+            } else if i.key_pressed(Key::Space) && !space_taken {
+                StudioAction::TogglePlay
+            } else if plain && i.key_pressed(Key::R) {
+                StudioAction::ResetSim
+            } else if i.key_pressed(Key::Period) {
+                StudioAction::StepOnce
+            } else if plain && i.key_pressed(Key::F) {
+                StudioAction::Camera(CameraAction::Fit)
+            } else if plain && i.key_pressed(Key::A) {
+                StudioAction::ToggleAutoRotate
+            } else if plain && i.key_pressed(Key::G) {
+                StudioAction::ToggleFollow
+            } else if plain && i.key_pressed(Key::T) {
+                StudioAction::ToggleTone
+            } else if i.key_pressed(Key::OpenBracket) {
+                StudioAction::ToggleLeft
+            } else if i.key_pressed(Key::CloseBracket) {
+                StudioAction::ToggleRight
+            } else {
+                StudioAction::None
+            }
+        })
+    }
 
-        if toggle_pause {
-            self.state.paused = !self.state.paused;
+    fn apply_action(&mut self, ctx: &egui::Context, action: StudioAction) {
+        let lang = self.state.lang;
+        match action {
+            StudioAction::None => {}
+            StudioAction::TogglePlay => self.state.paused = !self.state.paused,
+            StudioAction::StepOnce => self.step_once(),
+            StudioAction::ResetSim => self.reset_simulation(),
+            StudioAction::PassesChanged => self.sync_overrides_to_gpu(),
+            StudioAction::SelectPreset(p) => self.load_preset(p),
+            StudioAction::OpenYaml => self.handle_yaml_open_dialog(),
+            StudioAction::SaveYaml => self.handle_yaml_save_dialog(),
+            StudioAction::SavePng => self.handle_save_png_dialog(),
+            StudioAction::SaveStudioScreenshot => self.handle_studio_screenshot(ctx),
+            StudioAction::ExportXyz => self.handle_export_xyz(),
+            StudioAction::ExportCsv => self.handle_export_csv(),
+            StudioAction::ExportJson => self.handle_export_json(),
+            StudioAction::Camera(cam) => self.handle_camera_action(cam),
+            StudioAction::ToggleLanguage => {
+                self.state.lang = self.state.lang.toggle();
+                ctx.send_viewport_cmd(ViewportCommand::Title(
+                    studio_window_title(self.state.lang).to_string(),
+                ));
+            }
+            StudioAction::ToggleLeft => self.state.panels.toggle(PanelId::Workbench),
+            StudioAction::ToggleRight => self.state.panels.toggle(PanelId::Inspector),
+            StudioAction::SetTool(t) => self.state.active_tool = t,
+            StudioAction::ToggleAutoRotate => {
+                self.state.auto_rotate = !self.state.auto_rotate;
+                if self.state.auto_rotate
+                    && !self.state.effective_config.simulation.three_dimensions
+                {
+                    self.state.notify(
+                        lang.tr(
+                            "自动旋转仅适用于 3D 场景",
+                            "Auto-rotate turns 3D scenes only",
+                        ),
+                        ToastKind::Info,
+                    );
+                }
+            }
+            StudioAction::ToggleFollow => {
+                if self.state.selected_orig_id.is_some() {
+                    self.state.follow_selected = !self.state.follow_selected;
+                } else {
+                    self.state.follow_selected = false;
+                    self.state.notify(
+                        lang.tr("先点击选中一个粒子", "Click a particle first"),
+                        ToastKind::Info,
+                    );
+                }
+            }
+            StudioAction::ToggleRecording => self.toggle_recording(),
+            StudioAction::OpenPalette => {
+                if self.palette.open {
+                    self.palette.close();
+                } else {
+                    self.palette.open();
+                }
+            }
+            StudioAction::ToggleHelp => self.state.help_open = !self.state.help_open,
+            StudioAction::ToggleTransparency => {
+                self.state.glass.transparency = !self.state.glass.transparency;
+            }
+            StudioAction::SetColorMode(mode) => {
+                self.state.visuals.color_mode = mode;
+                self.on_color_mode_changed();
+            }
+            StudioAction::OpenAppearance => {
+                let p = self.state.panels.get_mut(PanelId::Inspector);
+                let was_open = p.open;
+                p.open = true;
+                self.front_panel = PanelId::Inspector;
+                if was_open && self.state.right_tab == RightTab::Appearance {
+                    self.state.right_tab = RightTab::Visuals;
+                } else {
+                    self.state.right_tab = RightTab::Appearance;
+                }
+            }
+            StudioAction::SetTheme(t) => {
+                self.state.appearance.theme_id = t.id.to_string();
+                self.state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("主题", "Theme"),
+                        lang.tr(t.name_zh, t.name_en)
+                    ),
+                    ToastKind::Info,
+                );
+            }
+            StudioAction::ToggleTone => {
+                self.state.appearance.tone = if self.state.appearance.is_dark() {
+                    UiTone::Light
+                } else {
+                    UiTone::Dark
+                };
+            }
+            StudioAction::ApplyLayout(preset) => {
+                self.state.panels.apply_preset(preset);
+                self.panel_drag = None;
+            }
+            StudioAction::DockPanel(id, side) => {
+                if let Some(layout) = self.layout {
+                    self.dock_panel(id, side, &layout);
+                } else {
+                    self.state.panels.dock(id, side, None);
+                }
+                self.front_panel = id;
+            }
         }
-        if do_reset {
-            self.reset_simulation();
+    }
+
+    /// Order and cluster colouring need their data computed before the first frame shows them.
+    fn on_color_mode_changed(&mut self) {
+        let Some(snap) = self.cached_snapshot.clone() else {
+            return;
+        };
+        match self.state.visuals.color_mode {
+            ColorModeChoice::Order => {
+                let ord = compute_order_metrics(&snap, None);
+                if let Ok(mut sim) = self.gpu_sim.lock() {
+                    sim.upload_order_params(&ord.primary_by_orig_id(&snap));
+                }
+                self.analytics.set_order(ord, &snap);
+            }
+            ColorModeChoice::Cluster => self.run_dbscan_on_snapshot(&snap),
+            _ => {}
         }
-        if do_step {
-            self.step_once();
+    }
+
+    /// The Workbench's contents: presets, live parameters, annealing and the YAML editor.
+    fn workbench_contents(&mut self, ui: &mut egui::Ui, cur_step: u64) {
+        let lang = self.state.lang;
+        let tabs = [
+            (LeftTab::Presets, lang.tr("预设", "Presets")),
+            (LeftTab::LiveParams, lang.tr("参数", "Params")),
+            (LeftTab::Annealing, lang.tr("退火", "Anneal")),
+            (LeftTab::YamlEditor, "YAML"),
+        ];
+        let mut selected = tabs
+            .iter()
+            .position(|(t, _)| *t == self.state.left_tab)
+            .unwrap_or(0);
+        let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
+        if tab_bar(ui, "workbench_tabs", &labels, &mut selected) {
+            self.state.left_tab = tabs[selected].0;
         }
-        if clear_sel {
-            self.state.selected_orig_id = None;
+        ui.add_space(6.0);
+        match self.state.left_tab {
+            LeftTab::Presets => {
+                if let Some(p) = show_presets_tab(ui, lang, self.state.active_preset_id.as_deref())
+                {
+                    self.load_preset(p);
+                }
+            }
+            LeftTab::LiveParams => {
+                if show_params_tab(ui, &mut self.state) {
+                    self.sync_overrides_to_gpu();
+                }
+            }
+            LeftTab::Annealing => {
+                if show_annealing_tab(ui, &mut self.state, cur_step) {
+                    self.state.annealing_stages_dirty = true;
+                    self.sync_overrides_to_gpu();
+                }
+            }
+            LeftTab::YamlEditor => match show_yaml_tab(ui, &mut self.state) {
+                YamlAction::None => {}
+                YamlAction::ApplyHotReload => {
+                    let yaml = self.state.yaml_text.clone();
+                    let file = self.state.active_file_path.clone();
+                    if parse_yaml_config(&yaml).is_ok() {
+                        self.reload_simulation_from_yaml(&yaml, None, file, false);
+                        self.state.notify(
+                            lang.tr("YAML 配置已热重载", "Hot-reloaded YAML configuration"),
+                            ToastKind::Success,
+                        );
+                    }
+                }
+                YamlAction::OpenFileDialog => self.handle_yaml_open_dialog(),
+                YamlAction::SaveFileDialog => self.handle_yaml_save_dialog(),
+                YamlAction::RevertToActive => {
+                    if let Ok(yaml) = serialize_yaml_config(&self.state.base_config) {
+                        self.state.yaml_text = yaml;
+                        self.state.revalidate_yaml_buffer();
+                        self.state.yaml_dirty = false;
+                    }
+                }
+            },
         }
-        if let Some(t) = new_tool {
-            self.state.active_tool = t;
+    }
+
+    /// The Inspector's contents: visuals, analytics and appearance.
+    fn inspector_contents(&mut self, ui: &mut egui::Ui) -> (AnalyticsAction, bool) {
+        let lang = self.state.lang;
+        let tabs = [
+            (RightTab::Visuals, lang.tr("视觉", "Visuals")),
+            (RightTab::Analytics, lang.tr("分析", "Analytics")),
+            (RightTab::Appearance, lang.tr("外观", "Appearance")),
+        ];
+        let mut selected = tabs
+            .iter()
+            .position(|(t, _)| *t == self.state.right_tab)
+            .unwrap_or(0);
+        let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
+        if tab_bar(ui, "inspector_tabs", &labels, &mut selected) {
+            self.state.right_tab = tabs[selected].0;
         }
+        ui.add_space(6.0);
+        let mut analytics_action = AnalyticsAction::None;
+        let mut color_mode_changed = false;
+        match self.state.right_tab {
+            RightTab::Visuals => {
+                let legend = self.legend_range();
+                let prev_mode = self.state.visuals.color_mode;
+                show_visuals_tab(ui, &mut self.state, legend);
+                color_mode_changed = self.state.visuals.color_mode != prev_mode;
+            }
+            RightTab::Analytics => {
+                analytics_action = show_analytics_tab(ui, &mut self.state, &self.analytics);
+            }
+            RightTab::Appearance => show_appearance_tab(ui, &mut self.state),
+        }
+        (analytics_action, color_mode_changed)
+    }
+
+    /// How far a panel is shown (springs to 1 when open, 0 when hidden).
+    fn panel_shown(&self, ctx: &egui::Context, id: PanelId) -> f32 {
+        let open = self.state.panels.get(id).open || self.panel_drag.is_some_and(|d| d.id == id);
+        glass::spring(
+            ctx,
+            egui::Id::unique(("panel_shown", id.index())),
+            if open { 1.0 } else { 0.0 },
+            glass::SPRING_PANEL,
+        )
+        .clamp(0.0, 1.0)
+    }
+
+    /// A panel's rect on a spring, so docking, undocking and dropping glide into place.
+    /// `snap` jumps instead (while dragging or resizing, and when the window resizes).
+    fn animated_rect(ctx: &egui::Context, id: PanelId, target: Rect, snap: bool) -> Rect {
+        let key = egui::Id::unique(("panel_rect", id.index()));
+        let goal = [target.min.x, target.min.y, target.width(), target.height()];
+        let mut v = [0.0_f32; 4];
+        for (k, g) in goal.into_iter().enumerate() {
+            let kid = key.with(k);
+            if snap {
+                glass::spring_kick(ctx, kid, g);
+            }
+            v[k] = glass::spring(ctx, kid, g, SPRING_DOCK);
+        }
+        Rect::from_min_size(
+            Pos2::new(v[0], v[1]),
+            egui::vec2(v[2].max(1.0), v[3].max(1.0)),
+        )
+    }
+
+    /// Draws one panel and handles its chrome: dragging, docking, resizing and its menu.
+    fn show_panel(
+        &mut self,
+        ctx: &egui::Context,
+        id: PanelId,
+        layout: &StudioLayout,
+        cur_step: u64,
+        snap: bool,
+    ) {
+        let frame = *layout.frame(id);
+        if frame.shown <= 0.003 {
+            return;
+        }
+        let dragging_me = self.panel_drag.is_some_and(|d| d.id == id);
+        let resizing = ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::unique(("panel_resizing", id.index())))
+                .unwrap_or(false)
+        });
+        let home = Self::animated_rect(ctx, id, frame.home, snap || dragging_me || resizing);
+        let rect = home.translate(frame.rect.min - frame.home.min);
+        let zh = self.state.lang == UiLang::Zh;
+        let area_id = egui::Id::unique(("panel_card", id.index()));
+        if self.front_panel == id {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, area_id));
+        }
+        let mut analytics_action = AnalyticsAction::None;
+        let mut color_mode_changed = false;
+        let events = glass::card(
+            ctx,
+            area_id,
+            egui::Order::Middle,
+            rect,
+            24.0,
+            GlassKind::Panel,
+            frame.shown,
+            egui::Margin {
+                left: 14,
+                right: 14,
+                top: 15,
+                bottom: 12,
+            },
+            |ui| {
+                match id {
+                    PanelId::Workbench => self.workbench_contents(ui, cur_step),
+                    PanelId::Inspector => {
+                        (analytics_action, color_mode_changed) = self.inspector_contents(ui);
+                    }
+                }
+                panels::chrome(ui, id, rect, frame.side, zh)
+            },
+        )
+        .inner;
+        // Touching a panel brings it to the front.
+        let pressed_here = ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
+        });
+        if pressed_here {
+            self.front_panel = id;
+        }
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique(("panel_resizing", id.index())),
+                events.resize.is_some(),
+            )
+        });
+        self.handle_chrome(ctx, id, layout, rect, events);
+        if color_mode_changed {
+            self.on_color_mode_changed();
+        }
+        self.handle_analytics_action(analytics_action);
+    }
+
+    fn handle_chrome(
+        &mut self,
+        ctx: &egui::Context,
+        id: PanelId,
+        layout: &StudioLayout,
+        rect: Rect,
+        ev: panels::ChromeEvents,
+    ) {
+        let lang = self.state.lang;
+        let screen = layout.screen;
+        if let Some(p) = ev.drag_started {
+            let place = *self.state.panels.get(id);
+            let size = panels::float_rect(screen, &place, id).size();
+            let grab = egui::vec2(
+                ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.05, 0.95),
+                (p.y - rect.top()).clamp(2.0, 20.0),
+            );
+            let ghost = Rect::from_min_size(p - egui::vec2(grab.x * size.x, grab.y), size);
+            self.panel_drag = Some(PanelDrag {
+                id,
+                grab,
+                size,
+                start: p,
+                ghost: panels::clamp_onto(screen, ghost),
+            });
+            self.front_panel = id;
+        }
+        if let (Some(p), Some(drag)) = (ev.dragging, self.panel_drag.as_mut()) {
+            if drag.id == id {
+                let ghost = Rect::from_min_size(
+                    p - egui::vec2(drag.grab.x * drag.size.x, drag.grab.y),
+                    drag.size,
+                );
+                drag.ghost = panels::clamp_onto(screen, ghost);
+            }
+        }
+        if let Some(p) = ev.drag_stopped {
+            if let Some(drag) = self.panel_drag.take().filter(|d| d.id == id) {
+                let velocity = ctx.input(|i| i.pointer.velocity());
+                if let Some(edge) = panels::flick_edge(velocity, p - drag.start) {
+                    self.state.panels.dock(id, edge, None);
+                    self.state.panels.get_mut(id).open = false;
+                    self.state.notify(
+                        format!(
+                            "{}{}",
+                            id.label(lang == UiLang::Zh),
+                            lang.tr(
+                                "已收起：从窗口边缘的小标签拉回",
+                                " put away: pull it back from the edge tab"
+                            )
+                        ),
+                        ToastKind::Info,
+                    );
+                } else {
+                    let side = panels::drop_target(screen, p);
+                    self.state.panels.dock(id, side, Some(drag.ghost));
+                }
+            }
+        }
+        if ev.double_clicked {
+            let place = *self.state.panels.get(id);
+            if place.side == DockSide::Float {
+                self.state.panels.dock(id, place.last_edge, None);
+            } else {
+                // Float where it is now, at its floating size.
+                let size = panels::float_rect(screen, &place, id).size();
+                let r = panels::clamp_onto(
+                    screen,
+                    Rect::from_min_size(rect.min + egui::vec2(24.0, 24.0), size),
+                );
+                self.state.panels.dock(id, DockSide::Float, Some(r));
+            }
+        }
+        match ev.menu {
+            None => {}
+            Some(None) => self.state.panels.get_mut(id).open = false,
+            Some(Some(side)) => self.dock_panel(id, side, layout),
+        }
+        if let Some((edges, d)) = ev.resize {
+            let both_here =
+                self.state.panels.get(id.other()).side == self.state.panels.get(id).side;
+            let place = *self.state.panels.get(id);
+            let clampw = |w: f32| w.clamp(panels::MIN_WIDTH, panels::MAX_WIDTH);
+            let clamph = |h: f32| h.clamp(panels::MIN_HEIGHT, panels::MAX_HEIGHT);
+            match place.side {
+                DockSide::Left | DockSide::Right => {
+                    let sign = if place.side == DockSide::Left {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let w = clampw(place.width + sign * d.x);
+                    self.state.panels.get_mut(id).width = w;
+                    if both_here {
+                        self.state.panels.get_mut(id.other()).width = w;
+                    }
+                }
+                DockSide::Top | DockSide::Bottom => {
+                    let sign = if place.side == DockSide::Top {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let h = clamph(place.height + sign * d.y);
+                    self.state.panels.get_mut(id).height = h;
+                    if both_here {
+                        self.state.panels.get_mut(id.other()).height = h;
+                    }
+                }
+                DockSide::Float => {
+                    let home = layout.frame(id).home;
+                    let r = panels::resize_rect(home, edges, d);
+                    let p = self.state.panels.get_mut(id);
+                    p.float_pos = [r.left() - screen.left(), r.top() - screen.top()];
+                    p.float_size = [r.width(), r.height()];
+                }
+            }
+        }
+    }
+
+    /// Docks a panel from a menu or the palette, floating it where it would look natural.
+    fn dock_panel(&mut self, id: PanelId, side: DockSide, layout: &StudioLayout) {
+        if side == DockSide::Float {
+            let place = *self.state.panels.get(id);
+            let r = if place.side == DockSide::Float {
+                layout.frame(id).home
+            } else {
+                panels::float_rect(layout.screen, &place, id)
+            };
+            self.state.panels.dock(id, side, Some(r));
+        } else {
+            self.state.panels.dock(id, side, None);
+        }
+    }
+
+    fn handle_analytics_action(&mut self, analytics_action: AnalyticsAction) {
+        match analytics_action {
+            AnalyticsAction::None => {}
+            AnalyticsAction::ClearThermo => {
+                self.analytics.thermo_history.clear();
+                self.analytics.energy_reference = None;
+            }
+            AnalyticsAction::RefreshDistributions => {
+                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                if let Some(snap) = snap_opt {
+                    self.refresh_analytics_from_snapshot(&snap, true);
+                    self.cached_snapshot = Some(snap);
+                }
+            }
+            AnalyticsAction::ResetMsd => {
+                if let Ok(sim) = self.gpu_sim.lock() {
+                    let snap = sim.readback_snapshot();
+                    self.analytics.msd_tracker.reset(&snap);
+                    self.cached_snapshot = Some(snap);
+                }
+            }
+            AnalyticsAction::ComputeOrder => {
+                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                if let Some(snap) = snap_opt {
+                    let ord = compute_order_metrics(&snap, None);
+                    if let Ok(mut sim) = self.gpu_sim.lock() {
+                        sim.upload_order_params(&ord.primary_by_orig_id(&snap));
+                    }
+                    self.analytics.set_order(ord, &snap);
+                    self.cached_snapshot = Some(snap);
+                }
+            }
+            AnalyticsAction::ComputeClusters => {
+                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                if let Some(snap) = snap_opt {
+                    self.run_dbscan_on_snapshot(&snap);
+                    self.cached_snapshot = Some(snap);
+                }
+            }
+            AnalyticsAction::SaveClustersCsv => self.handle_export_clusters_csv(),
+        }
+    }
+
+    /// Both panels, the divider between them, peek tabs for hidden ones and, while one is
+    /// dragged, where it would land.
+    fn show_panels(&mut self, ctx: &egui::Context, layout: &StudioLayout, cur_step: u64) {
+        let screen = layout.screen;
+        let snap = ctx.data_mut(|d| {
+            let key = egui::Id::unique("panels_last_screen");
+            let last: Option<Rect> = d.get_temp(key);
+            d.insert_temp(key, screen);
+            last.is_some_and(|l| l.size() != screen.size())
+        });
+        // The front panel's glass and widgets go last, so they sit on top.
+        let front = self.panel_drag.map(|d| d.id).unwrap_or(self.front_panel);
+        for id in [front.other(), front] {
+            self.show_panel(ctx, id, layout, cur_step, snap);
+        }
+        if let Some((side, r)) = layout.divider {
+            if let Some(d) = panels::divider(ctx, side, r) {
+                let a = layout.frame(PanelId::Workbench).home;
+                let b = layout.frame(PanelId::Inspector).home;
+                let len = if side.is_vertical_edge() {
+                    a.height() + b.height()
+                } else {
+                    a.width() + b.width()
+                };
+                // The workbench is first along the edge.
+                let first_is_workbench = if side.is_vertical_edge() {
+                    a.top() <= b.top()
+                } else {
+                    a.left() <= b.left()
+                };
+                let sign = if first_is_workbench { 1.0 } else { -1.0 };
+                self.state.panels.split =
+                    (self.state.panels.split + sign * d / len.max(1.0)).clamp(0.2, 0.8);
+            }
+        }
+        let zh = self.state.lang == UiLang::Zh;
+        for (id, r, side) in layout.peek_tabs(&self.state.panels) {
+            if panels::peek_tab(ctx, id, r, side, zh) {
+                self.state.panels.get_mut(id).open = true;
+                self.front_panel = id;
+            }
+        }
+        if let Some(drag) = self.panel_drag {
+            // A drag that ended outside the grip (the pointer left the window) still ends.
+            if !ctx.input(|i| i.pointer.any_down()) {
+                self.panel_drag = None;
+                return;
+            }
+            let pointer = ctx
+                .input(|i| i.pointer.latest_pos())
+                .unwrap_or(drag.ghost.center());
+            let target = panels::drop_target(screen, pointer);
+            let preview = (target != DockSide::Float).then(|| {
+                let mut hyp = self.state.panels;
+                hyp.dock(drag.id, target, None);
+                let shown = [
+                    if hyp.workbench.open { 1.0 } else { 0.0 },
+                    if hyp.inspector.open { 1.0 } else { 0.0 },
+                ];
+                StudioLayout::compute(screen, &hyp, shown, None)
+                    .frame(drag.id)
+                    .home
+            });
+            panels::paint_drop_preview(ctx, screen, layout.area, target, preview);
+        }
+    }
+
+    /// Viewport interaction (camera, brushes, picking) over the whole window, under the glass.
+    fn viewport(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        let aspect = (rect.width() / rect.height().max(1.0)).max(1e-3);
+        let is_3d = self.state.effective_config.simulation.three_dimensions;
+
+        let mut brush_preview: Option<BrushPreview> = None;
+        let mut active_brush = BrushState::default();
+
+        if let Some(hover_pos) = resp.hover_pos() {
+            let uv = [
+                ((hover_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
+                ((hover_pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
+            ];
+            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll_y.abs() > 0.01 {
+                if self.state.active_tool.is_brush() {
+                    let factor = (1.0 - scroll_y * 0.002).clamp(0.75, 1.35);
+                    self.state.brush_radius = (self.state.brush_radius * factor).clamp(1.0, 200.0);
+                } else {
+                    self.camera_glide = None;
+                    let zoom_factor = (1.0 - scroll_y * 0.0022).clamp(0.65, 1.45);
+                    self.camera.zoom(zoom_factor);
+                }
+            }
+
+            if self.state.active_tool.is_brush() {
+                if let Some(hit) = self.camera.brush_plane_hit(uv, aspect, is_3d) {
+                    let gpu_mode = match self.state.active_tool {
+                        InteractiveTool::Attract => BrushMode::Attract,
+                        InteractiveTool::Repel => BrushMode::Repel,
+                        InteractiveTool::Vortex => BrushMode::Vortex,
+                        InteractiveTool::Heat => BrushMode::Heat,
+                        InteractiveTool::Freeze => BrushMode::Freeze,
+                        _ => BrushMode::Off,
+                    };
+                    brush_preview = Some(BrushPreview {
+                        active: true,
+                        mode: gpu_mode,
+                        position: hit,
+                        radius: self.state.brush_radius,
+                        strength: self.state.brush_strength,
+                    });
+                    let primary_down = ui.input(|i| i.pointer.primary_down());
+                    if (primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
+                        || resp.clicked()
+                    {
+                        if self.state.active_tool == InteractiveTool::Spawn {
+                            if resp.clicked()
+                                || self.last_spawn_time.elapsed() >= Duration::from_millis(45)
+                            {
+                                if let Ok(mut sim) = self.gpu_sim.lock() {
+                                    sim.spawn_particle(
+                                        self.state.spawn_species_idx,
+                                        hit,
+                                        [0.0, 0.0, 0.0],
+                                    );
+                                }
+                                self.last_spawn_time = Instant::now();
+                            }
+                        } else {
+                            let (view_dir, _, _, _) = self.camera.basis();
+                            active_brush = BrushState {
+                                mode: gpu_mode,
+                                position: hit,
+                                direction: [view_dir.x, view_dir.y, view_dir.z],
+                                radius: self.state.brush_radius,
+                                strength: self.state.brush_strength,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut sim) = self.gpu_sim.lock() {
+            sim.set_brush(active_brush);
+        }
+
+        let drag = resp.drag_delta();
+        if resp.dragged_by(egui::PointerButton::Secondary)
+            || resp.dragged_by(egui::PointerButton::Middle)
+        {
+            self.camera_glide = None;
+            if is_3d
+                && resp.dragged_by(egui::PointerButton::Secondary)
+                && self.state.active_tool.is_brush()
+            {
+                self.camera.orbit(-drag.x * 0.008, drag.y * 0.008);
+            } else {
+                self.state.follow_selected = false;
+                self.camera.pan_screen(
+                    drag.x / rect.width().max(1.0),
+                    drag.y / rect.height().max(1.0),
+                    aspect,
+                );
+            }
+        } else if resp.dragged_by(egui::PointerButton::Primary)
+            && !self.state.active_tool.is_brush()
+        {
+            self.camera_glide = None;
+            if is_3d && self.state.active_tool == InteractiveTool::Orbit {
+                self.camera.orbit(-drag.x * 0.008, drag.y * 0.008);
+            } else {
+                self.state.follow_selected = false;
+                self.camera.pan_screen(
+                    drag.x / rect.width().max(1.0),
+                    drag.y / rect.height().max(1.0),
+                    aspect,
+                );
+            }
+        }
+
+        if resp.clicked()
+            && matches!(
+                self.state.active_tool,
+                InteractiveTool::Orbit | InteractiveTool::Inspect
+            )
+        {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let uv = [
+                    ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
+                    ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
+                ];
+                let snap = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                if let Some(snap) = snap {
+                    let picked = self.camera.pick_particle(
+                        uv,
+                        aspect,
+                        &snap,
+                        self.state.visuals.sphere_scale,
+                        self.state.visuals.show_hidden_sites,
+                    );
+                    if picked != self.state.selected_orig_id {
+                        self.state.follow_selected = false;
+                    }
+                    self.state.selected_orig_id = picked;
+                    self.cached_snapshot = Some(snap);
+                }
+            }
+        }
+
+        let glass_layer = glass::take_layer(ui.ctx());
+        let ppp = ui.ctx().pixels_per_point();
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            ScenePaintCallback {
+                sim: Arc::clone(&self.gpu_sim),
+                camera: self.camera,
+                visual: self.build_visual_options(brush_preview),
+                glass: glass_layer.to_shapes(&self.state.glass, ppp),
+                pixels_per_point: ppp,
+                frost_taps: self.state.glass.frost_taps,
+                surface: self.state.appearance.backdrop().stops[1],
+            },
+        ));
     }
 
     fn handle_automated_exit_and_screenshot(&mut self, ctx: &egui::Context) {
@@ -773,23 +1967,8 @@ impl StudioApp {
                     || self.state.frame_count >= target_frames.saturating_add(45))
             {
                 if !saved {
-                    let vis = self.build_visual_options(None);
-                    if let Some(rs) = &self.render_state {
-                        let mut guard = rs.renderer.write();
-                        if let Some(renderer) = guard.callback_resources.get_mut::<SceneRenderer>()
-                        {
-                            if let Ok(mut sim) = self.gpu_sim.lock() {
-                                let _ = renderer.render_to_png(
-                                    &mut sim,
-                                    &self.camera,
-                                    &vis,
-                                    1440,
-                                    900,
-                                    shot_path,
-                                );
-                            }
-                        }
-                    }
+                    let path = shot_path.clone();
+                    let _ = self.render_scene_png(&path, [1440, 900]);
                 }
                 self.exit_sent = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -801,21 +1980,58 @@ impl StudioApp {
     }
 }
 
+/// A panel's tab bar: the travelling lens, no wider than 520 points on a wide panel.
+fn tab_bar(ui: &mut egui::Ui, salt: &str, labels: &[&str], selected: &mut usize) -> bool {
+    let w = ui.available_width().min(520.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(w, 30.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| glass::lens_tabs(ui, egui::Id::unique(salt), labels, selected),
+    )
+    .inner
+}
+
 impl eframe::App for StudioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let c = self.applied_palette.unwrap_or_default().clear;
         [
-            BG_OBSIDIAN.r() as f32 / 255.0,
-            BG_OBSIDIAN.g() as f32 / 255.0,
-            BG_OBSIDIAN.b() as f32 / 255.0,
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
             1.0,
         ]
     }
 
+    /// A fresh or automated session leaves egui's saved memory alone, as it does the prefs.
+    fn persist_egui_memory(&self) -> bool {
+        !self.gui_args.fresh && self.gui_args.exit_after_frames.is_none()
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.gui_args.fresh || self.gui_args.exit_after_frames.is_some() {
+            return;
+        }
+        eframe::set_value(
+            storage,
+            UiPrefs::STORAGE_KEY,
+            &UiPrefs::from_state(&self.state),
+        );
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.process_global_inputs(&ctx);
+        // Restyle egui only when the theme's palette changes.
+        let palette = self.state.appearance.palette();
+        if self.applied_palette != Some(palette) {
+            apply_palette(&ctx, &palette);
+            self.applied_palette = Some(palette);
+        }
+        self.pixels_per_point = ctx.pixels_per_point();
+        glass::begin_frame(&ctx, self.state.glass);
+        let mut action = self.process_global_inputs(&ctx);
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
-        // 1. Advance GPU simulation if running
+        // 1. Advance the simulation.
         let mut passes_executed = 0u32;
         if !self.state.paused {
             if self.state.annealing_enabled && self.state.annealing_stages_dirty {
@@ -829,12 +2045,10 @@ impl eframe::App for StudioApp {
             }
             ctx.request_repaint();
         }
-
         if self.state.record_frame_timing(passes_executed) {
             self.sync_overrides_to_gpu();
         }
 
-        // Throttled snapshot readback for inspection HUD & Analytics
         let (cur_step, cur_time, cur_count) = if let Ok(sim) = self.gpu_sim.lock() {
             (
                 sim.step_count(),
@@ -845,425 +2059,155 @@ impl eframe::App for StudioApp {
             (0, 0.0, 0)
         };
 
+        // 2. Throttled snapshot readback for the inspector, follow-cam and analytics.
         let analytics_interval = if cur_count > 20_000 {
             Duration::from_millis(450)
         } else {
             Duration::from_millis(160)
         };
-        let need_inspect_live = self.state.selected_orig_id.is_some() && !self.state.paused;
+        let need_inspect_live = self.state.selected_orig_id.is_some()
+            && !self.state.paused
+            && self.last_inspect_poll.elapsed() >= Duration::from_millis(50);
         let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
             && self.last_analytics_poll.elapsed() >= analytics_interval;
-
         if need_inspect_live || need_periodic_analytics {
-            let snap_opt = if let Ok(sim) = self.gpu_sim.lock() {
-                Some(sim.readback_snapshot())
-            } else {
-                None
-            };
+            let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
             if let Some(snap) = snap_opt {
                 if need_periodic_analytics {
                     self.refresh_analytics_from_snapshot(&snap, false);
                     self.last_analytics_poll = Instant::now();
                 }
+                self.last_inspect_poll = Instant::now();
                 self.cached_snapshot = Some(snap);
             }
         }
 
-        // 2. Top Toolbar Panel
-        let toolbar_frame = egui::Frame::new()
-            .fill(BG_PANEL)
-            .inner_margin(egui::Margin::symmetric(10, 6));
-        let mut toolbar_action = ToolbarAction::None;
-        egui::Panel::top("studio_top_toolbar")
-            .frame(toolbar_frame)
-            .show(ui, |ui| {
-                toolbar_action =
-                    show_top_toolbar(ui, &mut self.state, cur_step, cur_time, cur_count);
-            });
-
-        match toolbar_action {
-            ToolbarAction::None => {}
-            ToolbarAction::StepOnce => self.step_once(),
-            ToolbarAction::ResetSim => self.reset_simulation(),
-            ToolbarAction::PassesChanged => self.sync_overrides_to_gpu(),
-            ToolbarAction::SelectPreset(p) => self.load_preset(p),
-            ToolbarAction::OpenYaml => self.handle_yaml_open_dialog(),
-            ToolbarAction::SaveYaml => self.handle_yaml_save_dialog(),
-            ToolbarAction::SavePng => self.handle_save_png_dialog(),
-            ToolbarAction::ExportXyz => self.handle_export_xyz(),
-            ToolbarAction::ExportCsv => self.handle_export_csv(),
-            ToolbarAction::ExportJson => self.handle_export_json(),
-            ToolbarAction::Camera(cam_act) => self.handle_camera_action(cam_act),
-            ToolbarAction::LanguageToggled => {
-                ctx.send_viewport_cmd(ViewportCommand::Title(
-                    studio_window_title(self.state.lang).to_string(),
-                ));
-            }
+        // 3. Layout and the floating glass chrome.
+        let screen = ui.max_rect();
+        let shown = PanelId::ALL.map(|id| self.panel_shown(&ctx, id));
+        let layout = StudioLayout::compute(
+            screen,
+            &self.state.panels,
+            shown,
+            self.panel_drag.map(|d| (d.id, d.ghost)),
+        );
+        self.layout = Some(layout);
+        if self.pending_fit {
+            self.pending_fit = false;
+            self.frame_camera(CameraPreset::AutoFit, false);
+        }
+        self.follow_free_region(screen);
+        self.animate_camera(dt);
+        if self.state.auto_rotate || self.state.follow_selected || self.camera_glide.is_some() {
+            ctx.request_repaint();
         }
 
+        self.show_panels(&ctx, &layout, cur_step);
+        action = action.or(dock::show_top_bar(&ctx, &mut self.state, &layout));
+        let (rail_action, rail_rect) = dock::show_tool_rail(&ctx, &mut self.state, &layout);
+        action = action.or(rail_action);
+        let has_selection = self.state.selected_orig_id.is_some();
+        action = action.or(dock::show_camera_pill(
+            &ctx,
+            &self.state,
+            &layout,
+            has_selection,
+        ));
+
+        let nve = self.state.effective_config.simulation.integrator
+            == IntegratorMode::VelocityVerlet
+            && self.state.effective_config.simulation.thermostat == ThermostatMode::None
+            && !self.state.annealing_enabled;
+        let telemetry = Telemetry {
+            step: cur_step,
+            time: cur_time,
+            count: cur_count,
+            temperature: self
+                .analytics
+                .thermo_history
+                .latest()
+                .map(|p| p.temperature),
+            energy_drift: if nve {
+                self.analytics.energy_drift()
+            } else {
+                None
+            },
+        };
+        let status_rect = dock::show_status_bar(&ctx, &self.state, &layout, telemetry);
+
+        let inspector_anchor = if layout.rail == panels::RailSide::Right {
+            Pos2::new(layout.free.left(), layout.free.top() + 48.0)
+        } else {
+            Pos2::new(rail_rect.right() + GAP, layout.free.top())
+        };
+        match show_inspector(
+            &ctx,
+            inspector_anchor,
+            &self.state,
+            self.cached_snapshot.as_ref(),
+            self.analytics.order.as_ref(),
+            &self.analytics.order_orig_ids,
+            self.analytics.clusters.as_ref(),
+        ) {
+            InspectAction::None => {}
+            InspectAction::Close => {
+                self.state.selected_orig_id = None;
+                self.state.follow_selected = false;
+            }
+            InspectAction::ToggleFollow => action = action.or(StudioAction::ToggleFollow),
+        }
+
+        if let Some(res) = self.studio_shot.lock().ok().and_then(|mut s| s.take()) {
+            let lang = self.state.lang;
+            match res {
+                Ok(path) => self.state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("已保存工作室截图", "Saved studio screenshot"),
+                        path.display()
+                    ),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("截图保存失败", "Screenshot failed")),
+                    true,
+                ),
+            }
+        }
+        show_toasts(
+            &ctx,
+            &mut self.state.toasts,
+            Pos2::new(status_rect.center().x, status_rect.top() - 10.0),
+        );
+
+        // Esc closes an open overlay first; with none open it clears the selection.
+        let overlay_open = self.palette.open || self.state.help_open;
+        let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+        let palette_action = show_palette(&ctx, screen, &mut self.palette, &self.state);
+        action = action.or(palette_action);
         let lang = self.state.lang;
-
-        // 3. Left Sidebar (Presets | Live Params | Annealing | YAML Editor)
-        if self.state.left_panel_open {
-            egui::Panel::left("studio_left_sidebar")
-                .default_size(345.0)
-                .min_size(260.0)
-                .max_size(520.0)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        for (tab, label) in [
-                            (LeftTab::Presets, lang.tr("预设库", "Presets")),
-                            (LeftTab::LiveParams, lang.tr("实时参数", "Live Params")),
-                            (LeftTab::Annealing, lang.tr("退火调度", "Annealing")),
-                            (LeftTab::YamlEditor, lang.tr("YAML 编辑", "YAML Editor")),
-                        ] {
-                            let active = self.state.left_tab == tab;
-                            if ui
-                                .selectable_label(
-                                    active,
-                                    RichText::new(label).strong().color(if active {
-                                        ACCENT_CYAN
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }),
-                                )
-                                .clicked()
-                            {
-                                self.state.left_tab = tab;
-                            }
-                        }
-                    });
-                    ui.separator();
-
-                    match self.state.left_tab {
-                        LeftTab::Presets => {
-                            if let Some(p) =
-                                show_presets_tab(ui, lang, self.state.active_preset_id.as_deref())
-                            {
-                                self.load_preset(p);
-                            }
-                        }
-                        LeftTab::LiveParams => {
-                            if show_params_tab(ui, &mut self.state) {
-                                self.sync_overrides_to_gpu();
-                            }
-                        }
-                        LeftTab::Annealing => {
-                            if show_annealing_tab(ui, &mut self.state, cur_step) {
-                                self.state.annealing_stages_dirty = true;
-                                self.sync_overrides_to_gpu();
-                            }
-                        }
-                        LeftTab::YamlEditor => match show_yaml_tab(ui, &mut self.state) {
-                            YamlAction::None => {}
-                            YamlAction::ApplyHotReload => {
-                                let yaml = self.state.yaml_text.clone();
-                                let file = self.state.active_file_path.clone();
-                                if parse_yaml_config(&yaml).is_ok() {
-                                    self.reload_simulation_from_yaml(&yaml, None, file, false);
-                                    self.state.set_status(
-                                        lang.tr(
-                                            "YAML 配置已热重载",
-                                            "Hot-reloaded YAML configuration",
-                                        ),
-                                        false,
-                                    );
-                                }
-                            }
-                            YamlAction::OpenFileDialog => self.handle_yaml_open_dialog(),
-                            YamlAction::SaveFileDialog => self.handle_yaml_save_dialog(),
-                            YamlAction::RevertToActive => {
-                                if let Ok(yaml) = serialize_yaml_config(&self.state.base_config) {
-                                    self.state.yaml_text = yaml;
-                                    self.state.revalidate_yaml_buffer();
-                                    self.state.yaml_dirty = false;
-                                }
-                            }
-                        },
-                    }
-                });
+        show_help(&ctx, screen, &mut self.state.help_open, lang);
+        if escape && !overlay_open {
+            self.state.selected_orig_id = None;
+            self.state.follow_selected = false;
         }
 
-        // 4. Right Sidebar (Visuals | Analytics)
-        if self.state.right_panel_open {
-            egui::Panel::right("studio_right_sidebar")
-                .default_size(365.0)
-                .min_size(280.0)
-                .max_size(560.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (tab, label) in [
-                            (RightTab::Visuals, lang.tr("视觉渲染", "Visuals")),
-                            (RightTab::Analytics, lang.tr("统计分析", "Analytics")),
-                        ] {
-                            let active = self.state.right_tab == tab;
-                            if ui
-                                .selectable_label(
-                                    active,
-                                    RichText::new(label).strong().color(if active {
-                                        ACCENT_CYAN
-                                    } else {
-                                        TEXT_PRIMARY
-                                    }),
-                                )
-                                .clicked()
-                            {
-                                self.state.right_tab = tab;
-                            }
-                        }
-                    });
-                    ui.separator();
+        self.apply_action(&ctx, action);
 
-                    match self.state.right_tab {
-                        RightTab::Visuals => {
-                            let prev_mode = self.state.visuals.color_mode;
-                            show_visuals_tab(ui, &mut self.state);
-                            if self.state.visuals.color_mode != prev_mode {
-                                if let Some(snap) = self.cached_snapshot.clone() {
-                                    match self.state.visuals.color_mode {
-                                        crate::cli::ColorModeChoice::Order => {
-                                            let ord = compute_order_metrics(&snap, None);
-                                            if let Ok(mut sim) = self.gpu_sim.lock() {
-                                                sim.upload_order_params(
-                                                    &ord.primary_by_orig_id(&snap),
-                                                );
-                                            }
-                                            self.analytics.order = Some(ord);
-                                        }
-                                        crate::cli::ColorModeChoice::Cluster => {
-                                            self.run_dbscan_on_snapshot(&snap);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
-                        RightTab::Analytics => {
-                            match show_analytics_tab(ui, &mut self.state, &self.analytics) {
-                                AnalyticsAction::None => {}
-                                AnalyticsAction::ClearThermo => {
-                                    self.analytics.thermo_history.clear();
-                                }
-                                AnalyticsAction::RefreshDistributions => {
-                                    let snap_opt = if let Ok(sim) = self.gpu_sim.lock() {
-                                        Some(sim.readback_snapshot())
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(snap) = snap_opt {
-                                        self.refresh_analytics_from_snapshot(&snap, true);
-                                        self.cached_snapshot = Some(snap);
-                                    }
-                                }
-                                AnalyticsAction::ResetMsd => {
-                                    if let Ok(sim) = self.gpu_sim.lock() {
-                                        let snap = sim.readback_snapshot();
-                                        self.analytics.msd_tracker.reset(&snap);
-                                        self.cached_snapshot = Some(snap);
-                                    }
-                                }
-                                AnalyticsAction::ComputeOrder => {
-                                    if let Ok(mut sim) = self.gpu_sim.lock() {
-                                        let snap = sim.readback_snapshot();
-                                        let ord = compute_order_metrics(&snap, None);
-                                        sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-                                        self.analytics.order = Some(ord);
-                                        self.cached_snapshot = Some(snap);
-                                    }
-                                }
-                                AnalyticsAction::ComputeClusters => {
-                                    let snap_opt = if let Ok(sim) = self.gpu_sim.lock() {
-                                        Some(sim.readback_snapshot())
-                                    } else {
-                                        None
-                                    };
-                                    if let Some(snap) = snap_opt {
-                                        self.run_dbscan_on_snapshot(&snap);
-                                        self.cached_snapshot = Some(snap);
-                                    }
-                                }
-                                AnalyticsAction::SaveClustersCsv => {
-                                    self.handle_export_clusters_csv();
-                                }
-                            }
-                        }
-                    }
-                });
-        }
-
-        // 5. Central 3D/2D Viewport (MUST BE LAST!)
+        // 4. The full-window viewport, last: it paints the scene and the glass under everything.
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            let rect = ui.available_rect_before_wrap();
-            let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-            let aspect = (rect.width() / rect.height().max(1.0)).max(1e-3);
-            let is_3d = self.state.effective_config.simulation.three_dimensions;
-
-            // Mouse hover & brush projection
-            let mut brush_preview: Option<BrushPreview> = None;
-            let mut active_brush = BrushState::default();
-
-            if let Some(hover_pos) = resp.hover_pos() {
-                let uv = [
-                    ((hover_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
-                    ((hover_pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
-                ];
-
-                // Scroll wheel handling
-                let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-                if scroll_y.abs() > 0.01 {
-                    if self.state.active_tool.is_brush() {
-                        let factor = (1.0 - scroll_y * 0.002).clamp(0.75, 1.35);
-                        self.state.brush_radius =
-                            (self.state.brush_radius * factor).clamp(1.0, 200.0);
-                    } else {
-                        let zoom_factor = (1.0 - scroll_y * 0.0022).clamp(0.65, 1.45);
-                        self.camera.zoom(zoom_factor);
-                    }
-                }
-
-                if self.state.active_tool.is_brush() {
-                    if let Some(hit) = self.camera.brush_plane_hit(uv, aspect, is_3d) {
-                        let gpu_mode = match self.state.active_tool {
-                            InteractiveTool::Attract => BrushMode::Attract,
-                            InteractiveTool::Repel => BrushMode::Repel,
-                            InteractiveTool::Vortex => BrushMode::Vortex,
-                            InteractiveTool::Heat => BrushMode::Heat,
-                            InteractiveTool::Freeze => BrushMode::Freeze,
-                            _ => BrushMode::Off,
-                        };
-                        brush_preview = Some(BrushPreview {
-                            active: true,
-                            mode: gpu_mode,
-                            position: hit,
-                            radius: self.state.brush_radius,
-                            strength: self.state.brush_strength,
-                        });
-
-                        let primary_down = ui.input(|i| i.pointer.primary_down());
-                        if (primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
-                            || resp.clicked()
-                        {
-                            if self.state.active_tool == InteractiveTool::Spawn {
-                                if resp.clicked()
-                                    || self.last_spawn_time.elapsed() >= Duration::from_millis(45)
-                                {
-                                    if let Ok(mut sim) = self.gpu_sim.lock() {
-                                        sim.spawn_particle(
-                                            self.state.spawn_species_idx,
-                                            hit,
-                                            [0.0, 0.0, 0.0],
-                                        );
-                                    }
-                                    self.last_spawn_time = Instant::now();
-                                }
-                            } else {
-                                let (view_dir, _, _, _) = self.camera.basis();
-                                active_brush = BrushState {
-                                    mode: gpu_mode,
-                                    position: hit,
-                                    direction: [view_dir.x, view_dir.y, view_dir.z],
-                                    radius: self.state.brush_radius,
-                                    strength: self.state.brush_strength,
-                                };
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let Ok(mut sim) = self.gpu_sim.lock() {
-                sim.set_brush(active_brush);
-            }
-
-            // Camera Orbit / Pan / Pick
-            if resp.dragged_by(egui::PointerButton::Secondary)
-                || resp.dragged_by(egui::PointerButton::Middle)
-            {
-                let d = resp.drag_delta();
-                if is_3d
-                    && resp.dragged_by(egui::PointerButton::Secondary)
-                    && self.state.active_tool.is_brush()
-                {
-                    self.camera.orbit(-d.x * 0.008, d.y * 0.008);
-                } else {
-                    self.camera.pan_screen(
-                        d.x / rect.width().max(1.0),
-                        d.y / rect.height().max(1.0),
-                        aspect,
-                    );
-                }
-            } else if resp.dragged_by(egui::PointerButton::Primary)
-                && !self.state.active_tool.is_brush()
-            {
-                let d = resp.drag_delta();
-                if is_3d && self.state.active_tool == InteractiveTool::Orbit {
-                    self.camera.orbit(-d.x * 0.008, d.y * 0.008);
-                } else {
-                    self.camera.pan_screen(
-                        d.x / rect.width().max(1.0),
-                        d.y / rect.height().max(1.0),
-                        aspect,
-                    );
-                }
-            }
-
-            if resp.clicked()
-                && matches!(
-                    self.state.active_tool,
-                    InteractiveTool::Orbit | InteractiveTool::Inspect
-                )
-            {
-                if let Some(pos) = resp.interact_pointer_pos() {
-                    let uv = [
-                        ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
-                        ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
-                    ];
-                    let snap = if let Ok(sim) = self.gpu_sim.lock() {
-                        let s = sim.readback_snapshot();
-                        self.cached_snapshot = Some(s.clone());
-                        Some(s)
-                    } else {
-                        self.cached_snapshot.clone()
-                    };
-                    if let Some(ref snap) = snap {
-                        self.state.selected_orig_id = self.camera.pick_particle(
-                            uv,
-                            aspect,
-                            snap,
-                            self.state.visuals.sphere_scale,
-                            self.state.visuals.show_hidden_sites,
-                        );
-                    }
-                }
-            }
-
-            // Render GPU scene into CentralPanel
-            let ppp = ctx.pixels_per_point();
-            let width_px = (rect.width() * ppp).round().max(1.0) as u32;
-            let height_px = (rect.height() * ppp).round().max(1.0) as u32;
-            let visual_options = self.build_visual_options(brush_preview);
-
-            ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-                rect,
-                ScenePaintCallback {
-                    sim: Arc::clone(&self.gpu_sim),
-                    camera: self.camera,
-                    visual: visual_options,
-                    width_px,
-                    height_px,
-                },
-            ));
-
-            // Particle Inspection & Viewport Hint HUD Overlays
-            show_viewport_overlays(
-                ui,
-                rect,
-                &mut self.state,
-                self.cached_snapshot.as_ref(),
-                self.analytics.order.as_ref(),
-                self.analytics.clusters.as_ref(),
-            );
+            let rect = ui.max_rect();
+            self.viewport(ui, rect);
         });
+
+        if self.state.recording.is_some() {
+            let ppp = ctx.pixels_per_point();
+            let size = [
+                (screen.width() * ppp).round() as u32,
+                (screen.height() * ppp).round() as u32,
+            ];
+            self.record_frame(size);
+        }
 
         self.handle_automated_exit_and_screenshot(&ctx);
     }
@@ -1331,9 +2275,7 @@ mod tests {
         assert_eq!(icon.width, 256);
         assert_eq!(icon.height, 256);
         assert_eq!(icon.rgba.len(), 256 * 256 * 4);
-        // Top-left corner (0, 0) must be fully transparent
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
-        // Center (128, 128) must be fully opaque
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
     }

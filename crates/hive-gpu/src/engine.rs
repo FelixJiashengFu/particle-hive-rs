@@ -668,6 +668,11 @@ impl GpuSimulation {
         if new_count > self.buffers.particle_cap {
             let snap_particles = self.readback_raw_particles();
             let snap_aux = self.readback_raw_aux();
+            if snap_particles.len() != old_count || snap_aux.len() != old_count {
+                // The readback failed: growing now would lose every particle.
+                self.next_orig_id = orig_id;
+                return 0;
+            }
             let new_cap = (self.buffers.particle_cap * 2).max(new_count);
             self.buffers = GpuBuffers::allocate(
                 &self.device,
@@ -800,20 +805,22 @@ impl GpuSimulation {
         out
     }
 
-    fn readback_raw_particles(&self) -> Vec<ParticleGpu> {
-        let n = self.particle_count as usize;
-        if n == 0 {
-            return Vec::new();
-        }
-        let bytes = (n * std::mem::size_of::<ParticleGpu>()) as u64;
+    /// Copies the first `bytes` of `source` back to the CPU. `None` (logged) when mapping
+    /// fails, e.g. after the device was lost: callers degrade instead of panicking.
+    fn read_buffer<T: bytemuck::Pod>(
+        &self,
+        source: &wgpu::Buffer,
+        bytes: u64,
+        label: &str,
+    ) -> Option<Vec<T>> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("particles_readback"),
+            label: Some(label),
             size: bytes,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.buffers.particles_a, 0, &staging, 0, bytes);
+        encoder.copy_buffer_to_buffer(source, 0, &staging, 0, bytes);
         self.queue.submit(Some(encoder.finish()));
 
         let slice = staging.slice(..);
@@ -822,12 +829,29 @@ impl GpuSimulation {
             let _ = tx.send(res);
         });
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().unwrap().unwrap();
-        let data = slice.get_mapped_range().unwrap();
-        let out: Vec<ParticleGpu> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
+        match rx.recv() {
+            Ok(Ok(())) => {}
+            other => {
+                log::error!("GPU readback `{label}` failed: {other:?}");
+                return None;
+            }
+        }
+        let out = {
+            let data = slice.get_mapped_range().ok()?;
+            bytemuck::cast_slice::<u8, T>(&data).to_vec()
+        };
         staging.unmap();
-        out
+        Some(out)
+    }
+
+    fn readback_raw_particles(&self) -> Vec<ParticleGpu> {
+        let n = self.particle_count as usize;
+        if n == 0 {
+            return Vec::new();
+        }
+        let bytes = (n * std::mem::size_of::<ParticleGpu>()) as u64;
+        self.read_buffer(&self.buffers.particles_a, bytes, "particles_readback")
+            .unwrap_or_default()
     }
 
     fn readback_raw_aux(&self) -> Vec<AuxParticleGpu> {
@@ -836,28 +860,8 @@ impl GpuSimulation {
             return Vec::new();
         }
         let bytes = (n * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("aux_readback"),
-            size: bytes,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.buffers.aux_a, 0, &staging, 0, bytes);
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv().unwrap().unwrap();
-        let data = slice.get_mapped_range().unwrap();
-        let out: Vec<AuxParticleGpu> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
-        staging.unmap();
-        out
+        self.read_buffer(&self.buffers.aux_a, bytes, "aux_readback")
+            .unwrap_or_default()
     }
 
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,

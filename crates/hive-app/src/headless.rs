@@ -185,6 +185,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 min_points: 3,
             },
         );
+        let rdf = (final_snap.len() <= 20_000).then(|| {
+            let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
+                .iter()
+                .cloned()
+                .fold(f32::INFINITY, f32::min);
+            hive_analytics::compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
+        });
         let summary = build_summary_json(&SummaryContext {
             config: &cfg,
             snapshot: &final_snap,
@@ -194,6 +201,9 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             clusters: Some(&cl),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
+            msd: None,
+            rdf: rdf.as_ref(),
+            annealing: !cfg.annealing.is_empty(),
         });
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
@@ -375,14 +385,28 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         cam.apply_preset(to_gpu_camera_preset(cp), box_arr, is_3d);
     }
 
-    let vis = VisualOptions {
+    let mut vis = VisualOptions {
         color_mode: args.color_mode.to_gpu(),
         colormap: args.colormap.to_gpu(),
         show_bonds: args.bonds,
         show_box: true,
         fog_strength: if is_3d { 0.14 } else { 0.0 },
+        background: args.backdrop.to_gpu(),
         ..Default::default()
     };
+    if let Some(id) = &args.theme {
+        let theme = crate::ui::themes::find_theme(id).ok_or_else(|| {
+            anyhow::anyhow!("unknown theme `{id}`; `particle-hive-rs themes` lists them")
+        })?;
+        let appearance = crate::ui::themes::AppearanceState {
+            theme_id: theme.id.to_string(),
+            ..Default::default()
+        };
+        // Patterns are sized for a ~1440p window; scale them with the render.
+        let style = appearance.backdrop_style((args.height as f32 / 1080.0).max(0.5));
+        vis.background_color = [style.stops[1][0], style.stops[1][1], style.stops[1][2], 1.0];
+        vis.background = hive_gpu::SceneBackground::Styled(style);
+    }
 
     let mut renderer = SceneRenderer::new(sim.device(), wgpu::TextureFormat::Rgba8Unorm);
     renderer.render_to_png(&mut sim, &cam, &vis, args.width, args.height, &args.out)?;

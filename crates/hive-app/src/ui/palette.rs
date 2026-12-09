@@ -1,0 +1,733 @@
+//! The command palette (Ctrl/⌘ + K) and the keyboard shortcut sheet (F1 or ?), both glass cards
+//! over the viewport. The palette finds presets, tools, colour modes and actions by fuzzy match
+//! in either language.
+
+use egui::{Align2, CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Vec2};
+use hive_core::builtin_presets;
+
+use crate::actions::{CameraAction, StudioAction};
+use crate::app_state::{InteractiveTool, StudioState};
+use crate::cli::ColorModeChoice;
+use crate::ui::glass::{self, GlassKind, SPRING_PANEL, SPRING_SLIDE};
+use crate::ui::i18n::{color_mode_label, preset_text, tool_label, UiLang};
+use crate::ui::icons::{self, Icon};
+use crate::ui::panels::{DockSide, LayoutPreset, PanelId};
+use crate::ui::theme::{accent, strong, text_muted, text_primary, text_secondary, wash};
+use crate::ui::themes::THEMES;
+
+/// The palette's own state.
+#[derive(Debug, Clone, Default)]
+pub struct PaletteState {
+    pub open: bool,
+    pub query: String,
+    pub cursor: usize,
+    focus_pending: bool,
+}
+
+impl PaletteState {
+    pub fn open(&mut self) {
+        self.open = true;
+        self.query.clear();
+        self.cursor = 0;
+        self.focus_pending = true;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+}
+
+/// One thing the palette can do.
+#[derive(Clone)]
+pub struct PaletteEntry {
+    pub action: StudioAction,
+    pub title: String,
+    pub group: &'static str,
+    pub keys: &'static str,
+    /// Extra words matched but not shown (the other language's title, ids).
+    pub aliases: String,
+}
+
+fn entry(
+    action: StudioAction,
+    title: impl Into<String>,
+    group: &'static str,
+    keys: &'static str,
+    aliases: impl Into<String>,
+) -> PaletteEntry {
+    PaletteEntry {
+        action,
+        title: title.into(),
+        group,
+        keys,
+        aliases: aliases.into(),
+    }
+}
+
+/// Everything the palette offers, in the order shown for an empty query.
+pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
+    let lang = state.lang;
+    let other = lang.toggle();
+    let both = |zh: &str, en: &str| (lang.tr(zh, en).to_string(), other.tr(zh, en).to_string());
+    let group_action = lang.tr("操作", "Action");
+    let group_preset = lang.tr("预设", "Preset");
+    let group_tool = lang.tr("工具", "Tool");
+    let group_view = lang.tr("视图", "View");
+    let group_color = lang.tr("着色", "Coloring");
+    let group_file = lang.tr("文件", "File");
+    let group_layout = lang.tr("布局", "Layout");
+    let group_theme = lang.tr("主题", "Theme");
+    let mut out = Vec::new();
+
+    let play = if state.paused {
+        both("运行模拟", "Play simulation")
+    } else {
+        both("暂停模拟", "Pause simulation")
+    };
+    out.push(entry(
+        StudioAction::TogglePlay,
+        play.0,
+        group_action,
+        "Space",
+        play.1,
+    ));
+    let e = both("单步推进", "Step one pass");
+    out.push(entry(StudioAction::StepOnce, e.0, group_action, ".", e.1));
+    let e = both("重置模拟", "Reset simulation");
+    out.push(entry(StudioAction::ResetSim, e.0, group_action, "R", e.1));
+    let e = if state.recording.is_some() {
+        both("停止录制帧序列", "Stop recording frames")
+    } else {
+        both("录制 PNG 帧序列", "Record PNG frame sequence")
+    };
+    out.push(entry(
+        StudioAction::ToggleRecording,
+        e.0,
+        group_action,
+        "",
+        e.1 + " video",
+    ));
+
+    for p in builtin_presets() {
+        let (title, summary) = preset_text(lang, p.id, p.name, p.summary);
+        let (other_title, _) = preset_text(other, p.id, p.name, p.summary);
+        out.push(entry(
+            StudioAction::SelectPreset(p),
+            title,
+            group_preset,
+            "",
+            format!("{other_title} {} {summary}", p.id),
+        ));
+    }
+
+    for tool in InteractiveTool::ALL {
+        out.push(entry(
+            StudioAction::SetTool(tool),
+            tool_label(lang, tool),
+            group_tool,
+            tool.shortcut(),
+            format!("{} {}", tool_label(other, tool), tool.label()),
+        ));
+    }
+
+    for (cam, zh, en, keys) in [
+        (CameraAction::Fit, "相机自适应取景", "Camera: fit", "F"),
+        (CameraAction::Iso, "相机：等轴视角", "Camera: isometric", ""),
+        (CameraAction::Xy, "相机：XY 俯视", "Camera: XY top", ""),
+        (CameraAction::Xz, "相机：XZ 正视", "Camera: XZ front", ""),
+        (CameraAction::Yz, "相机：YZ 侧视", "Camera: YZ side", ""),
+    ] {
+        let e = both(zh, en);
+        out.push(entry(StudioAction::Camera(cam), e.0, group_view, keys, e.1));
+    }
+    let e = both("切换自动旋转", "Toggle auto-rotate");
+    out.push(entry(
+        StudioAction::ToggleAutoRotate,
+        e.0,
+        group_view,
+        "A",
+        e.1 + " turntable",
+    ));
+    let e = both("相机跟随选中粒子", "Follow selected particle");
+    out.push(entry(
+        StudioAction::ToggleFollow,
+        e.0,
+        group_view,
+        "G",
+        e.1 + " track",
+    ));
+    let e = both("显示/隐藏工作台面板", "Toggle workbench panel");
+    out.push(entry(
+        StudioAction::ToggleLeft,
+        e.0,
+        group_view,
+        "[",
+        e.1 + " sidebar left panel 左侧",
+    ));
+    let e = both("显示/隐藏检视器面板", "Toggle inspector panel");
+    out.push(entry(
+        StudioAction::ToggleRight,
+        e.0,
+        group_view,
+        "]",
+        e.1 + " sidebar right panel 右侧",
+    ));
+    for preset in LayoutPreset::ALL {
+        out.push(entry(
+            StudioAction::ApplyLayout(preset),
+            format!(
+                "{}: {}",
+                lang.tr("布局", "Layout"),
+                preset.label(lang == UiLang::Zh)
+            ),
+            group_layout,
+            "",
+            format!("{} dock panels 停靠 面板", preset.label(lang != UiLang::Zh)),
+        ));
+    }
+    for id in PanelId::ALL {
+        for side in [
+            DockSide::Left,
+            DockSide::Right,
+            DockSide::Top,
+            DockSide::Bottom,
+            DockSide::Float,
+        ] {
+            out.push(entry(
+                StudioAction::DockPanel(id, side),
+                format!(
+                    "{}: {}",
+                    id.label(lang == UiLang::Zh),
+                    side.label(lang == UiLang::Zh)
+                ),
+                group_layout,
+                "",
+                format!(
+                    "{} {} dock 停靠",
+                    id.label(lang != UiLang::Zh),
+                    side.label(lang != UiLang::Zh)
+                ),
+            ));
+        }
+    }
+    let e = both("外观：主题与背景", "Appearance: themes & backdrop");
+    out.push(entry(
+        StudioAction::OpenAppearance,
+        e.0,
+        group_theme,
+        "",
+        e.1 + " theme background colour color 颜色 背景",
+    ));
+    let e = both("切换浅色/深色面板", "Toggle light / dark panels");
+    out.push(entry(
+        StudioAction::ToggleTone,
+        e.0,
+        group_theme,
+        "T",
+        e.1 + " dark mode light mode 夜间 日间",
+    ));
+    for t in THEMES {
+        out.push(entry(
+            StudioAction::SetTheme(t),
+            format!(
+                "{}: {}",
+                lang.tr("主题", "Theme"),
+                lang.tr(t.name_zh, t.name_en)
+            ),
+            group_theme,
+            "",
+            format!(
+                "{} {} {} {}",
+                other.tr(t.name_zh, t.name_en),
+                t.id,
+                lang.tr(t.desc_zh, t.desc_en),
+                t.group.label(lang != UiLang::Zh)
+            ),
+        ));
+    }
+    let e = both(
+        "降低透明度（无障碍）",
+        "Reduce transparency (accessibility)",
+    );
+    out.push(entry(
+        StudioAction::ToggleTransparency,
+        e.0,
+        group_view,
+        "",
+        e.1 + " glass opaque",
+    ));
+    let e = both("切换界面语言", "Switch language");
+    out.push(entry(
+        StudioAction::ToggleLanguage,
+        e.0,
+        group_view,
+        "",
+        e.1 + " 中文 English",
+    ));
+    let e = both("键盘快捷键", "Keyboard shortcuts");
+    out.push(entry(
+        StudioAction::ToggleHelp,
+        e.0,
+        group_view,
+        "F1",
+        e.1 + " help",
+    ));
+
+    for mode in ColorModeChoice::ALL {
+        out.push(entry(
+            StudioAction::SetColorMode(mode),
+            format!(
+                "{}: {}",
+                lang.tr("着色", "Color by"),
+                color_mode_label(lang, mode)
+            ),
+            group_color,
+            "",
+            format!("{} {}", color_mode_label(other, mode), mode.label()),
+        ));
+    }
+
+    for (action, zh, en, keys) in [
+        (
+            StudioAction::OpenYaml,
+            "打开 YAML 配置",
+            "Open YAML configuration",
+            "Ctrl O",
+        ),
+        (
+            StudioAction::SaveYaml,
+            "保存 YAML 配置",
+            "Save YAML configuration",
+            "Ctrl S",
+        ),
+        (StudioAction::SavePng, "保存场景 PNG", "Save scene PNG", ""),
+        (
+            StudioAction::SaveStudioScreenshot,
+            "保存工作室截图",
+            "Save studio screenshot",
+            "Ctrl Shift S",
+        ),
+        (
+            StudioAction::ExportXyz,
+            "导出 Extended XYZ",
+            "Export Extended XYZ",
+            "",
+        ),
+        (
+            StudioAction::ExportCsv,
+            "导出热力学 CSV",
+            "Export thermodynamics CSV",
+            "",
+        ),
+        (
+            StudioAction::ExportJson,
+            "导出汇总 JSON",
+            "Export summary JSON",
+            "",
+        ),
+    ] {
+        let e = both(zh, en);
+        out.push(entry(action, e.0, group_file, keys, e.1));
+    }
+    out
+}
+
+/// Case-insensitive subsequence match with bonuses for consecutive letters and word starts.
+/// `None` when not every query character appears in order.
+pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
+    let q: Vec<char> = query
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let t: Vec<char> = text.chars().flat_map(char::to_lowercase).collect();
+    let mut score = 0;
+    let mut qi = 0;
+    let mut prev_match: Option<usize> = None;
+    for (ti, &ch) in t.iter().enumerate() {
+        if qi < q.len() && ch == q[qi] {
+            score += 10;
+            if prev_match == Some(ti.wrapping_sub(1)) {
+                score += 15;
+            }
+            let at_word_start = ti == 0 || !t[ti - 1].is_alphanumeric();
+            if at_word_start {
+                score += 20;
+            }
+            prev_match = Some(ti);
+            qi += 1;
+        }
+    }
+    if qi == q.len() {
+        // Shorter texts with the same matches rank higher.
+        Some(score - (t.len() as i32 / 8))
+    } else {
+        None
+    }
+}
+
+/// Entries matching `query`, best first (title matches count double).
+pub fn search(all: &[PaletteEntry], query: &str) -> Vec<PaletteEntry> {
+    if query.trim().is_empty() {
+        return all.to_vec();
+    }
+    let mut scored: Vec<(i32, usize)> = all
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let title = fuzzy_score(query, &e.title).map(|s| s * 2);
+            let alias = fuzzy_score(query, &format!("{} {}", e.group, e.aliases));
+            title.max(alias).map(|s| (s, i))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, i)| all[i].clone()).collect()
+}
+
+const ROW: f32 = 34.0;
+const MAX_ROWS: usize = 9;
+
+/// Shows the palette when open; returns the action chosen this frame.
+pub fn show_palette(
+    ctx: &egui::Context,
+    screen: Rect,
+    palette: &mut PaletteState,
+    state: &StudioState,
+) -> StudioAction {
+    let id = Id::unique("command_palette");
+    let shown = glass::spring(
+        ctx,
+        id.with("shown"),
+        if palette.open { 1.0 } else { 0.0 },
+        SPRING_PANEL,
+    );
+    if !palette.open && shown < 0.01 {
+        return StudioAction::None;
+    }
+    let lang = state.lang;
+    let all = entries(state);
+    let found = search(&all, &palette.query);
+    if palette.open {
+        let (down, up, enter, escape) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                i.consume_key(Modifiers::NONE, Key::Enter),
+                i.consume_key(Modifiers::NONE, Key::Escape),
+            )
+        });
+        if escape {
+            palette.close();
+            return StudioAction::None;
+        }
+        if down {
+            palette.cursor = (palette.cursor + 1).min(found.len().saturating_sub(1));
+        }
+        if up {
+            palette.cursor = palette.cursor.saturating_sub(1);
+        }
+        if enter {
+            if let Some(e) = found.get(palette.cursor) {
+                palette.close();
+                return e.action;
+            }
+        }
+    }
+    palette.cursor = palette.cursor.min(found.len().saturating_sub(1));
+
+    let rows = found.len().clamp(1, MAX_ROWS);
+    let width = 580.0_f32.min(screen.width() - 40.0);
+    let height = 62.0 + rows as f32 * ROW + 12.0;
+    let top = screen.top() + screen.height() * 0.14 + (1.0 - shown) * 16.0;
+    let rect = Rect::from_min_size(
+        Pos2::new(screen.center().x - width * 0.5, top),
+        Vec2::new(width, height),
+    );
+    let mut chosen = StudioAction::None;
+    let mut close = false;
+
+    glass::card(
+        ctx,
+        id,
+        egui::Order::Foreground,
+        rect,
+        22.0,
+        GlassKind::Panel,
+        shown,
+        egui::Margin::symmetric(14, 12),
+        |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                icons::paint(ui.painter(), Icon::Search, r.shrink(2.0), text_secondary());
+                let edit = egui::TextEdit::singleline(&mut palette.query)
+                    .hint_text(lang.tr(
+                        "搜索预设、工具、着色与操作…",
+                        "Search presets, tools, coloring and actions…",
+                    ))
+                    .frame(egui::Frame::NONE)
+                    .font(egui::FontId::proportional(16.0))
+                    .desired_width(ui.available_width() - 70.0);
+                let resp = ui.add(edit);
+                if palette.focus_pending {
+                    resp.request_focus();
+                    palette.focus_pending = false;
+                }
+                if resp.changed() {
+                    palette.cursor = 0;
+                }
+                ui.label(
+                    RichText::new("Esc")
+                        .size(11.0)
+                        .monospace()
+                        .color(text_muted()),
+                );
+            });
+            ui.add_space(6.0);
+            let (list_rect, _) = ui.allocate_exact_size(
+                Vec2::new(ui.available_width(), rows as f32 * ROW),
+                Sense::hover(),
+            );
+            let first = palette.cursor.saturating_sub(MAX_ROWS - 1);
+            if found.is_empty() {
+                ui.painter().text(
+                    list_rect.left_top() + Vec2::new(8.0, ROW * 0.5),
+                    Align2::LEFT_CENTER,
+                    lang.tr("没有匹配项", "No matches"),
+                    egui::FontId::proportional(13.0),
+                    text_muted(),
+                );
+            }
+            let cursor_y = list_rect.top() + (palette.cursor - first) as f32 * ROW;
+            let y = glass::spring(ctx, id.with("cursor"), cursor_y, SPRING_SLIDE);
+            if !found.is_empty() {
+                let lens = Rect::from_min_size(
+                    Pos2::new(list_rect.left(), y),
+                    Vec2::new(list_rect.width(), ROW),
+                )
+                .shrink2(Vec2::new(0.0, 2.0));
+                glass::push(ctx, lens, 12.0, GlassKind::Highlight, shown);
+            }
+            for (row, e) in found.iter().enumerate().skip(first).take(MAX_ROWS) {
+                let r = Rect::from_min_size(
+                    Pos2::new(
+                        list_rect.left(),
+                        list_rect.top() + (row - first) as f32 * ROW,
+                    ),
+                    Vec2::new(list_rect.width(), ROW),
+                );
+                let resp = ui.interact(r, id.with(("row", row)), Sense::click());
+                if resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                    palette.cursor = row;
+                }
+                if resp.clicked() {
+                    chosen = e.action;
+                    close = true;
+                }
+                let p = ui.painter();
+                let active = row == palette.cursor;
+                p.text(
+                    r.left_center() + Vec2::new(12.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &e.title,
+                    egui::FontId::proportional(14.0),
+                    if active { strong() } else { text_primary() },
+                );
+                let mut right = r.right() - 12.0;
+                if !e.keys.is_empty() {
+                    let g = p.layout_no_wrap(
+                        e.keys.to_string(),
+                        egui::FontId::monospace(11.0),
+                        text_secondary(),
+                    );
+                    let kr = Rect::from_min_size(
+                        Pos2::new(right - g.size().x - 12.0, r.center().y - 10.0),
+                        Vec2::new(g.size().x + 12.0, 20.0),
+                    );
+                    p.rect_filled(kr, CornerRadius::same(6), wash(16));
+                    p.galley(
+                        kr.min + Vec2::new(6.0, (20.0 - g.size().y) * 0.5),
+                        g,
+                        text_secondary(),
+                    );
+                    right = kr.left() - 10.0;
+                }
+                p.text(
+                    Pos2::new(right, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    e.group,
+                    egui::FontId::proportional(11.5),
+                    if active { accent() } else { text_muted() },
+                );
+            }
+        },
+    );
+
+    // A click outside the card closes it.
+    if palette.open
+        && ctx.input(|i| {
+            i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p))
+        })
+    {
+        close = true;
+    }
+    if close {
+        palette.close();
+    }
+    chosen
+}
+
+/// The keyboard shortcut sheet.
+pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLang) {
+    let id = Id::unique("shortcut_sheet");
+    let shown = glass::spring(
+        ctx,
+        id.with("shown"),
+        if *open { 1.0 } else { 0.0 },
+        SPRING_PANEL,
+    );
+    if !*open && shown < 0.01 {
+        return;
+    }
+    let rows: [(&str, &str, &str); 20] = [
+        ("Space", "运行 / 暂停", "Play / pause"),
+        (".", "单步推进", "Step one pass"),
+        ("R", "重置模拟", "Reset simulation"),
+        ("1 – 8", "切换交互工具", "Switch tool"),
+        ("Esc", "取消选中 / 关闭面板", "Clear selection / close"),
+        ("Ctrl/⌘ K", "命令面板", "Command palette"),
+        ("F1  ?", "快捷键一览", "This sheet"),
+        ("F", "相机自适应取景", "Fit camera"),
+        ("A", "自动旋转", "Auto-rotate"),
+        ("G", "跟随选中粒子", "Follow selected particle"),
+        (
+            "[   ]",
+            "工作台 / 检视器面板",
+            "Workbench / inspector panel",
+        ),
+        ("T", "浅色 / 深色面板", "Light / dark panels"),
+        ("Ctrl/⌘ O", "打开 YAML", "Open YAML"),
+        ("Ctrl/⌘ S", "保存 YAML", "Save YAML"),
+        ("Ctrl/⌘ ⇧ S", "保存工作室截图", "Save studio screenshot"),
+        (
+            "LMB / RMB",
+            "旋转 / 平移（画刷：施加）",
+            "Orbit / pan (brush: apply)",
+        ),
+        ("Scroll", "缩放（画刷：半径）", "Zoom (brush: radius)"),
+        ("Drop .yml", "拖入即加载", "Load a dropped YAML"),
+        (
+            "Grip",
+            "拖动面板把手：停靠任意边缘 / 浮动",
+            "Drag a panel's grip: dock to any edge or float",
+        ),
+        (
+            "Flick",
+            "把面板甩向边缘：收起",
+            "Flick a panel to an edge: put it away",
+        ),
+    ];
+    let width = 520.0_f32.min(screen.width() - 40.0);
+    let height = 70.0 + rows.len() as f32 * 24.0;
+    let rect = Rect::from_center_size(
+        screen.center() + Vec2::new(0.0, (1.0 - shown) * 16.0),
+        Vec2::new(width, height),
+    );
+    let mut close = false;
+    glass::card(
+        ctx,
+        id,
+        egui::Order::Foreground,
+        rect,
+        24.0,
+        GlassKind::Panel,
+        shown,
+        egui::Margin::symmetric(20, 16),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(lang.tr("键盘快捷键", "Keyboard shortcuts"))
+                        .size(17.0)
+                        .strong()
+                        .color(strong()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if glass::icon_button(ui, 26.0, false, |p, r, c| {
+                        icons::paint(p, Icon::Close, r, c)
+                    })
+                    .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            egui::Grid::new("shortcut_grid")
+                .num_columns(2)
+                .spacing([22.0, 6.0])
+                .show(ui, |ui| {
+                    for (keys, zh, en) in rows {
+                        ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
+                        ui.label(
+                            RichText::new(lang.tr(zh, en))
+                                .size(13.0)
+                                .color(text_primary()),
+                        );
+                        ui.end_row();
+                    }
+                });
+        },
+    );
+    if *open
+        && ctx.input(|i| {
+            i.key_pressed(Key::Escape)
+                || (i.pointer.any_click()
+                    && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)))
+        })
+    {
+        close = true;
+    }
+    if close {
+        *open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_prefers_word_starts_and_rejects_missing_letters() {
+        assert!(fuzzy_score("wat", "03 · Water Hexagonal Ice (3D)").is_some());
+        assert!(fuzzy_score("xyz", "Export Extended XYZ").is_some());
+        assert!(fuzzy_score("zzq", "Reset simulation").is_none());
+        let word = fuzzy_score("ice", "Water Hexagonal Ice").unwrap();
+        let scattered = fuzzy_score("ice", "particles in cell grid entries").unwrap();
+        assert!(word > scattered);
+        assert_eq!(fuzzy_score("   ", "anything"), Some(0));
+    }
+
+    #[test]
+    fn search_finds_presets_in_either_language_and_keeps_everything_for_empty_query() {
+        let preset = &builtin_presets()[2];
+        let state =
+            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En)
+                .unwrap();
+        let all = entries(&state);
+        assert_eq!(search(&all, "").len(), all.len());
+        let ice = search(&all, "ice");
+        assert!(
+            matches!(ice.first().map(|e| e.action), Some(StudioAction::SelectPreset(p)) if p.id == preset.id)
+        );
+        // Chinese title of the same preset, typed while the UI is in English.
+        let zh = search(&all, "冰");
+        assert!(zh
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::SelectPreset(p) if p.id == preset.id)));
+        assert!(search(&all, "vortex")
+            .iter()
+            .any(|e| matches!(e.action, StudioAction::SetTool(InteractiveTool::Vortex))));
+    }
+}

@@ -1,6 +1,6 @@
 # Architecture Guide / 架构设计文档
 
-> 🌐 [English README](../README.md) | [简体中文 README](../README.zh-CN.md) | **Architecture Guide** | [⬇️ v0.2.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+> 🌐 [English README](../README.md) | [简体中文 README](../README.zh-CN.md) | **Architecture Guide** | [⬇️ v0.3.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 >
 > **particle-hive-rs** — 基于 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台。  
 > **particle-hive-rs** — A next-generation GPU force-field & molecular dynamics interactive simulator in Rust (`wgpu 30` + `egui 0.38`).
@@ -196,3 +196,46 @@ Because GPU spatial hashing reorders particle buffers every step, cross-step tra
    - `Periodic` small boxes with `nx < 3` clamp neighbor offsets to `0..nx` so neighbor cells are never double-counted.
    - Universal spatial-grid `DBSCAN` supports `species_filter: None` (all species) or any configured species rather than hardcoding `"monomer"`.
    - `Buckingham` transitions smoothly to a $`C^1`$ quadratic repulsive wall below $`r_{\min}`$ to prevent short-range `exp-6` collapse.
+
+---
+
+## 7. 液态玻璃合成器 / Liquid Glass Compositor (v0.3.0)
+
+### 中文说明
+v0.3.0 起，仿真画面铺满整个窗口，所有界面（Dock、工具栏、侧栏卡片、状态栏、检视卡片、命令面板、通知）都悬浮其上，由 [`glass.rs`](../crates/hive-gpu/src/glass.rs) 中的 `GlassCompositor` 在 GPU 上绘制为液态玻璃。着色器 [`glass.wgsl`](../crates/hive-gpu/src/shaders/glass.wgsl) 移植自 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)（MIT）`engine.ts` 中的透镜着色器：
+
+1. **背景 mip 链**：`prepare` 将离屏场景（`Rgba8Unorm`）复制到 `glass_backdrop` 的第 0 级，再由 [`glass_downsample.wgsl`](../crates/hive-gpu/src/shaders/glass_downsample.wgsl)（双滤波：中心 ×4 + 四角双线性）逐级生成至多 8 级 mip，使任意宽度的磨砂采样代价相同。
+2. **实例化玻璃**：每帧最多 `MAX_GLASS_SHAPES = 32` 个圆角矩形，打包为 `GlassShapeGpu`（11 × `vec4`，176 B）上传至 uniform 数组；每个形状一个包含投影余量的四边形，整帧只需一次 `draw(0..6, 0..n)`。
+3. **着色流程**（设计单位 du：组件库按 120 单位高的透镜设计；`unit` = 较短边 / 120，夹在 16–96 pt）：圆角矩形 SDF → 斜面高度场 `sqrt(1 − (1 − t)²)` 与有限差分法线 → 边缘弯折 `−dir · refract · edge^1.6` 与 RGB 色散 → 中心放大 → 32 采样黄金角高斯磨砂 → 饱和度 → 顶部反射 → 着色覆盖 → 三层内阴影 → 棚拍式边缘光与 `(1 − n_z)^6` 菲涅尔 → 边缘映射周围画面 → 按压高光 → 暖色焦散 → 描边 → 双层投影。全程使用 sRGB 编码值（与组件库一致），sRGB 渲染目标时在输出端转换为线性预乘颜色。
+4. **与 egui 的配合**：egui 侧（[`ui/glass.rs`](../crates/hive-app/src/ui/glass.rs)）的控件把本帧需要的玻璃记录进 `GlassLayer`（以 pt 为单位，透镜 z 序高于面板）；`ScenePaintCallback` 在 `prepare` 中渲染场景并准备玻璃，在 `paint` 中先 blit 场景、再画玻璃——位于所有 egui 图层之下，文字与控件仍由 egui 清晰绘制在上层。
+5. **动效**：标签页与工具栏透镜使用组件库的弹簧（`slide` ω = 14、ζ = 0.75；拉伸 `hoverX` ω = 17、ζ = 0.42），按压高光沿用 `LIGHT`（暗色页面强度 0.16 量级）。“减弱动态效果”使所有弹簧直接到位。
+
+### English Summary
+From v0.3.0 the scene fills the window and every piece of interface floats over it as liquid glass drawn by `GlassCompositor` ([`glass.rs`](../crates/hive-gpu/src/glass.rs), [`glass.wgsl`](../crates/hive-gpu/src/shaders/glass.wgsl)), a WGSL port of the lens shader of Liquid Glass UI (MIT). Each frame copies the offscreen scene into an 8-level mip chain (dual-filter downsample), uploads up to 32 rounded rectangles as `GlassShapeGpu` (11 × `vec4`, 176 B) and draws them with one instanced call inside the `egui_wgpu` paint callback, under every egui layer. The fragment shader follows the kit: rounded-box SDF, bevel height field and normal, rim bend with RGB split, centre magnify, 32-tap golden-angle frost over the mip chain, saturation, top reflection, tint cover, three inner shading bands, studio rim light with `(1 − n_z)^6` fresnel, rim mirror of the surroundings, press light, warm caustic, rim line and a two-layer drop shadow, all on sRGB-encoded values with a linear-premultiplied conversion for sRGB targets. egui widgets record their glass into a per-frame `GlassLayer` (points, lenses above panels) and keep drawing text and controls on top. Lens motion uses the kit's springs (`slide` ω 14 ζ 0.75, stretch `hoverX` ω 17 ζ 0.42).
+
+```mermaid
+flowchart LR
+    Scene["render_to_offscreen (Rgba8Unorm)"] --> Copy["copy → glass_backdrop mip 0"]
+    Copy --> Down["glass_downsample.wgsl × (mips − 1)"]
+    Down --> Paint["paint: blit scene, then glass.wgsl (instanced, ≤ 32 shapes)"]
+    Layer["egui widgets → GlassLayer (pt → px)"] --> Paint
+    Paint --> Egui["egui meshes: text & controls on top"]
+```
+
+Verification: [`tests/wgsl_validation.rs`](../crates/hive-gpu/tests/wgsl_validation.rs) validates every WGSL shader with naga on CPU (run in CI); [`tests/glass_compositor.rs`](../crates/hive-gpu/tests/glass_compositor.rs) renders glass over real simulations and checks that frost lowers luma variance, dark glass stays dark, the shadow darkens what lies below, pixels beyond the shadow are untouched, a press lightens the lens, an opacity of 0 draws nothing and the selection halo appears.
+
+---
+
+## 8. 主题、可停靠面板与统计层 / Themes, Dockable Panels & the Statistics Layer (v0.3.0)
+
+### 中文说明
+- **背景着色器**：[`background.wgsl`](../crates/hive-gpu/src/shaders/background.wgsl) 在场景之前绘制全屏背景。`SceneBackground::Styled(BackdropStyle)` 携带三段渐变、柔光（颜色、强度、中心）与 13 种程序化图案之一（PCG 哈希 + 值噪声 fbm：网格、亚麻、纸纹、大理石、木纹、水磨石、炭笔、星空、烛光、雨痕、薄雾、落日、留白）；图案按物理像素尺度（`pattern_scale` = 像素比）绘制，最后加 Bayer 抖动消除色带。`BackgroundUniformsGpu` 共 7 × `vec4`（112 B）。
+- **主题与调色板**：[`ui/themes.rs`](../crates/hive-app/src/ui/themes.rs) 定义 30 款主题（6 款工作室 + 页间 PDF 的 24 款）。每款声明明暗极性；`AppearanceState::palette()` 由极性、强调色与背景中段颜色推导出 `Palette`（文字、强调色、语义色、玻璃着色、弹出层底色）。调色板存于线程局部变量，所有控件通过 `theme::text_primary()` 等函数实时读取；主题变化时 `apply_palette` 一次性重设 egui 的 `Visuals`。玻璃材质 `GlassPrefs::material_in` 依调色板着色：浅色主题使用浅色玻璃与更亮的边缘。单元测试保证每款主题正文对面板对比度 ≥ 7:1、次要文字 ≥ 4.5:1。
+- **可停靠面板**：[`ui/panels.rs`](../crates/hive-app/src/ui/panels.rs) 是纯几何且有单元测试：`DockLayout::compute(screen, prefs, shown, dragging)` 先由左右两列占满高度，再在两列之间排布顶部 / 底部面板；同侧两面板按 `split` 分屏（权重随 `shown` 渐变，因此一侧收起时另一侧平滑占满）；窄窗口按比例压缩以保留至少 280 pt 的场景；悬浮面板夹在窗口内。交互（把手拖动、落点预览、甩动收起、边缘标签、分隔条、边缘调整）在同一文件中，面板矩形由弹簧（ω 19 ζ 0.86）平滑过渡。空闲区域变化时，`Camera3D::reframe_region` 把视图从旧区域搬到新区域（`frame_in_region` 的逆变换后再正变换），保留用户的旋转、缩放与平移。
+- **统计层**：[`stats.rs`](../crates/hive-analytics/src/stats.rs) 在热力学历史上计算块平均标准误差（Flyvbjerg–Petersen，至少 32 块的层级取最大值）、统计低效度、漂移及其标准误差、热容（NVT 总能涨落 / NVE Lebowitz 动能涨落），对 MSD 做线性拟合并求双对数斜率 α，从 `g(r)` 找第一峰 / 第一谷并积分配位数，以 Lorch 窗做 3D 正弦变换或 2D 零阶 Bessel 变换求 `S(q)`，并统计分层密度剖面与分离度。每个函数都有解析可验证的测试（AR(1) 序列的低效度、理想气体热容、已知 D 与 α、J₀ 数值、理想气体 `S(q) ≡ 1`、完全分离 / 完全混合）。
+
+### English Summary
+- **Backdrop shader**: [`background.wgsl`](../crates/hive-gpu/src/shaders/background.wgsl) draws the full-screen backdrop before the scene. `SceneBackground::Styled(BackdropStyle)` carries a three-stop gradient, a glow (colour, strength, centre) and one of 13 procedural patterns built from a PCG hash and value-noise fbm, sized in physical pixels (`pattern_scale` = pixels per point) and Bayer-dithered against banding. `BackgroundUniformsGpu` is 7 × `vec4` (112 B).
+- **Themes and palettes**: [`ui/themes.rs`](../crates/hive-app/src/ui/themes.rs) defines 30 themes (6 studio + Yejian PDF's 24). Each declares a polarity; `AppearanceState::palette()` derives a `Palette` (text, accent, semantic colours, glass tint, popup fill) from the polarity, the accent and the backdrop's middle stop. The palette lives in a thread-local that every widget reads at run time (`theme::text_primary()` and friends); `apply_palette` restyles egui's `Visuals` once per theme change, and `GlassPrefs::material_in` tints the glass to match (light glass with a brighter rim on light themes). A unit test keeps body text ≥ 7:1 and secondary text ≥ 4.5:1 against its panel on every theme.
+- **Dockable panels**: [`ui/panels.rs`](../crates/hive-app/src/ui/panels.rs) is pure, tested geometry: `DockLayout::compute(screen, prefs, shown, dragging)` gives the left and right columns the full height, runs top and bottom panels between them, splits a shared edge by `split` with weights that fade with `shown` (so one panel leaving hands its room to the other smoothly), squeezes everything on narrow windows to keep ≥ 280 pt of scene, and clamps floating panels onto the window. The interaction (grip drag, drop preview, flick-to-hide, peek tabs, divider, edge resize) lives in the same file; panel rects glide on a spring (ω 19, ζ 0.86). When the free region changes, `Camera3D::reframe_region` carries the view from the old region to the new one (the inverse of `frame_in_region`, then the forward map), keeping the user's own orbit, zoom and pan.
+- **Statistics layer**: [`stats.rs`](../crates/hive-analytics/src/stats.rs) computes, on the thermodynamic history, block-averaged standard errors (Flyvbjerg–Petersen; the largest estimate among levels with ≥ 32 blocks), the statistical inefficiency, the drift and its standard error, and the heat capacity (NVT total-energy or NVE Lebowitz kinetic-energy fluctuations); it fits the MSD and its log–log exponent α, finds the first shell of `g(r)` and integrates the coordination number, transforms `g(r)` into `S(q)` (3D sine transform, 2D zeroth-order Bessel transform, Lorch window) and bins density profiles with a segregation index. Each piece is tested against an analytic case (the inefficiency of an AR(1) series, an ideal-gas heat capacity, known D and α, J₀ values, `S(q) ≡ 1` for an ideal gas, fully separated versus fully mixed species).
