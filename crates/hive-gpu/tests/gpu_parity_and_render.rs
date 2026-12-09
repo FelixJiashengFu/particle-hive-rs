@@ -412,6 +412,209 @@ particles:
 }
 
 #[test]
+fn reflect_boundary_unwrapped_positions_match_positions_and_cpu() {
+    let single_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 10.0
+  dT: 0.05
+  maxVelocity: 20.0
+  threeDimensions: false
+  boundary: reflect
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "ffffff", radius: 1.0, distribution: 1 }
+"#;
+    let cfg = parse_yaml_config(single_yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
+    let oid = gpu.spawn_particle(0, [19.1, 10.0, 0.0], [5.0, 0.0, 0.0]);
+    assert_eq!(oid, 0);
+    gpu.step(20); // Travels +5.0 -> overshoots and reflects off x=20 wall to x=15.9
+    let snap = gpu.readback_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(
+        (snap.positions[0][0] - 15.9).abs() < 1e-3,
+        "expected reflected x~15.9, got {}",
+        snap.positions[0][0]
+    );
+    assert!(
+        snap.velocities[0][0] < 0.0,
+        "expected reflected vx < 0, got {}",
+        snap.velocities[0][0]
+    );
+    for d in 0..3 {
+        assert!(
+            (snap.unwrapped_positions[0][d] - snap.positions[0][d]).abs() < 1e-5,
+            "Reflect unwrapped[{d}]={} != pos[{d}]={}",
+            snap.unwrapped_positions[0][d],
+            snap.positions[0][d]
+        );
+    }
+    assert_eq!(snap.unwrapped_positions[0][2], 0.0);
+
+    // Multi-particle Reflect CPU-GPU parity with wall collisions
+    let parity_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 10.0
+  dT: 0.02
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: reflect
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 6.0
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 0.8, distribution: 1 }
+interactions:
+  gravity:
+    A: { fx: 15.0, fy: -10.0, fz: 0.0 }
+"#;
+    let pcfg = parse_yaml_config(parity_yaml).unwrap();
+    let mut cpu = CpuSimulation::new(&pcfg, 42);
+    let mut gpu = GpuSimulation::new_headless(&pcfg, 42).unwrap();
+    cpu.step(60);
+    gpu.step(60);
+
+    let cpu_snap = cpu.snapshot();
+    let gpu_snap = gpu.readback_snapshot();
+    assert_eq!(cpu_snap.len(), gpu_snap.len());
+
+    let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
+    for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+        cpu_by_orig[oid as usize] = idx;
+    }
+
+    for g_idx in 0..gpu_snap.len() {
+        let oid = gpu_snap.orig_ids[g_idx] as usize;
+        let c_idx = cpu_by_orig[oid];
+        for d in 0..3 {
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - gpu_snap.positions[g_idx][d]).abs()
+                    < 1e-5,
+                "GPU Reflect unwrapped != pos at orig_id {oid} axis {d}: unwrapped={} pos={}",
+                gpu_snap.unwrapped_positions[g_idx][d],
+                gpu_snap.positions[g_idx][d]
+            );
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - cpu_snap.unwrapped_positions[c_idx][d])
+                    .abs()
+                    < 5e-3,
+                "Reflect unwrapped CPU-GPU mismatch at orig_id {oid} axis {d}: cpu={} gpu={}",
+                cpu_snap.unwrapped_positions[c_idx][d],
+                gpu_snap.unwrapped_positions[g_idx][d]
+            );
+        }
+        assert_eq!(gpu_snap.unwrapped_positions[g_idx][2], 0.0);
+    }
+}
+
+#[test]
+fn soft_wall_boundary_unwrapped_positions_match_positions_and_cpu() {
+    let single_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 10.0
+  dT: 0.05
+  maxVelocity: 25.0
+  threeDimensions: false
+  boundary: softWall
+  wallSigma: 0.5
+  wallEpsilon: 0.0
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "ffffff", radius: 1.0, distribution: 1 }
+"#;
+    let cfg = parse_yaml_config(single_yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
+    let oid = gpu.spawn_particle(0, [19.0, 10.0, 0.0], [10.0, 0.0, 0.0]);
+    assert_eq!(oid, 0);
+    gpu.step(20); // High velocity drives particle past x=20 -> clamped at box bound
+    let snap = gpu.readback_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(
+        snap.positions[0][0] >= 19.99 && snap.positions[0][0] < 20.0,
+        "expected clamped x near 20.0, got {}",
+        snap.positions[0][0]
+    );
+    for d in 0..3 {
+        assert!(
+            (snap.unwrapped_positions[0][d] - snap.positions[0][d]).abs() < 1e-5,
+            "SoftWall unwrapped[{d}]={} != pos[{d}]={}",
+            snap.unwrapped_positions[0][d],
+            snap.positions[0][d]
+        );
+    }
+    assert_eq!(snap.unwrapped_positions[0][2], 0.0);
+
+    // Multi-particle SoftWall CPU-GPU parity with high velocity pushing into clamping bounds
+    let parity_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 10.0
+  dT: 0.02
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: softWall
+  wallSigma: 0.5
+  wallEpsilon: 0.0
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 4.0
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 0.8, distribution: 1 }
+interactions:
+  gravity:
+    A: { fx: 30.0, fy: 0.0, fz: 0.0 }
+"#;
+    let pcfg = parse_yaml_config(parity_yaml).unwrap();
+    let mut cpu = CpuSimulation::new(&pcfg, 99);
+    let mut gpu = GpuSimulation::new_headless(&pcfg, 99).unwrap();
+    cpu.step(50);
+    gpu.step(50);
+
+    let cpu_snap = cpu.snapshot();
+    let gpu_snap = gpu.readback_snapshot();
+    assert_eq!(cpu_snap.len(), gpu_snap.len());
+
+    let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
+    for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+        cpu_by_orig[oid as usize] = idx;
+    }
+
+    for g_idx in 0..gpu_snap.len() {
+        let oid = gpu_snap.orig_ids[g_idx] as usize;
+        let c_idx = cpu_by_orig[oid];
+        for d in 0..3 {
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - gpu_snap.positions[g_idx][d]).abs()
+                    < 1e-5,
+                "GPU SoftWall unwrapped != pos at orig_id {oid} axis {d}: unwrapped={} pos={}",
+                gpu_snap.unwrapped_positions[g_idx][d],
+                gpu_snap.positions[g_idx][d]
+            );
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - cpu_snap.unwrapped_positions[c_idx][d])
+                    .abs()
+                    < 5e-3,
+                "SoftWall unwrapped CPU-GPU mismatch at orig_id {oid} axis {d}: cpu={} gpu={}",
+                cpu_snap.unwrapped_positions[c_idx][d],
+                gpu_snap.unwrapped_positions[g_idx][d]
+            );
+        }
+        assert_eq!(gpu_snap.unwrapped_positions[g_idx][2], 0.0);
+    }
+}
+
+#[test]
 fn reactions_and_metadata_uploads_work() {
     let yaml = find_preset("09_catalytic_reaction").unwrap().yaml;
     let cfg = parse_yaml_config(yaml).unwrap();
@@ -550,4 +753,474 @@ fn headless_render_to_png_produces_valid_non_black_image() {
     let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
 
     let _ = std::fs::remove_file(&out_path);
+}
+
+#[test]
+fn async_snapshot_ring_reuse_generation_tagging_and_parity() {
+    use std::time::{Duration, Instant};
+
+    let yaml = r#"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 123).unwrap();
+    gpu.step(15);
+
+    // 1. Request async snapshot and poll non-blockingly until ready.
+    assert!(gpu.request_snapshot_readback());
+    let (cap_initial, slots_initial) = gpu.snapshot_ring_metrics();
+    assert_eq!(slots_initial, hive_gpu::READBACK_RING_SLOTS);
+    assert!(cap_initial >= 64);
+
+    // Double-buffered ring allows 2 in-flight requests, then rejects a 3rd without blocking.
+    assert!(gpu.request_snapshot_readback());
+    assert!(
+        !gpu.request_snapshot_readback(),
+        "ring should refuse 3rd concurrent request when both slots are in-flight"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let raw = loop {
+        if let Some(r) = gpu.poll_snapshot_readback() {
+            break r;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out polling async snapshot"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+
+    // Drain any remaining slot so both slots return to Idle and are reused.
+    while gpu.has_inflight_snapshot_readback() {
+        let _ = gpu.poll_snapshot_readback();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // Compare async raw snapshot -> build_particle_snapshot against sync readback_snapshot.
+    let async_snap = hive_gpu::build_particle_snapshot(
+        raw.particles,
+        raw.aux,
+        gpu.config(),
+        raw.step,
+        raw.sim_time,
+    );
+    let sync_snap = gpu.readback_snapshot();
+    let sync_stats = gpu.readback_stats();
+
+    assert_eq!(raw.buffer_generation, gpu.buffer_generation());
+    assert_eq!(async_snap.orig_ids, sync_snap.orig_ids);
+    assert_eq!(async_snap.positions, sync_snap.positions);
+    assert_eq!(async_snap.velocities, sync_snap.velocities);
+    assert_eq!(async_snap.forces, sync_snap.forces);
+    assert_eq!(async_snap.potential_energies, sync_snap.potential_energies);
+    assert_eq!(
+        async_snap.unwrapped_positions,
+        sync_snap.unwrapped_positions
+    );
+    assert_eq!(raw.stats.sum_virial, sync_stats.sum_virial);
+    assert_eq!(gpu.snapshot_ring_metrics(), (cap_initial, slots_initial));
+
+    // 2. Generation tagging on reload_config: in-flight readback is dropped safely.
+    let gen_before = gpu.buffer_generation();
+    assert!(gpu.request_snapshot_readback());
+    gpu.reload_config(&cfg, 456);
+    assert_ne!(gpu.buffer_generation(), gen_before);
+    assert!(
+        !gpu.has_inflight_snapshot_readback(),
+        "reload_config must clear in-flight staging ring slots"
+    );
+    assert!(gpu.poll_snapshot_readback().is_none());
+
+    // 3. Buffer growth on spawn_particle safely drops and resizes the staging ring.
+    let gen_before_grow = gpu.buffer_generation();
+    let spawned_oid = gpu.spawn_particle(0, [5.0, 5.0, 5.0], [0.1, 0.0, 0.0]);
+    assert_eq!(spawned_oid, 64);
+    assert_ne!(gpu.buffer_generation(), gen_before_grow);
+    assert!(gpu.request_snapshot_readback());
+    let (cap_grown, slots_grown) = gpu.snapshot_ring_metrics();
+    assert!(cap_grown >= 65);
+    assert_eq!(slots_grown, hive_gpu::READBACK_RING_SLOTS);
+    let raw_grown = loop {
+        if let Some(r) = gpu.poll_snapshot_readback() {
+            break r;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(raw_grown.particles.len(), 65);
+    assert_eq!(raw_grown.buffer_generation, gpu.buffer_generation());
+}
+
+#[test]
+fn targeted_single_particle_readback_matches_full_snapshot() {
+    use std::time::{Duration, Instant};
+
+    let yaml = r#"
+simulation:
+  count: 128
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.0
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 99).unwrap();
+    // Advance enough steps so spatial hashing scatters particles out of orig_id order.
+    gpu.step(25);
+    let sync_snap = gpu.readback_snapshot();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for &target_oid in &[0u32, 42, 127] {
+        assert!(gpu.request_particle_readback(target_oid));
+        let inspected = loop {
+            if let Some(p) = gpu.poll_particle_readback() {
+                break p;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out polling single particle {target_oid}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let idx = sync_snap
+            .orig_ids
+            .iter()
+            .position(|&oid| oid == target_oid)
+            .expect("orig_id in sync snapshot");
+        assert_eq!(inspected.orig_id, target_oid);
+        assert_eq!(inspected.buffer_generation, gpu.buffer_generation());
+        assert_eq!(
+            [
+                inspected.particle.pos_radius[0],
+                inspected.particle.pos_radius[1],
+                inspected.particle.pos_radius[2]
+            ],
+            sync_snap.positions[idx]
+        );
+        assert_eq!(
+            [
+                inspected.particle.vel_inv_mass[0],
+                inspected.particle.vel_inv_mass[1],
+                inspected.particle.vel_inv_mass[2]
+            ],
+            sync_snap.velocities[idx]
+        );
+        assert_eq!(
+            [
+                inspected.particle.force_pot[0],
+                inspected.particle.force_pot[1],
+                inspected.particle.force_pot[2]
+            ],
+            sync_snap.forces[idx]
+        );
+        assert_eq!(
+            inspected.particle.force_pot[3],
+            sync_snap.potential_energies[idx]
+        );
+        assert_eq!(
+            inspected.aux.unwrapped_local[3],
+            sync_snap.local_counts[idx]
+        );
+    }
+
+    // Requesting a nonexistent orig_id completes cleanly and returns None.
+    assert!(gpu.request_particle_readback(999_999));
+    while gpu.has_inflight_particle_readback() {
+        assert!(gpu.poll_particle_readback().is_none());
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn periodic_boundary_cell_forces_and_tersoff_local_counts() {
+    // 1) Pairwise LJ across cell (0,0,0) and cell (n-1,n-1,n-1) in 3D
+    let lj_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 8.0
+  dT: 0.0001
+  maxVelocity: 50.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let lj_cfg = parse_yaml_config(lj_yaml).unwrap();
+    let mut lj_gpu = GpuSimulation::new_headless(&lj_cfg, 1).unwrap();
+    lj_gpu.spawn_particle(0, [0.5, 0.5, 0.5], [0.0, 0.0, 0.0]);
+    lj_gpu.spawn_particle(0, [39.5, 39.5, 39.5], [0.0, 0.0, 0.0]);
+    lj_gpu.step(1);
+    let lj_snap = lj_gpu.readback_snapshot();
+    assert_eq!(lj_snap.len(), 2);
+    for d in 0..3 {
+        let f0 = lj_snap.forces[0][d];
+        let f1 = lj_snap.forces[1][d];
+        assert!(
+            f0 > 1.0,
+            "Expected repulsive force across cell 0 / cell n-1 on axis {d}, got f0={f0}"
+        );
+        assert!(
+            (f0 + f1).abs() < 1e-3 * f0.abs().max(1.0),
+            "Expected Newton's 3rd law symmetry on axis {d}: f0={f0}, f1={f1}"
+        );
+    }
+
+    // 2) Small periodic grid edge case: nx = 2, ny = 1, nz = 1
+    let small_grid_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 8.0
+  dT: 0.0001
+  maxVelocity: 50.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 16, height: 8, depth: 8 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let sg_cfg = parse_yaml_config(small_grid_yaml).unwrap();
+    let mut sg_gpu = GpuSimulation::new_headless(&sg_cfg, 2).unwrap();
+    sg_gpu.spawn_particle(0, [0.5, 4.0, 4.0], [0.0, 0.0, 0.0]);
+    sg_gpu.spawn_particle(0, [15.5, 4.0, 4.0], [0.0, 0.0, 0.0]);
+    sg_gpu.step(1);
+    let sg_snap = sg_gpu.readback_snapshot();
+    assert!(
+        sg_snap.forces[0][0] > 1.0,
+        "Expected repulsive x-force on small periodic grid (nx=2, ny=1, nz=1), got {}",
+        sg_snap.forces[0][0]
+    );
+    assert!(
+        (sg_snap.forces[0][0] + sg_snap.forces[1][0]).abs() < 1e-2,
+        "Expected equal and opposite x-forces: f0={}, f1={}",
+        sg_snap.forces[0][0],
+        sg_snap.forces[1][0]
+    );
+
+    // 3) Stillinger-Weber 3-body apex/arm loops across cell 0 and cell n-1
+    let sw_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 5.0
+  dT: 0.0001
+  maxVelocity: 20.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  Si: { color: "f59e0b", radius: 0.95, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    let sw_cfg = parse_yaml_config(sw_yaml).unwrap();
+    let mut sw_gpu = GpuSimulation::new_headless(&sw_cfg, 3).unwrap();
+    sw_gpu.spawn_particle(0, [0.5, 0.5, 0.5], [0.0, 0.0, 0.0]);
+    sw_gpu.spawn_particle(0, [18.8, 0.5, 0.5], [0.0, 0.0, 0.0]);
+    sw_gpu.spawn_particle(0, [0.5, 18.8, 0.5], [0.0, 0.0, 0.0]);
+    sw_gpu.step(1);
+    let sw_snap = sw_gpu.readback_snapshot();
+    assert_eq!(sw_snap.len(), 3);
+    for d in 0..3 {
+        let sum_f = sw_snap.forces[0][d] + sw_snap.forces[1][d] + sw_snap.forces[2][d];
+        let scale = sw_snap.forces[0][d]
+            .abs()
+            .max(sw_snap.forces[1][d].abs())
+            .max(sw_snap.forces[2][d].abs())
+            .max(1.0);
+        assert!(
+            sum_f.abs() < 1e-3 * scale,
+            "SW net force on axis {d} should cancel across periodic boundary: {:?}, sum={sum_f}",
+            sw_snap.forces
+        );
+    }
+    assert!(
+        sw_snap.forces[0][0].abs() > 0.1 && sw_snap.forces[0][1].abs() > 0.1,
+        "SW apex in cell 0 should feel non-zero forces from arms in cell n-1: {:?}",
+        sw_snap.forces[0]
+    );
+
+    // 4) Tersoff local_count across cell 0 and cell n-1
+    let tersoff_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 6.0
+  dT: 0.0001
+  maxVelocity: 20.0
+  maxForce: 50000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  cutoffR: 3.0
+  cutoffD: 0.2
+  size: { width: 30, height: 30, depth: 30 }
+particles:
+  Si: { color: "38bdf8", radius: 1.1, distribution: 1 }
+interactions:
+  tersoff_simple:
+    Si-Si: { beta: 0.33675, n: 22.956, A: 3264.7, B: 95.373, lambda1: 3.2394, lambda2: 1.3258 }
+"#;
+    let tersoff_cfg = parse_yaml_config(tersoff_yaml).unwrap();
+    let mut tersoff_gpu = GpuSimulation::new_headless(&tersoff_cfg, 4).unwrap();
+    tersoff_gpu.spawn_particle(0, [0.5, 0.5, 0.0], [0.0, 0.0, 0.0]);
+    tersoff_gpu.spawn_particle(0, [29.5, 29.5, 0.0], [0.0, 0.0, 0.0]);
+    tersoff_gpu.step(1);
+    let t_snap = tersoff_gpu.readback_snapshot();
+    assert!(
+        (t_snap.local_counts[0] - 1.0).abs() < 1e-4 && (t_snap.local_counts[1] - 1.0).abs() < 1e-4,
+        "Expected symmetric Tersoff local_counts ~1.0 across cell 0 and cell n-1, got {:?}",
+        t_snap.local_counts
+    );
+    for d in 0..2 {
+        assert!(
+            (t_snap.forces[0][d] + t_snap.forces[1][d]).abs()
+                < 1e-3 * t_snap.forces[0][d].abs().max(1.0),
+            "Expected symmetric Tersoff forces on axis {d}: f0={}, f1={}",
+            t_snap.forces[0][d],
+            t_snap.forces[1][d]
+        );
+    }
+}
+
+#[test]
+fn periodic_boundary_cell_reactions_and_bond_extraction() {
+    // 1) Pair reaction across cell (0,0) and cell (n-1,n-1):
+    // Particle 0 (A) is sorted into cell 0 (index 0) and particle 1 (C) into cell n-1 (index 1).
+    // Because reactions.wgsl enforces j > id, only cell 0 wrapping to cell n-1 can trigger A+C->B+C.
+    let rxn_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 6.0
+  dT: 0.0001
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  conversionRate: 1
+  size: { width: 30, height: 30, depth: 30 }
+particles:
+  A: { color: "ff4444", radius: 1.0, distribution: 1 }
+  B: { color: "44ff44", radius: 1.0, distribution: 1 }
+  C: { color: "4444ff", radius: 1.0, distribution: 1 }
+reactions:
+  - reactants: ["A", "C"]
+    products: ["B", "C"]
+    cutoff: 3.0
+    probability: 1.0
+    energy_barrier: 0.0
+"#;
+    let rxn_cfg = parse_yaml_config(rxn_yaml).unwrap();
+    let mut rxn_gpu = GpuSimulation::new_headless(&rxn_cfg, 10).unwrap();
+    rxn_gpu.spawn_particle(0, [0.5, 0.5, 0.0], [0.0, 0.0, 0.0]);
+    rxn_gpu.spawn_particle(2, [29.5, 29.5, 0.0], [0.0, 0.0, 0.0]);
+    rxn_gpu.step(1);
+    let rxn_snap = rxn_gpu.readback_snapshot();
+    assert_eq!(
+        rxn_snap.types,
+        vec![1, 2],
+        "Expected A in cell 0 to react with C in cell n-1 to produce B"
+    );
+
+    // 2) Bond extraction + Neighbors local_count with particles in cell 0 and cell n-1
+    let bond_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 6.0
+  dT: 0.0001
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  cutoffR: 3.0
+  cutoffD: 0.2
+  size: { width: 30, height: 30, depth: 30 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+bond_rules:
+  - pair: "A-A"
+    cutoff: 3.0
+    style: solid
+"#;
+    let bond_cfg = parse_yaml_config(bond_yaml).unwrap();
+    let mut bond_gpu = GpuSimulation::new_headless(&bond_cfg, 11).unwrap();
+    bond_gpu.spawn_particle(0, [1.0, 1.0, 0.0], [0.0, 0.0, 0.0]);
+    bond_gpu.spawn_particle(0, [2.5, 1.0, 0.0], [0.0, 0.0, 0.0]);
+    bond_gpu.spawn_particle(0, [29.5, 1.0, 0.0], [0.0, 0.0, 0.0]);
+
+    let mut renderer = SceneRenderer::new(bond_gpu.device(), wgpu::TextureFormat::Rgba8Unorm);
+    let box_arr = bond_cfg.simulation.size.as_array(false);
+    let cam = Camera3D::for_box(box_arr, false);
+    let visual = VisualOptions {
+        color_mode: ColorMode::Neighbors,
+        show_bonds: true,
+        ..Default::default()
+    };
+    let dev = bond_gpu.device().clone();
+    let q = bond_gpu.queue().clone();
+    let mut enc = dev.create_command_encoder(&Default::default());
+    renderer.render_to_offscreen(&dev, &q, &mut enc, &mut bond_gpu, &cam, &visual, 160, 120);
+    q.submit(Some(enc.finish()));
+    let _ = bond_gpu.device().poll(wgpu::PollType::wait_indefinitely());
+
+    let bond_snap = bond_gpu.readback_snapshot();
+    assert!(
+        (bond_snap.local_counts[0] - 2.0).abs() < 1e-4,
+        "Particle 0 in cell 0 should count both cell 0 neighbor and cell n-1 neighbor, got {}",
+        bond_snap.local_counts[0]
+    );
 }
