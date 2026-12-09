@@ -25,7 +25,7 @@ pub type StudioLayout = DockLayout;
 
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
 fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let zh = lang == crate::ui::i18n::UiLang::Zh;
     let resp = glass::icon_button(
         ui,
@@ -58,7 +58,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                 ui.label(RichText::new(id.label(zh)).size(11.5).color(text_muted()));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let current = state.panels.get(id).side;
+                    let current = state.chrome.panels.get(id).side;
                     for side in [
                         DockSide::Left,
                         DockSide::Right,
@@ -87,7 +87,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                         }
                     }
                 });
-                let place = *state.panels.get(id);
+                let place = *state.chrome.panels.get(id);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     match place.side {
@@ -213,7 +213,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                     }
                 });
             }
-            if state.panels.shares_edge() {
+            if state.chrome.panels.shares_edge() {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -221,7 +221,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                         RichText::new(format!(
                             "{} {:.0}%",
                             lang.tr("分割比例", "Split"),
-                            state.panels.split * 100.0
+                            state.chrome.panels.split * 100.0
                         ))
                         .size(11.5)
                         .color(text_muted()),
@@ -261,12 +261,12 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                         .color(text_muted()),
                 );
                 ui.selectable_value(
-                    &mut state.panels.rail,
+                    &mut state.chrome.panels.rail,
                     RailSide::Left,
                     lang.tr("左", "Left"),
                 );
                 ui.selectable_value(
-                    &mut state.panels.rail,
+                    &mut state.chrome.panels.rail,
                     RailSide::Right,
                     lang.tr("右", "Right"),
                 );
@@ -331,7 +331,7 @@ pub fn show_top_bar(
     layout: &StudioLayout,
 ) -> StudioAction {
     let mut action = StudioAction::None;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let s = layout.screen;
     let y = s.top() + MARGIN;
 
@@ -344,18 +344,18 @@ pub fn show_top_bar(
             if icon(
                 ui,
                 Icon::SidebarLeft,
-                state.panels.workbench.open,
+                state.chrome.panels.workbench.open,
                 lang.tr("工作台面板（预设/参数/退火/YAML）  [", "Workbench panel  ["),
             ) {
                 action = StudioAction::ToggleLeft;
             }
             glass::hairline_v(ui, 30.0);
-            let (which, tip) = if state.paused {
+            let (which, tip) = if state.sim.paused {
                 (Icon::Play, lang.tr("运行 (Space)", "Play (Space)"))
             } else {
                 (Icon::Pause, lang.tr("暂停 (Space)", "Pause (Space)"))
             };
-            if icon(ui, which, !state.paused, tip) {
+            if icon(ui, which, !state.sim.paused, tip) {
                 action = StudioAction::TogglePlay;
             }
             if icon(
@@ -374,7 +374,7 @@ pub fn show_top_bar(
             ) {
                 action = StudioAction::ResetSim;
             }
-            let recording = state.recording.is_some();
+            let recording = state.chrome.recording.is_some();
             let rec_tip = if recording {
                 lang.tr("停止录制", "Stop recording")
             } else {
@@ -397,7 +397,7 @@ pub fn show_top_bar(
                     .size(11.5)
                     .color(text_secondary()),
             );
-            let mut passes = state.effective_config.simulation.passes_per_frame;
+            let mut passes = state.sim.effective_config.simulation.passes_per_frame;
             ui.spacing_mut().slider_width = 96.0;
             if ui
                 .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
@@ -406,7 +406,7 @@ pub fn show_top_bar(
                 )
                 .changed()
             {
-                state.overrides.sim.passes_per_frame = Some(passes);
+                state.sim.overrides.sim.passes_per_frame = Some(passes);
                 state.recompute_effective();
                 action = StudioAction::PassesChanged;
             }
@@ -420,6 +420,7 @@ pub fn show_top_bar(
         Pos2::new(s.center().x, y),
         |ui| {
             let current = state
+                .sim
                 .active_preset_id
                 .as_deref()
                 .and_then(|id| builtin_presets().iter().find(|p| p.id == id))
@@ -432,7 +433,7 @@ pub fn show_top_bar(
                 .height(420.0)
                 .show_ui(ui, |ui| {
                     for p in builtin_presets() {
-                        let selected = state.active_preset_id.as_deref() == Some(p.id);
+                        let selected = state.sim.active_preset_id.as_deref() == Some(p.id);
                         let (title, summary) = preset_text(lang, p.id, p.name, p.summary);
                         if ui
                             .selectable_label(selected, title)
@@ -518,7 +519,7 @@ pub fn show_top_bar(
             if icon(
                 ui,
                 Icon::Help,
-                state.help_open,
+                state.chrome.help_open,
                 lang.tr("键盘快捷键 (F1)", "Keyboard shortcuts (F1)"),
             ) {
                 action = StudioAction::ToggleHelp;
@@ -557,7 +558,7 @@ pub fn show_top_bar(
             if icon(
                 ui,
                 Icon::SidebarRight,
-                state.panels.inspector.open,
+                state.chrome.panels.inspector.open,
                 lang.tr("检视器面板（视觉/分析/外观）  ]", "Inspector panel  ]"),
             ) {
                 action = StudioAction::ToggleRight;
@@ -574,12 +575,12 @@ pub fn show_tool_rail(
     state: &mut StudioState,
     layout: &StudioLayout,
 ) -> (StudioAction, Rect) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let mut action = StudioAction::None;
     let free = layout.free;
     let selected = InteractiveTool::ALL
         .iter()
-        .position(|&t| t == state.active_tool)
+        .position(|&t| t == state.tool.active_tool)
         .unwrap_or(0);
     let on_right = layout.rail == RailSide::Right;
     let rail = glass::floating(
@@ -621,7 +622,7 @@ pub fn show_tool_rail(
     let brush_open = glass::spring(
         ctx,
         Id::unique("brush_popover_shown"),
-        if state.active_tool.is_brush() {
+        if state.tool.active_tool.is_brush() {
             1.0
         } else {
             0.0
@@ -652,7 +653,7 @@ pub fn show_tool_rail(
                 ui.set_width(196.0);
                 ui.spacing_mut().slider_width = 120.0;
                 ui.label(
-                    RichText::new(tool_label(lang, state.active_tool))
+                    RichText::new(tool_label(lang, state.tool.active_tool))
                         .strong()
                         .size(13.5)
                         .color(strong()),
@@ -665,11 +666,11 @@ pub fn show_tool_rail(
                             .color(text_secondary()),
                     );
                     ui.add(
-                        Slider::new(&mut state.brush_radius, 1.0..=100.0)
+                        Slider::new(&mut state.tool.brush_radius, 1.0..=100.0)
                             .clamping(egui::SliderClamping::Never),
                     );
                 });
-                if state.active_tool == InteractiveTool::Spawn {
+                if state.tool.active_tool == InteractiveTool::Spawn {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(lang.tr("物种", "Species"))
@@ -677,19 +678,21 @@ pub fn show_tool_rail(
                                 .color(text_secondary()),
                         );
                         let name = state
+                            .sim
                             .effective_config
                             .particles
-                            .get(state.spawn_species_idx)
+                            .get(state.tool.spawn_species_idx)
                             .map(|s| s.name.clone())
                             .unwrap_or_else(|| "default".into());
                         ComboBox::from_id_salt("spawn_species_combo")
                             .selected_text(name)
                             .width(110.0)
                             .show_ui(ui, |ui| {
-                                for (idx, sp) in state.effective_config.particles.iter().enumerate()
+                                for (idx, sp) in
+                                    state.sim.effective_config.particles.iter().enumerate()
                                 {
                                     ui.selectable_value(
-                                        &mut state.spawn_species_idx,
+                                        &mut state.tool.spawn_species_idx,
                                         idx,
                                         &sp.name,
                                     );
@@ -704,7 +707,7 @@ pub fn show_tool_rail(
                                 .color(text_secondary()),
                         );
                         ui.add(
-                            Slider::new(&mut state.brush_strength, 1.0..=150.0)
+                            Slider::new(&mut state.tool.brush_strength, 1.0..=150.0)
                                 .clamping(egui::SliderClamping::Never),
                         );
                     });
@@ -730,7 +733,7 @@ pub fn show_camera_pill(
     layout: &StudioLayout,
     has_selection: bool,
 ) -> StudioAction {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let mut action = StudioAction::None;
     let free = layout.free;
     // Opposite the tool rail, so the two never meet on a short scene, and clear of floating
@@ -827,7 +830,7 @@ pub fn show_camera_pill(
                 if small(
                     ui,
                     Icon::AutoRotate,
-                    state.auto_rotate,
+                    state.chrome.auto_rotate,
                     lang.tr("自动旋转 (A)", "Auto-rotate (A)"),
                 ) {
                     action = StudioAction::ToggleAutoRotate;
@@ -838,7 +841,7 @@ pub fn show_camera_pill(
                     lang.tr("先点击选中一个粒子", "Click a particle first")
                 };
                 let follow = ui.add_enabled_ui(has_selection, |ui| {
-                    small(ui, Icon::Follow, state.follow_selected, follow_tip)
+                    small(ui, Icon::Follow, state.chrome.follow_selected, follow_tip)
                 });
                 if follow.inner {
                     action = StudioAction::ToggleFollow;
@@ -852,7 +855,7 @@ pub fn show_camera_pill(
                     icons::paint(p, Icon::Navigate, r, c)
                 })
                 .on_hover_text(nav_tip);
-                let is_3d = state.effective_config.simulation.three_dimensions;
+                let is_3d = state.sim.effective_config.simulation.three_dimensions;
                 egui::Popup::menu(&nav_resp)
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show(|ui| {
@@ -996,7 +999,7 @@ pub fn show_status_bar(
     layout: &StudioLayout,
     t: Telemetry,
 ) -> Rect {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let free = layout.free;
     let wide = free.width() > 760.0;
     glass::floating(
@@ -1012,9 +1015,9 @@ pub fn show_status_bar(
             ui.horizontal(|ui| {
                 ui.set_height(22.0);
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let (dot, label) = if let Some(rec) = &state.recording {
+                let (dot, label) = if let Some(rec) = &state.chrome.recording {
                     (rose(), format!("REC {}", rec.frames_written))
-                } else if state.paused {
+                } else if state.sim.paused {
                     (amber(), lang.tr("已暂停", "Paused").to_string())
                 } else {
                     (emerald(), lang.tr("运行中", "Running").to_string())
@@ -1033,11 +1036,11 @@ pub fn show_status_bar(
                         .monospace()
                         .color(text_secondary())
                 };
-                ui.label(mono(format!("{:.0} FPS", state.fps_smoothed)));
+                ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
                 if wide {
                     ui.label(mono(format!(
                         "{:.0} {}",
-                        state.sims_per_sec,
+                        state.timing.sims_per_sec,
                         lang.tr("步/秒", "steps/s")
                     )));
                 }
@@ -1064,7 +1067,7 @@ pub fn show_status_bar(
                         "Relative drift of the total energy since the last reset (NVE runs)",
                     ));
                 }
-                let dim = if state.effective_config.simulation.three_dimensions {
+                let dim = if state.sim.effective_config.simulation.three_dimensions {
                     "3D"
                 } else {
                     "2D"

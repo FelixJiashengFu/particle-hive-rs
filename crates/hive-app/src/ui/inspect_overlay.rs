@@ -54,12 +54,12 @@ pub fn show_inspector(
     order_orig_ids: &[u32],
     clusters: Option<&ClusterResult>,
 ) -> InspectAction {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let mut action = InspectAction::None;
-    let Some(sel_oid) = state.selected_orig_id else {
+    let Some(sel_oid) = state.tool.selected_orig_id else {
         return action;
     };
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     let (type_id, pos, vel, frc, pe, local_n) =
         if let Some(lp) = live_particle.filter(|p| p.orig_id == sel_oid) {
             let p = &lp.particle;
@@ -88,6 +88,7 @@ pub fn show_inspector(
             return action;
         };
     let sp_name = state
+        .sim
         .effective_config
         .particles
         .get(type_id)
@@ -114,6 +115,7 @@ pub fn show_inspector(
         None => "–".to_string(),
     };
     let sp_color = state
+        .sim
         .effective_config
         .species_def(type_id)
         .map(|d| d.color_rgba())
@@ -154,9 +156,13 @@ pub fn show_inspector(
                         action = InspectAction::Close;
                     }
                     let follow_tip = lang.tr("相机跟随 (G)", "Camera follows (G)");
-                    if glass::icon_button(ui, 24.0, state.follow_selected, follow_tip, |p, r, c| {
-                        icons::paint(p, Icon::Follow, r, c)
-                    })
+                    if glass::icon_button(
+                        ui,
+                        24.0,
+                        state.chrome.follow_selected,
+                        follow_tip,
+                        |p, r, c| icons::paint(p, Icon::Follow, r, c),
+                    )
                     .on_hover_text(follow_tip)
                     .clicked()
                     {
@@ -221,7 +227,7 @@ pub fn show_inspector(
                     );
                     ui.end_row();
                 });
-            if state.follow_selected {
+            if state.chrome.follow_selected {
                 ui.label(
                     RichText::new(lang.tr("● 相机正在跟随", "● Camera is following"))
                         .size(11.0)

@@ -34,10 +34,11 @@ fn override_badge_and_reset<T: PartialEq>(
 /// Renders the Live Parameters tab and returns true if any simulation parameter override changed.
 pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
     let mut changed = false;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     ui.horizontal(|ui| {
-        let count = state.overrides.params.len() + usize::from(!state.overrides.sim.is_empty());
+        let count =
+            state.sim.overrides.params.len() + usize::from(!state.sim.overrides.sim.is_empty());
         if count > 0 {
             let badge_txt = match lang {
                 UiLang::Zh => format!("已修改 {count} 项"),
@@ -57,7 +58,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled(
-                    !state.overrides.is_empty(),
+                    !state.sim.overrides.is_empty(),
                     egui::Button::new(lang.tr("恢复默认", "Reset All")),
                 )
                 .clicked()
@@ -72,7 +73,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
         .id_salt("params_scroll")
         .show(ui, |ui| {
             // 1. YAML !param Live Sliders
-            let live_specs = state.base_config.live_params.clone();
+            let live_specs = state.sim.base_config.live_params.clone();
             if !live_specs.is_empty() {
                 section_header(
                     ui,
@@ -123,12 +124,12 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // 2. Simulation Integrator, Thermostat, Boundary & Core Settings
             section_header(ui, lang.tr("模拟控制与积分器", "Simulation & Integrator"));
-            let base_sim = &state.base_config.simulation;
-            let eff_sim = &state.effective_config.simulation;
+            let base_sim = &state.sim.base_config.simulation;
+            let eff_sim = &state.sim.effective_config.simulation;
 
             // dT
             {
-                let is_ov = state.overrides.sim.dt.is_some();
+                let is_ov = state.sim.overrides.sim.dt.is_some();
                 let mut val = eff_sim.dt;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("时间步长 dT", "Time step dT"));
@@ -139,11 +140,11 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                             .max_decimals(5),
                     );
                     if (val - eff_sim.dt).abs() > 1e-7 {
-                        state.overrides.sim.dt = Some(val);
+                        state.sim.overrides.sim.dt = Some(val);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.overrides.sim.dt = None;
+                        state.sim.overrides.sim.dt = None;
                     }) {
                         changed = true;
                     }
@@ -152,7 +153,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // Passes per frame
             {
-                let is_ov = state.overrides.sim.passes_per_frame.is_some();
+                let is_ov = state.sim.overrides.sim.passes_per_frame.is_some();
                 let mut val = eff_sim.passes_per_frame;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("每帧步数", "Passes/frame"));
@@ -160,11 +161,11 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         .add(Slider::new(&mut val, 1..=MAX_PASSES_PER_FRAME))
                         .changed()
                     {
-                        state.overrides.sim.passes_per_frame = Some(val);
+                        state.sim.overrides.sim.passes_per_frame = Some(val);
                         changed = true;
                     }
                     if override_badge_and_reset::<u32>(ui, lang, is_ov, || {
-                        state.overrides.sim.passes_per_frame = None;
+                        state.sim.overrides.sim.passes_per_frame = None;
                     }) {
                         changed = true;
                     }
@@ -173,7 +174,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // Target velocity & strength
             {
-                let is_ov = state.overrides.sim.target_velocity.is_some();
+                let is_ov = state.sim.overrides.sim.target_velocity.is_some();
                 let mut val = eff_sim.target_velocity;
                 let max_v2 = (base_sim.target_velocity.abs() * 4.0).max(20.0);
                 ui.horizontal(|ui| {
@@ -185,18 +186,18 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         )
                         .changed()
                     {
-                        state.overrides.sim.target_velocity = Some(val);
+                        state.sim.overrides.sim.target_velocity = Some(val);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.overrides.sim.target_velocity = None;
+                        state.sim.overrides.sim.target_velocity = None;
                     }) {
                         changed = true;
                     }
                 });
             }
             {
-                let is_ov = state.overrides.sim.target_velocity_strength.is_some();
+                let is_ov = state.sim.overrides.sim.target_velocity_strength.is_some();
                 let mut val = eff_sim.target_velocity_strength;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("控温耦合强度", "Thermo coupling"));
@@ -206,11 +207,11 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         )
                         .changed()
                     {
-                        state.overrides.sim.target_velocity_strength = Some(val);
+                        state.sim.overrides.sim.target_velocity_strength = Some(val);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.overrides.sim.target_velocity_strength = None;
+                        state.sim.overrides.sim.target_velocity_strength = None;
                     }) {
                         changed = true;
                     }
@@ -219,7 +220,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // Max velocity & Max force
             {
-                let is_ov = state.overrides.sim.max_velocity.is_some();
+                let is_ov = state.sim.overrides.sim.max_velocity.is_some();
                 let mut val = eff_sim.max_velocity;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("最大速度", "maxVelocity"));
@@ -227,18 +228,18 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         .add(DragValue::new(&mut val).speed(0.1).range(0.1..=500.0))
                         .changed()
                     {
-                        state.overrides.sim.max_velocity = Some(val);
+                        state.sim.overrides.sim.max_velocity = Some(val);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.overrides.sim.max_velocity = None;
+                        state.sim.overrides.sim.max_velocity = None;
                     }) {
                         changed = true;
                     }
                 });
             }
             {
-                let is_ov = state.overrides.sim.max_force.is_some();
+                let is_ov = state.sim.overrides.sim.max_force.is_some();
                 let mut val = eff_sim.max_force;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("最大受力", "maxForce"));
@@ -250,11 +251,11 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         )
                         .changed()
                     {
-                        state.overrides.sim.max_force = Some(val);
+                        state.sim.overrides.sim.max_force = Some(val);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.overrides.sim.max_force = None;
+                        state.sim.overrides.sim.max_force = None;
                     }) {
                         changed = true;
                     }
@@ -263,7 +264,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // Boundary ComboBox
             {
-                let is_ov = state.overrides.sim.boundary.is_some();
+                let is_ov = state.sim.overrides.sim.boundary.is_some();
                 let mut val = eff_sim.boundary;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("边界条件", "Boundary"));
@@ -279,13 +280,13 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                     .selectable_value(&mut val, mode, boundary_label(lang, mode))
                                     .changed()
                                 {
-                                    state.overrides.sim.boundary = Some(val);
+                                    state.sim.overrides.sim.boundary = Some(val);
                                     changed = true;
                                 }
                             }
                         });
                     if override_badge_and_reset::<BoundaryMode>(ui, lang, is_ov, || {
-                        state.overrides.sim.boundary = None;
+                        state.sim.overrides.sim.boundary = None;
                     }) {
                         changed = true;
                     }
@@ -294,7 +295,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // Integrator ComboBox
             {
-                let is_ov = state.overrides.sim.integrator.is_some();
+                let is_ov = state.sim.overrides.sim.integrator.is_some();
                 let mut val = eff_sim.integrator;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("积分器", "Integrator"));
@@ -310,13 +311,13 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                     .selectable_value(&mut val, mode, integrator_label(lang, mode))
                                     .changed()
                                 {
-                                    state.overrides.sim.integrator = Some(val);
+                                    state.sim.overrides.sim.integrator = Some(val);
                                     changed = true;
                                 }
                             }
                         });
                     if override_badge_and_reset::<IntegratorMode>(ui, lang, is_ov, || {
-                        state.overrides.sim.integrator = None;
+                        state.sim.overrides.sim.integrator = None;
                     }) {
                         changed = true;
                     }
@@ -325,7 +326,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // Thermostat ComboBox
             {
-                let is_ov = state.overrides.sim.thermostat.is_some();
+                let is_ov = state.sim.overrides.sim.thermostat.is_some();
                 let mut val = eff_sim.thermostat;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("控温器", "Thermostat"));
@@ -342,13 +343,13 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                     .selectable_value(&mut val, mode, thermostat_label(lang, mode))
                                     .changed()
                                 {
-                                    state.overrides.sim.thermostat = Some(val);
+                                    state.sim.overrides.sim.thermostat = Some(val);
                                     changed = true;
                                 }
                             }
                         });
                     if override_badge_and_reset::<ThermostatMode>(ui, lang, is_ov, || {
-                        state.overrides.sim.thermostat = None;
+                        state.sim.overrides.sim.thermostat = None;
                     }) {
                         changed = true;
                     }
@@ -357,7 +358,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // Langevin gamma
             {
-                let is_ov = state.overrides.sim.langevin_gamma.is_some();
+                let is_ov = state.sim.overrides.sim.langevin_gamma.is_some();
                 let mut val = eff_sim.langevin_gamma;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("阻尼系数 γ", "Langevin gamma"));
@@ -367,11 +368,11 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         )
                         .changed()
                     {
-                        state.overrides.sim.langevin_gamma = Some(val);
+                        state.sim.overrides.sim.langevin_gamma = Some(val);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.overrides.sim.langevin_gamma = None;
+                        state.sim.overrides.sim.langevin_gamma = None;
                     }) {
                         changed = true;
                     }
@@ -380,7 +381,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
 
             // SoftWall params if relevant
             if eff_sim.boundary == BoundaryMode::SoftWall {
-                let is_ov_s = state.overrides.sim.wall_sigma.is_some();
+                let is_ov_s = state.sim.overrides.sim.wall_sigma.is_some();
                 let mut ws = eff_sim.wall_sigma;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("墙排斥尺度 σ", "wallSigma"));
@@ -388,17 +389,17 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         .add(DragValue::new(&mut ws).speed(0.05).range(0.1..=50.0))
                         .changed()
                     {
-                        state.overrides.sim.wall_sigma = Some(ws);
+                        state.sim.overrides.sim.wall_sigma = Some(ws);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov_s, || {
-                        state.overrides.sim.wall_sigma = None;
+                        state.sim.overrides.sim.wall_sigma = None;
                     }) {
                         changed = true;
                     }
                 });
 
-                let is_ov_e = state.overrides.sim.wall_epsilon.is_some();
+                let is_ov_e = state.sim.overrides.sim.wall_epsilon.is_some();
                 let mut we = eff_sim.wall_epsilon;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("墙排斥强度 ε", "wallEpsilon"));
@@ -411,11 +412,11 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                         )
                         .changed()
                     {
-                        state.overrides.sim.wall_epsilon = Some(we);
+                        state.sim.overrides.sim.wall_epsilon = Some(we);
                         changed = true;
                     }
                     if override_badge_and_reset::<f32>(ui, lang, is_ov_e, || {
-                        state.overrides.sim.wall_epsilon = None;
+                        state.sim.overrides.sim.wall_epsilon = None;
                     }) {
                         changed = true;
                     }
@@ -423,7 +424,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
             }
 
             // 3. All Pairwise / Three-body / Individual Force Params grouped cleanly
-            let editable = super::param_metadata::list_editable_force_params(&state.base_config);
+            let editable =
+                super::param_metadata::list_editable_force_params(&state.sim.base_config);
             if !editable.is_empty() {
                 section_header(ui, lang.tr("力场相互作用参数", "Force-Field Parameters"));
                 let mut grouped: BTreeMap<String, Vec<super::param_metadata::EditableForceParam>> =

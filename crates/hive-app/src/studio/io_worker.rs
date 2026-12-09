@@ -1,0 +1,574 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc, Mutex};
+
+use anyhow::{Context, Result};
+use hive_core::serialize_yaml_config;
+
+use crate::app_state::{RecordingState, StudioState};
+use crate::config_io::read_yaml_file_bounded;
+use crate::export_helpers::{
+    build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
+    SummaryContext,
+};
+use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::camera_controller::CameraController;
+use crate::studio::input::reload_simulation_from_yaml;
+use crate::studio::sim_backend::SimulationBackend;
+use crate::ui::dock::StudioLayout;
+use crate::ui::theme::BG_OBSIDIAN;
+use crate::ui::toasts::ToastKind;
+
+type PendingShot = Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>;
+
+/// Native file/folder dialog kinds dispatched on background threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DialogKind {
+    OpenYaml,
+    SaveYaml,
+    SavePng,
+    SaveStudioScreenshot,
+    ExportXyz,
+    ExportCsv,
+    ExportJson,
+    ExportClustersCsv,
+    PickRecordingDir,
+}
+
+/// Completed result from a background `rfd::AsyncFileDialog` task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialogOutcome {
+    Selected { kind: DialogKind, path: PathBuf },
+    Cancelled(DialogKind),
+}
+
+impl DialogOutcome {
+    pub fn kind(&self) -> DialogKind {
+        match self {
+            Self::Selected { kind, .. } => *kind,
+            Self::Cancelled(kind) => *kind,
+        }
+    }
+}
+
+/// Owns non-blocking file dialog dispatch, pending screenshot capture, file exports, and recording.
+pub struct IoWorker {
+    tx: mpsc::Sender<DialogOutcome>,
+    rx: mpsc::Receiver<DialogOutcome>,
+    active_dialogs: HashSet<DialogKind>,
+    studio_shot: PendingShot,
+}
+
+impl Default for IoWorker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl IoWorker {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            tx,
+            rx,
+            active_dialogs: HashSet::new(),
+            studio_shot: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_dialog_active(&self, kind: DialogKind) -> bool {
+        self.active_dialogs.contains(&kind)
+    }
+
+    /// Opens a non-blocking native dialog on a background thread using `rfd::AsyncFileDialog`
+    /// and `pollster::block_on`. Prevents duplicate concurrent dialogs of the same kind.
+    pub fn open_dialog(&mut self, kind: DialogKind, ctx: &egui::Context) -> bool {
+        if !self.active_dialogs.insert(kind) {
+            return false;
+        }
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let outcome = pollster::block_on(run_async_dialog(kind));
+            let _ = tx.send(outcome);
+            ctx_c.request_repaint();
+        });
+        true
+    }
+
+    /// Drains completed dialog outcomes from the background worker channel.
+    pub fn poll_dialog_outcomes(&mut self) -> Vec<DialogOutcome> {
+        let mut outcomes = Vec::new();
+        while let Ok(outcome) = self.rx.try_recv() {
+            self.active_dialogs.remove(&outcome.kind());
+            outcomes.push(outcome);
+        }
+        outcomes
+    }
+
+    /// Stops an active recording immediately, or opens the folder picker asynchronously.
+    pub fn toggle_recording(&mut self, state: &mut StudioState, ctx: &egui::Context) {
+        if !Self::stop_recording(state) {
+            self.open_dialog(DialogKind::PickRecordingDir, ctx);
+        }
+    }
+
+    /// Stops an active recording and emits a summary toast; returns `true` if one was active.
+    pub fn stop_recording(state: &mut StudioState) -> bool {
+        let Some(rec) = state.chrome.recording.take() else {
+            return false;
+        };
+        let lang = state.chrome.lang;
+        state.notify(
+            format!(
+                "{} {} {} → {}",
+                lang.tr("录制完成：", "Recorded"),
+                rec.frames_written,
+                lang.tr("帧", "frames"),
+                rec.dir.display()
+            ),
+            ToastKind::Success,
+        );
+        true
+    }
+
+    /// Schedules an egui window screenshot capture to `path`.
+    pub fn request_studio_screenshot(&self, ctx: &egui::Context, path: PathBuf) {
+        let slot = Arc::clone(&self.studio_shot);
+        let ctx_c = ctx.clone();
+        ctx.request_screenshot(move |img: Arc<egui::ColorImage>| {
+            let res = save_color_image_png(&path, &img)
+                .map(|()| path.clone())
+                .map_err(|e| format!("{e:#}"));
+            if let Ok(mut s) = slot.lock() {
+                *s = Some(res);
+            }
+            ctx_c.request_repaint();
+        });
+    }
+
+    /// Polls a completed studio screenshot save and shows its status toast.
+    pub fn poll_studio_shot(&mut self, state: &mut StudioState) {
+        if let Some(res) = self.studio_shot.lock().ok().and_then(|mut s| s.take()) {
+            let lang = state.chrome.lang;
+            match res {
+                Ok(path) => state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("已保存工作室截图", "Saved studio screenshot"),
+                        path.display()
+                    ),
+                    ToastKind::Success,
+                ),
+                Err(e) => state.set_status(
+                    format!("{}: {e}", lang.tr("截图保存失败", "Screenshot failed")),
+                    true,
+                ),
+            }
+        }
+    }
+
+    /// Applies a single completed dialog outcome on the UI thread.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_dialog_outcome(
+        &mut self,
+        outcome: DialogOutcome,
+        ctx: &egui::Context,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        camera: &mut CameraController,
+        analytics: &mut AnalyticsController,
+        layout: Option<&StudioLayout>,
+        render_png: impl FnOnce(&StudioState, &Path, [u32; 2]) -> Result<()>,
+    ) {
+        let DialogOutcome::Selected { kind, path } = outcome else {
+            return;
+        };
+        let lang = state.chrome.lang;
+        match kind {
+            DialogKind::OpenYaml => match read_yaml_file_bounded(&path) {
+                Ok(text) => {
+                    reload_simulation_from_yaml(
+                        state,
+                        sim,
+                        camera,
+                        analytics,
+                        layout,
+                        &text,
+                        None,
+                        Some(path.clone()),
+                        true,
+                    );
+                    state.notify(
+                        format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
+                        ToastKind::Success,
+                    );
+                }
+                Err(e) => {
+                    state.set_status(format!("{}: {e}", lang.tr("打开失败", "Open failed")), true)
+                }
+            },
+            DialogKind::SaveYaml => {
+                let text = if state.yaml.dirty {
+                    state.yaml.text.clone()
+                } else {
+                    serialize_yaml_config(&state.sim.effective_config)
+                        .unwrap_or_else(|_| state.yaml.text.clone())
+                };
+                match std::fs::write(&path, text) {
+                    Ok(()) => {
+                        state.sim.active_file_path = Some(path.clone());
+                        state.notify(
+                            format!("{}: {}", lang.tr("已保存", "Saved"), path.display()),
+                            ToastKind::Success,
+                        );
+                    }
+                    Err(e) => state
+                        .set_status(format!("{}: {e}", lang.tr("保存失败", "Save failed")), true),
+                }
+            }
+            DialogKind::SavePng => match render_png(state, &path, [1920, 1080]) {
+                Ok(()) => state.notify(
+                    format!("{}: {}", lang.tr("已保存截图", "Saved PNG"), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => state.set_status(
+                    format!("{}: {e}", lang.tr("截图保存失败", "PNG save failed")),
+                    true,
+                ),
+            },
+            DialogKind::SaveStudioScreenshot => {
+                self.request_studio_screenshot(ctx, path);
+            }
+            DialogKind::ExportXyz => match sim.readback_snapshot() {
+                Ok(snap) => match save_xyz(&path, &snap, &state.sim.effective_config, false) {
+                    Ok(()) => state.notify(
+                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                        ToastKind::Success,
+                    ),
+                    Err(e) => state.set_status(
+                        format!("{}: {e}", lang.tr("XYZ 导出失败", "XYZ export failed")),
+                        true,
+                    ),
+                },
+                Err(err) => sim.report_lock_error(state, &err),
+            },
+            DialogKind::ExportCsv => {
+                match save_thermo_csv(&path, &analytics.cache.thermo_history) {
+                    Ok(()) => state.notify(
+                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                        ToastKind::Success,
+                    ),
+                    Err(e) => state.set_status(
+                        format!("{}: {e}", lang.tr("CSV 导出失败", "CSV export failed")),
+                        true,
+                    ),
+                }
+            }
+            DialogKind::ExportJson => match sim.readback_snapshot_with_stats(true) {
+                Ok((snap, stats)) => {
+                    if let Some(stats) = stats {
+                        analytics.last_stats = stats;
+                    }
+                    let summary = build_summary_json(&SummaryContext {
+                        config: &state.sim.effective_config,
+                        snapshot: &snap,
+                        history: &analytics.cache.thermo_history,
+                        virial: analytics.last_stats.sum_virial,
+                        order: analytics.cache.order.as_ref(),
+                        clusters: analytics.cache.clusters.as_ref(),
+                        backend: "gpu",
+                        wall_secs: None,
+                        msd: Some(analytics.cache.msd_tracker.history()),
+                        rdf: analytics.cache.rdf.as_ref(),
+                        annealing: state.sim.annealing_enabled,
+                        equilibration_discard: state.analytics.stats_discard as f64,
+                        msd_fit_skip: state.analytics.msd_fit_skip as f64,
+                    });
+                    match save_summary_json(&path, &summary) {
+                        Ok(()) => state.notify(
+                            format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                            ToastKind::Success,
+                        ),
+                        Err(e) => state.set_status(
+                            format!("{}: {e}", lang.tr("JSON 导出失败", "JSON export failed")),
+                            true,
+                        ),
+                    }
+                }
+                Err(err) => sim.report_lock_error(state, &err),
+            },
+            DialogKind::ExportClustersCsv => {
+                let Some(cl) = &analytics.cache.clusters else {
+                    return;
+                };
+                match save_clusters_csv(&path, cl) {
+                    Ok(()) => state.notify(
+                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                        ToastKind::Success,
+                    ),
+                    Err(e) => state.set_status(
+                        format!(
+                            "{}: {e}",
+                            lang.tr("聚类 CSV 导出失败", "Clusters CSV failed")
+                        ),
+                        true,
+                    ),
+                }
+            }
+            DialogKind::PickRecordingDir => {
+                state.chrome.recording = Some(RecordingState {
+                    dir: path.clone(),
+                    every: 2,
+                    frames_written: 0,
+                    frame_counter: 0,
+                    max_frames: 0,
+                });
+                state.sim.paused = false;
+                state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("开始录制", "Recording to"),
+                        path.display()
+                    ),
+                    ToastKind::Info,
+                );
+            }
+        }
+    }
+
+    /// Writes the next frame of a recording, if one is due.
+    pub fn record_frame(
+        &self,
+        state: &mut StudioState,
+        size: [u32; 2],
+        render_png: impl FnOnce(&StudioState, &Path, [u32; 2]) -> Result<()>,
+    ) {
+        let Some(rec) = state.chrome.recording.as_mut() else {
+            return;
+        };
+        if state.sim.paused {
+            return;
+        }
+        rec.frame_counter += 1;
+        if rec.frame_counter % rec.every.max(1) != 0 {
+            return;
+        }
+        let path = rec.dir.join(format!("frame_{:05}.png", rec.frames_written));
+        // The window's own size: the scene and glass textures are not reallocated per frame.
+        match render_png(state, &path, size) {
+            Ok(()) => {
+                let done = if let Some(rec) = state.chrome.recording.as_mut() {
+                    rec.frames_written += 1;
+                    rec.max_frames > 0 && rec.frames_written >= rec.max_frames
+                } else {
+                    false
+                };
+                if done {
+                    Self::stop_recording(state);
+                }
+            }
+            Err(e) => {
+                state.chrome.recording = None;
+                let lang = state.chrome.lang;
+                state.set_status(
+                    format!("{}: {e}", lang.tr("录制失败", "Recording failed")),
+                    true,
+                );
+            }
+        }
+    }
+}
+
+async fn run_async_dialog(kind: DialogKind) -> DialogOutcome {
+    let picked = match kind {
+        DialogKind::OpenYaml => rfd::AsyncFileDialog::new()
+            .add_filter("YAML Config", &["yml", "yaml"])
+            .pick_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::SaveYaml => rfd::AsyncFileDialog::new()
+            .add_filter("YAML Config", &["yml", "yaml"])
+            .set_file_name("simulation.yml")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::SavePng => rfd::AsyncFileDialog::new()
+            .add_filter("PNG Image", &["png"])
+            .set_file_name("render.png")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::SaveStudioScreenshot => rfd::AsyncFileDialog::new()
+            .add_filter("PNG Image", &["png"])
+            .set_file_name("studio.png")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::ExportXyz => rfd::AsyncFileDialog::new()
+            .add_filter("Extended XYZ", &["xyz"])
+            .set_file_name("particles.xyz")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::ExportCsv => rfd::AsyncFileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("thermodynamics.csv")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::ExportJson => rfd::AsyncFileDialog::new()
+            .add_filter("JSON", &["json"])
+            .set_file_name("summary.json")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::ExportClustersCsv => rfd::AsyncFileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("clusters.csv")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::PickRecordingDir => rfd::AsyncFileDialog::new()
+            .pick_folder()
+            .await
+            .map(|h| h.path().to_path_buf()),
+    };
+    match picked {
+        Some(path) => DialogOutcome::Selected { kind, path },
+        None => DialogOutcome::Cancelled(kind),
+    }
+}
+
+pub fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
+    let w = img.width() as u32;
+    let h = img.height() as u32;
+    if w == 0 || h == 0 {
+        anyhow::bail!("Screenshot image has zero dimensions ({w}x{h})");
+    }
+    let bg = [
+        BG_OBSIDIAN.r() as u16,
+        BG_OBSIDIAN.g() as u16,
+        BG_OBSIDIAN.b() as u16,
+    ];
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    for px in img.pixels() {
+        let a = px.a() as u16;
+        let inv_a = 255u16.saturating_sub(a);
+        let r = (px.r() as u16 + (bg[0] * inv_a + 127) / 255).min(255) as u8;
+        let g = (px.g() as u16 + (bg[1] * inv_a + 127) / 255).min(255) as u8;
+        let b = (px.b() as u16 + (bg[2] * inv_a + 127) / 255).min(255) as u8;
+        rgba.extend_from_slice(&[r, g, b, 255]);
+    }
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let out = image::RgbaImage::from_raw(w, h, rgba)
+        .context("Failed to create RgbaImage from egui screenshot")?;
+    out.save(path)
+        .with_context(|| format!("Failed to save screenshot PNG `{}`", path.display()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::i18n::UiLang;
+    use hive_core::builtin_presets;
+    use hive_gpu::GpuStatsOut;
+
+    #[test]
+    fn dialog_deduplication_and_outcome_handling() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let sim = MockSimBackend::new(snap.clone());
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let mut camera = CameraController::new(box_arr, is_3d);
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let mut worker = IoWorker::new();
+        let ctx = egui::Context::default();
+
+        // Duplicate dialog kind is rejected while active.
+        worker.active_dialogs.insert(DialogKind::SaveYaml);
+        assert!(worker.is_dialog_active(DialogKind::SaveYaml));
+        assert!(!worker.open_dialog(DialogKind::SaveYaml, &ctx));
+
+        // Sending an outcome clears the active flag and executes the save.
+        let tmp = std::env::temp_dir().join("hive_io_worker_save_test.yml");
+        worker
+            .tx
+            .send(DialogOutcome::Selected {
+                kind: DialogKind::SaveYaml,
+                path: tmp.clone(),
+            })
+            .unwrap();
+        let outcomes = worker.poll_dialog_outcomes();
+        assert_eq!(outcomes.len(), 1);
+        assert!(!worker.is_dialog_active(DialogKind::SaveYaml));
+
+        worker.apply_dialog_outcome(
+            outcomes.into_iter().next().unwrap(),
+            &ctx,
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            |_, _, _| Ok(()),
+        );
+        assert!(tmp.exists());
+        assert_eq!(state.sim.active_file_path.as_ref(), Some(&tmp));
+        let _ = std::fs::remove_file(&tmp);
+
+        // Recording dir outcome starts recording and unpauses simulation.
+        state.sim.paused = true;
+        let rec_dir = std::env::temp_dir().join("hive_io_worker_rec_dir");
+        worker.apply_dialog_outcome(
+            DialogOutcome::Selected {
+                kind: DialogKind::PickRecordingDir,
+                path: rec_dir.clone(),
+            },
+            &ctx,
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            |_, _, _| Ok(()),
+        );
+        assert!(!state.sim.paused);
+        assert_eq!(
+            state.chrome.recording.as_ref().map(|r| &r.dir),
+            Some(&rec_dir)
+        );
+        assert!(IoWorker::stop_recording(&mut state));
+        assert!(state.chrome.recording.is_none());
+    }
+
+    #[test]
+    fn save_color_image_png_writes_valid_opaque_png() {
+        let pixels = vec![
+            egui::Color32::from_rgba_unmultiplied(200, 100, 50, 255),
+            egui::Color32::from_rgba_unmultiplied(10, 20, 30, 128),
+            egui::Color32::from_rgba_unmultiplied(0, 255, 255, 255),
+            egui::Color32::from_rgba_unmultiplied(255, 255, 255, 0),
+        ];
+        let img = egui::ColorImage::new([2, 2], pixels);
+        let tmp = std::env::temp_dir().join("hive_app_screenshot_unit_test.png");
+        save_color_image_png(&tmp, &img).expect("save png");
+
+        let decoded = image::open(&tmp).expect("read png").to_rgba8();
+        assert_eq!(decoded.dimensions(), (2, 2));
+        for p in decoded.pixels() {
+            assert_eq!(p[3], 255);
+        }
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
