@@ -596,8 +596,8 @@ interactions:
     assert_eq!(std::mem::size_of::<ParticleGpu>(), 64);
     assert_eq!(std::mem::size_of::<AuxParticleGpu>(), 16);
     assert_eq!(std::mem::size_of::<SpeciesGpu>(), 144);
-    assert_eq!(std::mem::size_of::<PairInteractionGpu>(), 224);
-    assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 240);
+    assert_eq!(std::mem::size_of::<PairInteractionGpu>(), 240);
+    assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 160);
     assert_eq!(std::mem::size_of::<GpuStatsOut>(), 16);
     assert_eq!(std::mem::size_of::<ReactionRuleGpu>(), 32);
 }
@@ -699,4 +699,208 @@ bond_rules:
     assert_eq!(cfg_rt.individual[0].target, None);
     assert_eq!(cfg_rt.individual[0].kind, ForceKind::Gravity);
     assert!((cfg_rt.individual[0].params.get("force").copied().unwrap() - (-0.25)).abs() < 1e-6);
+}
+
+#[test]
+fn multi_triplet_stillinger_weber_reflection_matches_exact_scope() {
+    use hive_core::{ParticleDef, SimulationConfig, SpeciesSpec, ThreeBodyForceRule};
+    use std::collections::BTreeMap;
+
+    let mut cfg = SimulationConfig {
+        particles: vec![
+            SpeciesSpec {
+                name: "A".to_string(),
+                def: ParticleDef::default(),
+            },
+            SpeciesSpec {
+                name: "B".to_string(),
+                def: ParticleDef::default(),
+            },
+        ],
+        three_body: vec![
+            ThreeBodyForceRule {
+                triplet: Some(["A".into(), "A".into(), "A".into()]),
+                kind: ForceKind::StillingerWeber,
+                params: BTreeMap::from([("lambda".into(), 21.0), ("epsilon".into(), 1.5)]),
+            },
+            ThreeBodyForceRule {
+                triplet: Some(["A".into(), "B".into(), "A".into()]),
+                kind: ForceKind::StillingerWeber,
+                params: BTreeMap::from([("lambda".into(), 42.0), ("epsilon".into(), 3.0)]),
+            },
+            ThreeBodyForceRule {
+                triplet: None,
+                kind: ForceKind::StillingerWeber,
+                params: BTreeMap::from([("lambda".into(), 7.0)]),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let path_aaa = SimulationConfig::canonical_sw_param_path(
+        Some(&["A".into(), "A".into(), "A".into()]),
+        "lambda",
+    );
+    let path_aba = SimulationConfig::canonical_sw_param_path(
+        Some(&["A".into(), "B".into(), "A".into()]),
+        "lambda",
+    );
+    let path_global = SimulationConfig::canonical_sw_param_path(None, "lambda");
+
+    // Reads must distinguish each triplet instead of returning the first rule.
+    assert_eq!(cfg.get_param_by_path(&path_aaa), Some(21.0));
+    assert_eq!(cfg.get_param_by_path(&path_aba), Some(42.0));
+    assert_eq!(cfg.get_param_by_path(&path_global), Some(7.0));
+    assert_eq!(
+        cfg.get_param_by_path("interactions.stillinger_weber.all.lambda"),
+        Some(7.0)
+    );
+    assert_eq!(
+        cfg.get_param_by_path("interactions.stillinger_weber.B-B-B.lambda"),
+        None
+    );
+
+    // Writes must update only the targeted triplet and read back identically.
+    assert!(cfg.set_param_by_path(&path_aba, 55.5));
+    assert_eq!(cfg.get_param_by_path(&path_aaa), Some(21.0));
+    assert_eq!(cfg.get_param_by_path(&path_aba), Some(55.5));
+    assert_eq!(cfg.get_param_by_path(&path_global), Some(7.0));
+
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.all.lambda", 9.25));
+    assert_eq!(cfg.get_param_by_path(&path_global), Some(9.25));
+    assert_eq!(cfg.get_param_by_path(&path_aaa), Some(21.0));
+    assert_eq!(cfg.get_param_by_path(&path_aba), Some(55.5));
+}
+
+#[test]
+fn force_kind_wca_yaml_name_matches_cleanly() {
+    assert_eq!(
+        ForceKind::from_yaml_name("weeksChandlerAndersen"),
+        Some(ForceKind::Wca)
+    );
+    assert_eq!(
+        ForceKind::from_yaml_name("weeks_chandler_andersen"),
+        Some(ForceKind::Wca)
+    );
+    assert_eq!(
+        ForceKind::from_yaml_name("weeks-chandler-andersen"),
+        Some(ForceKind::Wca)
+    );
+    assert_eq!(ForceKind::from_yaml_name("wca"), Some(ForceKind::Wca));
+}
+
+#[test]
+fn gpu_uniforms_and_species_pack_global_forces_without_dead_uniform_fields() {
+    use hive_core::{
+        IndividualForceRule, ParticleDef, SimUniformsGpu, SimulationConfig, SpeciesSpec,
+    };
+    use std::collections::BTreeMap;
+
+    assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 160);
+
+    let cfg = SimulationConfig {
+        particles: vec![
+            SpeciesSpec {
+                name: "A".into(),
+                def: ParticleDef::default(),
+            },
+            SpeciesSpec {
+                name: "B".into(),
+                def: ParticleDef::default(),
+            },
+        ],
+        individual: vec![
+            IndividualForceRule {
+                target: None,
+                kind: ForceKind::Gravity,
+                params: BTreeMap::from([("gy".into(), -0.5)]),
+            },
+            IndividualForceRule {
+                target: None,
+                kind: ForceKind::Vortex,
+                params: BTreeMap::from([("strength".into(), 2.5), ("inward".into(), 0.75)]),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let uniforms = cfg.to_gpu_uniforms(42, 7);
+    assert_eq!(uniforms.modes[2], 42);
+    assert_eq!(uniforms.modes[3], 7);
+    assert_eq!(uniforms.counts[1], 2);
+
+    // Global individual forces are packed per-species in SpeciesGpu.
+    let species = cfg.to_gpu_species();
+    assert_eq!(species.len(), 2);
+    for sp in &species {
+        assert!((sp.gravity_vec[1] - (-0.5)).abs() < 1e-6);
+        assert!((sp.gravity_vec[3] - 0.75).abs() < 1e-6);
+        assert!((sp.vortex_params[3] - 2.5).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn pair_table_uses_dedicated_buckingham_and_gaussian_slots() {
+    use hive_core::{
+        PairInteractionGpu, PairwiseForceRule, ParticleDef, SimulationConfig, SpeciesSpec,
+        ThreeBodyForceRule,
+    };
+    use std::collections::BTreeMap;
+
+    assert_eq!(std::mem::size_of::<PairInteractionGpu>(), 240);
+
+    let cfg = SimulationConfig {
+        particles: vec![SpeciesSpec {
+            name: "A".into(),
+            def: ParticleDef::default(),
+        }],
+        pairwise: vec![
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Buckingham,
+                params: BTreeMap::from([
+                    ("A".into(), 120.0),
+                    ("B".into(), 2.5),
+                    ("C".into(), 15.0),
+                    ("r_min".into(), 0.65),
+                ]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Gaussian,
+                params: BTreeMap::from([
+                    ("A".into(), 4.5),
+                    ("sigma".into(), 1.25),
+                    ("r0".into(), 2.75),
+                ]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Harmonic,
+                params: BTreeMap::from([
+                    ("k".into(), 12.0),
+                    ("r0".into(), 1.8),
+                    ("cutoff".into(), 3.2),
+                ]),
+            },
+        ],
+        three_body: vec![ThreeBodyForceRule {
+            triplet: None,
+            kind: ForceKind::StillingerWeber,
+            params: BTreeMap::from([("gamma".into(), 1.4), ("cosTheta0".into(), -0.5)]),
+        }],
+        ..Default::default()
+    };
+
+    let table = cfg.to_gpu_pair_table();
+    assert_eq!(table.len(), 1);
+    let entry = table[0];
+
+    // Buckingham uses dedicated [A, B, C, r_min] without touching sw_angle.
+    assert_eq!(entry.buckingham, [120.0, 2.5, 15.0, 0.65]);
+    // Gaussian uses dedicated [A, sigma, r0, 0.0] without touching harm_gauss or buckingham.
+    assert_eq!(entry.gaussian, [4.5, 1.25, 2.75, 0.0]);
+    // Harmonic and SW angle slots remain completely isolated.
+    assert_eq!(entry.harm_gauss, [1.8, 3.2, 0.0, 0.0]);
+    assert_eq!(entry.sw_angle, [1.4, -0.5, 0.0, 0.0]);
 }

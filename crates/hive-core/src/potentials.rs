@@ -327,7 +327,7 @@ pub fn eval_pairwise_entry(
             entry.buckingham[0],
             entry.buckingham[1],
             entry.buckingham[2],
-            entry.sw_angle[2],
+            entry.buckingham[3],
         );
         total_v += v;
         total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
@@ -354,12 +354,7 @@ pub fn eval_pairwise_entry(
         total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
     }
     if flags & PAIR_GAUSSIAN != 0 {
-        let (v, f) = gaussian(
-            r,
-            entry.harm_gauss[2],
-            entry.harm_gauss[3],
-            entry.buckingham[3],
-        );
+        let (v, f) = gaussian(r, entry.gaussian[0], entry.gaussian[1], entry.gaussian[2]);
         total_v += v;
         total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
     }
