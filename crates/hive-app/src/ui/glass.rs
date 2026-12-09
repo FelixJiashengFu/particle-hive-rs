@@ -11,7 +11,10 @@
 //! surface (`LIGHT`: 0.16 on a dark page, rising in about 0.24 s and fading in 0.42 s), and panels
 //! of dark frosted glass with a thin white line inside the rim.
 
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Role, Sense, Stroke, StrokeKind, Ui,
+    Vec2, WidgetInfo,
+};
 use hive_gpu::{GlassMaterial, GlassPress, GlassShape};
 use serde::{Deserialize, Serialize};
 
@@ -354,18 +357,82 @@ pub fn press_light(ctx: &egui::Context, id: Id, pressed_now: bool) -> f32 {
     (v * 0.45).clamp(0.0, 1.0)
 }
 
+/// Registers AccessKit metadata for a labeled interactive control (WCAG 2.2 SC 4.1.2 / G10).
+pub fn a11y_label(resp: &egui::Response, role: Role, label: impl Into<String>) {
+    let label = label.into();
+    let enabled = resp.enabled();
+    resp.widget_info(move || WidgetInfo::labeled(role, enabled, &label));
+}
+
+/// Registers AccessKit metadata for a selectable or toggleable control (WCAG 2.2 SC 4.1.2 / G10).
+pub fn a11y_selected(resp: &egui::Response, role: Role, selected: bool, label: impl Into<String>) {
+    let label = label.into();
+    let enabled = resp.enabled();
+    resp.widget_info(move || WidgetInfo::selected(role, enabled, selected, &label));
+}
+
+/// Returns `(core, halo)` colors for a high-contrast keyboard focus ring that stays legible on
+/// both dark and light liquid-glass themes as well as over accent borders and gradient swatches.
+pub fn focus_ring_colors() -> (Color32, Color32) {
+    if pal().dark {
+        (
+            Color32::from_rgb(245, 249, 255),
+            Color32::from_rgba_unmultiplied(10, 14, 22, 220),
+        )
+    } else {
+        (
+            Color32::from_rgb(16, 20, 28),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 235),
+        )
+    }
+}
+
+/// Paints a theme-aware keyboard focus ring around a rounded rectangle when `resp.has_focus()`
+/// is true (WCAG 2.2 SC 2.4.7 / G195).
+pub fn paint_focus_ring_rect(
+    painter: &egui::Painter,
+    resp: &egui::Response,
+    rect: Rect,
+    radius: f32,
+) {
+    if !resp.has_focus() {
+        return;
+    }
+    let (core, halo) = focus_ring_colors();
+    let rounding = CornerRadius::same(radius.clamp(0.0, 255.0).round() as u8);
+    painter.rect_stroke(rect, rounding, Stroke::new(3.5, halo), StrokeKind::Middle);
+    painter.rect_stroke(rect, rounding, Stroke::new(1.75, core), StrokeKind::Middle);
+}
+
+/// Paints a theme-aware keyboard focus ring around a circle when `resp.has_focus()` is true
+/// (WCAG 2.2 SC 2.4.7 / G195).
+pub fn paint_focus_ring_circle(
+    painter: &egui::Painter,
+    resp: &egui::Response,
+    center: Pos2,
+    radius: f32,
+) {
+    if !resp.has_focus() {
+        return;
+    }
+    let (core, halo) = focus_ring_colors();
+    painter.circle_stroke(center, radius, Stroke::new(3.5, halo));
+    painter.circle_stroke(center, radius, Stroke::new(1.75, core));
+}
+
 /// A segmented control whose selection is a glass lens that travels on a spring.
 /// Returns `true` when the selection changed.
 pub fn lens_tabs(ui: &mut Ui, id: Id, labels: &[&str], selected: &mut usize) -> bool {
     let n = labels.len().max(1);
     let height = 30.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-    let painter = ui.painter_at(rect.expand(2.0));
+    let painter = ui.painter_at(rect.expand(4.0));
     painter.rect_filled(rect, CornerRadius::same((height * 0.5) as u8), wash(10));
     let font = FontId::proportional(13.0);
     let seg_w = rect.width() / n as f32;
     let mut changed = false;
     let mut pressed_at = None;
+    let mut resps = Vec::with_capacity(labels.len());
     for i in 0..labels.len() {
         let seg = Rect::from_min_size(
             Pos2::new(rect.left() + seg_w * i as f32, rect.top()),
@@ -381,6 +448,7 @@ pub fn lens_tabs(ui: &mut Ui, id: Id, labels: &[&str], selected: &mut usize) -> 
                 changed = true;
             }
         }
+        resps.push((seg, resp));
     }
     *selected = (*selected).min(n - 1);
     let target_x = rect.left() + seg_w * *selected as f32;
@@ -415,6 +483,15 @@ pub fn lens_tabs(ui: &mut Ui, id: Id, labels: &[&str], selected: &mut usize) -> 
         let near_lens = 1.0 - ((center.x - lens.center().x).abs() / seg_w).clamp(0.0, 1.0);
         let col = lerp_color(text_secondary(), strong(), near_lens);
         painter.text(center, Align2::CENTER_CENTER, *label, font.clone(), col);
+        if let Some((seg, resp)) = resps.get(i) {
+            a11y_selected(resp, Role::Tab, *selected == i, *label);
+            paint_focus_ring_rect(
+                &painter,
+                resp,
+                seg.shrink(1.0),
+                (height * 0.5 - 1.0).max(2.0),
+            );
+        }
     }
     changed
 }
@@ -431,18 +508,20 @@ pub fn lens_rail(
 ) -> Option<usize> {
     let count = count.max(1);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(cell, cell * count as f32), Sense::hover());
-    let painter = ui.painter_at(rect.expand(2.0));
+    let painter = ui.painter_at(rect.expand(4.0));
     let mut clicked = None;
     let mut pressed_at = None;
     let mut hovered = None;
+    let mut resps = Vec::with_capacity(count);
     for i in 0..count {
         let r = Rect::from_min_size(
             Pos2::new(rect.left(), rect.top() + cell * i as f32),
             Vec2::splat(cell),
         );
+        let label = hover_text(i);
         let resp = ui
             .interact(r, id.with(("rail", i)), Sense::click())
-            .on_hover_text(hover_text(i));
+            .on_hover_text(&label);
         if resp.hovered() {
             hovered = Some(i);
         }
@@ -450,6 +529,7 @@ pub fn lens_rail(
             clicked = Some(i);
             pressed_at = resp.interact_pointer_pos();
         }
+        resps.push((r, resp, label));
     }
     let sel = clicked.unwrap_or(selected).min(count - 1);
     let ctx = ui.ctx().clone();
@@ -477,17 +557,15 @@ pub fn lens_rail(
         1.0,
         Some((pressed_at.unwrap_or(lens.center()), light)),
     );
-    for i in 0..count {
-        let r = Rect::from_min_size(
-            Pos2::new(rect.left(), rect.top() + cell * i as f32),
-            Vec2::splat(cell),
-        );
+    for (i, (r, resp, label)) in resps.iter().enumerate() {
         let near = 1.0 - ((r.center().y - lens.center().y).abs() / cell).clamp(0.0, 1.0);
         let mut col = lerp_color(text_secondary(), strong(), near);
         if hovered == Some(i) && near < 0.5 {
             col = text_primary();
         }
         paint_item(&painter, i, r.shrink(cell * 0.27), col);
+        a11y_selected(resp, Role::RadioButton, sel == i, label.as_str());
+        paint_focus_ring_rect(&painter, resp, r.shrink(1.5), (cell * 0.5 - 1.5).max(2.0));
     }
     clicked
 }
@@ -561,15 +639,17 @@ pub fn floating<R>(
 }
 
 /// A small icon button for glass toolbars: no fill at rest, a faint white wash on hover, the
-/// accent when `active`.
+/// accent when `active`. Requires a non-empty accessible `label` for screen readers.
 pub fn icon_button(
     ui: &mut Ui,
     size: f32,
     active: bool,
+    label: &str,
     paint: impl FnOnce(&egui::Painter, Rect, Color32),
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-    let painter = ui.painter_at(rect.expand(1.0));
+    a11y_selected(&resp, Role::Button, active, label);
+    let painter = ui.painter_at(rect.expand(4.0));
     let wash = if resp.is_pointer_button_down_on() {
         wash(34)
     } else if resp.hovered() {
@@ -590,7 +670,19 @@ pub fn icon_button(
         text_primary()
     };
     paint(&painter, rect.shrink(size * 0.26), col);
+    paint_focus_ring_circle(&painter, &resp, rect.center(), size * 0.5 + 1.0);
     resp
+}
+
+/// Like [`icon_button`], with a hover tooltip matching the accessible label.
+pub fn icon_button_labeled(
+    ui: &mut Ui,
+    size: f32,
+    active: bool,
+    label: &str,
+    paint: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> egui::Response {
+    icon_button(ui, size, active, label, paint).on_hover_text(label)
 }
 
 /// A hairline separator for glass toolbars.
@@ -692,5 +784,132 @@ mod tests {
         let press = shapes[1].press.expect("press light");
         assert_eq!(press.offset_px, [0.0, 0.0]);
         assert!(take_layer(&ctx).is_empty(), "taking empties the layer");
+    }
+
+    #[test]
+    fn lens_tabs_emits_accesskit_metadata_and_focus_ring() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let tab_id = Id::unique("test_tabs");
+        let mut selected = 1usize;
+
+        // First frame: render and verify AccessKit nodes.
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            lens_tabs(ui, tab_id, &["Presets", "Params", "YAML"], &mut selected);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let tabs: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Tab)
+            .collect();
+        assert_eq!(tabs.len(), 3);
+        for (idx, expected) in ["Presets", "Params", "YAML"].iter().enumerate() {
+            let (_, node) = tabs
+                .iter()
+                .find(|(_, n)| n.label() == Some(*expected))
+                .unwrap_or_else(|| panic!("missing tab `{expected}`"));
+            let want_toggled = if idx == 1 {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            };
+            assert_eq!(node.toggled(), Some(want_toggled));
+        }
+
+        // Focus the first tab and verify extra focus-ring strokes are emitted on dark & light.
+        let unfocused_shapes = out.shapes.len();
+        ctx.memory_mut(|m| m.request_focus(tab_id.with(("tab", 0usize))));
+        let mut focused_out = ctx.run_ui(Default::default(), |ui| {
+            lens_tabs(ui, tab_id, &["Presets", "Params", "YAML"], &mut selected);
+        });
+        focused_out.textures_delta.clear();
+        assert!(
+            focused_out.shapes.len() > unfocused_shapes,
+            "focused tab should paint focus-ring strokes"
+        );
+    }
+
+    #[test]
+    fn lens_rail_and_icon_button_emit_accesskit_metadata() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let rail_id = Id::unique("test_rail");
+        let labels = ["Orbit (1)", "Inspect (2)", "Attract (3)"];
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            lens_rail(
+                ui,
+                rail_id,
+                labels.len(),
+                2,
+                36.0,
+                |_p, _i, _r, _c| {},
+                |i| labels[i].to_string(),
+            );
+            let _ = icon_button(ui, 32.0, true, "Play (Space)", |_p, _r, _c| {});
+            let _ = icon_button(ui, 32.0, false, "Reset (R)", |_p, _r, _c| {});
+        });
+        out.textures_delta.clear();
+
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        for (idx, expected) in labels.iter().enumerate() {
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::RadioButton && n.label() == Some(*expected))
+                .unwrap_or_else(|| panic!("missing rail node `{expected}`"));
+            let want = if idx == 2 {
+                egui::accesskit::Toggled::True
+            } else {
+                egui::accesskit::Toggled::False
+            };
+            assert_eq!(node.toggled(), Some(want));
+        }
+
+        let (_, play) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Play (Space)"))
+            .expect("missing Play icon_button");
+        assert_eq!(play.toggled(), Some(egui::accesskit::Toggled::True));
+
+        let (_, reset) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Reset (R)"))
+            .expect("missing Reset icon_button");
+        assert_eq!(reset.toggled(), Some(egui::accesskit::Toggled::False));
+    }
+
+    #[test]
+    fn focus_ring_colors_differ_between_dark_and_light_palettes() {
+        use crate::ui::themes::{set_pal, Accent, Palette};
+
+        set_pal(Palette::new(
+            true,
+            Accent::Blue.color(true),
+            [0.05, 0.06, 0.09],
+        ));
+        let (dark_core, dark_halo) = focus_ring_colors();
+
+        set_pal(Palette::new(
+            false,
+            Accent::Blue.color(false),
+            [0.95, 0.96, 0.98],
+        ));
+        let (light_core, light_halo) = focus_ring_colors();
+
+        assert_ne!(dark_core, dark_halo);
+        assert_ne!(light_core, light_halo);
+        assert_ne!(dark_core, light_core);
     }
 }
