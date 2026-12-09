@@ -97,7 +97,7 @@ impl SpatialGrid {
                     1.0
                 },
             ];
-            let total_cells = dims[0] * dims[1] * dims[2];
+            let total_cells = dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]);
             let mut counts = vec![0usize; total_cells];
             iter_indices(&mut |_, pos| {
                 let c = periodic_cell(pos, box_size, actual_cell, dims, is_3d);
@@ -175,7 +175,7 @@ impl SpatialGrid {
         if nx.saturating_mul(ny).saturating_mul(nz) <= MAX_DENSE_CELLS as u64 {
             let dims = [nx as usize, ny as usize, nz as usize];
             let actual_cell = [cell_size; 3];
-            let total_cells = dims[0] * dims[1] * dims[2];
+            let total_cells = dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]);
             let mut counts = vec![0usize; total_cells];
             iter_indices(&mut |_, pos| {
                 let c = bounded_cell(pos, min_p, actual_cell, dims, is_3d);
@@ -310,7 +310,11 @@ impl SpatialGrid {
                 for dx in -1..=1 {
                     for dy in -1..=1 {
                         for dz in z_range.clone() {
-                            if let Some(list) = buckets.get(&(cx + dx, cy + dy, cz + dz)) {
+                            if let Some(list) = buckets.get(&(
+                                cx.saturating_add(dx),
+                                cy.saturating_add(dy),
+                                cz.saturating_add(dz),
+                            )) {
                                 for &idx in list {
                                     visitor(idx);
                                 }
@@ -596,7 +600,7 @@ pub(crate) fn effective_box_volume(snapshot: &ParticleSnapshot, fallback_vol: f3
 }
 
 fn cap_dims(dims: &mut [usize; 3], is_3d: bool) {
-    while dims[0] * dims[1] * dims[2] > MAX_DENSE_CELLS {
+    while dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]) > MAX_DENSE_CELLS {
         if dims[0] >= dims[1] && (!is_3d || dims[0] >= dims[2]) && dims[0] > 1 {
             dims[0] = (dims[0] / 2).max(1);
         } else if (!is_3d || dims[1] >= dims[2]) && dims[1] > 1 {
@@ -784,6 +788,28 @@ mod tests {
         }
     }
 
+    fn make_periodic_3d_snapshot(box_size: [f32; 3], pos: [f32; 3]) -> ParticleSnapshot {
+        ParticleSnapshot {
+            positions: vec![pos],
+            velocities: vec![[0.0, 0.0, 0.0]],
+            forces: vec![[0.0, 0.0, 0.0]],
+            potential_energies: vec![0.0],
+            unwrapped_positions: vec![pos],
+            types: vec![0],
+            orig_ids: vec![0],
+            local_counts: vec![0.0],
+            cluster_ids: None,
+            step: 0,
+            sim_time: 0.0,
+            box_size,
+            is_3d: true,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec!["A".to_string()],
+            species_masses: vec![1.0],
+            species_radii: vec![1.0],
+        }
+    }
+
     fn lcg_positions(n: usize, is_3d: bool, lo: [f32; 3], hi: [f32; 3]) -> Vec<[f32; 3]> {
         let mut s = 0x1234_5678_9abc_def1u64;
         let mut next_f = || -> f32 {
@@ -803,6 +829,52 @@ mod tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn cap_dims_handles_u64_overflow_and_extreme_dimensions() {
+        let mut exact_u64_wrap = [4_194_304usize, 4_194_304, 1_048_576];
+        cap_dims(&mut exact_u64_wrap, true);
+        let prod =
+            exact_u64_wrap[0] as u128 * exact_u64_wrap[1] as u128 * exact_u64_wrap[2] as u128;
+        assert!(prod >= 1 && prod <= MAX_DENSE_CELLS as u128);
+
+        let mut extreme = [usize::MAX, usize::MAX, usize::MAX];
+        cap_dims(&mut extreme, true);
+        let prod_ext = extreme[0] as u128 * extreme[1] as u128 * extreme[2] as u128;
+        assert!(prod_ext >= 1 && prod_ext <= MAX_DENSE_CELLS as u128);
+    }
+
+    #[test]
+    fn periodic_spatial_grid_handles_extreme_3d_boxes() {
+        for &(box_size, pos) in &[
+            (
+                [4_194_304.0f32, 4_194_304.0, 1_048_576.0],
+                [10.0, 20.0, 30.0],
+            ),
+            ([1e20f32, 1e20, 1e20], [1e10, 2e10, 3e10]),
+        ] {
+            let snap = make_periodic_3d_snapshot(box_size, pos);
+            let grid = SpatialGrid::build(&snap, None, 1.0);
+            match &grid.backend {
+                GridBackend::Dense { dims, .. } => {
+                    let prod = dims[0] as u128 * dims[1] as u128 * dims[2] as u128;
+                    assert!(
+                        prod >= 1 && prod <= MAX_DENSE_CELLS as u128,
+                        "dense grid dims {dims:?} exceeded MAX_DENSE_CELLS for box {box_size:?}"
+                    );
+                }
+                GridBackend::Hash { .. } => {
+                    panic!("periodic spatial grid should use Dense backend");
+                }
+            }
+            let mut found = Vec::new();
+            grid.for_each_candidate(pos, |idx| found.push(idx));
+            assert!(
+                found.contains(&0),
+                "expected particle 0 in candidate neighborhood for box {box_size:?}"
+            );
+        }
     }
 
     #[test]
