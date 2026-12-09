@@ -34,7 +34,7 @@ mod tests {
     use super::map_buffer_read_sync;
     use pollster::block_on;
 
-    fn headless_device() -> (wgpu::Device, wgpu::Queue) {
+    fn headless_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -42,7 +42,7 @@ mod tests {
             force_fallback_adapter: false,
             ..Default::default()
         }))
-        .expect("GPU adapter");
+        .ok()?;
         block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("readback_test_device"),
             required_features: wgpu::Features::empty(),
@@ -51,12 +51,15 @@ mod tests {
             memory_hints: Default::default(),
             trace: Default::default(),
         }))
-        .expect("GPU device")
+        .ok()
     }
 
     #[test]
     fn map_buffer_read_sync_propagates_mapping_and_callback_errors() {
-        let (device, _queue) = headless_device();
+        let Some((device, _queue)) = headless_device() else {
+            eprintln!("Skipping readback GPU test: no suitable GPU adapter available");
+            return;
+        };
 
         // 1. Callback error is propagated and buffer is still unmapped cleanly.
         let readable = device.create_buffer(&wgpu::BufferDescriptor {

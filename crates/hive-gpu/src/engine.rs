@@ -1069,10 +1069,22 @@ interactions:
         parse_yaml_config(&yaml).expect("valid yaml")
     }
 
+    fn try_headless_sim(cfg: &SimulationConfig, seed: u64) -> Option<GpuSimulation> {
+        match GpuSimulation::new_headless(cfg, seed) {
+            Ok(sim) => Some(sim),
+            Err(err) => {
+                eprintln!("Skipping engine GPU test: {err:#}");
+                None
+            }
+        }
+    }
+
     #[test]
     fn ring_staging_is_reused_across_steps() {
         let cfg = minimal_config(16);
-        let mut sim = GpuSimulation::new_headless(&cfg, 7).expect("GPU init");
+        let Some(mut sim) = try_headless_sim(&cfg, 7) else {
+            return;
+        };
         let initial_ptr = sim.ring_staging.as_ptr();
         let initial_cap = sim.ring_staging.capacity();
         let initial_len = sim.ring_staging.len();
@@ -1095,7 +1107,9 @@ interactions:
     #[test]
     fn zero_particle_readbacks_return_ok_empty() {
         let cfg = minimal_config(0);
-        let sim = GpuSimulation::new_headless(&cfg, 1).expect("GPU init");
+        let Some(sim) = try_headless_sim(&cfg, 1) else {
+            return;
+        };
         let stats = sim.readback_stats().expect("zero-particle stats");
         assert_eq!(stats.sum_ke, 0.0);
         assert_eq!(stats.sum_pe, 0.0);
@@ -1108,7 +1122,9 @@ interactions:
     #[test]
     fn readbacks_propagate_errors_after_device_destroy() {
         let cfg = minimal_config(8);
-        let sim = GpuSimulation::new_headless(&cfg, 2).expect("GPU init");
+        let Some(sim) = try_headless_sim(&cfg, 2) else {
+            return;
+        };
         let scope = sim.device().push_error_scope(wgpu::ErrorFilter::Validation);
         sim.device().destroy();
 
