@@ -664,6 +664,25 @@ impl SimulationConfig {
     /// so that `nx * ny * nz <= MAX_GRID_CELLS` (262,144).
     pub fn effective_grid(&self) -> (f32, [u32; 3]) {
         let is_3d = self.simulation.three_dimensions;
+        let valid_inputs = self.simulation.min_grid_size.is_finite()
+            && self.simulation.min_grid_size > 0.0
+            && self.simulation.size.width.is_finite()
+            && self.simulation.size.width > 0.0
+            && self.simulation.size.height.is_finite()
+            && self.simulation.size.height > 0.0
+            && (!is_3d
+                || (self.simulation.size.depth.is_finite() && self.simulation.size.depth > 0.0));
+        if !valid_inputs {
+            let fallback_g = if self.simulation.min_grid_size.is_finite()
+                && self.simulation.min_grid_size > 0.0
+            {
+                self.simulation.min_grid_size.max(1e-3)
+            } else {
+                1.0
+            };
+            return (fallback_g, [1, 1, 1]);
+        }
+
         let bx = self.simulation.size.width.max(1e-3);
         let by = self.simulation.size.height.max(1e-3);
         let bz = if is_3d {
@@ -685,14 +704,24 @@ impl SimulationConfig {
         };
 
         let mut cells = compute_cells(g);
-        let total = |c: [u32; 3]| -> u64 { c[0] as u64 * c[1] as u64 * c[2] as u64 };
+        let total = |c: [u32; 3]| -> u64 {
+            (c[0] as u64)
+                .saturating_mul(c[1] as u64)
+                .saturating_mul(c[2] as u64)
+        };
         if total(cells) > MAX_GRID_CELLS as u64 {
             let ratio = total(cells) as f64 / MAX_GRID_CELLS as f64;
             let scale = if is_3d { ratio.cbrt() } else { ratio.sqrt() };
             g = (g as f64 * scale * 1.002) as f32;
+            if !g.is_finite() {
+                return (f32::MAX, [1, 1, 1]);
+            }
             cells = compute_cells(g);
             while total(cells) > MAX_GRID_CELLS as u64 {
                 g *= 1.02;
+                if !g.is_finite() {
+                    return (f32::MAX, [1, 1, 1]);
+                }
                 cells = compute_cells(g);
             }
         }

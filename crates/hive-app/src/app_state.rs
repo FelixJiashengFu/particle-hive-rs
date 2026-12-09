@@ -271,6 +271,18 @@ impl StudioState {
     ) -> anyhow::Result<Self> {
         let cfg = parse_yaml_config(yaml)?;
         let validation = validate_config(&cfg);
+        let errors: Vec<&str> = validation
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .map(|m| m.message.as_str())
+            .collect();
+        if !errors.is_empty() {
+            anyhow::bail!(
+                "Invalid simulation config ({} error(s)): {}",
+                errors.len(),
+                errors.join("; ")
+            );
+        }
         let has_bonds = !cfg.bond_rules.is_empty();
         let annealing_enabled = !cfg.annealing.is_empty();
         let box_min = if cfg.simulation.three_dimensions {

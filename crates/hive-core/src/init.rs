@@ -16,6 +16,17 @@ pub struct InitializedParticles {
     pub aux: Vec<AuxParticleGpu>,
 }
 
+fn sample_finite_coord(rng: &mut ChaCha8Rng, low: f32, dim: f32) -> f32 {
+    let high = (dim - low).max(low + 1e-3);
+    if low.is_finite() && high.is_finite() && low < high && (high - low).is_finite() {
+        rng.gen_range(low..high)
+    } else if low.is_finite() {
+        low
+    } else {
+        0.0
+    }
+}
+
 /// Initializes particles deterministically from `config` and `seed`.
 pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedParticles {
     let count = config.simulation.count as usize;
@@ -28,22 +39,44 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
 
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let is_3d = config.simulation.three_dimensions;
-    let box_arr = config.simulation.size.as_array(is_3d);
+    let sanitize_box_dim = |v: f32| -> f32 {
+        if v.is_finite() {
+            v.max(1e-3)
+        } else {
+            1.0
+        }
+    };
+    let box_arr = [
+        sanitize_box_dim(config.simulation.size.width),
+        sanitize_box_dim(config.simulation.size.height),
+        if is_3d {
+            sanitize_box_dim(config.simulation.size.depth)
+        } else {
+            0.0
+        },
+    ];
 
     // Compute exact per-species particle counts summing to `count`.
+    let finite_weight = |w: f32| -> f64 {
+        if w.is_finite() {
+            w.max(0.0) as f64
+        } else {
+            0.0
+        }
+    };
     let total_weight: f64 = config
         .particles
         .iter()
-        .map(|s| s.def.distribution.max(0.0) as f64)
+        .map(|s| finite_weight(s.def.distribution))
         .sum();
     let mut counts = vec![0usize; config.particles.len()];
-    if total_weight <= 0.0 {
+    if !total_weight.is_finite() || total_weight <= 0.0 {
         counts[0] = count;
     } else {
         let mut assigned = 0usize;
         let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(config.particles.len());
         for (i, s) in config.particles.iter().enumerate() {
-            let exact = count as f64 * (s.def.distribution.max(0.0) as f64 / total_weight);
+            let exact = count as f64 * (finite_weight(s.def.distribution) / total_weight);
             let base = exact.floor() as usize;
             counts[i] = base;
             assigned += base;
@@ -66,10 +99,17 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
     }
 
     // Margin inside walls for non-periodic boxes
+    let finite_nonneg = |v: f32| -> f32 {
+        if v.is_finite() {
+            v.max(0.0)
+        } else {
+            0.0
+        }
+    };
     let max_radius = config
         .particles
         .iter()
-        .map(|s| s.def.radius.max(0.0))
+        .map(|s| finite_nonneg(s.def.radius))
         .fold(0.5f32, f32::max);
     let cell_spacing = (max_radius * 2.0).max(0.5);
     // Placed positions with their radii, bucketed by cell, for the anti-overlap check.
@@ -80,8 +120,12 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
 
     for (orig_id, &type_id) in type_ids.iter().enumerate() {
         let def = &config.particles[type_id as usize].def;
-        let radius = def.radius.max(0.0);
-        let mass = def.mass.max(1e-4);
+        let radius = finite_nonneg(def.radius);
+        let mass = if def.mass.is_finite() {
+            def.mass.max(1e-4)
+        } else {
+            1.0
+        };
         let inv_mass = 1.0 / mass;
 
         let margin_x = (radius + 0.5).min(box_arr[0] * 0.25);
@@ -93,10 +137,10 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
         };
 
         let mut chosen = [
-            rng.gen_range(margin_x..(box_arr[0] - margin_x).max(margin_x + 1e-3)),
-            rng.gen_range(margin_y..(box_arr[1] - margin_y).max(margin_y + 1e-3)),
+            sample_finite_coord(&mut rng, margin_x, box_arr[0]),
+            sample_finite_coord(&mut rng, margin_y, box_arr[1]),
             if is_3d {
-                rng.gen_range(margin_z..(box_arr[2] - margin_z).max(margin_z + 1e-3))
+                sample_finite_coord(&mut rng, margin_z, box_arr[2])
             } else {
                 0.0
             },
@@ -110,10 +154,10 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
                     chosen
                 } else {
                     [
-                        rng.gen_range(margin_x..(box_arr[0] - margin_x).max(margin_x + 1e-3)),
-                        rng.gen_range(margin_y..(box_arr[1] - margin_y).max(margin_y + 1e-3)),
+                        sample_finite_coord(&mut rng, margin_x, box_arr[0]),
+                        sample_finite_coord(&mut rng, margin_y, box_arr[1]),
                         if is_3d {
-                            rng.gen_range(margin_z..(box_arr[2] - margin_z).max(margin_z + 1e-3))
+                            sample_finite_coord(&mut rng, margin_z, box_arr[2])
                         } else {
                             0.0
                         },
@@ -178,7 +222,11 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
     }
 
     // Optional Maxwell-Boltzmann initial velocity distribution
-    if let Some(temp) = config.simulation.init_temperature.filter(|&t| t > 0.0) {
+    if let Some(temp) = config
+        .simulation
+        .init_temperature
+        .filter(|&t| t.is_finite() && t > 0.0)
+    {
         let mut com_momentum = [0.0f64; 3];
         let mut total_mass = 0.0f64;
         for p in &mut particles {

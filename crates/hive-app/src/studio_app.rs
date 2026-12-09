@@ -10,8 +10,8 @@ use hive_analytics::{
     dbscan_clusters, ClusterOptions,
 };
 use hive_core::{
-    parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
-    RuntimeOverrides, ThermostatMode,
+    serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo, RuntimeOverrides,
+    ThermostatMode,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -451,7 +451,7 @@ impl StudioApp {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         reset_camera: bool,
-    ) {
+    ) -> bool {
         let lang = self.state.lang;
         match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed, lang) {
             Ok(mut new_state) => {
@@ -472,12 +472,14 @@ impl StudioApp {
                     self.frame_camera(CameraPreset::AutoFit, false);
                     self.pending_fit = true;
                 }
+                true
             }
             Err(err) => {
                 self.state.set_status(
                     format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
                     true,
                 );
+                false
             }
         }
     }
@@ -618,11 +620,12 @@ impl StudioApp {
         {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.notify(
-                        format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
-                        ToastKind::Success,
-                    );
+                    if self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true) {
+                        self.state.notify(
+                            format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
+                            ToastKind::Success,
+                        );
+                    }
                 }
                 Err(e) => self
                     .state
@@ -1372,8 +1375,9 @@ impl StudioApp {
                 YamlAction::ApplyHotReload => {
                     let yaml = self.state.yaml_text.clone();
                     let file = self.state.active_file_path.clone();
-                    if parse_yaml_config(&yaml).is_ok() {
-                        self.reload_simulation_from_yaml(&yaml, None, file, false);
+                    if self.state.yaml_can_apply()
+                        && self.reload_simulation_from_yaml(&yaml, None, file, false)
+                    {
                         self.state.notify(
                             lang.tr("YAML 配置已热重载", "Hot-reloaded YAML configuration"),
                             ToastKind::Success,
