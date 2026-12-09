@@ -732,3 +732,235 @@ fn test_edge_cases_empty_and_small_counts() {
         assert!(pt.msd.is_finite() && pt.diffusion_coeff.is_finite());
     }
 }
+
+#[test]
+fn test_order_grid_reuse_periodic_nonperiodic_and_clustered() {
+    // 1) Periodic 2D hexagonal lattice with m > 256 (20x20 = 400 particles) -> reuses estimation grid
+    let a = 2.0f32;
+    let nx = 20usize;
+    let ny = 20usize;
+    let row_h = a * (3.0f32).sqrt() * 0.5;
+    let mut hex_pos = Vec::with_capacity(nx * ny);
+    for iy in 0..ny {
+        let x_off = if iy % 2 == 1 { 0.5 * a } else { 0.0 };
+        for ix in 0..nx {
+            hex_pos.push([ix as f32 * a + x_off + 0.5, iy as f32 * row_h + 0.5, 0.0]);
+        }
+    }
+    let hex_snap = make_snapshot_from_positions(
+        hex_pos,
+        false,
+        BoundaryMode::Periodic,
+        [nx as f32 * a, ny as f32 * row_h, 0.0],
+    );
+    let hex_auto = compute_order_metrics(&hex_snap, None);
+    let hex_explicit = compute_order_metrics(&hex_snap, Some(1.30 * a));
+    assert!(
+        hex_auto.psi6_global > 0.99,
+        "expected psi6_global > 0.99 for 400-particle periodic hex, got {}",
+        hex_auto.psi6_global
+    );
+    assert!((hex_auto.psi4_global - hex_explicit.psi4_global).abs() < 1e-5);
+    assert!((hex_auto.psi6_global - hex_explicit.psi6_global).abs() < 1e-5);
+    for (u, v) in hex_auto
+        .per_particle_psi6
+        .iter()
+        .zip(&hex_explicit.per_particle_psi6)
+    {
+        assert!((u - v).abs() < 1e-5);
+    }
+
+    // 2) Non-periodic 3D FCC lattice with m > 256 (5x5x5 unit cells = 500 atoms) -> reuses estimation grid
+    let a_fcc = 2.0f32;
+    let fcc_nn = SQRT_2;
+    let fcc_basis = [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.5, 0.5],
+        [0.5, 0.0, 0.5],
+        [0.5, 0.5, 0.0],
+    ];
+    let mut fcc_pos = Vec::with_capacity(5 * 5 * 5 * 4);
+    for iz in 0..5 {
+        for iy in 0..5 {
+            for ix in 0..5 {
+                for b in &fcc_basis {
+                    fcc_pos.push([
+                        (ix as f32 + b[0]) * a_fcc + 1.0,
+                        (iy as f32 + b[1]) * a_fcc + 1.0,
+                        (iz as f32 + b[2]) * a_fcc + 1.0,
+                    ]);
+                }
+            }
+        }
+    }
+    let fcc_snap = make_snapshot_from_positions(
+        fcc_pos.clone(),
+        true,
+        BoundaryMode::SoftWall,
+        [12.0, 12.0, 12.0],
+    );
+    let fcc_auto = compute_order_metrics(&fcc_snap, None);
+    let fcc_explicit = compute_order_metrics(&fcc_snap, Some(1.30 * fcc_nn));
+    assert!((fcc_auto.q4_global - fcc_explicit.q4_global).abs() < 1e-5);
+    assert!((fcc_auto.q6_global - fcc_explicit.q6_global).abs() < 1e-5);
+    for (u, v) in fcc_auto
+        .per_particle_q6
+        .iter()
+        .zip(&fcc_explicit.per_particle_q6)
+    {
+        assert!((u - v).abs() < 1e-5);
+    }
+
+    // 3) Clustered snapshot with m > 256 inside a huge bounding box:
+    //    mean_spacing >> cutoff so r_search > cutoff * 2.5 triggers tight grid rebuild.
+    let clustered_snap =
+        make_snapshot_from_positions(fcc_pos, true, BoundaryMode::SoftWall, [200.0, 200.0, 200.0]);
+    let clustered_auto = compute_order_metrics(&clustered_snap, None);
+    assert!(
+        (clustered_auto.q4_global - fcc_explicit.q4_global).abs() < 1e-5,
+        "clustered q4 mismatch: auto={}, explicit={}",
+        clustered_auto.q4_global,
+        fcc_explicit.q4_global
+    );
+    assert!(
+        (clustered_auto.q6_global - fcc_explicit.q6_global).abs() < 1e-5,
+        "clustered q6 mismatch: auto={}, explicit={}",
+        clustered_auto.q6_global,
+        fcc_explicit.q6_global
+    );
+}
+
+#[test]
+#[ignore]
+fn bench_order_metrics_2d_3d() {
+    use std::time::Instant;
+
+    let make_2d_gas = |n: usize, box_l: f32, boundary: BoundaryMode| {
+        let mut rng = TestRng::new(1001 + n as u64);
+        let pos: Vec<[f32; 3]> = (0..n)
+            .map(|_| [rng.gen_range(0.0, box_l), rng.gen_range(0.0, box_l), 0.0])
+            .collect();
+        make_snapshot_from_positions(pos, false, boundary, [box_l, box_l, 0.0])
+    };
+    let make_3d_gas = |n: usize, box_l: f32, boundary: BoundaryMode| {
+        let mut rng = TestRng::new(2002 + n as u64);
+        let pos: Vec<[f32; 3]> = (0..n)
+            .map(|_| {
+                [
+                    rng.gen_range(0.0, box_l),
+                    rng.gen_range(0.0, box_l),
+                    rng.gen_range(0.0, box_l),
+                ]
+            })
+            .collect();
+        make_snapshot_from_positions(pos, true, boundary, [box_l, box_l, box_l])
+    };
+
+    let make_2d_hex = |nx: usize, ny: usize, boundary: BoundaryMode| {
+        let mut rng = TestRng::new(3003 + (nx * ny) as u64);
+        let a = 2.0f32;
+        let row_h = a * (3.0f32).sqrt() * 0.5;
+        let box_x = nx as f32 * a;
+        let box_y = ny as f32 * row_h;
+        let mut pos = Vec::with_capacity(nx * ny);
+        for iy in 0..ny {
+            let x_off = if iy % 2 == 1 { 0.5 * a } else { 0.0 };
+            for ix in 0..nx {
+                let x = (ix as f32 * a + x_off + 0.5 + rng.gen_range(-0.1, 0.1)).rem_euclid(box_x);
+                let y = (iy as f32 * row_h + 0.5 + rng.gen_range(-0.1, 0.1)).rem_euclid(box_y);
+                pos.push([x, y, 0.0]);
+            }
+        }
+        make_snapshot_from_positions(pos, false, boundary, [box_x, box_y, 0.0])
+    };
+    let make_3d_fcc = |nc: usize, boundary: BoundaryMode| {
+        let mut rng = TestRng::new(4004 + nc as u64);
+        let a = 2.0f32;
+        let box_l = nc as f32 * a;
+        let basis = [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.5, 0.5],
+            [0.5, 0.0, 0.5],
+            [0.5, 0.5, 0.0],
+        ];
+        let mut pos = Vec::with_capacity(nc * nc * nc * 4);
+        for iz in 0..nc {
+            for iy in 0..nc {
+                for ix in 0..nc {
+                    for b in &basis {
+                        let x =
+                            ((ix as f32 + b[0]) * a + rng.gen_range(-0.08, 0.08)).rem_euclid(box_l);
+                        let y =
+                            ((iy as f32 + b[1]) * a + rng.gen_range(-0.08, 0.08)).rem_euclid(box_l);
+                        let z =
+                            ((iz as f32 + b[2]) * a + rng.gen_range(-0.08, 0.08)).rem_euclid(box_l);
+                        pos.push([x, y, z]);
+                    }
+                }
+            }
+        }
+        make_snapshot_from_positions(pos, true, boundary, [box_l, box_l, box_l])
+    };
+
+    let cases: Vec<(&str, ParticleSnapshot, usize)> = vec![
+        (
+            "2D dense periodic N=4000",
+            make_2d_hex(64, 62, BoundaryMode::Periodic),
+            15,
+        ),
+        (
+            "2D dense periodic N=12000",
+            make_2d_hex(120, 100, BoundaryMode::Periodic),
+            15,
+        ),
+        (
+            "2D dense non-per N=12000",
+            make_2d_hex(120, 100, BoundaryMode::SoftWall),
+            15,
+        ),
+        (
+            "3D dense periodic N=4000",
+            make_3d_fcc(10, BoundaryMode::Periodic),
+            15,
+        ),
+        (
+            "3D dense periodic N=10976",
+            make_3d_fcc(14, BoundaryMode::Periodic),
+            15,
+        ),
+        (
+            "3D dense non-per N=10976",
+            make_3d_fcc(14, BoundaryMode::SoftWall),
+            15,
+        ),
+        (
+            "2D gas periodic N=12000",
+            make_2d_gas(12_000, 173.2, BoundaryMode::Periodic),
+            15,
+        ),
+        (
+            "3D gas periodic N=12000",
+            make_3d_gas(12_000, 43.3, BoundaryMode::Periodic),
+            15,
+        ),
+    ];
+
+    for (label, snap, iters) in &cases {
+        // Warmup
+        let warm = compute_order_metrics(snap, None);
+        let mut times_ms = Vec::with_capacity(*iters);
+        let mut last = warm;
+        for _ in 0..*iters {
+            let t0 = Instant::now();
+            last = compute_order_metrics(snap, None);
+            times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        times_ms.sort_by(|a, b| a.total_cmp(b));
+        let median_ms = times_ms[times_ms.len() / 2];
+        let min_ms = times_ms[0];
+        println!(
+            "{label:<25} median={median_ms:7.3} ms  min={min_ms:7.3} ms  (psi4={:.6}, psi6={:.6}, q4={:.6}, q6={:.6})",
+            last.psi4_global, last.psi6_global, last.q4_global, last.q6_global
+        );
+    }
+}

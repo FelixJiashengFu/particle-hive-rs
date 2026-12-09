@@ -99,20 +99,21 @@ impl SpatialGrid {
             ];
             let total_cells = dims[0] * dims[1] * dims[2];
             let mut counts = vec![0usize; total_cells];
-            iter_indices(&mut |_, pos| {
+            let mut cell_entries = Vec::with_capacity(count);
+            iter_indices(&mut |idx, pos| {
                 let c = periodic_cell(pos, box_size, actual_cell, dims, is_3d);
                 counts[c] += 1;
+                cell_entries.push((idx, c));
             });
 
             let offsets = prefix_sum_offsets(&counts);
             let total_items = offsets[total_cells];
             let mut cursor = offsets[..total_cells].to_vec();
             let mut items = vec![0usize; total_items];
-            iter_indices(&mut |idx, pos| {
-                let c = periodic_cell(pos, box_size, actual_cell, dims, is_3d);
+            for (idx, c) in cell_entries {
                 items[cursor[c]] = idx;
                 cursor[c] += 1;
-            });
+            }
 
             return Self {
                 is_3d,
@@ -177,20 +178,21 @@ impl SpatialGrid {
             let actual_cell = [cell_size; 3];
             let total_cells = dims[0] * dims[1] * dims[2];
             let mut counts = vec![0usize; total_cells];
-            iter_indices(&mut |_, pos| {
+            let mut cell_entries = Vec::with_capacity(count);
+            iter_indices(&mut |idx, pos| {
                 let c = bounded_cell(pos, min_p, actual_cell, dims, is_3d);
                 counts[c] += 1;
+                cell_entries.push((idx, c));
             });
 
             let offsets = prefix_sum_offsets(&counts);
             let total_items = offsets[total_cells];
             let mut cursor = offsets[..total_cells].to_vec();
             let mut items = vec![0usize; total_items];
-            iter_indices(&mut |idx, pos| {
-                let c = bounded_cell(pos, min_p, actual_cell, dims, is_3d);
+            for (idx, c) in cell_entries {
                 items[cursor[c]] = idx;
                 cursor[c] += 1;
-            });
+            }
 
             Self {
                 is_3d,
