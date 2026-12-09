@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use egui::{CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
-use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode};
+use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRAME};
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
@@ -156,7 +156,10 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let mut val = eff_sim.passes_per_frame;
                 ui.horizontal(|ui| {
                     ui.label(lang.tr("每帧步数", "Passes/frame"));
-                    if ui.add(Slider::new(&mut val, 1..=200)).changed() {
+                    if ui
+                        .add(Slider::new(&mut val, 1..=MAX_PASSES_PER_FRAME))
+                        .changed()
+                    {
                         state.overrides.sim.passes_per_frame = Some(val);
                         changed = true;
                     }
