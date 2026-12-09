@@ -3,7 +3,8 @@ use std::path::Path;
 use glam::Vec3;
 use hive_core::potentials::{
     buckingham, gaussian, harmonic, lennard_jones, mie, morse, stillinger_weber_three_body,
-    stillinger_weber_two_body, tersoff_simple, wca, yukawa,
+    stillinger_weber_three_body_precomputed, stillinger_weber_two_body, tersoff_simple, wca,
+    yukawa, SwPrecomputedPair,
 };
 use hive_core::{
     builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, validate_config,
@@ -292,6 +293,183 @@ fn stillinger_weber_cpu_sim_forces_match_total_pe_gradient() {
         drift < 0.003,
         "SW dt=0.0005 NVE drift={drift} (e0={e0}, e1={e1}) indicates force/PE mismatch!"
     );
+}
+
+#[test]
+fn stillinger_weber_precomputed_matches_reference_and_conserves_momentum() {
+    let eps = 2.168f32;
+    let sig = 2.0951f32;
+    let a_cut = 1.80f32;
+    let lambda = 21.0f32;
+    let gamma = 1.20f32;
+    let cos0 = -1.0f32 / 3.0;
+    let r_cut = a_cut * sig;
+
+    // 1. Cutoff & degenerate distance guards
+    assert!(SwPrecomputedPair::new(Vec3::new(1e-6, 0.0, 0.0), 1e-6, sig, a_cut, gamma).is_none());
+    assert!(SwPrecomputedPair::new(Vec3::new(r_cut, 0.0, 0.0), r_cut, sig, a_cut, gamma).is_none());
+    assert!(SwPrecomputedPair::new(
+        Vec3::new(r_cut - 5e-4, 0.0, 0.0),
+        r_cut - 5e-4,
+        sig,
+        a_cut,
+        gamma
+    )
+    .is_none());
+
+    // 2. Arbitrary triplets: precomputed evaluator matches reference to within 1e-5 relative error
+    let triplets = [
+        (Vec3::new(2.2, 0.4, 0.1), Vec3::new(-0.8, 1.9, 0.8)),
+        (Vec3::new(1.5, 1.5, 0.0), Vec3::new(-1.2, 1.4, 0.0)),
+        (Vec3::new(2.35, 0.0, 0.0), Vec3::new(-0.78, 2.21, 0.0)),
+        (Vec3::new(0.9, -1.8, 1.7), Vec3::new(1.1, 2.1, -0.6)),
+        (Vec3::new(3.5, 0.1, -0.2), Vec3::new(-2.9, 1.7, 0.5)),
+        (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.5, 0.0, 0.0)), // collinear
+    ];
+
+    for (u, v) in triplets {
+        let (e_ref, fi_ref, fj_ref, fk_ref) =
+            stillinger_weber_three_body(u, v, eps, sig, a_cut, lambda, gamma, cos0);
+        let pa = SwPrecomputedPair::new(u, u.length(), sig, a_cut, gamma)
+            .expect("valid pair u within cutoff");
+        let pb = SwPrecomputedPair::new(v, v.length(), sig, a_cut, gamma)
+            .expect("valid pair v within cutoff");
+        let (e_pre, fi_pre, fj_pre, fk_pre) =
+            stillinger_weber_three_body_precomputed(&pa, &pb, eps, lambda, cos0);
+
+        let e_scale = e_ref.abs().max(1e-6);
+        assert!(
+            (e_pre - e_ref).abs() / e_scale < 1e-5,
+            "SW energy mismatch: pre={e_pre}, ref={e_ref}"
+        );
+        for (label, f_pre, f_ref) in [
+            ("f_i", fi_pre, fi_ref),
+            ("f_j", fj_pre, fj_ref),
+            ("f_k", fk_pre, fk_ref),
+        ] {
+            let f_scale = f_ref.length().max(1e-6);
+            let rel = (f_pre - f_ref).length() / f_scale;
+            assert!(
+                rel < 1e-5,
+                "SW {label} mismatch: pre={f_pre:?}, ref={f_ref:?}, rel={rel}"
+            );
+        }
+        assert!(
+            (fi_pre + fj_pre + fk_pre).length() < 1e-5 * fi_pre.length().max(1.0),
+            "Newton's third law violated in precomputed SW triplet"
+        );
+    }
+
+    // 3. CPU simulation forces sum to zero under periodic boundary conditions (3D, 2D, multi-species)
+    let mut cfg_3d = parse_yaml_config(find_preset("stillinger_weber").unwrap().yaml).unwrap();
+    cfg_3d.simulation.count = 48;
+    cfg_3d.simulation.max_force = 1_000_000.0;
+    cfg_3d.simulation.thermostat = ThermostatMode::None;
+    cfg_3d.simulation.boundary = BoundaryMode::Periodic;
+    cfg_3d.simulation.size.width = 14.0;
+    cfg_3d.simulation.size.height = 14.0;
+    cfg_3d.simulation.size.depth = 14.0;
+    let mut sim_3d = CpuSimulation::new(&cfg_3d, 101);
+    sim_3d.step(5);
+    let snap_3d = sim_3d.snapshot();
+    let mut sum_f = Vec3::ZERO;
+    let mut sum_mag = 0.0f32;
+    for (f_arr, &pe) in snap_3d.forces.iter().zip(snap_3d.potential_energies.iter()) {
+        let f = Vec3::from_array(*f_arr);
+        assert!(f.is_finite() && pe.is_finite());
+        sum_f += f;
+        sum_mag += f.length();
+    }
+    assert!(sum_mag > 1.0, "expected non-trivial SW forces in 3D");
+    assert!(
+        sum_f.length() / sum_mag < 1e-5,
+        "3D periodic SW net force non-zero: sum_f={sum_f:?}, sum_mag={sum_mag}"
+    );
+
+    // 2D periodic SW + multi-species where only Si-Si-Si has SW and Ar-Ar / Si-Ar use LJ
+    let multi_yaml = r#"
+simulation:
+  count: 40
+  minGridSize: 4.5
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 1000000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.4
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  Si: { color: "f59e0b", radius: 0.95, distribution: 3 }
+  Ar: { color: "38bdf8", radius: 0.9, distribution: 2 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+  lennard_jones:
+    Si-Ar: { sigma: 2.0, epsilon: 0.5 }
+    Ar-Ar: { sigma: 1.9, epsilon: 0.4 }
+"#;
+    let cfg_multi = parse_yaml_config(multi_yaml).unwrap();
+    let mut sim_multi = CpuSimulation::new(&cfg_multi, 202);
+    sim_multi.step(5);
+    let snap_multi = sim_multi.snapshot();
+    let mut sum_f_2d = Vec3::ZERO;
+    let mut sum_mag_2d = 0.0f32;
+    for (f_arr, &pe) in snap_multi
+        .forces
+        .iter()
+        .zip(snap_multi.potential_energies.iter())
+    {
+        let f = Vec3::from_array(*f_arr);
+        assert_eq!(f.z, 0.0, "2D force z component must be zero");
+        assert!(f.is_finite() && pe.is_finite());
+        sum_f_2d += f;
+        sum_mag_2d += f.length();
+    }
+    assert!(
+        sum_mag_2d > 1.0,
+        "expected non-trivial forces in 2D multi-species SW"
+    );
+    assert!(
+        sum_f_2d.length() / sum_mag_2d < 1e-5,
+        "2D multi-species periodic SW net force non-zero: sum_f={sum_f_2d:?}, sum_mag={sum_mag_2d}"
+    );
+
+    // 4. Edge cases: N=0, N=1, SoftWall, and Reflect boundaries
+    for (count, boundary) in [
+        (0, BoundaryMode::Periodic),
+        (1, BoundaryMode::Periodic),
+        (16, BoundaryMode::SoftWall),
+        (16, BoundaryMode::Reflect),
+    ] {
+        let mut cfg_edge = cfg_3d.clone();
+        cfg_edge.simulation.count = count;
+        cfg_edge.simulation.boundary = boundary;
+        let mut sim_edge = CpuSimulation::new(&cfg_edge, 303);
+        sim_edge.step(3);
+        let snap = sim_edge.snapshot();
+        assert_eq!(snap.len(), count as usize);
+        for pos in &snap.positions {
+            assert!(pos.iter().all(|v| v.is_finite()));
+        }
+        for f in &snap.forces {
+            assert!(f.iter().all(|v| v.is_finite()));
+        }
+        for &pe in &snap.potential_energies {
+            assert!(pe.is_finite());
+        }
+    }
 }
 
 #[test]
