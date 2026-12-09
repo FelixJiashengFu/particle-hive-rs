@@ -96,9 +96,16 @@ jobs:
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $tag = "${{ inputs.tag }}"
-          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
+          $tag = $env:INPUT_TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = $env:REF_NAME }
+          if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*\z') {
+            Write-Host "::error::Invalid release tag: '$tag'. Expected format matching ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$"
+            exit 1
+          }
           $pkgName = "particle-hive-rs-$tag-${{ matrix.platform }}"
           $stage = Join-Path $env:RUNNER_TEMP $pkgName
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
@@ -113,10 +120,18 @@ jobs:
       - name: Package Unix archive
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ]; then TAG="${REF_NAME:-}"; fi
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag: '${TAG}'. Expected format matching ${TAG_REGEX}" >&2
+            exit 1
+          fi
           PKG_NAME="particle-hive-rs-${TAG}-${{ matrix.platform }}"
           STAGE="${RUNNER_TEMP}/${PKG_NAME}"
           rm -rf "$STAGE"
@@ -160,9 +175,18 @@ jobs:
 
       - name: Write bilingual release notes
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ]; then TAG="${REF_NAME:-}"; fi
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag: '${TAG}'. Expected format matching ${TAG_REGEX}" >&2
+            exit 1
+          fi
           export TAG
           # A version's own notes, when the repository has them, win over the generic template.
           if [ -f "docs/release-notes/${TAG}.md" ]; then
@@ -225,12 +249,20 @@ jobs:
           PY
 
       - name: Create or update GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          TAG="${INPUT_TAG:-}"
+          if [ -z "$TAG" ]; then TAG="${REF_NAME:-}"; fi
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag: '${TAG}'. Expected format matching ${TAG_REGEX}" >&2
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --title "particle-hive-rs ${TAG}" --notes-file release-notes.md
