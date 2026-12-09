@@ -864,6 +864,67 @@ impl GpuSimulation {
             .unwrap_or_default()
     }
 
+    fn encode_refresh_grid_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.grid_dirty || self.particle_count == 0 {
+            return;
+        }
+        let p_bytes = (self.particle_count as u64) * (std::mem::size_of::<ParticleGpu>() as u64);
+        let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
+        self.encode_spatial_hash(encoder, 0);
+        encoder.copy_buffer_to_buffer(
+            &self.buffers.particles_b,
+            0,
+            &self.buffers.particles_a,
+            0,
+            p_bytes,
+        );
+        encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
+        self.grid_dirty = false;
+    }
+
+    fn encode_local_count_pass(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let part_wg = self.particle_count.div_ceil(64).max(1);
+        let p_bytes = (self.particle_count as u64) * (std::mem::size_of::<ParticleGpu>() as u64);
+        let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
+        encoder.copy_buffer_to_buffer(
+            &self.buffers.particles_a,
+            0,
+            &self.buffers.particles_b,
+            0,
+            p_bytes,
+        );
+        encoder.copy_buffer_to_buffer(&self.buffers.aux_a, 0, &self.buffers.aux_b, 0, a_bytes);
+        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("neighbors_local_count"),
+            timestamp_writes: None,
+        });
+        cpass.set_pipeline(&self.pipelines.local_count);
+        cpass.set_bind_group(0, &self.buffers.bg_local_count, &[0]);
+        cpass.dispatch_workgroups(part_wg, 1, 1);
+        drop(cpass);
+        encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
+        self.local_count_fresh = true;
+    }
+
+    /// Ensures per-particle smooth neighbour counts (`local_counts`) are up to date on the GPU
+    /// before snapshot readback (e.g. when inspecting a particle in a pure pairwise simulation).
+    /// Returns immediately if the simulation is empty or `local_count` is already fresh.
+    pub fn ensure_local_count(&mut self) {
+        if self.particle_count == 0 || self.local_count_fresh {
+            return;
+        }
+        let u = self.build_step_uniforms(self.step_count);
+        self.queue
+            .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
+        self.queue
+            .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
+
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode_refresh_grid_if_dirty(&mut encoder);
+        self.encode_local_count_pass(&mut encoder);
+        self.queue.submit(Some(encoder.finish()));
+    }
+
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,
     /// ordered canonically by `orig_id` when contiguous.
     pub fn readback_snapshot(&self) -> ParticleSnapshot {
@@ -983,42 +1044,13 @@ impl GpuSimulation {
         }
 
         let part_wg = self.particle_count.div_ceil(64).max(1);
-        let p_bytes = (self.particle_count as u64) * (std::mem::size_of::<ParticleGpu>() as u64);
-        let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
 
         // Ensure spatial hash is fresh (e.g., after spawn_particle while paused)
-        if self.grid_dirty {
-            self.encode_spatial_hash(encoder, 0);
-            encoder.copy_buffer_to_buffer(
-                &self.buffers.particles_b,
-                0,
-                &self.buffers.particles_a,
-                0,
-                p_bytes,
-            );
-            encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
-            self.grid_dirty = false;
-        }
+        self.encode_refresh_grid_if_dirty(encoder);
 
         // Dispatch local_count if Neighbors coloring is active and not yet freshly computed
         if visual.color_mode == ColorMode::Neighbors && !self.local_count_fresh {
-            encoder.copy_buffer_to_buffer(
-                &self.buffers.particles_a,
-                0,
-                &self.buffers.particles_b,
-                0,
-                p_bytes,
-            );
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("neighbors_local_count"),
-                timestamp_writes: None,
-            });
-            cpass.set_pipeline(&self.pipelines.local_count);
-            cpass.set_bind_group(0, &self.buffers.bg_local_count, &[0]);
-            cpass.dispatch_workgroups(part_wg, 1, 1);
-            drop(cpass);
-            encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
-            self.local_count_fresh = true;
+            self.encode_local_count_pass(encoder);
         }
 
         // Compute particle colors (with GPU auto min/max reduction for scalar modes)

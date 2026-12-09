@@ -26,7 +26,9 @@ use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
 };
-use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
+use crate::ui::analytics_tab::{
+    show_analytics_tab, AnalyticsAction, AnalyticsCache, HEAVY_ANALYTICS_LIMIT,
+};
 use crate::ui::annealing_tab::show_annealing_tab;
 use crate::ui::appearance_tab::show_appearance_tab;
 use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
@@ -325,35 +327,7 @@ impl StudioApp {
         });
 
         let mut analytics = AnalyticsCache::new();
-        analytics.thermo_history.push(compute_thermo(
-            &snap,
-            &state.effective_config,
-            stats.sum_virial,
-        ));
-        analytics.msd_tracker.reset(&snap);
-        analytics.velocity_hist = Some(compute_velocity_histogram(
-            &snap,
-            state.analytics.velocity_bins,
-        ));
-        analytics.n_particles = snap.len();
-        analytics.set_density(
-            &snap,
-            state.analytics.density_axis,
-            state.analytics.density_bins,
-        );
-        if state.effective_config.simulation.count <= 8000 {
-            let rdf = compute_rdf(
-                &snap,
-                &state.effective_config,
-                state.analytics.rdf_r_max,
-                state.analytics.rdf_bins,
-            );
-            analytics.set_rdf(rdf, &snap);
-            if state.analytics.auto_order {
-                let ord = compute_order_metrics(&snap, None);
-                analytics.set_order(ord, &snap);
-            }
-        }
+        populate_initial_analytics(&mut analytics, &state, &snap, stats);
 
         let mut cam = Camera3D::for_box(box_arr, is_3d);
         cam.apply_preset(CameraPreset::AutoFit, box_arr, is_3d);
@@ -422,26 +396,10 @@ impl StudioApp {
         }
     }
 
-    /// Fresh analytics for a just-(re)initialised simulation: thermo, MSD origin and velocity
-    /// histogram. (The drift readout takes its reference once the start-up has relaxed.)
+    /// Fresh analytics for a just-(re)initialised simulation: thermo, MSD origin, velocity
+    /// histogram, density, and (when within `HEAVY_ANALYTICS_LIMIT`) initial RDF and order.
     fn restart_analytics(&mut self, snap: &ParticleSnapshot, stats: GpuStatsOut) {
-        self.analytics.clear_all();
-        self.analytics.thermo_history.push(compute_thermo(
-            snap,
-            &self.state.effective_config,
-            stats.sum_virial,
-        ));
-        self.analytics.msd_tracker.reset(snap);
-        self.analytics.velocity_hist = Some(compute_velocity_histogram(
-            snap,
-            self.state.analytics.velocity_bins.max(8),
-        ));
-        self.analytics.n_particles = snap.len();
-        self.analytics.set_density(
-            snap,
-            self.state.analytics.density_axis,
-            self.state.analytics.density_bins,
-        );
+        populate_initial_analytics(&mut self.analytics, &self.state, snap, stats);
         self.last_stats = stats;
     }
 
@@ -467,6 +425,7 @@ impl StudioApp {
                 if let Some((snap, stats)) = snap_stats {
                     self.restart_analytics(&snap, stats);
                     self.cached_snapshot = Some(snap);
+                    self.on_color_mode_changed();
                 }
                 if reset_camera {
                     self.frame_camera(CameraPreset::AutoFit, false);
@@ -504,11 +463,8 @@ impl StudioApp {
         };
         if let Some((snap, stats)) = snap_stats {
             self.restart_analytics(&snap, stats);
-            if self.state.analytics.auto_order && snap.len() <= 12_000 {
-                let ord = compute_order_metrics(&snap, None);
-                self.analytics.set_order(ord, &snap);
-            }
             self.cached_snapshot = Some(snap);
+            self.on_color_mode_changed();
         }
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
@@ -522,92 +478,47 @@ impl StudioApp {
     }
 
     fn step_once(&mut self) {
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        let snap_opt = if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.step(1);
             self.last_stats = sim.readback_stats();
-            let snap = sim.readback_snapshot();
-            self.analytics.thermo_history.push(compute_thermo(
-                &snap,
-                &self.state.effective_config,
-                self.last_stats.sum_virial,
-            ));
-            self.analytics.msd_tracker.sample(&snap);
+            if self.state.selected_orig_id.is_some() {
+                sim.ensure_local_count();
+            }
+            Some(sim.readback_snapshot())
+        } else {
+            None
+        };
+        if let Some(snap) = snap_opt {
+            self.refresh_analytics_from_snapshot(&snap, false);
             self.cached_snapshot = Some(snap);
         }
     }
 
     fn refresh_analytics_from_snapshot(&mut self, snap: &ParticleSnapshot, force_heavy: bool) {
-        let cfg = &self.state.effective_config;
-        let point = compute_thermo(snap, cfg, self.last_stats.sum_virial);
-        // Random starts overlap and relax violently (forces are clipped, so energy is not
-        // conserved then): the NVE drift is measured from the first sample after that.
-        if self.analytics.energy_reference.is_none() && snap.step >= ENERGY_REFERENCE_STEP {
-            self.analytics.energy_reference = Some(point.total_energy as f64);
-        }
-        self.analytics.thermo_history.push(point);
-        self.analytics.msd_tracker.sample(snap);
-        self.analytics.last_sample_step = snap.step;
-        self.analytics.n_particles = snap.len();
-
-        let analytics_visible =
-            self.state.panels.inspector.open && self.state.right_tab == RightTab::Analytics;
-        if analytics_visible || force_heavy {
-            self.analytics.velocity_hist =
-                Some(compute_velocity_histogram(snap, self.analytics_bins_vel()));
-            if snap.len() <= 12_000 || force_heavy {
-                let rdf = compute_rdf(
-                    snap,
-                    cfg,
-                    self.state.analytics.rdf_r_max,
-                    self.state.analytics.rdf_bins,
-                );
-                self.analytics.set_rdf(rdf, snap);
-            }
-            self.analytics.set_density(
-                snap,
-                self.state.analytics.density_axis,
-                self.state.analytics.density_bins,
-            );
-        }
-
-        let need_order = (self.state.analytics.auto_order && analytics_visible)
-            || self.state.visuals.color_mode == ColorModeChoice::Order
-            || self.state.selected_orig_id.is_some();
-        if need_order && (snap.len() <= 12_000 || force_heavy) {
-            let ord = compute_order_metrics(snap, None);
+        let (order_upload, cluster_upload) = refresh_analytics_cache(
+            &mut self.analytics,
+            &self.state,
+            snap,
+            self.last_stats.sum_virial,
+            force_heavy,
+        );
+        if order_upload.is_some() || cluster_upload.is_some() {
             if let Ok(mut sim) = self.gpu_sim.lock() {
-                sim.upload_order_params(&ord.primary_by_orig_id(snap));
+                if let Some(ref vals) = order_upload {
+                    sim.upload_order_params(vals);
+                }
+                if let Some(ref clusters) = cluster_upload {
+                    sim.upload_clusters(clusters);
+                }
             }
-            self.analytics.set_order(ord, snap);
         }
-
-        if self.state.analytics.dbscan_auto && (analytics_visible || force_heavy) {
-            self.run_dbscan_on_snapshot(snap);
-        }
-    }
-
-    fn analytics_bins_vel(&self) -> usize {
-        self.state.analytics.velocity_bins.max(8)
     }
 
     fn run_dbscan_on_snapshot(&mut self, snap: &ParticleSnapshot) {
-        let filter = self
-            .state
-            .analytics
-            .dbscan_species
-            .map(|idx| vec![idx as u32]);
-        let res = dbscan_clusters(
-            snap,
-            &ClusterOptions {
-                species_filter: filter,
-                radius: self.state.analytics.dbscan_radius,
-                min_points: self.state.analytics.dbscan_min_points,
-            },
-        );
+        let assignments = run_dbscan_into_cache(&mut self.analytics, &self.state, snap);
         if let Ok(mut sim) = self.gpu_sim.lock() {
-            sim.upload_clusters(&res.assignments_by_orig_id);
+            sim.upload_clusters(&assignments);
         }
-        self.analytics.clusters = Some(res);
     }
 
     fn handle_yaml_open_dialog(&mut self) {
@@ -1900,7 +1811,10 @@ impl StudioApp {
                     ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                     ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
                 ];
-                let snap = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                let snap = self.gpu_sim.lock().ok().map(|mut sim| {
+                    sim.ensure_local_count();
+                    sim.readback_snapshot()
+                });
                 if let Some(snap) = snap {
                     let picked = self.camera.pick_particle(
                         uv,
@@ -1913,6 +1827,20 @@ impl StudioApp {
                         self.state.follow_selected = false;
                     }
                     self.state.selected_orig_id = picked;
+                    if picked.is_some() {
+                        let (order_upload, cluster_upload) =
+                            refresh_picked_analytics_cache(&mut self.analytics, &self.state, &snap);
+                        if order_upload.is_some() || cluster_upload.is_some() {
+                            if let Ok(mut sim) = self.gpu_sim.lock() {
+                                if let Some(ref vals) = order_upload {
+                                    sim.upload_order_params(vals);
+                                }
+                                if let Some(ref clusters) = cluster_upload {
+                                    sim.upload_clusters(clusters);
+                                }
+                            }
+                        }
+                    }
                     self.cached_snapshot = Some(snap);
                 }
             }
@@ -2071,7 +1999,12 @@ impl eframe::App for StudioApp {
         let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
             && self.last_analytics_poll.elapsed() >= analytics_interval;
         if need_inspect_live || need_periodic_analytics {
-            let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+            let snap_opt = self.gpu_sim.lock().ok().map(|mut sim| {
+                if self.state.selected_orig_id.is_some() {
+                    sim.ensure_local_count();
+                }
+                sim.readback_snapshot()
+            });
             if let Some(snap) = snap_opt {
                 if need_periodic_analytics {
                     self.refresh_analytics_from_snapshot(&snap, false);
@@ -2213,6 +2146,153 @@ impl eframe::App for StudioApp {
     }
 }
 
+fn populate_initial_analytics(
+    analytics: &mut AnalyticsCache,
+    state: &StudioState,
+    snap: &ParticleSnapshot,
+    stats: GpuStatsOut,
+) {
+    analytics.clear_all();
+    analytics.thermo_history.push(compute_thermo(
+        snap,
+        &state.effective_config,
+        stats.sum_virial,
+    ));
+    analytics.msd_tracker.reset(snap);
+    analytics.velocity_hist = Some(compute_velocity_histogram(
+        snap,
+        state.analytics.velocity_bins.max(8),
+    ));
+    analytics.n_particles = snap.len();
+    analytics.set_density(
+        snap,
+        state.analytics.density_axis,
+        state.analytics.density_bins,
+    );
+    if snap.len() <= HEAVY_ANALYTICS_LIMIT {
+        let rdf = compute_rdf(
+            snap,
+            &state.effective_config,
+            state.analytics.rdf_r_max,
+            state.analytics.rdf_bins,
+        );
+        analytics.set_rdf(rdf, snap);
+        if state.analytics.auto_order && state.visuals.color_mode != ColorModeChoice::Order {
+            let ord = compute_order_metrics(snap, None);
+            analytics.set_order(ord, snap);
+        }
+    }
+}
+
+fn run_dbscan_into_cache(
+    analytics: &mut AnalyticsCache,
+    state: &StudioState,
+    snap: &ParticleSnapshot,
+) -> Vec<i32> {
+    let filter = state.analytics.dbscan_species.map(|idx| vec![idx as u32]);
+    let res = dbscan_clusters(
+        snap,
+        &ClusterOptions {
+            species_filter: filter,
+            radius: state.analytics.dbscan_radius,
+            min_points: state.analytics.dbscan_min_points,
+        },
+    );
+    let assignments = res.assignments_by_orig_id.clone();
+    analytics.clusters = Some(res);
+    assignments
+}
+
+fn refresh_analytics_cache(
+    analytics: &mut AnalyticsCache,
+    state: &StudioState,
+    snap: &ParticleSnapshot,
+    sum_virial: f32,
+    force_heavy: bool,
+) -> (Option<Vec<f32>>, Option<Vec<i32>>) {
+    let cfg = &state.effective_config;
+    let point = compute_thermo(snap, cfg, sum_virial);
+    // Random starts overlap and relax violently (forces are clipped, so energy is not
+    // conserved then): the NVE drift is measured from the first sample after that.
+    if analytics.energy_reference.is_none() && snap.step >= ENERGY_REFERENCE_STEP {
+        analytics.energy_reference = Some(point.total_energy as f64);
+    }
+    analytics.thermo_history.push(point);
+    analytics.msd_tracker.sample(snap);
+    analytics.last_sample_step = snap.step;
+    analytics.n_particles = snap.len();
+
+    let analytics_visible = state.panels.inspector.open && state.right_tab == RightTab::Analytics;
+    if analytics_visible || force_heavy {
+        analytics.velocity_hist = Some(compute_velocity_histogram(
+            snap,
+            state.analytics.velocity_bins.max(8),
+        ));
+        if snap.len() <= HEAVY_ANALYTICS_LIMIT || force_heavy {
+            let rdf = compute_rdf(
+                snap,
+                cfg,
+                state.analytics.rdf_r_max,
+                state.analytics.rdf_bins,
+            );
+            analytics.set_rdf(rdf, snap);
+        }
+        analytics.set_density(
+            snap,
+            state.analytics.density_axis,
+            state.analytics.density_bins,
+        );
+    }
+
+    let need_order = (state.analytics.auto_order && analytics_visible)
+        || state.visuals.color_mode == ColorModeChoice::Order
+        || state.selected_orig_id.is_some();
+    let order_upload = if need_order && (snap.len() <= HEAVY_ANALYTICS_LIMIT || force_heavy) {
+        let ord = compute_order_metrics(snap, None);
+        let upload = ord.primary_by_orig_id(snap);
+        analytics.set_order(ord, snap);
+        Some(upload)
+    } else {
+        None
+    };
+
+    let cluster_upload = if state.analytics.dbscan_auto && (analytics_visible || force_heavy) {
+        Some(run_dbscan_into_cache(analytics, state, snap))
+    } else {
+        None
+    };
+
+    (order_upload, cluster_upload)
+}
+
+fn refresh_picked_analytics_cache(
+    analytics: &mut AnalyticsCache,
+    state: &StudioState,
+    snap: &ParticleSnapshot,
+) -> (Option<Vec<f32>>, Option<Vec<i32>>) {
+    let stale = state.paused
+        || analytics.last_sample_step != snap.step
+        || analytics.order_orig_ids != snap.orig_ids;
+
+    let order_upload =
+        if snap.len() <= HEAVY_ANALYTICS_LIMIT && (analytics.order.is_none() || stale) {
+            let ord = compute_order_metrics(snap, None);
+            let upload = ord.primary_by_orig_id(snap);
+            analytics.set_order(ord, snap);
+            Some(upload)
+        } else {
+            None
+        };
+
+    let cluster_upload = if state.analytics.dbscan_auto && (analytics.clusters.is_none() || stale) {
+        Some(run_dbscan_into_cache(analytics, state, snap))
+    } else {
+        None
+    };
+
+    (order_upload, cluster_upload)
+}
+
 fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     let w = img.width() as u32;
     let h = img.height() as u32;
@@ -2278,5 +2358,151 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    fn make_test_state_and_snapshot(count: usize, step: u64) -> (StudioState, ParticleSnapshot) {
+        let yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+        let state = StudioState::from_yaml(yaml, None, None, 1, UiLang::En).expect("valid state");
+        let cols = (count as f32).sqrt().ceil().max(1.0) as usize;
+        let mut positions = Vec::with_capacity(count);
+        let mut velocities = Vec::with_capacity(count);
+        let mut forces = Vec::with_capacity(count);
+        let mut unwrapped_positions = Vec::with_capacity(count);
+        for i in 0..count {
+            let x = ((i % cols) as f32 + 0.5) * 1.5 % 20.0;
+            let y = ((i / cols) as f32 + 0.5) * 1.5 % 20.0;
+            positions.push([x, y, 0.0]);
+            velocities.push([0.5 + (i % 3) as f32 * 0.25, -0.3, 0.0]);
+            forces.push([0.0, 0.0, 0.0]);
+            unwrapped_positions.push([x + step as f32 * 0.1, y, 0.0]);
+        }
+        let snap = ParticleSnapshot {
+            positions,
+            velocities,
+            forces,
+            potential_energies: vec![-0.5; count],
+            unwrapped_positions,
+            types: vec![0; count],
+            orig_ids: (0..count as u32).collect(),
+            local_counts: vec![4.0; count],
+            cluster_ids: None,
+            step,
+            sim_time: step as f64 * 0.002,
+            box_size: [20.0, 20.0, 20.0],
+            is_3d: false,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_names: vec!["A".into()],
+            species_masses: vec![1.0],
+            species_radii: vec![1.0],
+        };
+        (state, snap)
+    }
+
+    #[test]
+    fn reload_initial_analytics_populates_rdf_and_order_within_limit_and_skips_above() {
+        let (mut state, snap) = make_test_state_and_snapshot(25, 0);
+        state.analytics.auto_order = true;
+        let mut cache = AnalyticsCache::new();
+
+        populate_initial_analytics(&mut cache, &state, &snap, GpuStatsOut::default());
+        assert_eq!(cache.n_particles, 25);
+        assert!(cache.velocity_hist.is_some());
+        assert!(cache.density.is_some());
+        assert!(cache.rdf.is_some(), "reload should compute initial RDF");
+        assert!(cache.structure.is_some(), "reload should derive S(q)");
+        assert!(cache.order.is_some(), "reload should compute initial order");
+
+        let (state_large, snap_large) = make_test_state_and_snapshot(HEAVY_ANALYTICS_LIMIT + 1, 0);
+        populate_initial_analytics(
+            &mut cache,
+            &state_large,
+            &snap_large,
+            GpuStatsOut::default(),
+        );
+        assert_eq!(cache.n_particles, HEAVY_ANALYTICS_LIMIT + 1);
+        assert!(cache.velocity_hist.is_some());
+        assert!(cache.density.is_some());
+        assert!(
+            cache.rdf.is_none(),
+            "automatic RDF should be skipped above HEAVY_ANALYTICS_LIMIT"
+        );
+        assert!(
+            cache.order.is_none(),
+            "automatic order should be skipped above HEAVY_ANALYTICS_LIMIT"
+        );
+    }
+
+    #[test]
+    fn step_once_refresh_updates_distributions_order_and_auto_dbscan() {
+        let (mut state, snap0) = make_test_state_and_snapshot(25, 0);
+        state.panels.inspector.open = true;
+        state.right_tab = RightTab::Analytics;
+        state.analytics.auto_order = true;
+        state.analytics.dbscan_auto = true;
+        state.analytics.dbscan_radius = 2.5;
+        state.analytics.dbscan_min_points = 2;
+
+        let mut cache = AnalyticsCache::new();
+        cache.msd_tracker.reset(&snap0);
+
+        let (_, snap1) = make_test_state_and_snapshot(25, 1);
+        let (order_upload, cluster_upload) =
+            refresh_analytics_cache(&mut cache, &state, &snap1, 0.0, false);
+
+        assert_eq!(cache.last_sample_step, 1);
+        assert_eq!(cache.thermo_history.len(), 1);
+        assert!(cache.msd_tracker.latest().is_some());
+        assert!(cache.velocity_hist.is_some());
+        assert!(cache.density.is_some());
+        assert!(cache.rdf.is_some());
+        assert!(cache.structure.is_some());
+        assert!(cache.order.is_some());
+        assert!(cache.clusters.is_some());
+        assert!(order_upload.is_some());
+        assert!(cluster_upload.is_some());
+    }
+
+    #[test]
+    fn paused_picking_refreshes_order_and_auto_dbscan_respecting_limit() {
+        let (mut state, snap) = make_test_state_and_snapshot(25, 4);
+        state.paused = true;
+        state.analytics.dbscan_auto = true;
+        state.analytics.dbscan_radius = 2.5;
+        state.analytics.dbscan_min_points = 2;
+        let mut cache = AnalyticsCache::new();
+
+        let (order_upload, cluster_upload) =
+            refresh_picked_analytics_cache(&mut cache, &state, &snap);
+        assert!(order_upload.is_some());
+        assert!(cluster_upload.is_some());
+        assert!(cache.order.is_some());
+        assert!(cache.clusters.is_some());
+
+        // Above HEAVY_ANALYTICS_LIMIT, paused picking skips automatic order computation.
+        let (mut state_large, snap_large) =
+            make_test_state_and_snapshot(HEAVY_ANALYTICS_LIMIT + 1, 5);
+        state_large.paused = true;
+        state_large.analytics.dbscan_auto = false;
+        let mut cache_large = AnalyticsCache::new();
+        let (order_large, cluster_large) =
+            refresh_picked_analytics_cache(&mut cache_large, &state_large, &snap_large);
+        assert!(order_large.is_none());
+        assert!(cluster_large.is_none());
+        assert!(cache_large.order.is_none());
     }
 }
