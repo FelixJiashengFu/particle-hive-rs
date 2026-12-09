@@ -13,5 +13,11 @@ pub use schema::{
 };
 pub use spatial::{BoundaryMode, BoxSize, MAX_GRID_CELLS};
 
+/// Maximum number of particles allowed by default in a simulation configuration.
+pub const MAX_PARTICLE_COUNT: u32 = 1_000_000;
+
+/// Maximum number of distinct particle species allowed by default in a simulation configuration.
+pub const MAX_SPECIES_COUNT: usize = 256;
+
 /// Maximum simulation passes per rendered frame allowed by validation and GUI.
 pub const MAX_PASSES_PER_FRAME: u32 = 200;
