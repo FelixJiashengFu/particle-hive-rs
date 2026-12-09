@@ -5,7 +5,7 @@
 // plus a blueprint grid). Values are sRGB-encoded like the rest of the offscreen image; a one-step
 // ordered dither keeps 8-bit gradients free of banding.
 
-// #include "common/math_rng.wgsl"
+// #include "common_physics.wgsl"
 
 struct BackgroundUniforms {
     top: vec4<f32>,           // rgb, mode (0 = solid, 1 = two stops, 2 = three stops)

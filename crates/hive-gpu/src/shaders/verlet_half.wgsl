@@ -3,7 +3,7 @@
 // Updates AuxParticleGpu.unwrapped_local.xyz for exact MSD across periodic boundaries.
 
 // #include "common/sim_types.wgsl"
-// #include "common/math_rng.wgsl"
+// #include "common_physics.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;
@@ -163,10 +163,10 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
         unwrapped = pos;
     } else {
         // SoftWall: keep particles strictly inside the grid bounds if velocity carried them slightly out
-        pos.x = clamp(pos.x, 1e-4, bx - 1e-4);
-        pos.y = clamp(pos.y, 1e-4, by - 1e-4);
+        pos.x = clamp(pos.x, SOFT_WALL_CLAMP_EPS, max(bx - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
+        pos.y = clamp(pos.y, SOFT_WALL_CLAMP_EPS, max(by - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
         if (is_3d) {
-            pos.z = clamp(pos.z, 1e-4, bz - 1e-4);
+            pos.z = clamp(pos.z, SOFT_WALL_CLAMP_EPS, max(bz - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
         }
         unwrapped = pos;
     }

@@ -2,6 +2,7 @@
 // Dispatched when Tersoff, Stillinger-Weber, or Neighbors coloring is active.
 
 // #include "common/sim_types.wgsl"
+// #include "common_physics.wgsl"
 // #include "common/grid_neighbors.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;

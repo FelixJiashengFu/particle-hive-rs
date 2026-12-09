@@ -1,6 +1,7 @@
 // Dynamic GPU bond extraction over 3^d spatial-hash cells with atomic indirect draw args.
 
 // #include "common/sim_types.wgsl"
+// #include "common_physics.wgsl"
 // #include "common/render_types.wgsl"
 // #include "common/grid_neighbors.wgsl"
 

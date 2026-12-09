@@ -2,7 +2,7 @@
 // plus spontaneous convertTo probabilistic transmutation.
 
 // #include "common/sim_types.wgsl"
-// #include "common/math_rng.wgsl"
+// #include "common_physics.wgsl"
 // #include "common/grid_neighbors.wgsl"
 
 struct ReactionRuleGpu {

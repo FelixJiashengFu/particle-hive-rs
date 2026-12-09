@@ -1,5 +1,5 @@
 // Shared 2D and 3D spatial-hash cell coordinate, neighbor-range, and MIC displacement helpers.
-// #include "common/math_rng.wgsl"
+// #include "common_physics.wgsl"
 
 struct NeighborRange {
     min_off: vec3<i32>,

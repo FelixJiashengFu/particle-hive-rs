@@ -8,7 +8,7 @@ use egui::{
 };
 use hive_gpu::BackdropPattern;
 
-use crate::app_state::StudioState;
+use crate::app_state::{SingleKeyShortcutMode, StudioState};
 use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
@@ -48,15 +48,15 @@ pub fn theme_name(t: &ThemePreset, lang: UiLang) -> &'static str {
 
 /// Renders the Appearance tab.
 pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     ScrollArea::vertical()
         .id_salt("appearance_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             section_header(ui, lang.tr("主题与背景", "Theme & backdrop"));
-            filter_chips(ui, lang, &mut state.theme_filter);
+            filter_chips(ui, lang, &mut state.chrome.theme_filter);
             ui.add_space(4.0);
-            theme_grid(ui, lang, &mut state.appearance, state.theme_filter);
+            theme_grid(ui, lang, &mut state.appearance, state.chrome.theme_filter);
 
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -140,7 +140,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
             glass_editor(ui, lang, state);
 
             section_header(ui, lang.tr("通知", "Notifications"));
-            notifications_editor(ui, lang, &mut state.toast_prefs);
+            notifications_editor(ui, lang, &mut state.chrome.toast_prefs);
             ui.add_space(8.0);
         });
 }
@@ -691,7 +691,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
 }
 
 fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
-    let mut reduce = !state.glass.transparency;
+    let mut reduce = !state.chrome.glass.transparency;
     if ui
         .checkbox(&mut reduce, lang.tr("降低透明度", "Reduce transparency"))
         .on_hover_text(lang.tr(
@@ -700,9 +700,9 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
         ))
         .changed()
     {
-        state.glass.transparency = !reduce;
+        state.chrome.glass.transparency = !reduce;
     }
-    let mut reduce_motion = !state.glass.motion;
+    let mut reduce_motion = !state.chrome.glass.motion;
     if ui
         .checkbox(&mut reduce_motion, lang.tr("减弱动态效果", "Reduce motion"))
         .on_hover_text(lang.tr(
@@ -711,23 +711,37 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
         ))
         .changed()
     {
-        state.glass.motion = !reduce_motion;
+        state.chrome.glass.motion = !reduce_motion;
     }
-    ui.add_enabled_ui(state.glass.transparency, |ui| {
+    row(ui, lang.tr("单键快捷键", "Single-key"), |ui| {
+        let tip = lang.tr(
+            "控制单字符全局快捷键（避免语音输入或误触触发）；Ctrl/⌘+K、F1、Esc 始终可用",
+            "Controls single-character global shortcuts (prevents accidental or speech-input triggers); Ctrl/⌘+K, F1 and Esc always stay active",
+        );
+        for mode in SingleKeyShortcutMode::ALL {
+            ui.selectable_value(
+                &mut state.chrome.single_key_shortcuts,
+                mode,
+                mode.label(lang),
+            )
+            .on_hover_text(tip);
+        }
+    });
+    ui.add_enabled_ui(state.chrome.glass.transparency, |ui| {
         row(ui, lang.tr("磨砂", "Frost"), |ui| {
-            ui.add(Slider::new(&mut state.glass.frost, 0.0..=2.5));
+            ui.add(Slider::new(&mut state.chrome.glass.frost, 0.0..=2.5));
         });
         row(ui, lang.tr("着色浓度", "Tint"), |ui| {
-            ui.add(Slider::new(&mut state.glass.tint, 0.2..=0.95));
+            ui.add(Slider::new(&mut state.chrome.glass.tint, 0.2..=0.95));
         });
         row(ui, lang.tr("边缘折射", "Refraction"), |ui| {
-            ui.add(Slider::new(&mut state.glass.refraction, 0.0..=2.5));
+            ui.add(Slider::new(&mut state.chrome.glass.refraction, 0.0..=2.5));
         });
         row(ui, lang.tr("边缘映射", "Rim mirror"), |ui| {
-            ui.add(Slider::new(&mut state.glass.mirror, 0.0..=1.5));
+            ui.add(Slider::new(&mut state.chrome.glass.mirror, 0.0..=1.5));
         });
         row(ui, lang.tr("磨砂采样", "Frost taps"), |ui| {
-            ui.add(Slider::new(&mut state.glass.frost_taps, 8..=32))
+            ui.add(Slider::new(&mut state.chrome.glass.frost_taps, 8..=32))
                 .on_hover_text(lang.tr(
                     "每像素采样数：越少越快（弱 GPU 推荐 12）",
                     "Taps per pixel: fewer is faster (12 on weak GPUs)",

@@ -1,7 +1,7 @@
 // Workgroup tree reduction for [sum_v2, sum_ke, sum_pe, sum_virial] + GPU thermostat scaling.
 
 // #include "common/sim_types.wgsl"
-// #include "common/math_rng.wgsl"
+// #include "common_physics.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;

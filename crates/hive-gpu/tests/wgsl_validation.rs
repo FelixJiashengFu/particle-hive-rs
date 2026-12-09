@@ -58,8 +58,8 @@ fn every_wgsl_shader_parses_and_validates() {
 
     assert_eq!(
         disk_names.len(),
-        16,
-        "expected 16 shaders on disk, found {}",
+        18,
+        "expected 18 shaders on disk (including common_physics.wgsl and pick_particle.wgsl), found {}",
         disk_names.len()
     );
     assert_eq!(
@@ -100,11 +100,6 @@ fn expected_gpu_layouts() -> Vec<ExpectedStructLayout> {
                 ("wall_cutoff", offset_of!(SimUniformsGpu, wall_cutoff)),
                 ("brush_pos", offset_of!(SimUniformsGpu, brush_pos)),
                 ("brush_dir", offset_of!(SimUniformsGpu, brush_dir)),
-                ("global_gravity", offset_of!(SimUniformsGpu, global_gravity)),
-                ("global_efield", offset_of!(SimUniformsGpu, global_efield)),
-                ("global_bfield", offset_of!(SimUniformsGpu, global_bfield)),
-                ("global_vortex", offset_of!(SimUniformsGpu, global_vortex)),
-                ("global_trap", offset_of!(SimUniformsGpu, global_trap)),
             ],
         },
         ExpectedStructLayout {
@@ -153,6 +148,7 @@ fn expected_gpu_layouts() -> Vec<ExpectedStructLayout> {
                 ("harm_gauss", offset_of!(PairInteractionGpu, harm_gauss)),
                 ("mie_gauss", offset_of!(PairInteractionGpu, mie_gauss)),
                 ("buckingham", offset_of!(PairInteractionGpu, buckingham)),
+                ("gaussian", offset_of!(PairInteractionGpu, gaussian)),
                 ("sw_two", offset_of!(PairInteractionGpu, sw_two)),
                 ("sw_three", offset_of!(PairInteractionGpu, sw_three)),
                 ("sw_angle", offset_of!(PairInteractionGpu, sw_angle)),
@@ -328,6 +324,58 @@ fn shared_gpu_structs_match_rust_abi_layout() {
             spec.wgsl_name
         );
     }
+}
+
+#[test]
+fn shared_rng_helpers_and_numeric_guards_exist_only_in_common_physics() {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(shader_dir())
+        .expect("shader dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "wgsl"))
+        .collect();
+    paths.sort();
+
+    for path in &paths {
+        let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let source = std::fs::read_to_string(path).expect("read shader");
+        let is_common = file_name == "common_physics.wgsl";
+        for needle in ["fn pcg_hash(", "fn rand_f32(", "fn rand_normal2("] {
+            if is_common {
+                assert!(
+                    source.contains(needle),
+                    "common_physics.wgsl must define `{needle}`"
+                );
+            } else {
+                assert!(
+                    !source.contains(needle),
+                    "{file_name} must not duplicate `{needle}` (use common_physics.wgsl)"
+                );
+            }
+        }
+    }
+
+    // Verify numeric guard constants in common_physics.wgsl stay aligned with hive_core::potentials
+    let common = hive_gpu::compute::COMMON_PHYSICS_WGSL;
+    assert!(common.contains("const R_SAFE_MIN: f32 = 1e-4;"));
+    assert_eq!(hive_core::potentials::R_SAFE_MIN, 1e-4);
+    assert!(common.contains("const SIGMA_RATIO_MAX: f32 = 20.0;"));
+    assert_eq!(hive_core::potentials::SIGMA_RATIO_MAX, 20.0);
+    assert!(common.contains("const MIE_RATIO_MIN: f32 = 1e-6;"));
+    assert_eq!(hive_core::potentials::MIE_RATIO_MIN, 1e-6);
+    assert!(common.contains("const EXP_CLAMP_MIN: f32 = -60.0;"));
+    assert_eq!(hive_core::potentials::EXP_CLAMP_MIN, -60.0);
+    assert!(common.contains("const EXP_CLAMP_MAX: f32 = 60.0;"));
+    assert_eq!(hive_core::potentials::EXP_CLAMP_MAX, 60.0);
+    assert!(common.contains("const EXP_REPULSIVE_MAX: f32 = 30.0;"));
+    assert_eq!(hive_core::potentials::EXP_REPULSIVE_MAX, 30.0);
+    assert!(common.contains("const TERSOFF_BZ_MIN: f32 = 1e-12;"));
+    assert_eq!(hive_core::potentials::TERSOFF_BZ_MIN, 1e-12);
+    assert!(common.contains("const SW_S_MIN: f32 = 1e-4;"));
+    assert_eq!(hive_core::potentials::SW_S_MIN, 1e-4);
+    assert!(common.contains("const SW_DENOM_EPS: f32 = -1e-3;"));
+    assert_eq!(hive_core::potentials::SW_DENOM_EPS, -1e-3);
+    assert!(common.contains("const SOFT_WALL_CLAMP_EPS: f32 = 1e-4;"));
+    assert_eq!(hive_core::potentials::SOFT_WALL_CLAMP_EPS, 1e-4);
 }
 
 #[test]

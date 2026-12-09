@@ -14,7 +14,7 @@ pub const PAIR_MIE: u32 = 1 << 7;
 pub const PAIR_GAUSSIAN: u32 = 1 << 8;
 pub const PAIR_STILLINGER_WEBER: u32 = 1 << 9;
 
-// Bitflags for `SpeciesGpu::convert_meta[1]` and `SimUniformsGpu` global individual flags
+// Bitflags for `SpeciesGpu::convert_meta[1]`
 pub const INDIV_GRAVITY: u32 = 1 << 0;
 pub const INDIV_ELECTRIC: u32 = 1 << 1;
 pub const INDIV_MAGNETIC: u32 = 1 << 2;
