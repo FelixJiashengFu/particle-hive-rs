@@ -2,18 +2,24 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
-    MsdTracker, OrderMetrics, ThermoHistory,
+    compute_order_metrics, compute_thermo, dbscan_clusters, ClusterResult, MsdTracker,
+    OrderMetrics, ThermoHistory,
 };
-use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
-use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer, VisualOptions};
+use hive_core::{CpuSimulation, ParticleSnapshot};
+use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
+use crate::app_state::VisualSettingsState;
 use crate::cli::{
-    BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs, RunArgs,
+    BackdropChoice, BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs,
+    RunArgs,
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::export_helpers::{
     build_summary_json, save_summary_json, save_thermo_csv, save_xyz, SummaryContext,
+};
+use crate::orchestration::{
+    backdrop_from_choice, build_visual_options, default_cluster_options, resolve_theme_backdrop,
+    step_chunked, step_chunked_with_stride, sync_color_mode_analytics,
 };
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
@@ -23,13 +29,6 @@ pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
         CameraPresetChoice::Xz => CameraPreset::FrontXZ,
         CameraPresetChoice::Yz => CameraPreset::SideYZ,
     }
-}
-
-pub fn default_cluster_radius(cfg: &SimulationConfig) -> f32 {
-    if let Some(br) = cfg.bond_rules.first() {
-        return br.cutoff.max(1.0);
-    }
-    (cfg.simulation.min_grid_size * 0.4).clamp(2.0, 8.0)
 }
 
 enum SimBackend {
@@ -128,30 +127,30 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         (None, false) => args.steps.max(1),
     };
 
-    let mut done_steps = 0u64;
-    while done_steps < args.steps {
-        let chunk = (args.steps - done_steps)
-            .min(sample_stride)
-            .min(u32::MAX as u64) as u32;
-        sim.step(chunk);
-        done_steps += chunk as u64;
+    step_chunked_with_stride(
+        args.steps,
+        sample_stride,
+        |chunk, done_steps| -> Result<()> {
+            sim.step(chunk);
 
-        let need_snap =
-            need_thermo_series || xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if need_snap {
-            let snap = sim.snapshot();
-            if need_thermo_series {
-                history.push(compute_thermo(&snap, &cfg, sim.virial()));
-                msd.sample(&snap);
-            }
-            if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
-                if done_steps.is_multiple_of(k) {
-                    save_xyz(xyz_path, &snap, &cfg, last_xyz_step.is_some())?;
-                    last_xyz_step = Some(done_steps);
+            let need_snap =
+                need_thermo_series || xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
+            if need_snap {
+                let snap = sim.snapshot();
+                if need_thermo_series {
+                    history.push(compute_thermo(&snap, &cfg, sim.virial()));
+                    msd.sample(&snap);
+                }
+                if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
+                    if done_steps.is_multiple_of(k) {
+                        save_xyz(xyz_path, &snap, &cfg, last_xyz_step.is_some())?;
+                        last_xyz_step = Some(done_steps);
+                    }
                 }
             }
-        }
-    }
+            Ok(())
+        },
+    )?;
 
     let final_snap = sim.snapshot();
     let final_virial = sim.virial();
@@ -177,14 +176,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
 
     if let Some(json_path) = &args.out_json {
         let ord = compute_order_metrics(&final_snap, None);
-        let cl = dbscan_clusters(
-            &final_snap,
-            &ClusterOptions {
-                species_filter: None,
-                radius: default_cluster_radius(&cfg),
-                min_points: 3,
-            },
-        );
+        let cl = dbscan_clusters(&final_snap, &default_cluster_options(&cfg));
         let rdf = (final_snap.len() <= 20_000).then(|| {
             let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
                 .iter()
@@ -201,7 +193,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             clusters: Some(&cl),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
-            msd: None,
+            msd: Some(msd.history()),
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
         });
@@ -212,20 +204,15 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(png_path) = &args.render_png {
-        let box_arr = cfg
-            .simulation
-            .size
-            .as_array(cfg.simulation.three_dimensions);
-        let cam = Camera3D::for_box(box_arr, cfg.simulation.three_dimensions);
-        let vis = VisualOptions {
+        let is_3d = cfg.simulation.three_dimensions;
+        let box_arr = cfg.simulation.size.as_array(is_3d);
+        let cam = Camera3D::for_box(box_arr, is_3d);
+        let (bg_color, bg) = backdrop_from_choice(BackdropChoice::Solid);
+        let vis_settings = VisualSettingsState {
             show_bonds: !cfg.bond_rules.is_empty(),
-            fog_strength: if cfg.simulation.three_dimensions {
-                0.14
-            } else {
-                0.0
-            },
             ..Default::default()
         };
+        let vis = build_visual_options(&vis_settings, is_3d, bg_color, bg, None, None);
 
         match &mut sim {
             SimBackend::Gpu(gs) => {
@@ -233,13 +220,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
             }
             SimBackend::Cpu(_) => {
-                let mut gs = GpuSimulation::new_headless(&cfg, args.seed)?;
-                let mut left = args.steps;
-                while left > 0 {
-                    let chunk = left.min(u32::MAX as u64) as u32;
-                    gs.step(chunk);
-                    left -= chunk as u64;
-                }
+                let mut gs =
+                    GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap, args.seed)?;
                 let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
                 renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
             }
@@ -291,12 +273,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 let _ = sim.readback_stats();
 
                 let t0 = Instant::now();
-                let mut rem = args.steps;
-                while rem > 0 {
-                    let c = rem.min(u32::MAX as u64) as u32;
-                    sim.step(c);
-                    rem -= c as u64;
-                }
+                step_chunked(args.steps, |c| sim.step(c));
                 // Force full GPU completion before reading wall time
                 let _ = sim.readback_stats();
                 let secs = t0.elapsed().as_secs_f64();
@@ -314,12 +291,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 sim.step(2);
 
                 let t0 = Instant::now();
-                let mut rem = args.steps;
-                while rem > 0 {
-                    let c = rem.min(u32::MAX as u64) as u32;
-                    sim.step(c);
-                    rem -= c as u64;
-                }
+                step_chunked(args.steps, |c| sim.step(c));
                 let secs = t0.elapsed().as_secs_f64();
 
                 let ms = secs * 1000.0;
@@ -352,32 +324,15 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 
     let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
     let t0 = Instant::now();
-    let mut rem = args.steps;
-    while rem > 0 {
-        let c = rem.min(u32::MAX as u64) as u32;
-        sim.step(c);
-        rem -= c as u64;
-    }
+    step_chunked(args.steps, |c| sim.step(c));
 
-    match args.color_mode {
-        ColorModeChoice::Cluster => {
-            let snap = sim.readback_snapshot();
-            let cl = dbscan_clusters(
-                &snap,
-                &ClusterOptions {
-                    species_filter: None,
-                    radius: default_cluster_radius(&cfg),
-                    min_points: 3,
-                },
-            );
-            sim.upload_clusters(&cl.assignments_by_orig_id);
-        }
-        ColorModeChoice::Order => {
-            let snap = sim.readback_snapshot();
-            let ord = compute_order_metrics(&snap, None);
-            sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-        }
-        _ => {}
+    if matches!(
+        args.color_mode,
+        ColorModeChoice::Cluster | ColorModeChoice::Order
+    ) {
+        let snap = sim.readback_snapshot();
+        let cluster_opts = default_cluster_options(&cfg);
+        sync_color_mode_analytics(&mut sim, &snap, args.color_mode, &cluster_opts);
     }
 
     let mut cam = Camera3D::for_box(box_arr, is_3d);
@@ -385,28 +340,18 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         cam.apply_preset(to_gpu_camera_preset(cp), box_arr, is_3d);
     }
 
-    let mut vis = VisualOptions {
-        color_mode: args.color_mode.to_gpu(),
-        colormap: args.colormap.to_gpu(),
+    let (bg_color, bg) = match &args.theme {
+        Some(id) => resolve_theme_backdrop(id, args.height)?,
+        None => backdrop_from_choice(args.backdrop),
+    };
+    let vis_settings = VisualSettingsState {
+        color_mode: args.color_mode,
+        colormap: args.colormap,
         show_bonds: args.bonds,
         show_box: true,
-        fog_strength: if is_3d { 0.14 } else { 0.0 },
-        background: args.backdrop.to_gpu(),
         ..Default::default()
     };
-    if let Some(id) = &args.theme {
-        let theme = crate::ui::themes::find_theme(id).ok_or_else(|| {
-            anyhow::anyhow!("unknown theme `{id}`; `particle-hive-rs themes` lists them")
-        })?;
-        let appearance = crate::ui::themes::AppearanceState {
-            theme_id: theme.id.to_string(),
-            ..Default::default()
-        };
-        // Patterns are sized for a ~1440p window; scale them with the render.
-        let style = appearance.backdrop_style((args.height as f32 / 1080.0).max(0.5));
-        vis.background_color = [style.stops[1][0], style.stops[1][1], style.stops[1][2], 1.0];
-        vis.background = hive_gpu::SceneBackground::Styled(style);
-    }
+    let vis = build_visual_options(&vis_settings, is_3d, bg_color, bg, None, None);
 
     let mut renderer = SceneRenderer::new(sim.device(), wgpu::TextureFormat::Rgba8Unorm);
     renderer.render_to_png(&mut sim, &cam, &vis, args.width, args.height, &args.out)?;
@@ -429,7 +374,40 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use hive_core::{builtin_presets, parse_yaml_config, serialize_yaml_config};
+
+    use super::*;
     use crate::cli::{ColorModeChoice, ColormapChoice};
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(label: &str) -> Self {
+            let id = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "particle_hive_rs_{label}_{}_{}",
+                std::process::id(),
+                id
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn color_mode_and_colormap_mappings_cover_all_variants() {
@@ -441,5 +419,87 @@ mod tests {
             let gpu_c = c.to_gpu();
             assert_eq!(gpu_c.label(), c.label());
         }
+    }
+
+    #[test]
+    fn cmd_run_requires_config_or_preset() {
+        let res = cmd_run(RunArgs {
+            config: None,
+            preset: None,
+            steps: 5,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+        });
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn cmd_run_cpu_exports_diffusion_json_csv_and_xyz() {
+        let dir = TempTestDir::new("cmd_run_cpu");
+        let mut cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        cfg.simulation.count = 32;
+        let cfg_path = dir.path("small.yml");
+        std::fs::write(
+            &cfg_path,
+            serialize_yaml_config(&cfg).expect("serialize config"),
+        )
+        .expect("write config");
+
+        let json_path = dir.path("summary.json");
+        let csv_path = dir.path("thermo.csv");
+        let xyz_path = dir.path("traj.xyz");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 60,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: Some(xyz_path.clone()),
+            out_csv: Some(csv_path.clone()),
+            out_json: Some(json_path.clone()),
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: Some(5),
+        })
+        .expect("cmd_run cpu should succeed");
+
+        let json_text = std::fs::read_to_string(&json_path).expect("read summary json");
+        let summary: serde_json::Value =
+            serde_json::from_str(&json_text).expect("parse summary json");
+        assert_eq!(summary["backend"], "cpu");
+        assert_eq!(summary["step"], 60);
+        assert_eq!(summary["particle_count"], 32);
+        assert!(
+            !summary["statistics"]["diffusion"].is_null(),
+            "expected non-null statistics.diffusion, got: {}",
+            summary["statistics"]
+        );
+
+        let csv_text = std::fs::read_to_string(&csv_path).expect("read thermo csv");
+        assert!(csv_text.lines().count() > 2);
+
+        let xyz_text = std::fs::read_to_string(&xyz_path).expect("read xyz");
+        assert!(!xyz_text.is_empty());
+    }
+
+    #[test]
+    fn cmd_bench_cpu_runs_small_counts() {
+        cmd_bench(BenchArgs {
+            counts: vec![16, 32],
+            steps: 5,
+            backend: BackendChoice::Cpu,
+            seed: 7,
+            preset: Some("01_morse_liquids".to_string()),
+        })
+        .expect("cmd_bench cpu should succeed");
     }
 }

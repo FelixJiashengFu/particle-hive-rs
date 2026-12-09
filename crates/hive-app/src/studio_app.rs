@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use egui::{Key, Modifiers, Pos2, Rect, ViewportCommand};
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, ClusterOptions,
+    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram, ClusterOptions,
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
@@ -25,6 +24,10 @@ use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
+};
+use crate::orchestration::{
+    backdrop_from_appearance, build_visual_options as build_shared_visual_options,
+    compute_and_upload_clusters, compute_and_upload_order, sync_color_mode_analytics,
 };
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
@@ -574,11 +577,10 @@ impl StudioApp {
             || self.state.visuals.color_mode == ColorModeChoice::Order
             || self.state.selected_orig_id.is_some();
         if need_order && (snap.len() <= 12_000 || force_heavy) {
-            let ord = compute_order_metrics(snap, None);
             if let Ok(mut sim) = self.gpu_sim.lock() {
-                sim.upload_order_params(&ord.primary_by_orig_id(snap));
+                let ord = compute_and_upload_order(&mut *sim, snap);
+                self.analytics.set_order(ord, snap);
             }
-            self.analytics.set_order(ord, snap);
         }
 
         if self.state.analytics.dbscan_auto && (analytics_visible || force_heavy) {
@@ -590,24 +592,25 @@ impl StudioApp {
         self.state.analytics.velocity_bins.max(8)
     }
 
-    fn run_dbscan_on_snapshot(&mut self, snap: &ParticleSnapshot) {
+    fn cluster_options(&self) -> ClusterOptions {
         let filter = self
             .state
             .analytics
             .dbscan_species
             .map(|idx| vec![idx as u32]);
-        let res = dbscan_clusters(
-            snap,
-            &ClusterOptions {
-                species_filter: filter,
-                radius: self.state.analytics.dbscan_radius,
-                min_points: self.state.analytics.dbscan_min_points,
-            },
-        );
-        if let Ok(mut sim) = self.gpu_sim.lock() {
-            sim.upload_clusters(&res.assignments_by_orig_id);
+        ClusterOptions {
+            species_filter: filter,
+            radius: self.state.analytics.dbscan_radius,
+            min_points: self.state.analytics.dbscan_min_points,
         }
-        self.analytics.clusters = Some(res);
+    }
+
+    fn run_dbscan_on_snapshot(&mut self, snap: &ParticleSnapshot) {
+        let opts = self.cluster_options();
+        if let Ok(mut sim) = self.gpu_sim.lock() {
+            let res = compute_and_upload_clusters(&mut *sim, snap, &opts);
+            self.analytics.clusters = Some(res);
+        }
     }
 
     fn handle_yaml_open_dialog(&mut self) {
@@ -1026,33 +1029,16 @@ impl StudioApp {
     }
 
     fn build_visual_options(&self, brush_preview: Option<BrushPreview>) -> VisualOptions {
-        let v = &self.state.visuals;
-        let style = self.state.appearance.backdrop_style(self.pixels_per_point);
-        let bg = style.stops[1];
-        VisualOptions {
-            color_mode: v.color_mode.to_gpu(),
-            colormap: v.colormap.to_gpu(),
-            sphere_scale: v.sphere_scale,
-            bond_radius_scale: v.bond_radius_scale,
-            show_bonds: v.show_bonds,
-            show_box: v.show_box,
-            show_grid: v.show_grid,
-            show_hidden_sites: v.show_hidden_sites,
-            show_trails: v.show_trails,
-            trail_length: v.trail_length,
-            ambient: v.ambient,
-            fog_strength: if self.state.effective_config.simulation.three_dimensions {
-                v.fog_strength
-            } else {
-                v.fog_strength * 0.25
-            },
-            background_color: [bg[0], bg[1], bg[2], 1.0],
-            background: hive_gpu::SceneBackground::Styled(style),
-            selected_orig_id: self.state.selected_orig_id,
+        let (bg_color, bg) =
+            backdrop_from_appearance(&self.state.appearance, self.pixels_per_point);
+        build_shared_visual_options(
+            &self.state.visuals,
+            self.state.effective_config.simulation.three_dimensions,
+            bg_color,
+            bg,
+            self.state.selected_orig_id,
             brush_preview,
-            color_range_min: v.range_lock.then_some(v.range_min),
-            color_range_max: v.range_lock.then_some(v.range_max),
-        }
+        )
     }
 
     /// The live data range of the current colour mode, from the cached snapshot.
@@ -1318,16 +1304,16 @@ impl StudioApp {
         let Some(snap) = self.cached_snapshot.clone() else {
             return;
         };
-        match self.state.visuals.color_mode {
-            ColorModeChoice::Order => {
-                let ord = compute_order_metrics(&snap, None);
-                if let Ok(mut sim) = self.gpu_sim.lock() {
-                    sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-                }
+        let opts = self.cluster_options();
+        if let Ok(mut sim) = self.gpu_sim.lock() {
+            let synced =
+                sync_color_mode_analytics(&mut *sim, &snap, self.state.visuals.color_mode, &opts);
+            if let Some(ord) = synced.order {
                 self.analytics.set_order(ord, &snap);
             }
-            ColorModeChoice::Cluster => self.run_dbscan_on_snapshot(&snap),
-            _ => {}
+            if let Some(cl) = synced.clusters {
+                self.analytics.clusters = Some(cl);
+            }
         }
     }
 
@@ -1688,12 +1674,9 @@ impl StudioApp {
                 }
             }
             AnalyticsAction::ComputeOrder => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
-                    let ord = compute_order_metrics(&snap, None);
-                    if let Ok(mut sim) = self.gpu_sim.lock() {
-                        sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-                    }
+                if let Ok(mut sim) = self.gpu_sim.lock() {
+                    let snap = sim.readback_snapshot();
+                    let ord = compute_and_upload_order(&mut *sim, &snap);
                     self.analytics.set_order(ord, &snap);
                     self.cached_snapshot = Some(snap);
                 }

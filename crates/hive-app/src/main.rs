@@ -4,6 +4,7 @@ mod cli;
 mod config_io;
 mod export_helpers;
 mod headless;
+mod orchestration;
 mod studio_app;
 mod ui;
 
