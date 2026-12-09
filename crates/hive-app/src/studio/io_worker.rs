@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use hive_core::serialize_yaml_config;
 
 use crate::app_state::{RecordingState, StudioState};
+use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
@@ -186,7 +187,7 @@ impl IoWorker {
         };
         let lang = state.chrome.lang;
         match kind {
-            DialogKind::OpenYaml => match std::fs::read_to_string(&path) {
+            DialogKind::OpenYaml => match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     reload_simulation_from_yaml(
                         state,
@@ -279,6 +280,8 @@ impl IoWorker {
                         msd: Some(analytics.cache.msd_tracker.history()),
                         rdf: analytics.cache.rdf.as_ref(),
                         annealing: state.sim.annealing_enabled,
+                        equilibration_discard: state.analytics.stats_discard as f64,
+                        msd_fit_skip: state.analytics.msd_fit_skip as f64,
                     });
                     match save_summary_json(&path, &summary) {
                         Ok(()) => state.notify(
@@ -485,7 +488,7 @@ mod tests {
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let mut camera = CameraController::new(box_arr, is_3d);
-        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default(), None);
         let mut worker = IoWorker::new();
         let ctx = egui::Context::default();
 

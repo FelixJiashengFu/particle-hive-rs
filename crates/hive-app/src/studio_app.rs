@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use egui::{Rect, ViewportCommand};
+use hive_core::MAX_PASSES_PER_FRAME;
 use hive_gpu::{GlassCompositor, GpuSimulation, SceneRenderer};
 
 use crate::app_state::{StudioState, UiPrefs};
@@ -20,7 +21,7 @@ use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
 use crate::ui::glass;
 use crate::ui::i18n::{studio_window_title, UiLang};
-use crate::ui::palette::PaletteState;
+use crate::ui::palette::{ModalFocusState, PaletteState};
 use crate::ui::theme::{apply_palette, install_fonts};
 use crate::ui::themes::Palette;
 
@@ -49,6 +50,7 @@ pub struct StudioApp {
     io: IoWorker,
     automation: AutomationController,
     palette: PaletteState,
+    help_focus: ModalFocusState,
     /// The palette egui was last styled with (restyled only when the theme changes).
     applied_palette: Option<Palette>,
 }
@@ -138,7 +140,14 @@ impl StudioApp {
             prefs.apply_to(&mut state);
         }
         let mut palette = PaletteState::default();
-        apply_startup_overrides(&mut state, &mut palette, &gui_args);
+        let mut help_focus = ModalFocusState::default();
+        apply_startup_overrides(
+            &cc.egui_ctx,
+            &mut state,
+            &mut palette,
+            &mut help_focus,
+            &gui_args,
+        );
 
         let gpu_sim = GpuSimulation::new_with_device(
             Arc::new(rs.device.clone()),
@@ -160,7 +169,8 @@ impl StudioApp {
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let sim = GpuSimHandle::new(gpu_sim);
-        let mut analytics = AnalyticsController::new(&state, snap, stats);
+        let mut analytics =
+            AnalyticsController::new(&state, snap, stats, Some(cc.egui_ctx.clone()));
         analytics.on_color_mode_changed(&mut state, &sim);
 
         Ok(Self {
@@ -173,6 +183,7 @@ impl StudioApp {
             io: IoWorker::new(),
             automation: AutomationController::new(gui_args),
             palette,
+            help_focus,
             applied_palette: None,
         })
     }
@@ -183,7 +194,13 @@ impl StudioApp {
             if self.state.sim.annealing_enabled && self.state.sim.annealing_stages_dirty {
                 sync_overrides_to_gpu(&mut self.state, &self.sim);
             }
-            let passes = self.state.sim.effective_config.simulation.passes_per_frame;
+            let passes = self
+                .state
+                .sim
+                .effective_config
+                .simulation
+                .passes_per_frame
+                .clamp(1, MAX_PASSES_PER_FRAME);
             match self.sim.step(passes) {
                 Ok(stats) => {
                     passes_executed = passes;
@@ -243,6 +260,7 @@ impl StudioApp {
         layout: &crate::ui::dock::StudioLayout,
         counters: (u64, f64, usize),
         action: crate::actions::StudioAction,
+        dt: f32,
     ) {
         let legend = ViewportController::legend_range(&self.state, &self.analytics);
         let panel_events = self.panels.show_panels(
@@ -268,8 +286,10 @@ impl StudioApp {
             &mut self.state,
             &self.analytics,
             &mut self.palette,
+            &mut self.help_focus,
             layout,
             counters,
+            dt,
             action,
         );
         apply_action(
@@ -282,6 +302,7 @@ impl StudioApp {
             &mut self.analytics,
             &mut self.io,
             &mut self.palette,
+            &mut self.help_focus,
         );
     }
 
@@ -353,7 +374,7 @@ impl eframe::App for StudioApp {
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
         let counters = self.step_simulation(&ctx);
         self.analytics
-            .poll_if_needed(&mut self.state, &self.sim, counters.2);
+            .poll_if_needed(&ctx, &mut self.state, &self.sim, counters.2);
 
         let screen = ui.max_rect();
         let layout = self.panels.compute_layout(&ctx, &self.state, screen);
@@ -362,10 +383,10 @@ impl eframe::App for StudioApp {
             &mut self.state,
             &layout,
             self.panels.is_dragging(),
-            self.analytics.cached_snapshot.as_ref(),
+            self.analytics.cached_snapshot.as_deref(),
             dt,
         );
-        self.render_panels_and_dock(&ctx, &layout, counters, action);
+        self.render_panels_and_dock(&ctx, &layout, counters, action, dt);
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.viewport.viewport(

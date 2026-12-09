@@ -11,7 +11,7 @@ use crate::ui::dock::{self, StudioLayout, GAP};
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::UiLang;
 use crate::ui::inspect_overlay::{show_inspector, InspectAction};
-use crate::ui::palette::{show_help, show_palette, PaletteState};
+use crate::ui::palette::{show_help, show_palette, ModalFocusState, PaletteState};
 use crate::ui::panels::{self, DockSide, PanelId};
 use crate::ui::params_tab::show_params_tab;
 use crate::ui::presets_tab::show_presets_tab;
@@ -136,8 +136,9 @@ impl PanelController {
                 &mut events,
             );
         }
+        let zh = state.chrome.lang == UiLang::Zh;
         if let Some((side, r)) = layout.divider {
-            if let Some(d) = panels::divider(ctx, side, r) {
+            if let Some(d) = panels::divider(ctx, side, r, zh) {
                 let a = layout.frame(PanelId::Workbench).home;
                 let b = layout.frame(PanelId::Inspector).home;
                 let len = if side.is_vertical_edge() {
@@ -156,7 +157,6 @@ impl PanelController {
                     (state.chrome.panels.split + sign * d / len.max(1.0)).clamp(0.2, 0.8);
             }
         }
-        let zh = state.chrome.lang == UiLang::Zh;
         for (id, r, side) in layout.peek_tabs(&state.chrome.panels) {
             if panels::peek_tab(ctx, id, r, side, zh) {
                 state.chrome.panels.get_mut(id).open = true;
@@ -191,13 +191,16 @@ impl PanelController {
 
     /// Renders the floating top bar, tool rail, camera pill, status bar, inspector card,
     /// toasts, command palette, and shortcut help sheet.
+    #[allow(clippy::too_many_arguments)]
     pub fn show_dock_and_overlays(
         ctx: &egui::Context,
         state: &mut StudioState,
         analytics: &AnalyticsController,
         palette: &mut PaletteState,
+        help_focus: &mut ModalFocusState,
         layout: &StudioLayout,
         counters: (u64, f64, usize),
+        dt: f32,
         mut action: StudioAction,
     ) -> StudioAction {
         action = action.or(dock::show_top_bar(ctx, state, layout));
@@ -217,7 +220,7 @@ impl PanelController {
             ctx,
             anchor,
             state,
-            analytics.cached_snapshot.as_ref(),
+            analytics.cached_snapshot.as_deref(),
             analytics.cache.order.as_ref(),
             &analytics.cache.order_orig_ids,
             analytics.cache.clusters.as_ref(),
@@ -233,15 +236,29 @@ impl PanelController {
             ctx,
             &mut state.chrome.toasts,
             Pos2::new(status_rect.center().x, status_rect.top() - 10.0),
+            dt,
+            state.chrome.lang,
+            state.chrome.toast_prefs,
         );
+        // Esc closes an open overlay first, then active toasts, then clears the selection.
         let overlay_open = palette.open || state.chrome.help_open;
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         action = action.or(show_palette(ctx, layout.screen, palette, state));
         let lang = state.chrome.lang;
-        show_help(ctx, layout.screen, &mut state.chrome.help_open, lang);
+        show_help(
+            ctx,
+            layout.screen,
+            &mut state.chrome.help_open,
+            help_focus,
+            lang,
+        );
         if escape && !overlay_open {
-            state.tool.selected_orig_id = None;
-            state.chrome.follow_selected = false;
+            if !state.chrome.toasts.is_empty() {
+                state.chrome.toasts.clear();
+            } else {
+                state.tool.selected_orig_id = None;
+                state.chrome.follow_selected = false;
+            }
         }
         action
     }
@@ -339,7 +356,7 @@ impl PanelController {
             egui::Margin {
                 left: 14,
                 right: 14,
-                top: 15,
+                top: 26,
                 bottom: 12,
             },
             |ui| {

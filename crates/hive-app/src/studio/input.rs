@@ -1,20 +1,22 @@
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use egui::{Key, Modifiers, ViewportCommand};
-use hive_analytics::{compute_order_metrics, compute_thermo};
+use hive_analytics::compute_thermo;
 use hive_core::{PresetInfo, RuntimeOverrides};
 use hive_gpu::CameraPreset;
 
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, RightTab, StudioState};
-use crate::studio::analytics_controller::AnalyticsController;
+use crate::config_io::read_yaml_file_bounded;
+use crate::studio::analytics_controller::{AnalyticsController, HEAVY_ANALYTICS_PARTICLE_CAP};
 use crate::studio::camera_controller::CameraController;
 use crate::studio::io_worker::{DialogKind, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelEvents};
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::{preset_text, studio_window_title};
-use crate::ui::palette::PaletteState;
+use crate::ui::palette::{ModalFocusState, PaletteState};
 use crate::ui::panels::PanelId;
 use crate::ui::themes::UiTone;
 use crate::ui::toasts::ToastKind;
@@ -80,7 +82,7 @@ pub fn reload_simulation_from_yaml(
             ) {
                 Ok((snap, stats)) => {
                     analytics.restart_analytics(state, &snap, stats);
-                    analytics.cached_snapshot = Some(snap);
+                    analytics.cached_snapshot = Some(Arc::new(snap));
                 }
                 Err(err) => sim.report_lock_error(state, &err),
             }
@@ -135,9 +137,9 @@ pub fn reset_simulation(
     match sim.reload_config(&cfg, &ov, state.sim.seed) {
         Ok((snap, stats)) => {
             analytics.restart_analytics(state, &snap, stats);
-            if state.analytics.auto_order && snap.len() <= 12_000 {
-                let ord = compute_order_metrics(&snap, None);
-                analytics.cache.set_order(ord, &snap);
+            let snap = Arc::new(snap);
+            if state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP {
+                analytics.enqueue_order_job(state, Arc::clone(&snap));
             }
             analytics.cached_snapshot = Some(snap);
         }
@@ -168,7 +170,7 @@ pub fn step_once(
                 analytics.last_stats.sum_virial,
             ));
             analytics.cache.msd_tracker.sample(&snap);
-            analytics.cached_snapshot = Some(snap);
+            analytics.cached_snapshot = Some(Arc::new(snap));
         }
         Err(err) => sim.report_lock_error(state, &err),
     }
@@ -198,7 +200,7 @@ pub fn process_global_inputs(
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
     }) {
-        match std::fs::read_to_string(&path) {
+        match read_yaml_file_bounded(&path) {
             Ok(text) => {
                 reload_simulation_from_yaml(
                     state,
@@ -248,6 +250,18 @@ pub fn process_global_inputs(
     }
     if ctx.egui_wants_keyboard_input() || palette_open {
         return StudioAction::None;
+    }
+    if state.chrome.help_open {
+        let close_help = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
+        });
+        return if close_help {
+            StudioAction::ToggleHelp
+        } else {
+            StudioAction::None
+        };
     }
     // A focused button takes Space itself (egui clicks it); don't toggle twice.
     let space_taken = ctx.memory(|m| m.focused().is_some());
@@ -310,6 +324,7 @@ pub fn apply_action(
     analytics: &mut AnalyticsController,
     io: &mut IoWorker,
     palette: &mut PaletteState,
+    help_focus: &mut ModalFocusState,
 ) {
     let lang = state.chrome.lang;
     let layout = panels.layout;
@@ -379,12 +394,27 @@ pub fn apply_action(
         StudioAction::ToggleRecording => io.toggle_recording(state, ctx),
         StudioAction::OpenPalette => {
             if palette.open {
-                palette.close();
+                palette.close(ctx);
             } else {
-                palette.open();
+                if state.chrome.help_open {
+                    state.chrome.help_open = false;
+                    help_focus.on_close(ctx);
+                }
+                palette.open(ctx);
             }
         }
-        StudioAction::ToggleHelp => state.chrome.help_open = !state.chrome.help_open,
+        StudioAction::ToggleHelp => {
+            if state.chrome.help_open {
+                state.chrome.help_open = false;
+                help_focus.on_close(ctx);
+            } else {
+                if palette.open {
+                    palette.close(ctx);
+                }
+                state.chrome.help_open = true;
+                help_focus.on_open(ctx);
+            }
+        }
         StudioAction::ToggleTransparency => {
             state.chrome.glass.transparency = !state.chrome.glass.transparency;
         }
@@ -509,6 +539,7 @@ mod tests {
         AnalyticsController,
         IoWorker,
         PaletteState,
+        ModalFocusState,
     ) {
         let preset = &builtin_presets()[0];
         let state = StudioState::from_yaml(
@@ -525,9 +556,10 @@ mod tests {
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let camera = CameraController::new(box_arr, is_3d);
         let panels = PanelController::default();
-        let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default(), None);
         let io = IoWorker::new();
         let palette = PaletteState::default();
+        let help_focus = ModalFocusState::default();
         (
             egui::Context::default(),
             state,
@@ -537,13 +569,23 @@ mod tests {
             analytics,
             io,
             palette,
+            help_focus,
         )
     }
 
     #[test]
     fn apply_action_dispatches_play_step_tool_and_color_mode() {
-        let (ctx, mut state, sim, mut camera, mut panels, mut analytics, mut io, mut palette) =
-            make_harness();
+        let (
+            ctx,
+            mut state,
+            sim,
+            mut camera,
+            mut panels,
+            mut analytics,
+            mut io,
+            mut palette,
+            mut help_focus,
+        ) = make_harness();
 
         assert!(!state.sim.paused);
         apply_action(
@@ -556,6 +598,7 @@ mod tests {
             &mut analytics,
             &mut io,
             &mut palette,
+            &mut help_focus,
         );
         assert!(state.sim.paused);
 
@@ -569,6 +612,7 @@ mod tests {
             &mut analytics,
             &mut io,
             &mut palette,
+            &mut help_focus,
         );
         apply_action(
             &ctx,
@@ -580,6 +624,7 @@ mod tests {
             &mut analytics,
             &mut io,
             &mut palette,
+            &mut help_focus,
         );
         apply_action(
             &ctx,
@@ -591,6 +636,7 @@ mod tests {
             &mut analytics,
             &mut io,
             &mut palette,
+            &mut help_focus,
         );
 
         assert_eq!(state.tool.active_tool, InteractiveTool::Vortex);
@@ -602,8 +648,17 @@ mod tests {
 
     #[test]
     fn reload_yaml_and_reset_simulation_work_without_gpu() {
-        let (ctx, mut state, sim, mut camera, mut panels, mut analytics, mut io, mut palette) =
-            make_harness();
+        let (
+            ctx,
+            mut state,
+            sim,
+            mut camera,
+            mut panels,
+            mut analytics,
+            mut io,
+            mut palette,
+            mut help_focus,
+        ) = make_harness();
 
         // Reload valid preset YAML carries interface state and reloads backend.
         state.chrome.panels.workbench.width = 333.0;
@@ -652,6 +707,7 @@ mod tests {
             &mut analytics,
             &mut io,
             &mut palette,
+            &mut help_focus,
         );
         assert!(state.tool.selected_orig_id.is_none());
         assert!(!state.chrome.follow_selected);
@@ -666,7 +722,7 @@ mod tests {
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 6, 0);
         let sim = MockSimBackend::new(snap.clone()).with_poisoned(true);
-        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default(), None);
 
         reset_simulation(&mut state, &sim, &mut analytics);
         assert!(

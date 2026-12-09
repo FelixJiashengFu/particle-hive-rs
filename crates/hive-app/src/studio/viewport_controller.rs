@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -347,7 +348,7 @@ impl ViewportController {
                             state.chrome.follow_selected = false;
                         }
                         state.tool.selected_orig_id = picked;
-                        analytics.cached_snapshot = Some(snap);
+                        analytics.cached_snapshot = Some(Arc::new(snap));
                     }
                     Err(err) => sim.report_lock_error(state, &err),
                 }

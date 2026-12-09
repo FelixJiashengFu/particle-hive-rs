@@ -87,6 +87,12 @@ impl MsdTracker {
             return pt;
         }
 
+        if let Some(&last) = self.history.last() {
+            if snapshot.sim_time <= last.time {
+                return last;
+            }
+        }
+
         let coords = snapshot_unwrapped_or_pos(snapshot);
         let mut sum_dr2 = 0.0f64;
         let mut matched = 0usize;

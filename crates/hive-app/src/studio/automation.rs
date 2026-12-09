@@ -8,13 +8,15 @@ use egui::ViewportCommand;
 use crate::app_state::{InteractiveTool, RightTab, StudioState};
 use crate::cli::{GuiArgs, UiDemo};
 use crate::studio::io_worker::save_color_image_png;
-use crate::ui::palette::PaletteState;
+use crate::ui::palette::{ModalFocusState, PaletteState};
 use crate::ui::themes::find_theme;
 
 /// Applies CLI `--theme`, `--layout`, and `--ui-demo` overrides to initial studio state.
 pub fn apply_startup_overrides(
+    ctx: &egui::Context,
     state: &mut StudioState,
     palette: &mut PaletteState,
+    help_focus: &mut ModalFocusState,
     gui_args: &GuiArgs,
 ) {
     if let Some(theme) = &gui_args.theme {
@@ -27,8 +29,11 @@ pub fn apply_startup_overrides(
         state.chrome.panels.apply_preset(layout.to_preset());
     }
     match gui_args.ui_demo {
-        Some(UiDemo::Palette) => palette.open(),
-        Some(UiDemo::Help) => state.chrome.help_open = true,
+        Some(UiDemo::Palette) => palette.open(ctx),
+        Some(UiDemo::Help) => {
+            state.chrome.help_open = true;
+            help_focus.on_open(ctx);
+        }
         Some(UiDemo::Analytics) => state.chrome.right_tab = RightTab::Analytics,
         Some(UiDemo::Brush) => state.tool.active_tool = InteractiveTool::Vortex,
         Some(UiDemo::Appearance) => state.chrome.right_tab = RightTab::Appearance,

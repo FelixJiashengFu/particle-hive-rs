@@ -700,3 +700,281 @@ bond_rules:
     assert_eq!(cfg_rt.individual[0].kind, ForceKind::Gravity);
     assert!((cfg_rt.individual[0].params.get("force").copied().unwrap() - (-0.25)).abs() < 1e-6);
 }
+
+#[test]
+fn yaml_size_cap_and_anchor_alias_rejection() {
+    // 1. Oversized YAML input (> MAX_YAML_BYTES) is rejected cleanly before deserialization
+    let oversized = format!("name: \"{}\"\n", "a".repeat(hive_core::MAX_YAML_BYTES + 1));
+    let err = parse_yaml_config(&oversized).expect_err("oversized YAML must fail");
+    assert!(
+        err.to_string().contains("exceeds maximum allowed size"),
+        "unexpected error: {err:#}"
+    );
+
+    // 2. Anchor/alias fanout bomb payload is rejected cleanly
+    let scalar = "A".repeat(16_384);
+    let mut bomb = String::new();
+    bomb.push_str(&format!("s: &s \"{scalar}\"\n"));
+    bomb.push_str(&format!("a: &a [{}]\n", vec!["*s"; 50].join(", ")));
+    bomb.push_str(&format!("b: [{}]\n", vec!["*a"; 50].join(", ")));
+    let err = parse_yaml_config(&bomb).expect_err("anchor/alias bomb must fail");
+    assert!(
+        err.to_string().contains("YAML anchors"),
+        "unexpected error: {err:#}"
+    );
+
+    // 3. Standalone alias, flow-context anchor/alias, JSON-like quoted key + anchor, and quote-spoofing attempts
+    let rejected_cases = [
+        ("alias_only", "simulation:\n  count: *missing\n"),
+        ("flow_anchor", "simulation: {a: &x 1, b: *x}\n"),
+        ("flow_compact", "simulation: {a:&x 1,b:*x}\n"),
+        ("quoted_key_anchor", "\"s\":&s \"AAA\"\n"),
+        (
+            "plain_scalar_quote_spoof_same_line",
+            "name: foo \"bar\ns: &s \"AAA\"\n",
+        ),
+        (
+            "plain_scalar_quote_spoof_multiline",
+            "name: foo\n  \"bar\ns: &s \"AAA\"\n",
+        ),
+        (
+            "plain_scalar_apostrophe_spoof",
+            "name: it's a test\ns: &s \"AAA\"\n",
+        ),
+        (
+            "after_block_scalar_exit",
+            "description: |\n  &safe_in_block\ns: &s \"AAA\"\n",
+        ),
+        (
+            "nested_seq_block_scalar_exit",
+            "items:\n  - - |\n      &safe_in_block\n    - &s \"AAA\"\n",
+        ),
+        ("tagged_anchor", "simulation:\n  count: !param &x 10\n"),
+    ];
+    for (case_name, payload) in rejected_cases {
+        let err = parse_yaml_config(payload)
+            .expect_err(&format!("case `{case_name}` should be rejected"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("YAML anchors") || msg.contains("YAML aliases"),
+            "case `{case_name}` had unexpected error: {msg}"
+        );
+    }
+
+    // 4. Valid YAML containing `&` and `*` inside quotes, comments, block scalars, and plain text parses cleanly
+    let valid_yaml = r##"
+# Comment with &anchor and *alias should be ignored
+name: "A &B and *C in double quotes with \"escaped &d *e\""
+description: |
+  Multiline literal block scalar:
+  &not_an_anchor
+  *not_an_alias
+simulation:
+  count: 16 # inline comment with &x *y
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size:
+    width: 40
+    height: 40
+particles:
+  A:
+    color: 'ff0000' # single-quoted with '&not_anchor' and '*not_alias'
+    radius: 1.0
+    distribution: 1
+interactions:
+  gravity:
+    "*": { force: -0.05 }
+"##;
+    let cfg = parse_yaml_config(valid_yaml).expect("valid YAML with quoted/block/comment &/*");
+    assert_eq!(
+        cfg.name,
+        "A &B and *C in double quotes with \"escaped &d *e\""
+    );
+    assert!(cfg.description.contains("&not_an_anchor"));
+    assert!(cfg.description.contains("*not_an_alias"));
+    assert_eq!(cfg.individual.len(), 1);
+    assert_eq!(cfg.individual[0].target, None);
+
+    // 5. Single-quoted multiline and folded block scalar `>-`, plus plain `A & B` and `2 * 3`
+    let valid_yaml_2 = r#"
+name: 'single quoted with ''escaped'' &anchor and
+  *alias across lines'
+description: >-
+  folded block with &foo and *bar
+simulation:
+  count: 8
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size: { width: 32, height: 32 }
+particles:
+  A & B:
+    color: "ffffff"
+    radius: 1.0
+    distribution: 1
+"#;
+    let cfg2 = parse_yaml_config(valid_yaml_2).expect("valid single-quoted & folded block YAML");
+    assert!(cfg2.name.contains("&anchor"));
+    assert!(cfg2.name.contains("*alias"));
+    assert!(cfg2.description.contains("&foo"));
+    assert_eq!(cfg2.species_names(), vec!["A & B"]);
+}
+
+#[test]
+fn passes_per_frame_validation_and_clamping() {
+    use hive_core::{RuntimeOverrides, MAX_PASSES_PER_FRAME};
+
+    let make_yaml = |passes: u32| {
+        format!(
+            r#"
+simulation:
+  count: 10
+  passesPerFrame: {passes}
+particles:
+  A:
+    mass: 1.0
+"#
+        )
+    };
+
+    // Out-of-range values produce ValidationLevel::Error.
+    for bad in [0u32, MAX_PASSES_PER_FRAME + 1, u32::MAX] {
+        let cfg = parse_yaml_config(&make_yaml(bad)).unwrap();
+        let msgs = validate_config(&cfg);
+        assert!(
+            msgs.iter()
+                .any(|m| m.level == ValidationLevel::Error && m.message.contains("passesPerFrame")),
+            "expected passesPerFrame validation error for {bad}, got {msgs:?}"
+        );
+    }
+
+    // Boundary values 1 and MAX_PASSES_PER_FRAME are valid.
+    for good in [1u32, MAX_PASSES_PER_FRAME] {
+        let cfg = parse_yaml_config(&make_yaml(good)).unwrap();
+        let errs: Vec<_> = validate_config(&cfg)
+            .into_iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .collect();
+        assert!(
+            errs.is_empty(),
+            "expected no errors for passesPerFrame={good}, got {errs:?}"
+        );
+    }
+
+    // apply_overrides clamps both override values and out-of-range base values.
+    let base_huge = parse_yaml_config(&make_yaml(u32::MAX)).unwrap();
+    let eff_default = base_huge.apply_overrides(&RuntimeOverrides::default());
+    assert_eq!(
+        eff_default.simulation.passes_per_frame,
+        MAX_PASSES_PER_FRAME
+    );
+
+    let mut ov = RuntimeOverrides::default();
+    ov.sim.passes_per_frame = Some(0);
+    assert_eq!(
+        base_huge.apply_overrides(&ov).simulation.passes_per_frame,
+        1
+    );
+
+    ov.sim.passes_per_frame = Some(u32::MAX);
+    assert_eq!(
+        base_huge.apply_overrides(&ov).simulation.passes_per_frame,
+        MAX_PASSES_PER_FRAME
+    );
+
+    // set_param_by_path clamps finite, infinite, and NaN float values safely.
+    let mut cfg = parse_yaml_config(&make_yaml(25)).unwrap();
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 0.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", -12.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 4_294_967_295.0));
+    assert_eq!(cfg.simulation.passes_per_frame, MAX_PASSES_PER_FRAME);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::INFINITY));
+    assert_eq!(cfg.simulation.passes_per_frame, MAX_PASSES_PER_FRAME);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::NEG_INFINITY));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 42.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 42);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::NAN));
+    assert_eq!(cfg.simulation.passes_per_frame, 42);
+}
+
+#[test]
+fn extreme_3d_boxes_auto_scale_without_overflow_or_panic() {
+    let overflow_yaml = r#"
+simulation:
+  count: 1
+  threeDimensions: true
+  minGridSize: 1.0
+  size:
+    width: 4194304.0
+    height: 4194304.0
+    depth: 1048576.0
+particles:
+  A:
+    mass: 1.0
+"#;
+    let cfg = parse_yaml_config(overflow_yaml).unwrap();
+    let msgs = validate_config(&cfg);
+    assert!(
+        msgs.iter().all(|m| m.level != ValidationLevel::Error),
+        "unexpected validation errors: {msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.level == ValidationLevel::Info && m.message.contains("auto-scaled")),
+        "expected auto-scale info message, got: {msgs:?}"
+    );
+
+    let (g, cells) = cfg.effective_grid();
+    let exact_cells = cells[0] as u128 * cells[1] as u128 * cells[2] as u128;
+    assert!(
+        g.is_finite() && g > 1.0,
+        "expected finite scaled grid_size, got {g}"
+    );
+    assert!(
+        exact_cells >= 1 && exact_cells <= hive_core::MAX_GRID_CELLS as u128,
+        "cells {cells:?} (product {exact_cells}) exceeded MAX_GRID_CELLS"
+    );
+
+    let mut sim = CpuSimulation::new(&cfg, 1);
+    sim.step(1);
+
+    // Also verify 1e20 and f32::MAX (isotropic and anisotropic) 3D boxes.
+    for dims in [
+        [1e20f32, 1e20, 1e20],
+        [f32::MAX, f32::MAX, f32::MAX],
+        [f32::MAX, 1.0, 1.0],
+        [f32::MAX, f32::MAX, 1.0],
+    ] {
+        let mut extreme = cfg.clone();
+        extreme.simulation.size.width = dims[0];
+        extreme.simulation.size.height = dims[1];
+        extreme.simulation.size.depth = dims[2];
+        extreme.simulation.min_grid_size = 1.0;
+
+        let msgs = validate_config(&extreme);
+        assert!(
+            msgs.iter()
+                .any(|m| m.level == ValidationLevel::Info && m.message.contains("auto-scaled")),
+            "expected auto-scale info message for dims {dims:?}, got: {msgs:?}"
+        );
+
+        let (eg, ecells) = extreme.effective_grid();
+        let prod = ecells[0] as u128 * ecells[1] as u128 * ecells[2] as u128;
+        assert!(
+            eg.is_finite() && eg > 0.0,
+            "expected finite positive grid_size for dims {dims:?}, got {eg}"
+        );
+        assert!(
+            prod >= 1 && prod <= hive_core::MAX_GRID_CELLS as u128,
+            "cells {ecells:?} (product {prod}) exceeded MAX_GRID_CELLS for dims {dims:?}"
+        );
+
+        let mut esim = CpuSimulation::new(&extreme, 1);
+        esim.step(1);
+    }
+}
