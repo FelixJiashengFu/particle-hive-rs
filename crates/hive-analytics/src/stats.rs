@@ -447,6 +447,8 @@ pub struct DensityProfile {
     pub segregation: f64,
 }
 
+const MAX_DENSITY_PROFILE_SPECIES: usize = 256;
+
 /// Slab densities along `axis` (0 = x, 1 = y, 2 = z) in `bins` slabs.
 pub fn density_profile(
     snapshot: &ParticleSnapshot,
@@ -456,27 +458,33 @@ pub fn density_profile(
     let bins = bins.clamp(4, 400);
     let axis = axis.min(if snapshot.is_3d { 2 } else { 1 });
     let len = snapshot.box_size[axis] as f64;
-    if len.is_nan() || len <= 0.0 || snapshot.is_empty() {
+    if !len.is_finite() || len <= 0.0 || snapshot.is_empty() {
         return None;
     }
-    let species = snapshot.species_names.len().max(
-        snapshot
-            .types
-            .iter()
-            .map(|&t| t as usize + 1)
-            .max()
-            .unwrap_or(1),
-    );
+    let mut species_ids: Vec<u32> = (0..snapshot.species_names.len().min(u32::MAX as usize))
+        .map(|i| i as u32)
+        .collect();
+    species_ids.extend(snapshot.types.iter().copied());
+    if snapshot.types.len() < snapshot.positions.len() || species_ids.is_empty() {
+        species_ids.push(0);
+    }
+    species_ids.sort_unstable();
+    species_ids.dedup();
+    species_ids.truncate(MAX_DENSITY_PROFILE_SPECIES);
+    let species = species_ids.len();
+
     let mut counts = vec![vec![0usize; bins]; species];
+    let mut total_counts = vec![0usize; bins];
     for (i, p) in snapshot.positions.iter().enumerate() {
         let x = p[axis] as f64;
         if !x.is_finite() {
             continue;
         }
-        let k = ((x.rem_euclid(len) / len) * bins as f64).floor() as usize;
-        let ty = snapshot.types.get(i).copied().unwrap_or(0) as usize;
-        if ty < species {
-            counts[ty][k.min(bins - 1)] += 1;
+        let bin = (((x.rem_euclid(len) / len) * bins as f64).floor() as usize).min(bins - 1);
+        total_counts[bin] += 1;
+        let ty = snapshot.types.get(i).copied().unwrap_or(0);
+        if let Ok(slot) = species_ids.binary_search(&ty) {
+            counts[slot][bin] += 1;
         }
     }
     let other: f64 = (0..if snapshot.is_3d { 3 } else { 2 })
@@ -490,18 +498,17 @@ pub fn density_profile(
     let per_species: Vec<(String, Vec<f64>)> = counts
         .iter()
         .enumerate()
-        .map(|(s, c)| {
+        .map(|(slot, c)| {
+            let raw_id = species_ids[slot];
             let name = snapshot
                 .species_names
-                .get(s)
+                .get(raw_id as usize)
                 .cloned()
-                .unwrap_or_else(|| format!("S{s}"));
+                .unwrap_or_else(|| format!("S{raw_id}"));
             (name, c.iter().map(|&v| v as f64 / slab).collect())
         })
         .collect();
-    let total: Vec<f64> = (0..bins)
-        .map(|k| counts.iter().map(|c| c[k]).sum::<usize>() as f64 / slab)
-        .collect();
+    let total: Vec<f64> = total_counts.iter().map(|&c| c as f64 / slab).collect();
     // Segregation: compare each slab's composition with the global one.
     let n_total: usize = counts.iter().map(|c| c.iter().sum::<usize>()).sum();
     let segregation = if species < 2 || n_total == 0 {

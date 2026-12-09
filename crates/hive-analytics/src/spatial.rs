@@ -3,6 +3,21 @@ use std::collections::HashMap;
 use hive_core::{BoundaryMode, ParticleSnapshot};
 
 const MAX_DENSE_CELLS: usize = 262_144;
+/// Upper bound on dense `orig_id`-indexed output vectors when `orig_ids` are sparse.
+pub(crate) const MAX_DENSE_ORIG_ID_LEN: usize = 1_048_576;
+
+#[inline]
+pub(crate) fn bounded_orig_id_len(snapshot: &ParticleSnapshot) -> usize {
+    let n = snapshot.len();
+    let max_oid = snapshot
+        .orig_ids
+        .iter()
+        .copied()
+        .max()
+        .map_or(0, |m| (m as usize).saturating_add(1));
+    let cap = n.max(MAX_DENSE_ORIG_ID_LEN);
+    max_oid.max(n).min(cap)
+}
 
 /// Spatial-hash cell grid supporting 2D/3D Periodic (MIC) and non-periodic particle queries.
 pub(crate) struct SpatialGrid {
@@ -164,10 +179,10 @@ impl SpatialGrid {
             max_p[2] = 0.0;
         }
 
-        let nx = ((max_p[0] - min_p[0]) / cell_size).floor().max(0.0) as u64 + 1;
-        let ny = ((max_p[1] - min_p[1]) / cell_size).floor().max(0.0) as u64 + 1;
+        let nx = (((max_p[0] - min_p[0]) / cell_size).floor().max(0.0) as u64).saturating_add(1);
+        let ny = (((max_p[1] - min_p[1]) / cell_size).floor().max(0.0) as u64).saturating_add(1);
         let nz = if is_3d {
-            ((max_p[2] - min_p[2]) / cell_size).floor().max(0.0) as u64 + 1
+            (((max_p[2] - min_p[2]) / cell_size).floor().max(0.0) as u64).saturating_add(1)
         } else {
             1
         };
@@ -277,18 +292,22 @@ impl SpatialGrid {
                     } else {
                         0
                     };
-                    let x0 = (cx - 1).max(0) as usize;
-                    let x1 = ((cx + 1).min(dims[0] as isize - 1)).max(0) as usize;
-                    let y0 = (cy - 1).max(0) as usize;
-                    let y1 = ((cy + 1).min(dims[1] as isize - 1)).max(0) as usize;
+                    let x0 = cx.saturating_sub(1).max(0) as usize;
+                    let x1 = cx.saturating_add(1).min(dims[0] as isize - 1);
+                    let y0 = cy.saturating_sub(1).max(0) as usize;
+                    let y1 = cy.saturating_add(1).min(dims[1] as isize - 1);
                     let (z0, z1) = if self.is_3d {
                         (
-                            (cz - 1).max(0) as usize,
-                            ((cz + 1).min(dims[2] as isize - 1)).max(0) as usize,
+                            cz.saturating_sub(1).max(0) as usize,
+                            cz.saturating_add(1).min(dims[2] as isize - 1),
                         )
                     } else {
                         (0, 0)
                     };
+                    if x1 < 0 || y1 < 0 || z1 < 0 {
+                        return;
+                    }
+                    let (x1, y1, z1) = (x1 as usize, y1 as usize, z1 as usize);
                     if x0 > x1 || y0 > y1 || z0 > z1 {
                         return;
                     }
@@ -308,9 +327,18 @@ impl SpatialGrid {
                 let (cx, cy, cz) = hash_cell_key(pos, self.cell_size, self.is_3d);
                 let z_range = if self.is_3d { -1..=1 } else { 0..=0 };
                 for dx in -1..=1 {
+                    let Some(nx) = cx.checked_add(dx) else {
+                        continue;
+                    };
                     for dy in -1..=1 {
+                        let Some(ny) = cy.checked_add(dy) else {
+                            continue;
+                        };
                         for dz in z_range.clone() {
-                            if let Some(list) = buckets.get(&(cx + dx, cy + dy, cz + dz)) {
+                            let Some(nz) = cz.checked_add(dz) else {
+                                continue;
+                            };
+                            if let Some(list) = buckets.get(&(nx, ny, nz)) {
                                 for &idx in list {
                                     visitor(idx);
                                 }
@@ -345,7 +373,7 @@ pub(crate) fn effective_box_volume(snapshot: &ParticleSnapshot, fallback_vol: f3
 }
 
 fn cap_dims(dims: &mut [usize; 3], is_3d: bool) {
-    while dims[0] * dims[1] * dims[2] > MAX_DENSE_CELLS {
+    while dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]) > MAX_DENSE_CELLS {
         if dims[0] >= dims[1] && (!is_3d || dims[0] >= dims[2]) && dims[0] > 1 {
             dims[0] = (dims[0] / 2).max(1);
         } else if (!is_3d || dims[1] >= dims[2]) && dims[1] > 1 {
@@ -423,4 +451,96 @@ fn prefix_sum_offsets(counts: &[usize]) -> Vec<usize> {
         offsets.push(acc);
     }
     offsets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot_with_positions(
+        positions: Vec<[f32; 3]>,
+        is_3d: bool,
+        boundary: BoundaryMode,
+        box_size: [f32; 3],
+    ) -> ParticleSnapshot {
+        ParticleSnapshot {
+            positions,
+            velocities: Vec::new(),
+            forces: Vec::new(),
+            potential_energies: Vec::new(),
+            unwrapped_positions: Vec::new(),
+            types: Vec::new(),
+            orig_ids: Vec::new(),
+            local_counts: Vec::new(),
+            cluster_ids: None,
+            step: 0,
+            sim_time: 0.0,
+            box_size,
+            is_3d,
+            boundary,
+            species_names: Vec::new(),
+            species_masses: Vec::new(),
+            species_radii: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn periodic_extreme_box_caps_dims_without_overflow() {
+        for is_3d in [false, true] {
+            let snap = snapshot_with_positions(
+                vec![[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]],
+                is_3d,
+                BoundaryMode::Periodic,
+                [1e38, 1e38, 1e38],
+            );
+            let grid = SpatialGrid::build(&snap, None, 1.0);
+            match &grid.backend {
+                GridBackend::Dense { dims, .. } => {
+                    assert!(dims[0] >= 1 && dims[1] >= 1 && dims[2] >= 1);
+                    assert!(dims[0] * dims[1] * dims[2] <= MAX_DENSE_CELLS);
+                }
+                GridBackend::Hash { .. } => panic!("periodic grid should use dense backend"),
+            }
+            let mut visited = Vec::new();
+            grid.for_each_candidate([0.0, 0.0, 0.0], |idx| visited.push(idx));
+            assert!(visited.contains(&0));
+        }
+    }
+
+    #[test]
+    fn non_periodic_saturated_span_falls_back_to_hash() {
+        let snap = snapshot_with_positions(
+            vec![[-1e38, -1e38, -1e38], [1e38, 1e38, 1e38]],
+            true,
+            BoundaryMode::SoftWall,
+            [100.0, 100.0, 100.0],
+        );
+        let grid = SpatialGrid::build(&snap, None, 1.0);
+        assert!(matches!(grid.backend, GridBackend::Hash { .. }));
+
+        let mut found_min = Vec::new();
+        grid.for_each_candidate([-1e38, -1e38, -1e38], |idx| found_min.push(idx));
+        assert!(found_min.contains(&0));
+
+        let mut found_max = Vec::new();
+        grid.for_each_candidate([1e38, 1e38, 1e38], |idx| found_max.push(idx));
+        assert!(found_max.contains(&1));
+    }
+
+    #[test]
+    fn dense_non_periodic_query_handles_extreme_out_of_bounds_positions() {
+        let snap = snapshot_with_positions(
+            vec![[0.0, 0.0, 0.0], [2.0, 2.0, 2.0]],
+            true,
+            BoundaryMode::SoftWall,
+            [10.0, 10.0, 10.0],
+        );
+        let grid = SpatialGrid::build(&snap, None, 1.0);
+        assert!(matches!(grid.backend, GridBackend::Dense { .. }));
+
+        let mut visited = Vec::new();
+        grid.for_each_candidate([-1e38, -1e38, -1e38], |idx| visited.push(idx));
+        grid.for_each_candidate([1e38, 1e38, 1e38], |idx| visited.push(idx));
+        assert!(visited.is_empty());
+    }
 }
