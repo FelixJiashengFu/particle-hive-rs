@@ -244,6 +244,59 @@ impl GpuSimulation {
         Ok(sim)
     }
 
+    /// Uploads a CPU `ParticleSnapshot` (positions, velocities, forces, types, and metadata)
+    /// directly into GPU buffers without stepping the GPU engine.
+    pub fn upload_snapshot(&mut self, snapshot: &ParticleSnapshot) -> anyhow::Result<()> {
+        let (particles, aux, next_orig_id) =
+            pack_snapshot_particles(&self.effective_config, snapshot);
+        let species_data = self.effective_config.to_gpu_species();
+        let pair_data = self.effective_config.try_to_gpu_pair_table()?;
+        let rxn_data = self.effective_config.to_gpu_reactions();
+        let (_, grid_cells) = self.effective_config.effective_grid();
+        let total_cells = grid_cells[0]
+            .saturating_mul(grid_cells[1])
+            .saturating_mul(grid_cells[2]);
+
+        let need_realloc = particles.len() > self.buffers.particle_cap
+            || species_data.len() > self.buffers.species_cap
+            || rxn_data.len() > self.buffers.reaction_cap;
+
+        if need_realloc {
+            self.buffers = GpuBuffers::allocate(
+                &self.device,
+                &self.queue,
+                &mut self.pipelines,
+                particles.len(),
+                species_data.len(),
+                rxn_data.len(),
+                total_cells,
+            )?;
+        } else if total_cells != self.buffers.total_cells {
+            self.buffers.refresh_prefix_sum_count(
+                &self.device,
+                &self.queue,
+                &mut self.pipelines,
+                total_cells,
+            );
+        }
+
+        // Always bump generation and drop staging rings on snapshot upload so any in-flight
+        // async readbacks or background analytics jobs from the previous state are discarded.
+        self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.snapshot_ring.clear();
+        self.inspect_ring.clear();
+
+        self.particle_count = particles.len() as u32;
+        self.next_orig_id = next_orig_id;
+        self.step_count = snapshot.step;
+        self.sim_time = snapshot.sim_time;
+        self.grid_dirty = true;
+        self.local_count_fresh = false;
+
+        self.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        Ok(())
+    }
+
     pub fn id(&self) -> u64 {
         self.id
     }

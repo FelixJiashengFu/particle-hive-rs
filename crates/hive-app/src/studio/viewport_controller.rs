@@ -10,6 +10,9 @@ use hive_gpu::{
 
 use crate::app_state::{InteractiveTool, StudioState};
 use crate::cli::ColorModeChoice;
+use crate::orchestration::{
+    backdrop_from_appearance, build_visual_options as build_shared_visual_options,
+};
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
@@ -111,33 +114,15 @@ impl ViewportController {
         state: &StudioState,
         brush_preview: Option<BrushPreview>,
     ) -> VisualOptions {
-        let v = &state.visuals;
-        let style = state.appearance.backdrop_style(self.pixels_per_point);
-        let bg = style.stops[1];
-        VisualOptions {
-            color_mode: v.color_mode.to_gpu(),
-            colormap: v.colormap.to_gpu(),
-            sphere_scale: v.sphere_scale,
-            bond_radius_scale: v.bond_radius_scale,
-            show_bonds: v.show_bonds,
-            show_box: v.show_box,
-            show_grid: v.show_grid,
-            show_hidden_sites: v.show_hidden_sites,
-            show_trails: v.show_trails,
-            trail_length: v.trail_length,
-            ambient: v.ambient,
-            fog_strength: if state.sim.effective_config.simulation.three_dimensions {
-                v.fog_strength
-            } else {
-                v.fog_strength * 0.25
-            },
-            background_color: [bg[0], bg[1], bg[2], 1.0],
-            background: hive_gpu::SceneBackground::Styled(style),
-            selected_orig_id: state.tool.selected_orig_id,
+        let (bg_color, bg) = backdrop_from_appearance(&state.appearance, self.pixels_per_point);
+        build_shared_visual_options(
+            &state.visuals,
+            state.sim.effective_config.simulation.three_dimensions,
+            bg_color,
+            bg,
+            state.tool.selected_orig_id,
             brush_preview,
-            color_range_min: v.range_lock.then_some(v.range_min),
-            color_range_max: v.range_lock.then_some(v.range_max),
-        }
+        )
     }
 
     /// The live data range of the current colour mode, from the cached snapshot.
