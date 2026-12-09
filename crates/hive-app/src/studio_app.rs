@@ -19,7 +19,9 @@ use hive_gpu::{
 };
 
 use crate::actions::{CameraAction, StudioAction};
-use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs};
+use crate::app_state::{
+    InteractiveTool, LeftTab, RecordingState, RightTab, SingleKeyShortcutMode, StudioState, UiPrefs,
+};
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
@@ -1130,22 +1132,8 @@ impl StudioApp {
             }
         }
 
-        // Command shortcuts work even while a text field has focus.
-        let cmd = ctx.input_mut(|i| {
-            if i.consume_key(Modifiers::COMMAND, Key::K) {
-                StudioAction::OpenPalette
-            } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
-                StudioAction::SaveStudioScreenshot
-            } else if i.consume_key(Modifiers::COMMAND, Key::S) {
-                StudioAction::SaveYaml
-            } else if i.consume_key(Modifiers::COMMAND, Key::O) {
-                StudioAction::OpenYaml
-            } else if i.consume_key(Modifiers::NONE, Key::F1) {
-                StudioAction::ToggleHelp
-            } else {
-                StudioAction::None
-            }
-        });
+        // Command shortcuts work even while a text field has focus and in every shortcut mode.
+        let cmd = ctx.input_mut(match_command_shortcut);
         if !cmd.is_none() {
             return cmd;
         }
@@ -1154,52 +1142,8 @@ impl StudioApp {
         }
         // A focused button takes Space itself (egui clicks it); don't toggle twice.
         let space_taken = ctx.memory(|m| m.focused().is_some());
-        ctx.input(|i| {
-            let plain = i.modifiers.is_none();
-            let tool_keys = [
-                (Key::Num1, InteractiveTool::Orbit),
-                (Key::Num2, InteractiveTool::Inspect),
-                (Key::Num3, InteractiveTool::Attract),
-                (Key::Num4, InteractiveTool::Repel),
-                (Key::Num5, InteractiveTool::Vortex),
-                (Key::Num6, InteractiveTool::Heat),
-                (Key::Num7, InteractiveTool::Freeze),
-                (Key::Num8, InteractiveTool::Spawn),
-            ];
-            if let Some(tool) = tool_keys
-                .into_iter()
-                .find_map(|(k, t)| (plain && i.key_pressed(k)).then_some(t))
-            {
-                return StudioAction::SetTool(tool);
-            }
-            let help = i
-                .events
-                .iter()
-                .any(|e| matches!(e, egui::Event::Text(t) if t == "?"));
-            if help {
-                StudioAction::ToggleHelp
-            } else if i.key_pressed(Key::Space) && !space_taken {
-                StudioAction::TogglePlay
-            } else if plain && i.key_pressed(Key::R) {
-                StudioAction::ResetSim
-            } else if i.key_pressed(Key::Period) {
-                StudioAction::StepOnce
-            } else if plain && i.key_pressed(Key::F) {
-                StudioAction::Camera(CameraAction::Fit)
-            } else if plain && i.key_pressed(Key::A) {
-                StudioAction::ToggleAutoRotate
-            } else if plain && i.key_pressed(Key::G) {
-                StudioAction::ToggleFollow
-            } else if plain && i.key_pressed(Key::T) {
-                StudioAction::ToggleTone
-            } else if i.key_pressed(Key::OpenBracket) {
-                StudioAction::ToggleLeft
-            } else if i.key_pressed(Key::CloseBracket) {
-                StudioAction::ToggleRight
-            } else {
-                StudioAction::None
-            }
-        })
+        let mode = self.state.single_key_shortcuts;
+        ctx.input(|i| match_single_key_shortcut(i, mode, space_taken))
     }
 
     fn apply_action(&mut self, ctx: &egui::Context, action: StudioAction) {
@@ -1264,6 +1208,29 @@ impl StudioApp {
             StudioAction::ToggleHelp => self.state.help_open = !self.state.help_open,
             StudioAction::ToggleTransparency => {
                 self.state.glass.transparency = !self.state.glass.transparency;
+            }
+            StudioAction::SetSingleKeyShortcutMode(mode) => {
+                self.state.single_key_shortcuts = mode;
+                self.state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("单键快捷键", "Single-key shortcuts"),
+                        mode.label(lang)
+                    ),
+                    ToastKind::Info,
+                );
+            }
+            StudioAction::CycleSingleKeyShortcutMode => {
+                let next = self.state.single_key_shortcuts.cycle();
+                self.state.single_key_shortcuts = next;
+                self.state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("单键快捷键", "Single-key shortcuts"),
+                        next.label(lang)
+                    ),
+                    ToastKind::Info,
+                );
             }
             StudioAction::SetColorMode(mode) => {
                 self.state.visuals.color_mode = mode;
@@ -2186,7 +2153,13 @@ impl eframe::App for StudioApp {
         let palette_action = show_palette(&ctx, screen, &mut self.palette, &self.state);
         action = action.or(palette_action);
         let lang = self.state.lang;
-        show_help(&ctx, screen, &mut self.state.help_open, lang);
+        show_help(
+            &ctx,
+            screen,
+            &mut self.state.help_open,
+            &mut self.state.single_key_shortcuts,
+            lang,
+        );
         if escape && !overlay_open {
             self.state.selected_orig_id = None;
             self.state.follow_selected = false;
@@ -2210,6 +2183,102 @@ impl eframe::App for StudioApp {
         }
 
         self.handle_automated_exit_and_screenshot(&ctx);
+    }
+}
+
+/// Non-character and modifier-based command shortcuts that remain active in every mode.
+fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
+    if i.consume_key(Modifiers::COMMAND, Key::K) {
+        StudioAction::OpenPalette
+    } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+        StudioAction::SaveStudioScreenshot
+    } else if i.consume_key(Modifiers::COMMAND, Key::S) {
+        StudioAction::SaveYaml
+    } else if i.consume_key(Modifiers::COMMAND, Key::O) {
+        StudioAction::OpenYaml
+    } else if i.consume_key(Modifiers::NONE, Key::F1) {
+        StudioAction::ToggleHelp
+    } else {
+        StudioAction::None
+    }
+}
+
+/// Shared mode-aware matcher for all 18 single-character shortcuts
+/// (`1`-`8`, `?`, `Space`, `R`, `.`, `F`, `A`, `G`, `T`, `[`, `]`).
+fn match_single_key_shortcut(
+    i: &egui::InputState,
+    mode: SingleKeyShortcutMode,
+    space_taken: bool,
+) -> StudioAction {
+    if mode == SingleKeyShortcutMode::Disabled {
+        return StudioAction::None;
+    }
+    let required = match mode {
+        SingleKeyShortcutMode::Enabled => Modifiers::NONE,
+        SingleKeyShortcutMode::RequireAlt => Modifiers::ALT,
+        SingleKeyShortcutMode::Disabled => unreachable!(),
+    };
+    let matches_key = |key: Key| i.modifiers.matches_exact(required) && i.key_pressed(key);
+
+    let tool_keys = [
+        (Key::Num1, InteractiveTool::Orbit),
+        (Key::Num2, InteractiveTool::Inspect),
+        (Key::Num3, InteractiveTool::Attract),
+        (Key::Num4, InteractiveTool::Repel),
+        (Key::Num5, InteractiveTool::Vortex),
+        (Key::Num6, InteractiveTool::Heat),
+        (Key::Num7, InteractiveTool::Freeze),
+        (Key::Num8, InteractiveTool::Spawn),
+    ];
+    if let Some(tool) = tool_keys
+        .into_iter()
+        .find_map(|(k, t)| matches_key(k).then_some(t))
+    {
+        return StudioAction::SetTool(tool);
+    }
+
+    let help = match mode {
+        SingleKeyShortcutMode::Enabled => {
+            let no_other_mods = i.modifiers.matches_exact(Modifiers::NONE)
+                || i.modifiers.matches_exact(Modifiers::SHIFT);
+            no_other_mods
+                && (i.key_pressed(Key::Questionmark)
+                    || (i.modifiers.matches_exact(Modifiers::SHIFT) && i.key_pressed(Key::Slash))
+                    || i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Text(t) if t == "?")))
+        }
+        SingleKeyShortcutMode::RequireAlt => {
+            let alt_only = i.modifiers.matches_exact(Modifiers::ALT);
+            let alt_shift = i.modifiers.matches_exact(Modifiers::ALT | Modifiers::SHIFT);
+            ((alt_only || alt_shift) && i.key_pressed(Key::Questionmark))
+                || (alt_shift && i.key_pressed(Key::Slash))
+        }
+        SingleKeyShortcutMode::Disabled => false,
+    };
+
+    if help {
+        StudioAction::ToggleHelp
+    } else if matches_key(Key::Space) && !(mode == SingleKeyShortcutMode::Enabled && space_taken) {
+        StudioAction::TogglePlay
+    } else if matches_key(Key::R) {
+        StudioAction::ResetSim
+    } else if matches_key(Key::Period) {
+        StudioAction::StepOnce
+    } else if matches_key(Key::F) {
+        StudioAction::Camera(CameraAction::Fit)
+    } else if matches_key(Key::A) {
+        StudioAction::ToggleAutoRotate
+    } else if matches_key(Key::G) {
+        StudioAction::ToggleFollow
+    } else if matches_key(Key::T) {
+        StudioAction::ToggleTone
+    } else if matches_key(Key::OpenBracket) {
+        StudioAction::ToggleLeft
+    } else if matches_key(Key::CloseBracket) {
+        StudioAction::ToggleRight
+    } else {
+        StudioAction::None
     }
 }
 
@@ -2278,5 +2347,336 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    fn key_raw_input(key: Key, modifiers: Modifiers) -> (egui::RawInput, Modifiers) {
+        (
+            egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            },
+            modifiers,
+        )
+    }
+
+    fn run_single_key(
+        (raw, modifiers): (egui::RawInput, Modifiers),
+        mode: SingleKeyShortcutMode,
+        space_taken: bool,
+    ) -> StudioAction {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(raw);
+        ctx.input_mut(|i| i.modifiers = modifiers);
+        let action = ctx.input(|i| match_single_key_shortcut(i, mode, space_taken));
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        action
+    }
+
+    fn run_command_key((raw, modifiers): (egui::RawInput, Modifiers)) -> StudioAction {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(raw);
+        ctx.input_mut(|i| i.modifiers = modifiers);
+        let action = ctx.input_mut(match_command_shortcut);
+        let mut out = ctx.end_pass();
+        out.textures_delta.clear();
+        action
+    }
+
+    fn action_discriminant(action: StudioAction) -> &'static str {
+        match action {
+            StudioAction::None => "None",
+            StudioAction::TogglePlay => "TogglePlay",
+            StudioAction::StepOnce => "StepOnce",
+            StudioAction::ResetSim => "ResetSim",
+            StudioAction::SetTool(InteractiveTool::Orbit) => "Tool1",
+            StudioAction::SetTool(InteractiveTool::Inspect) => "Tool2",
+            StudioAction::SetTool(InteractiveTool::Attract) => "Tool3",
+            StudioAction::SetTool(InteractiveTool::Repel) => "Tool4",
+            StudioAction::SetTool(InteractiveTool::Vortex) => "Tool5",
+            StudioAction::SetTool(InteractiveTool::Heat) => "Tool6",
+            StudioAction::SetTool(InteractiveTool::Freeze) => "Tool7",
+            StudioAction::SetTool(InteractiveTool::Spawn) => "Tool8",
+            StudioAction::ToggleHelp => "ToggleHelp",
+            StudioAction::Camera(CameraAction::Fit) => "Fit",
+            StudioAction::ToggleAutoRotate => "ToggleAutoRotate",
+            StudioAction::ToggleFollow => "ToggleFollow",
+            StudioAction::ToggleTone => "ToggleTone",
+            StudioAction::ToggleLeft => "ToggleLeft",
+            StudioAction::ToggleRight => "ToggleRight",
+            StudioAction::OpenPalette => "OpenPalette",
+            StudioAction::OpenYaml => "OpenYaml",
+            StudioAction::SaveYaml => "SaveYaml",
+            StudioAction::SaveStudioScreenshot => "SaveStudioScreenshot",
+            _ => "Other",
+        }
+    }
+
+    #[test]
+    fn all_18_single_key_shortcuts_respect_mode_and_exact_modifiers() {
+        let bindings: [(Key, &str); 17] = [
+            (Key::Num1, "Tool1"),
+            (Key::Num2, "Tool2"),
+            (Key::Num3, "Tool3"),
+            (Key::Num4, "Tool4"),
+            (Key::Num5, "Tool5"),
+            (Key::Num6, "Tool6"),
+            (Key::Num7, "Tool7"),
+            (Key::Num8, "Tool8"),
+            (Key::Space, "TogglePlay"),
+            (Key::R, "ResetSim"),
+            (Key::Period, "StepOnce"),
+            (Key::F, "Fit"),
+            (Key::A, "ToggleAutoRotate"),
+            (Key::G, "ToggleFollow"),
+            (Key::T, "ToggleTone"),
+            (Key::OpenBracket, "ToggleLeft"),
+            (Key::CloseBracket, "ToggleRight"),
+        ];
+
+        for (key, expected) in bindings {
+            // Enabled: unmodified fires; Alt / Ctrl / Shift do not.
+            assert_eq!(
+                action_discriminant(run_single_key(
+                    key_raw_input(key, Modifiers::NONE),
+                    SingleKeyShortcutMode::Enabled,
+                    false
+                )),
+                expected,
+                "{key:?} should fire in Enabled mode"
+            );
+            for extra in [Modifiers::ALT, Modifiers::CTRL, Modifiers::SHIFT] {
+                assert_eq!(
+                    action_discriminant(run_single_key(
+                        key_raw_input(key, extra),
+                        SingleKeyShortcutMode::Enabled,
+                        false
+                    )),
+                    "None",
+                    "{key:?} with {extra:?} must not fire in Enabled mode"
+                );
+            }
+
+            // RequireAlt: Alt fires; unmodified / Ctrl+Alt / Alt+Shift do not.
+            assert_eq!(
+                action_discriminant(run_single_key(
+                    key_raw_input(key, Modifiers::ALT),
+                    SingleKeyShortcutMode::RequireAlt,
+                    false
+                )),
+                expected,
+                "Alt+{key:?} should fire in RequireAlt mode"
+            );
+            for wrong in [
+                Modifiers::NONE,
+                Modifiers::CTRL,
+                Modifiers::ALT | Modifiers::CTRL,
+                Modifiers::ALT | Modifiers::SHIFT,
+            ] {
+                assert_eq!(
+                    action_discriminant(run_single_key(
+                        key_raw_input(key, wrong),
+                        SingleKeyShortcutMode::RequireAlt,
+                        false
+                    )),
+                    "None",
+                    "{key:?} with {wrong:?} must not fire in RequireAlt mode"
+                );
+            }
+
+            // Disabled: neither unmodified nor Alt fires.
+            assert_eq!(
+                action_discriminant(run_single_key(
+                    key_raw_input(key, Modifiers::NONE),
+                    SingleKeyShortcutMode::Disabled,
+                    false
+                )),
+                "None",
+                "{key:?} must not fire in Disabled mode"
+            );
+            assert_eq!(
+                action_discriminant(run_single_key(
+                    key_raw_input(key, Modifiers::ALT),
+                    SingleKeyShortcutMode::Disabled,
+                    false
+                )),
+                "None",
+                "Alt+{key:?} must not fire in Disabled mode"
+            );
+        }
+
+        // Focused button suppresses Space in Enabled mode, but not Alt+Space in RequireAlt.
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Space, Modifiers::NONE),
+                SingleKeyShortcutMode::Enabled,
+                true
+            )),
+            "None"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Space, Modifiers::ALT),
+                SingleKeyShortcutMode::RequireAlt,
+                true
+            )),
+            "TogglePlay"
+        );
+    }
+
+    #[test]
+    fn question_mark_shortcut_handles_shift_and_modifiers_across_modes() {
+        let text_question = |modifiers: Modifiers| {
+            (
+                egui::RawInput {
+                    events: vec![egui::Event::Text("?".to_string())],
+                    ..Default::default()
+                },
+                modifiers,
+            )
+        };
+
+        // Enabled: plain/shifted ? works; Ctrl+? and Alt+? do not.
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Questionmark, Modifiers::SHIFT),
+                SingleKeyShortcutMode::Enabled,
+                false
+            )),
+            "ToggleHelp"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Slash, Modifiers::SHIFT),
+                SingleKeyShortcutMode::Enabled,
+                false
+            )),
+            "ToggleHelp"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                text_question(Modifiers::SHIFT),
+                SingleKeyShortcutMode::Enabled,
+                false
+            )),
+            "ToggleHelp"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                text_question(Modifiers::CTRL),
+                SingleKeyShortcutMode::Enabled,
+                false
+            )),
+            "None"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Questionmark, Modifiers::ALT),
+                SingleKeyShortcutMode::Enabled,
+                false
+            )),
+            "None"
+        );
+
+        // RequireAlt: Alt+? and Alt+Shift+/ work without Event::Text("?"); plain ? and Alt+/ do not.
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Questionmark, Modifiers::ALT),
+                SingleKeyShortcutMode::RequireAlt,
+                false
+            )),
+            "ToggleHelp"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Questionmark, Modifiers::ALT | Modifiers::SHIFT),
+                SingleKeyShortcutMode::RequireAlt,
+                false
+            )),
+            "ToggleHelp"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Slash, Modifiers::ALT | Modifiers::SHIFT),
+                SingleKeyShortcutMode::RequireAlt,
+                false
+            )),
+            "ToggleHelp"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Slash, Modifiers::ALT),
+                SingleKeyShortcutMode::RequireAlt,
+                false
+            )),
+            "None"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                text_question(Modifiers::SHIFT),
+                SingleKeyShortcutMode::RequireAlt,
+                false
+            )),
+            "None"
+        );
+
+        // Disabled: none of the ? combinations fire.
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Questionmark, Modifiers::SHIFT),
+                SingleKeyShortcutMode::Disabled,
+                false
+            )),
+            "None"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Questionmark, Modifiers::ALT),
+                SingleKeyShortcutMode::Disabled,
+                false
+            )),
+            "None"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                key_raw_input(Key::Slash, Modifiers::ALT | Modifiers::SHIFT),
+                SingleKeyShortcutMode::Disabled,
+                false
+            )),
+            "None"
+        );
+    }
+
+    #[test]
+    fn command_shortcuts_remain_active_regardless_of_single_key_mode() {
+        assert_eq!(
+            action_discriminant(run_command_key(key_raw_input(Key::K, Modifiers::COMMAND))),
+            "OpenPalette"
+        );
+        assert_eq!(
+            action_discriminant(run_command_key(key_raw_input(Key::O, Modifiers::COMMAND))),
+            "OpenYaml"
+        );
+        assert_eq!(
+            action_discriminant(run_command_key(key_raw_input(Key::S, Modifiers::COMMAND))),
+            "SaveYaml"
+        );
+        assert_eq!(
+            action_discriminant(run_command_key(key_raw_input(
+                Key::S,
+                Modifiers::COMMAND | Modifiers::SHIFT
+            ))),
+            "SaveStudioScreenshot"
+        );
+        assert_eq!(
+            action_discriminant(run_command_key(key_raw_input(Key::F1, Modifiers::NONE))),
+            "ToggleHelp"
+        );
     }
 }

@@ -155,6 +155,7 @@ pub fn show_top_bar(
 ) -> StudioAction {
     let mut action = StudioAction::None;
     let lang = state.lang;
+    let shortcut_mode = state.single_key_shortcuts;
     let s = layout.screen;
     let y = s.top() + MARGIN;
 
@@ -164,37 +165,40 @@ pub fn show_top_bar(
         Align2::LEFT_TOP,
         Pos2::new(s.left() + MARGIN, y),
         |ui| {
+            let workbench_tip = shortcut_mode.format_tooltip(
+                lang.tr("工作台面板（预设/参数/退火/YAML）", "Workbench panel"),
+                "[",
+            );
             if icon(
                 ui,
                 Icon::SidebarLeft,
                 state.panels.workbench.open,
-                lang.tr("工作台面板（预设/参数/退火/YAML）  [", "Workbench panel  ["),
+                &workbench_tip,
             ) {
                 action = StudioAction::ToggleLeft;
             }
             glass::hairline_v(ui, 30.0);
             let (which, tip) = if state.paused {
-                (Icon::Play, lang.tr("运行 (Space)", "Play (Space)"))
+                (
+                    Icon::Play,
+                    shortcut_mode.format_tooltip(lang.tr("运行", "Play"), "Space"),
+                )
             } else {
-                (Icon::Pause, lang.tr("暂停 (Space)", "Pause (Space)"))
+                (
+                    Icon::Pause,
+                    shortcut_mode.format_tooltip(lang.tr("暂停", "Pause"), "Space"),
+                )
             };
-            if icon(ui, which, !state.paused, tip) {
+            if icon(ui, which, !state.paused, &tip) {
                 action = StudioAction::TogglePlay;
             }
-            if icon(
-                ui,
-                Icon::Step,
-                false,
-                lang.tr("单步推进 (.)", "Step one pass (.)"),
-            ) {
+            let step_tip = shortcut_mode.format_tooltip(lang.tr("单步推进", "Step one pass"), ".");
+            if icon(ui, Icon::Step, false, &step_tip) {
                 action = StudioAction::StepOnce;
             }
-            if icon(
-                ui,
-                Icon::Reset,
-                false,
-                lang.tr("重置模拟 (R)", "Reset simulation (R)"),
-            ) {
+            let reset_tip =
+                shortcut_mode.format_tooltip(lang.tr("重置模拟", "Reset simulation"), "R");
+            if icon(ui, Icon::Reset, false, &reset_tip) {
                 action = StudioAction::ResetSim;
             }
             let recording = state.recording.is_some();
@@ -377,11 +381,15 @@ pub fn show_top_bar(
             }
             layout_menu(ui, state, &mut action);
             glass::hairline_v(ui, 30.0);
+            let inspector_tip = shortcut_mode.format_tooltip(
+                lang.tr("检视器面板（视觉/分析/外观）", "Inspector panel"),
+                "]",
+            );
             if icon(
                 ui,
                 Icon::SidebarRight,
                 state.panels.inspector.open,
-                lang.tr("检视器面板（视觉/分析/外观）  ]", "Inspector panel  ]"),
+                &inspector_tip,
             ) {
                 action = StudioAction::ToggleRight;
             }
@@ -431,7 +439,9 @@ pub fn show_tool_rail(
                 |p, i, r, c| icons::paint(p, Icon::for_tool(InteractiveTool::ALL[i]), r, c),
                 |i| {
                     let t = InteractiveTool::ALL[i];
-                    format!("{}  ({})", tool_label(lang, t), t.shortcut())
+                    state
+                        .single_key_shortcuts
+                        .format_tooltip(tool_label(lang, t), t.shortcut())
                 },
             )
         },
@@ -637,29 +647,28 @@ pub fn show_camera_pill(
                         .on_hover_text(tip)
                         .clicked()
                 };
-                if small(
-                    ui,
-                    Icon::Fit,
-                    false,
-                    lang.tr("自适应取景 (F)", "Fit to the free space (F)"),
-                ) {
+                let shortcut_mode = state.single_key_shortcuts;
+                let fit_tip = shortcut_mode
+                    .format_tooltip(lang.tr("自适应取景", "Fit to the free space"), "F");
+                if small(ui, Icon::Fit, false, &fit_tip) {
                     action = StudioAction::Camera(CameraAction::Fit);
                 }
-                if small(
-                    ui,
-                    Icon::AutoRotate,
-                    state.auto_rotate,
-                    lang.tr("自动旋转 (A)", "Auto-rotate (A)"),
-                ) {
+                let rotate_tip =
+                    shortcut_mode.format_tooltip(lang.tr("自动旋转", "Auto-rotate"), "A");
+                if small(ui, Icon::AutoRotate, state.auto_rotate, &rotate_tip) {
                     action = StudioAction::ToggleAutoRotate;
                 }
                 let follow_tip = if has_selection {
-                    lang.tr("相机跟随选中粒子 (G)", "Follow the selected particle (G)")
+                    shortcut_mode.format_tooltip(
+                        lang.tr("相机跟随选中粒子", "Follow the selected particle"),
+                        "G",
+                    )
                 } else {
                     lang.tr("先点击选中一个粒子", "Click a particle first")
+                        .to_string()
                 };
                 let follow = ui.add_enabled_ui(has_selection, |ui| {
-                    small(ui, Icon::Follow, state.follow_selected, follow_tip)
+                    small(ui, Icon::Follow, state.follow_selected, &follow_tip)
                 });
                 if follow.inner {
                     action = StudioAction::ToggleFollow;
