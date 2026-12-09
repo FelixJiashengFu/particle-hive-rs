@@ -21,7 +21,7 @@ use hive_gpu::{
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs};
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
-use crate::config_io::LoadedConfig;
+use crate::config_io::{read_yaml_file_bounded, LoadedConfig};
 use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
@@ -616,7 +616,7 @@ impl StudioApp {
             .add_filter("YAML Config", &["yml", "yaml"])
             .pick_file()
         {
-            match std::fs::read_to_string(&path) {
+            match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
                     self.state.notify(
@@ -1111,7 +1111,7 @@ impl StudioApp {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
         }) {
-            match std::fs::read_to_string(&path) {
+            match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
                     self.state.notify(
