@@ -8,8 +8,9 @@ use hive_core::serialize_yaml_config;
 use crate::app_state::{RecordingState, StudioState};
 use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
-    build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
-    SummaryContext,
+    build_summary_json, save_clusters_csv, save_density_profile_csv, save_msd_csv,
+    save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_summary_json,
+    save_thermo_csv, save_velocity_csv, save_xyz, SummaryContext,
 };
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
@@ -32,6 +33,12 @@ pub enum DialogKind {
     ExportCsv,
     ExportJson,
     ExportClustersCsv,
+    ExportSpeedsCsv,
+    ExportRdfCsv,
+    ExportMsdCsv,
+    ExportOrderHistoryCsv,
+    ExportStructureFactorCsv,
+    ExportDensityProfileCsv,
     PickRecordingDir,
 }
 
@@ -243,7 +250,18 @@ impl IoWorker {
                 self.request_studio_screenshot(ctx, path);
             }
             DialogKind::ExportXyz => match sim.readback_snapshot() {
-                Ok(snap) => match save_xyz(&path, &snap, &state.sim.effective_config, false) {
+                Ok(snap) => match save_xyz(
+                    &path,
+                    &snap,
+                    &state.sim.effective_config,
+                    analytics
+                        .cache
+                        .order
+                        .as_ref()
+                        .filter(|_| analytics.cache.order_orig_ids == snap.orig_ids),
+                    analytics.cache.clusters.as_ref(),
+                    false,
+                ) {
                     Ok(()) => state.notify(
                         format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                         ToastKind::Success,
@@ -256,7 +274,8 @@ impl IoWorker {
                 Err(err) => sim.report_lock_error(state, &err),
             },
             DialogKind::ExportCsv => {
-                match save_thermo_csv(&path, &analytics.cache.thermo_history) {
+                let species_names = state.sim.effective_config.species_names();
+                match save_thermo_csv(&path, &analytics.cache.thermo_history, &species_names) {
                     Ok(()) => state.notify(
                         format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                         ToastKind::Success,
@@ -317,6 +336,58 @@ impl IoWorker {
                         ),
                         true,
                     ),
+                }
+            }
+            DialogKind::ExportSpeedsCsv
+            | DialogKind::ExportRdfCsv
+            | DialogKind::ExportMsdCsv
+            | DialogKind::ExportOrderHistoryCsv
+            | DialogKind::ExportStructureFactorCsv
+            | DialogKind::ExportDensityProfileCsv => {
+                let is_3d = state.sim.effective_config.simulation.three_dimensions;
+                let cache = &analytics.cache;
+                let (result, failed) = match kind {
+                    DialogKind::ExportSpeedsCsv => (
+                        cache
+                            .velocity_hist
+                            .as_ref()
+                            .map(|vh| save_velocity_csv(&path, vh)),
+                        lang.tr("速率 CSV 导出失败", "Speeds CSV failed"),
+                    ),
+                    DialogKind::ExportRdfCsv => (
+                        cache.rdf.as_ref().map(|rdf| save_rdf_csv(&path, rdf)),
+                        lang.tr("g(r) CSV 导出失败", "RDF CSV failed"),
+                    ),
+                    DialogKind::ExportMsdCsv => (
+                        Some(save_msd_csv(&path, cache.msd_tracker.history())),
+                        lang.tr("MSD CSV 导出失败", "MSD CSV failed"),
+                    ),
+                    DialogKind::ExportOrderHistoryCsv => (
+                        Some(save_order_history_csv(&path, &cache.order_history, is_3d)),
+                        lang.tr("序参量 CSV 导出失败", "Order history CSV failed"),
+                    ),
+                    DialogKind::ExportStructureFactorCsv => (
+                        cache
+                            .structure
+                            .as_ref()
+                            .map(|sq| save_structure_factor_csv(&path, sq)),
+                        lang.tr("S(q) CSV 导出失败", "S(q) CSV failed"),
+                    ),
+                    _ => (
+                        cache
+                            .density
+                            .as_ref()
+                            .map(|profile| save_density_profile_csv(&path, profile)),
+                        lang.tr("密度剖面 CSV 导出失败", "Density CSV failed"),
+                    ),
+                };
+                match result {
+                    Some(Ok(())) => state.notify(
+                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                        ToastKind::Success,
+                    ),
+                    Some(Err(e)) => state.set_status(format!("{failed}: {e}"), true),
+                    None => {}
                 }
             }
             DialogKind::PickRecordingDir => {
@@ -432,6 +503,27 @@ async fn run_async_dialog(kind: DialogKind) -> DialogOutcome {
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
+        DialogKind::ExportSpeedsCsv
+        | DialogKind::ExportRdfCsv
+        | DialogKind::ExportMsdCsv
+        | DialogKind::ExportOrderHistoryCsv
+        | DialogKind::ExportStructureFactorCsv
+        | DialogKind::ExportDensityProfileCsv => {
+            let file_name = match kind {
+                DialogKind::ExportSpeedsCsv => "speeds.csv",
+                DialogKind::ExportRdfCsv => "rdf.csv",
+                DialogKind::ExportMsdCsv => "msd.csv",
+                DialogKind::ExportOrderHistoryCsv => "order_history.csv",
+                DialogKind::ExportStructureFactorCsv => "structure_factor.csv",
+                _ => "density_profile.csv",
+            };
+            rfd::AsyncFileDialog::new()
+                .add_filter("CSV", &["csv"])
+                .set_file_name(file_name)
+                .save_file()
+                .await
+                .map(|h| h.path().to_path_buf())
+        }
         DialogKind::PickRecordingDir => rfd::AsyncFileDialog::new()
             .pick_folder()
             .await

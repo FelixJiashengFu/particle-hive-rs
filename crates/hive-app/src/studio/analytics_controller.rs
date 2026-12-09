@@ -14,6 +14,7 @@ use crate::analytics_worker::{
 
 use crate::app_state::{RightTab, StudioState};
 use crate::cli::ColorModeChoice;
+use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
 use crate::ui::dock::Telemetry;
@@ -349,13 +350,14 @@ impl AnalyticsController {
         }
     }
 
-    /// Handles an analytics UI action. Returns `true` if the user requested saving clusters CSV.
+    /// Handles an analytics UI action. Returns the export dialog the user asked for, if any
+    /// and if there is data to export.
     pub fn handle_analytics_action(
         &mut self,
         state: &mut StudioState,
         sim: &dyn SimulationBackend,
         action: AnalyticsAction,
-    ) -> bool {
+    ) -> Option<DialogKind> {
         match action {
             AnalyticsAction::None => {}
             AnalyticsAction::ClearThermo => {
@@ -393,9 +395,50 @@ impl AnalyticsController {
                     ..Default::default()
                 },
             ),
-            AnalyticsAction::SaveClustersCsv => return true,
+            AnalyticsAction::SaveClustersCsv => {
+                return self
+                    .cache
+                    .clusters
+                    .is_some()
+                    .then_some(DialogKind::ExportClustersCsv);
+            }
+            AnalyticsAction::SaveThermoCsv => {
+                return (!self.cache.thermo_history.is_empty()).then_some(DialogKind::ExportCsv);
+            }
+            AnalyticsAction::SaveSpeedsCsv => {
+                return self
+                    .cache
+                    .velocity_hist
+                    .is_some()
+                    .then_some(DialogKind::ExportSpeedsCsv);
+            }
+            AnalyticsAction::SaveRdfCsv => {
+                return self.cache.rdf.is_some().then_some(DialogKind::ExportRdfCsv);
+            }
+            AnalyticsAction::SaveMsdCsv => {
+                return (!self.cache.msd_tracker.history().is_empty())
+                    .then_some(DialogKind::ExportMsdCsv);
+            }
+            AnalyticsAction::SaveOrderHistoryCsv => {
+                return (!self.cache.order_history.is_empty())
+                    .then_some(DialogKind::ExportOrderHistoryCsv);
+            }
+            AnalyticsAction::SaveStructureFactorCsv => {
+                return self
+                    .cache
+                    .structure
+                    .is_some()
+                    .then_some(DialogKind::ExportStructureFactorCsv);
+            }
+            AnalyticsAction::SaveDensityProfileCsv => {
+                return self
+                    .cache
+                    .density
+                    .is_some()
+                    .then_some(DialogKind::ExportDensityProfileCsv);
+            }
         }
-        false
+        None
     }
 
     /// What a single (paused) step refreshes: distributions, and order / auto-DBSCAN when

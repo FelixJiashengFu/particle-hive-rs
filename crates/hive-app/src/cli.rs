@@ -161,7 +161,7 @@ pub enum Command {
     /// Launch the interactive Scientific Studio GUI (default when no subcommand is given)
     Gui(GuiArgs),
     /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Benchmark GPU or CPU simulation throughput across particle counts
     Bench(BenchArgs),
     /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline
@@ -283,6 +283,30 @@ pub struct RunArgs {
     /// Export run summary JSON path
     #[arg(long, value_name = "PATH")]
     pub out_json: Option<PathBuf>,
+
+    /// Export speed distribution and Maxwell-Boltzmann CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_speeds: Option<PathBuf>,
+
+    /// Export radial distribution function g(r) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_rdf: Option<PathBuf>,
+
+    /// Export mean-squared displacement MSD(t) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_msd: Option<PathBuf>,
+
+    /// Export per-particle DBSCAN cluster assignments CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_clusters: Option<PathBuf>,
+
+    /// Export static structure factor S(q) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_sq: Option<PathBuf>,
+
+    /// Export slab density profile CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_density: Option<PathBuf>,
 
     /// Render final frame to PNG path
     #[arg(long, value_name = "PATH")]

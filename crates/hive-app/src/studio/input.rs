@@ -814,10 +814,8 @@ pub fn apply_panel_events(
     if events.color_mode_changed {
         analytics.on_color_mode_changed(state, sim);
     }
-    if analytics.handle_analytics_action(state, sim, events.analytics_action)
-        && analytics.cache.clusters.is_some()
-    {
-        io.open_dialog(DialogKind::ExportClustersCsv, ctx);
+    if let Some(kind) = analytics.handle_analytics_action(state, sim, events.analytics_action) {
+        io.open_dialog(kind, ctx);
     }
 }
 

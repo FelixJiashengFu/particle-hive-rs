@@ -466,7 +466,43 @@ pub enum AnalyticsAction {
     ResetMsd,
     ComputeOrder,
     ComputeClusters,
+    SaveThermoCsv,
+    SaveSpeedsCsv,
+    SaveRdfCsv,
+    SaveMsdCsv,
+    SaveOrderHistoryCsv,
     SaveClustersCsv,
+    SaveStructureFactorCsv,
+    SaveDensityProfileCsv,
+}
+
+/// Section header with a right-aligned `Save CSV` button (disabled until data is available).
+fn section_header_with_csv(ui: &mut Ui, title: &str, enabled: bool, lang: UiLang) -> bool {
+    let mut clicked = false;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .size(10.5)
+                .strong()
+                .extra_letter_spacing(0.6)
+                .color(text_muted()),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(RichText::new(lang.tr("导出 CSV", "Save CSV")).size(11.0))
+                        .small(),
+                )
+                .clicked()
+            {
+                clicked = true;
+            }
+        });
+    });
+    ui.add_space(2.0);
+    clicked
 }
 
 /// Series colours that stay apart whatever the accent (KE must not take the accent: on an
@@ -565,7 +601,7 @@ pub fn show_analytics_tab(
             jump_anchor(ui, state, 5);
             clusters_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 6);
-            structure_section(ui, state, cache);
+            structure_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 7);
             density_section(ui, state, cache, &mut action);
         });
@@ -590,10 +626,14 @@ fn thermo_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    section_header(
+    if section_header_with_csv(
         ui,
         lang.tr("1. 热力学曲线", "1. Thermodynamics Time-Series"),
-    );
+        !cache.thermo_history.is_empty(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveThermoCsv;
+    }
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.analytics.show_ke, lang.tr("动能 KE", "KE"));
         ui.checkbox(&mut state.analytics.show_pe, lang.tr("势能 PE", "PE"));
@@ -701,13 +741,17 @@ fn velocity_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    section_header(
+    if section_header_with_csv(
         ui,
         lang.tr(
             "2. 速率分布 & Maxwell-Boltzmann",
             "2. Velocity & Maxwell-Boltzmann",
         ),
-    );
+        cache.velocity_hist.is_some(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveSpeedsCsv;
+    }
     ui.horizontal(|ui| {
         let mut bins = state.analytics.velocity_bins as u32;
         ui.label(lang.tr("分箱数", "Bins"));
@@ -785,10 +829,14 @@ fn rdf_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    section_header(
+    if section_header_with_csv(
         ui,
         lang.tr("3. 径向分布函数 g(r)", "3. Radial Distribution g(r)"),
-    );
+        cache.rdf.is_some(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveRdfCsv;
+    }
     ui.horizontal(|ui| {
         ui.label(lang.tr("截断半径 r_max", "r_max"));
         let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
@@ -963,13 +1011,17 @@ fn order_msd_section(
 ) {
     let lang = state.chrome.lang;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
-    section_header(
+    if section_header_with_csv(
         ui,
         lang.tr(
             "4. 晶序参量 ψ₄/ψ₆/q₄/q₆ & 均方位移 MSD",
             "4. Order Parameters & MSD(t)",
         ),
-    );
+        !cache.msd_tracker.history().is_empty(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveMsdCsv;
+    }
     ui.horizontal(|ui| {
         ui.checkbox(
             &mut state.analytics.auto_order,
@@ -980,6 +1032,16 @@ fn order_msd_section(
         }
         if compact_button(ui, lang.tr("重置 MSD 起点", "Reset MSD t0")).clicked() {
             *action = AnalyticsAction::ResetMsd;
+        }
+        if ui
+            .add_enabled(
+                !cache.order_history.is_empty(),
+                egui::Button::new(RichText::new(lang.tr("导出序参量 CSV", "Order CSV")).size(11.0))
+                    .small(),
+            )
+            .clicked()
+        {
+            *action = AnalyticsAction::SaveOrderHistoryCsv;
         }
     });
     if heavy_analytics_paused(cache.n_particles) {
@@ -1407,12 +1469,21 @@ fn statistics_markdown(sum: &ThermoSummary, cv: &str, ens: &str) -> String {
 }
 
 /// `S(q)` from `g(r)`, with its main peak.
-fn structure_section(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
+fn structure_section(
+    ui: &mut Ui,
+    state: &StudioState,
+    cache: &AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
     let lang = state.chrome.lang;
-    section_header(
+    if section_header_with_csv(
         ui,
         lang.tr("6. 静态结构因子 S(q)", "6. Static structure factor S(q)"),
-    );
+        cache.structure.is_some(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveStructureFactorCsv;
+    }
     if heavy_analytics_paused(cache.n_particles) {
         show_heavy_analytics_notice(
             ui,
@@ -1474,7 +1545,14 @@ fn density_section(
 ) {
     let lang = state.chrome.lang;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
-    section_header(ui, lang.tr("7. 密度剖面 ρ(x)", "7. Density profile ρ(x)"));
+    if section_header_with_csv(
+        ui,
+        lang.tr("7. 密度剖面 ρ(x)", "7. Density profile ρ(x)"),
+        cache.density.is_some(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveDensityProfileCsv;
+    }
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(lang.tr("方向", "Axis"))

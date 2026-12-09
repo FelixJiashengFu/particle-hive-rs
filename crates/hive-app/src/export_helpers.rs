@@ -3,8 +3,11 @@ use std::path::Path;
 use anyhow::Result;
 use hive_analytics::{
     compute_order_metrics, compute_thermo, diffusion_fit_with_origin, number_density, rdf_shells,
-    structure_factor, thermo_summary, write_clusters_csv, write_extended_xyz, write_summary_json,
-    write_thermo_csv, ClusterResult, MsdPoint, OrderMetrics, RdfResult, ThermoHistory,
+    structure_factor, thermo_summary, write_clusters_csv, write_density_profile_csv,
+    write_extended_xyz, write_msd_csv, write_order_history_csv, write_rdf_csv,
+    write_structure_factor_csv, write_summary_json, write_thermo_csv, write_velocity_csv,
+    ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult, StructureFactor,
+    ThermoHistory, VelocityHistogram,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use serde_json::json;
@@ -140,17 +143,47 @@ pub fn save_xyz(
     path: &Path,
     snapshot: &ParticleSnapshot,
     config: &SimulationConfig,
+    order: Option<&OrderMetrics>,
+    clusters: Option<&ClusterResult>,
     append: bool,
 ) -> Result<()> {
-    write_extended_xyz(path, snapshot, config, append)
+    write_extended_xyz(path, snapshot, config, order, clusters, append)
 }
 
-pub fn save_thermo_csv(path: &Path, history: &ThermoHistory) -> Result<()> {
-    write_thermo_csv(path, history)
+pub fn save_thermo_csv(
+    path: &Path,
+    history: &ThermoHistory,
+    species_names: &[String],
+) -> Result<()> {
+    write_thermo_csv(path, history, species_names)
+}
+
+pub fn save_velocity_csv(path: &Path, hist: &VelocityHistogram) -> Result<()> {
+    write_velocity_csv(path, hist)
+}
+
+pub fn save_rdf_csv(path: &Path, rdf: &RdfResult) -> Result<()> {
+    write_rdf_csv(path, rdf)
+}
+
+pub fn save_msd_csv(path: &Path, history: &[MsdPoint]) -> Result<()> {
+    write_msd_csv(path, history)
+}
+
+pub fn save_order_history_csv(path: &Path, history: &[[f64; 2]], is_3d: bool) -> Result<()> {
+    write_order_history_csv(path, history, is_3d)
 }
 
 pub fn save_clusters_csv(path: &Path, result: &ClusterResult) -> Result<()> {
     write_clusters_csv(path, result)
+}
+
+pub fn save_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<()> {
+    write_structure_factor_csv(path, sq)
+}
+
+pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result<()> {
+    write_density_profile_csv(path, profile)
 }
 
 pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
