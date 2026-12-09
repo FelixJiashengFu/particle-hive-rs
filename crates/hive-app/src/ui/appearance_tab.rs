@@ -10,11 +10,14 @@ use hive_gpu::BackdropPattern;
 
 use crate::app_state::{SingleKeyShortcutMode, StudioState};
 use crate::ui::i18n::UiLang;
-use crate::ui::theme::{accent, section_header, strong, text_muted, text_secondary, wash};
+use crate::ui::theme::{
+    accent, compact_button, section_header, strong, text_muted, text_secondary, wash,
+};
 use crate::ui::themes::{
     color32, find_theme, Accent, AppearanceState, CustomBackdrop, ThemeGroup, ThemePreset, UiTone,
     CUSTOM_THEME_ID, THEMES,
 };
+use crate::ui::toasts::{ToastPrefs, MAX_TIMEOUT_SCALE, MIN_TIMEOUT_SCALE};
 use crate::ui::visuals_tab::{row, srgb_edit};
 
 /// The name of a pattern in the custom backdrop editor.
@@ -72,8 +75,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                 );
             });
             ui.horizontal(|ui| {
-                if ui
-                    .small_button(lang.tr("🎲 随机主题", "🎲 Surprise me"))
+                if compact_button(ui, lang.tr("🎲 随机主题", "🎲 Surprise me"))
                     .on_hover_text(lang.tr("随机换一个内置主题", "Pick a random built-in theme"))
                     .clicked()
                 {
@@ -89,8 +91,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                     let next = (cur + 1 + now % (THEMES.len() - 1)) % THEMES.len();
                     state.appearance.theme_id = THEMES[next].id.to_string();
                 }
-                if ui
-                    .small_button(lang.tr("恢复默认", "Reset"))
+                if compact_button(ui, lang.tr("恢复默认", "Reset"))
                     .on_hover_text(lang.tr(
                         "回到深空主题、跟随主题的强调色",
                         "Back to Deep Space with the theme's accent",
@@ -136,6 +137,9 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
 
             section_header(ui, lang.tr("液态玻璃", "Liquid glass"));
             glass_editor(ui, lang, state);
+
+            section_header(ui, lang.tr("通知", "Notifications"));
+            notifications_editor(ui, lang, &mut state.toast_prefs);
             ui.add_space(8.0);
         });
 }
@@ -623,8 +627,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
         row(ui, label, |ui| {
             changed |= srgb_edit(ui, &mut b.stops[i]);
             if i == 0
-                && ui
-                    .small_button(lang.tr("单色", "Flat"))
+                && compact_button(ui, lang.tr("单色", "Flat"))
                     .on_hover_text(lang.tr("三段都用中部颜色", "Use the middle colour everywhere"))
                     .clicked()
             {
@@ -742,6 +745,41 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
         .size(10.5)
         .color(text_muted()),
     );
+}
+
+fn notifications_editor(ui: &mut Ui, lang: UiLang, prefs: &mut ToastPrefs) {
+    ui.checkbox(
+        &mut prefs.auto_dismiss,
+        lang.tr("自动关闭通知", "Auto-dismiss notifications"),
+    )
+    .on_hover_text(lang.tr(
+        "关闭后，所有通知将保持显示直到手动关闭或按 Esc",
+        "When off, all notifications stay visible until dismissed or cleared with Esc",
+    ));
+    ui.checkbox(
+        &mut prefs.persist_errors,
+        lang.tr("错误通知保持显示", "Keep error notices until dismissed"),
+    )
+    .on_hover_text(lang.tr(
+        "错误提示不会自动消失，需点击关闭按钮或按 Esc",
+        "Error notifications stay on screen until closed or dismissed with Esc",
+    ));
+    ui.add_enabled_ui(prefs.auto_dismiss, |ui| {
+        row(ui, lang.tr("停留时长", "Duration"), |ui| {
+            ui.add(
+                Slider::new(
+                    &mut prefs.timeout_scale,
+                    MIN_TIMEOUT_SCALE..=MAX_TIMEOUT_SCALE,
+                )
+                .suffix("×")
+                .fixed_decimals(1),
+            )
+            .on_hover_text(lang.tr(
+                "通知自动消失时间的倍率（1×–10×）",
+                "Multiplier for notification auto-dismiss duration (1×–10×)",
+            ));
+        });
+    });
 }
 
 #[cfg(test)]

@@ -1668,12 +1668,10 @@ name = "hive-analytics"
 version = "0.3.0"
 dependencies = [
  "anyhow",
- "glam",
  "hive-core",
  "rayon",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1707,15 +1705,12 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "glam",
- "log",
  "rand",
  "rand_chacha",
  "rand_distr",
  "rayon",
  "serde",
- "serde_json",
  "serde_yaml_ng",
- "thiserror 2.0.21",
 ]
 
 [[package]]
