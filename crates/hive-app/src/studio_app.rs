@@ -1496,7 +1496,7 @@ impl StudioApp {
             egui::Margin {
                 left: 14,
                 right: 14,
-                top: 15,
+                top: 26,
                 bottom: 12,
             },
             |ui| {
