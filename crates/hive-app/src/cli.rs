@@ -157,6 +157,8 @@ pub enum Command {
     Validate(ValidateArgs),
     /// List all 10 built-in simulation presets
     Presets,
+    /// List the 30 built-in themes (for `gui --theme` and `render --theme`)
+    Themes,
 }
 
 #[derive(Debug, Clone, Default, Args)]
@@ -185,9 +187,42 @@ pub struct GuiArgs {
     #[arg(long)]
     pub fresh: bool,
 
+    /// Start with a theme (see `particle-hive-rs themes`), e.g. `rice_paper` or `nebula`
+    #[arg(long, value_name = "ID")]
+    pub theme: Option<String>,
+
+    /// Start with a panel arrangement
+    #[arg(long, value_enum)]
+    pub layout: Option<LayoutChoice>,
+
     /// Open a part of the interface at startup (for screenshots and QA)
     #[arg(long, value_enum, hide = true)]
     pub ui_demo: Option<UiDemo>,
+}
+
+/// Panel arrangements for `--layout`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LayoutChoice {
+    Classic,
+    Mirrored,
+    BottomDrawer,
+    StackedRight,
+    Floating,
+    Focus,
+}
+
+impl LayoutChoice {
+    pub fn to_preset(self) -> crate::ui::panels::LayoutPreset {
+        use crate::ui::panels::LayoutPreset as L;
+        match self {
+            Self::Classic => L::Classic,
+            Self::Mirrored => L::Mirrored,
+            Self::BottomDrawer => L::BottomDrawer,
+            Self::StackedRight => L::StackedRight,
+            Self::Floating => L::Floating,
+            Self::Focus => L::Focus,
+        }
+    }
 }
 
 /// Interface states `--ui-demo` can open at startup.
@@ -198,6 +233,8 @@ pub enum UiDemo {
     Analytics,
     Brush,
     Inspect,
+    Appearance,
+    Stats,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -327,6 +364,10 @@ pub struct RenderArgs {
     /// Scene backdrop: one flat colour, or the studio's gradient with a soft glow
     #[arg(long, value_enum, default_value_t = BackdropChoice::Solid)]
     pub backdrop: BackdropChoice,
+
+    /// Draw the scene on a studio theme's backdrop instead (see `particle-hive-rs themes`)
+    #[arg(long, value_name = "ID")]
+    pub theme: Option<String>,
 }
 
 /// Backdrop of headless renders.

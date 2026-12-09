@@ -4,7 +4,7 @@ use crate::app_state::StudioState;
 use crate::cli::{ColorModeChoice, ColormapChoice};
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::theme::{
-    colormap_legend_bar, format_legend_value, section_header, ACCENT, TEXT_MUTED, TEXT_SECONDARY,
+    accent, colormap_legend_bar, format_legend_value, section_header, text_muted, text_secondary,
 };
 
 /// What the colour legend can say about the current colour mode.
@@ -22,7 +22,7 @@ pub enum LegendRange {
     Unknown,
 }
 
-fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             Vec2::new(108.0, 20.0),
@@ -30,7 +30,7 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
             |ui| {
                 ui.set_min_width(108.0);
                 ui.add(
-                    egui::Label::new(RichText::new(label).size(12.5).color(TEXT_SECONDARY))
+                    egui::Label::new(RichText::new(label).size(12.5).color(text_secondary()))
                         .truncate(),
                 );
             },
@@ -39,7 +39,7 @@ fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> bool {
+pub(crate) fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> bool {
     let mut bytes = rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
     let changed = ui.color_edit_button_srgb(&mut bytes).changed();
     if changed {
@@ -48,8 +48,8 @@ fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> bool {
     changed
 }
 
-/// Renders the Visuals tab: colouring and its legend, lighting, the backdrop, bonds and
-/// overlays, the camera turntable, the glass interface and FPS calibration.
+/// Renders the Visuals tab: colouring and its legend, lighting, bonds and overlays, the camera
+/// turntable and FPS calibration. (Themes, the backdrop and the glass live in Appearance.)
 pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
     let lang = state.lang;
 
@@ -82,7 +82,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                             "Cluster ids hash to distinct colours (grey = noise)",
                         ))
                         .size(11.5)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                     );
                 }
                 LegendRange::Auto(_, _) | LegendRange::Locked(_, _) | LegendRange::Unknown => {
@@ -143,7 +143,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                                 format_legend_value(hi)
                             ))
                             .size(11.0)
-                            .color(TEXT_MUTED),
+                            .color(text_muted()),
                         );
                     }
                 }
@@ -159,38 +159,6 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
             row(ui, lang.tr("距离雾化", "Distance fog"), |ui| {
                 ui.add(Slider::new(&mut state.visuals.fog_strength, 0.0..=1.0));
             });
-
-            section_header(ui, lang.tr("场景背景", "Backdrop"));
-            ui.checkbox(
-                &mut state.visuals.background_gradient,
-                lang.tr("渐变背景与柔光", "Gradient with a soft glow"),
-            )
-            .on_hover_text(lang.tr(
-                "给玻璃面板一些可折射的光影；关闭则为纯色",
-                "Gives the glass something to bend; off = one flat colour",
-            ));
-            row(ui, lang.tr("底色", "Base colour"), |ui| {
-                srgb_edit(ui, &mut state.visuals.background_bottom);
-            });
-            if state.visuals.background_gradient {
-                row(ui, lang.tr("顶部颜色", "Top colour"), |ui| {
-                    srgb_edit(ui, &mut state.visuals.background_top);
-                });
-                row(ui, lang.tr("柔光", "Glow"), |ui| {
-                    let mut rgb = [
-                        state.visuals.background_glow[0],
-                        state.visuals.background_glow[1],
-                        state.visuals.background_glow[2],
-                    ];
-                    if srgb_edit(ui, &mut rgb) {
-                        state.visuals.background_glow[..3].copy_from_slice(&rgb);
-                    }
-                    ui.add(
-                        Slider::new(&mut state.visuals.background_glow[3], 0.0..=0.6)
-                            .show_value(false),
-                    );
-                });
-            }
 
             section_header(
                 ui,
@@ -215,7 +183,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                             "No `bond_rules` defined in YAML",
                         ))
                         .size(11.0)
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                     );
                 } else {
                     for br in &rules {
@@ -229,7 +197,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                             ))
                             .size(11.0)
                             .monospace()
-                            .color(TEXT_SECONDARY),
+                            .color(text_secondary()),
                         );
                     }
                 }
@@ -271,59 +239,6 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                 });
             }
 
-            section_header(ui, lang.tr("液态玻璃界面", "Liquid glass interface"));
-            let mut reduce = !state.glass.transparency;
-            if ui
-                .checkbox(&mut reduce, lang.tr("降低透明度", "Reduce transparency"))
-                .on_hover_text(lang.tr(
-                    "面板几乎不透明，文字对比度最高",
-                    "Nearly opaque panels for the highest text contrast",
-                ))
-                .changed()
-            {
-                state.glass.transparency = !reduce;
-            }
-            let mut reduce_motion = !state.glass.motion;
-            if ui
-                .checkbox(&mut reduce_motion, lang.tr("减弱动态效果", "Reduce motion"))
-                .on_hover_text(lang.tr(
-                    "关闭弹簧动画与相机滑行",
-                    "Turns off springs and camera glides",
-                ))
-                .changed()
-            {
-                state.glass.motion = !reduce_motion;
-            }
-            ui.add_enabled_ui(state.glass.transparency, |ui| {
-                row(ui, lang.tr("磨砂", "Frost"), |ui| {
-                    ui.add(Slider::new(&mut state.glass.frost, 0.0..=2.5));
-                });
-                row(ui, lang.tr("着色浓度", "Tint"), |ui| {
-                    ui.add(Slider::new(&mut state.glass.tint, 0.2..=0.95));
-                });
-                row(ui, lang.tr("边缘折射", "Refraction"), |ui| {
-                    ui.add(Slider::new(&mut state.glass.refraction, 0.0..=2.5));
-                });
-                row(ui, lang.tr("边缘映射", "Rim mirror"), |ui| {
-                    ui.add(Slider::new(&mut state.glass.mirror, 0.0..=1.5));
-                });
-                row(ui, lang.tr("磨砂采样", "Frost taps"), |ui| {
-                    ui.add(Slider::new(&mut state.glass.frost_taps, 8..=32))
-                        .on_hover_text(lang.tr(
-                            "每像素采样数：越少越快（弱 GPU 推荐 12）",
-                            "Taps per pixel: fewer is faster (12 on weak GPUs)",
-                        ));
-                });
-            });
-            ui.label(
-                RichText::new(lang.tr(
-                    "着色器移植自 Liquid Glass UI (MIT)",
-                    "Shader ported from Liquid Glass UI (MIT)",
-                ))
-                .size(10.5)
-                .color(TEXT_MUTED),
-            );
-
             section_header(ui, lang.tr("帧率自适应校准", "FPS calibration"));
             ui.checkbox(
                 &mut state.fps_calibration,
@@ -348,7 +263,12 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     state.fps_smoothed, state.effective_config.simulation.passes_per_frame
                 ),
             };
-            ui.label(RichText::new(perf_txt).size(11.5).monospace().color(ACCENT));
+            ui.label(
+                RichText::new(perf_txt)
+                    .size(11.5)
+                    .monospace()
+                    .color(accent()),
+            );
             ui.add_space(8.0);
         });
 }

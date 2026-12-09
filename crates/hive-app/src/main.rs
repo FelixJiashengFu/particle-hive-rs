@@ -41,5 +41,6 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
         Some(Command::Presets) => config_io::cmd_presets(),
+        Some(Command::Themes) => config_io::cmd_themes(),
     }
 }

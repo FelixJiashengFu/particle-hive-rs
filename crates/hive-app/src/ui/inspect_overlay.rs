@@ -9,7 +9,7 @@ use crate::app_state::StudioState;
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::UiLang;
 use crate::ui::icons::{self, Icon};
-use crate::ui::theme::{ACCENT, ACCENT_EMERALD, TEXT_MUTED, TEXT_PRIMARY};
+use crate::ui::theme::{accent, emerald, strong, text_muted, text_primary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectAction {
@@ -113,12 +113,7 @@ pub fn show_inspector(
                     UiLang::Zh => format!("粒子 #{sel_oid} · {sp_name}"),
                     UiLang::En => format!("Particle #{sel_oid} · {sp_name}"),
                 };
-                ui.label(
-                    RichText::new(title)
-                        .strong()
-                        .size(13.5)
-                        .color(Color32::WHITE),
-                );
+                ui.label(RichText::new(title).strong().size(13.5).color(strong()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if glass::icon_button(ui, 24.0, false, |p, r, c| {
                         icons::paint(p, Icon::Close, r, c)
@@ -139,8 +134,13 @@ pub fn show_inspector(
                 });
             });
             ui.add_space(4.0);
-            let key = |s: &str| RichText::new(s.to_string()).size(11.5).color(TEXT_MUTED);
-            let val = |s: String| RichText::new(s).size(11.5).monospace().color(TEXT_PRIMARY);
+            let key = |s: &str| RichText::new(s.to_string()).size(11.5).color(text_muted());
+            let val = |s: String| {
+                RichText::new(s)
+                    .size(11.5)
+                    .monospace()
+                    .color(text_primary())
+            };
             egui::Grid::new("inspector_grid")
                 .num_columns(2)
                 .spacing([12.0, 3.0])
@@ -168,7 +168,7 @@ pub fn show_inspector(
                         RichText::new(&order_str)
                             .size(11.5)
                             .monospace()
-                            .color(ACCENT_EMERALD),
+                            .color(emerald()),
                     );
                     ui.end_row();
                 });
@@ -176,7 +176,7 @@ pub fn show_inspector(
                 ui.label(
                     RichText::new(lang.tr("● 相机正在跟随", "● Camera is following"))
                         .size(11.0)
-                        .color(ACCENT),
+                        .color(accent()),
                 );
             }
         },

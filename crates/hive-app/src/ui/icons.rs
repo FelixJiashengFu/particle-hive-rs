@@ -32,6 +32,10 @@ pub enum Icon {
     Fit,
     Help,
     Close,
+    /// Half a disc: light and dark.
+    Appearance,
+    /// A window split into panels.
+    Layout,
 }
 
 impl Icon {
@@ -262,6 +266,22 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             p.line_segment([c - Vec2::splat(k), c + Vec2::splat(k)], stroke);
             p.line_segment([c + Vec2::new(-k, k), c + Vec2::new(k, -k)], stroke);
         }
+        Icon::Appearance => {
+            let rr = r * 0.82;
+            p.circle_stroke(c, rr, stroke);
+            // The left half filled.
+            let mut pts = arc(c, rr, FRAC_PI_2, FRAC_PI_2 + PI, 18);
+            pts.push(c + Vec2::new(0.0, -rr));
+            p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        Icon::Layout => {
+            let b = Rect::from_center_size(c, Vec2::new(r * 1.75, r * 1.45));
+            p.rect_stroke(b, 2.0, stroke, egui::StrokeKind::Middle);
+            let x = b.left() + b.width() * 0.36;
+            p.line_segment([Pos2::new(x, b.top()), Pos2::new(x, b.bottom())], stroke);
+            let y = b.top() + b.height() * 0.62;
+            p.line_segment([Pos2::new(x, y), Pos2::new(b.right(), y)], stroke);
+        }
     }
 }
 
@@ -298,6 +318,8 @@ mod tests {
                 Icon::Fit,
                 Icon::Help,
                 Icon::Close,
+                Icon::Appearance,
+                Icon::Layout,
             ] {
                 paint(&painter, icon, rect, Color32::WHITE);
             }

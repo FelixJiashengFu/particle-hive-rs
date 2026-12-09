@@ -8,29 +8,53 @@ use egui::{
 use crate::app_state::sample_colormap_rgb;
 use crate::cli::ColormapChoice;
 use crate::ui::i18n::UiLang;
+use crate::ui::themes::{pal, set_pal, Palette};
 
-// Liquid Glass Studio palette: dark glass over a deep navy scene, white text, one cool accent.
-// (`BG_OBSIDIAN` is the window's clear colour and the screenshot fallback.)
+// Colours come from the active theme's palette (`ui::themes`): dark or light glass, text that
+// keeps its contrast on it, and the chosen accent. `BG_OBSIDIAN` is only the fallback colour a
+// screenshot is composited on.
 pub const BG_OBSIDIAN: Color32 = Color32::from_rgb(9, 12, 19);
 
-/// The one accent: a cool glass blue.
-pub const ACCENT: Color32 = Color32::from_rgb(110, 200, 255);
-pub const ACCENT_CYAN: Color32 = ACCENT;
-pub const ACCENT_CYAN_DIM: Color32 = Color32::from_rgba_premultiplied(22, 52, 72, 150);
-pub const ACCENT_AMBER: Color32 = Color32::from_rgb(255, 196, 92);
-pub const ACCENT_AMBER_DIM: Color32 = Color32::from_rgba_premultiplied(70, 50, 18, 150);
-pub const ACCENT_EMERALD: Color32 = Color32::from_rgb(72, 222, 160);
-pub const ACCENT_EMERALD_DIM: Color32 = Color32::from_rgba_premultiplied(16, 60, 44, 150);
-pub const ACCENT_ROSE: Color32 = Color32::from_rgb(255, 112, 132);
-pub const ACCENT_ROSE_DIM: Color32 = Color32::from_rgba_premultiplied(76, 22, 32, 150);
-
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(236, 241, 248);
-pub const TEXT_SECONDARY: Color32 = Color32::from_rgb(170, 182, 200);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(122, 136, 158);
-
-/// A white wash for controls on glass (premultiplied).
-pub const fn white_wash(alpha: u8) -> Color32 {
-    Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+pub fn accent() -> Color32 {
+    pal().accent
+}
+pub fn accent_dim() -> Color32 {
+    pal().accent_dim
+}
+pub fn amber() -> Color32 {
+    pal().amber
+}
+pub fn amber_dim() -> Color32 {
+    pal().amber_dim
+}
+pub fn emerald() -> Color32 {
+    pal().emerald
+}
+pub fn emerald_dim() -> Color32 {
+    pal().emerald_dim
+}
+pub fn rose() -> Color32 {
+    pal().rose
+}
+pub fn rose_dim() -> Color32 {
+    pal().rose_dim
+}
+pub fn text_primary() -> Color32 {
+    pal().text
+}
+pub fn text_secondary() -> Color32 {
+    pal().text2
+}
+pub fn text_muted() -> Color32 {
+    pal().muted
+}
+/// The strongest text: white on dark glass, near-black on light glass.
+pub fn strong() -> Color32 {
+    pal().strong()
+}
+/// A wash for controls on glass: white on dark themes, ink on light ones (premultiplied).
+pub fn wash(alpha: u8) -> Color32 {
+    pal().wash(alpha)
 }
 
 const CJK_FONT_CANDIDATES: &[&str] = &[
@@ -86,78 +110,107 @@ pub fn install_cjk_fonts(ctx: &egui::Context) -> Option<&'static str> {
     None
 }
 
-/// Applies the Liquid Glass Studio theme: translucent controls meant to sit on glass, large
-/// radii, white text, CJK fallback fonts.
-pub fn apply_studio_theme(ctx: &egui::Context) {
+/// Installs the fonts (CJK fallback) once at startup.
+pub fn install_fonts(ctx: &egui::Context) {
     let _ = install_cjk_fonts(ctx);
-    ctx.set_theme(egui::Theme::Dark);
+}
 
-    let mut visuals = egui::Visuals::dark();
-    visuals.dark_mode = true;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.weak_text_color = Some(TEXT_SECONDARY);
-    visuals.hyperlink_color = ACCENT;
-    visuals.warn_fg_color = ACCENT_AMBER;
-    visuals.error_fg_color = ACCENT_ROSE;
+/// Applies a palette to egui: translucent controls meant to sit on glass, large radii, text in
+/// the palette's colours, light or dark. Cheap enough to call whenever the theme changes.
+pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
+    set_pal(*p);
+    let theme = if p.dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    ctx.set_theme(theme);
+
+    let mut visuals = if p.dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let w = |a: u8| p.wash(a);
+    visuals.dark_mode = p.dark;
+    visuals.override_text_color = Some(p.text);
+    visuals.weak_text_color = Some(p.text2);
+    visuals.hyperlink_color = p.accent;
+    visuals.warn_fg_color = p.amber;
+    visuals.error_fg_color = p.rose;
 
     // Panels and cards are glass drawn under egui: egui itself paints no panel background.
     visuals.panel_fill = Color32::TRANSPARENT;
-    // Popups, menus and tooltips float above the glass: dark, nearly opaque, rounded.
-    visuals.window_fill = Color32::from_rgba_premultiplied(18, 23, 33, 244);
-    visuals.extreme_bg_color = Color32::from_rgba_premultiplied(5, 7, 11, 150);
-    visuals.faint_bg_color = white_wash(8);
-    visuals.text_edit_bg_color = Some(Color32::from_rgba_premultiplied(4, 6, 10, 160));
+    // Popups, menus and tooltips float above the glass: tinted like the panels, nearly opaque.
+    visuals.window_fill = p.window_fill;
+    visuals.extreme_bg_color = if p.dark {
+        Color32::from_rgba_premultiplied(5, 7, 11, 150)
+    } else {
+        Color32::from_rgba_premultiplied(250, 250, 252, 200)
+    };
+    visuals.faint_bg_color = w(8);
+    visuals.text_edit_bg_color = Some(if p.dark {
+        Color32::from_rgba_premultiplied(4, 6, 10, 160)
+    } else {
+        Color32::from_rgba_premultiplied(245, 245, 248, 215)
+    });
 
     visuals.window_corner_radius = CornerRadius::same(14);
     visuals.menu_corner_radius = CornerRadius::same(12);
-    visuals.window_stroke = Stroke::new(1.0, white_wash(30));
+    visuals.window_stroke = Stroke::new(1.0, w(30));
     visuals.window_shadow = egui::epaint::Shadow {
         offset: [0, 10],
         blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(110),
+        color: Color32::from_black_alpha(if p.dark { 110 } else { 46 }),
     };
     visuals.popup_shadow = visuals.window_shadow;
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(110, 200, 255, 70);
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+        p.accent.r(),
+        p.accent.g(),
+        p.accent.b(),
+        if p.dark { 70 } else { 56 },
+    );
+    visuals.selection.stroke = Stroke::new(1.0, p.accent);
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Circle;
 
     let radius = CornerRadius::same(9);
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
-    visuals.widgets.noninteractive.weak_bg_fill = white_wash(6);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, white_wash(22));
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SECONDARY);
+    visuals.widgets.noninteractive.weak_bg_fill = w(6);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, w(22));
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text2);
     visuals.widgets.noninteractive.corner_radius = radius;
 
-    visuals.widgets.inactive.bg_fill = white_wash(18);
-    visuals.widgets.inactive.weak_bg_fill = white_wash(14);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, white_wash(14));
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_fill = w(18);
+    visuals.widgets.inactive.weak_bg_fill = w(14);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, w(14));
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
     visuals.widgets.inactive.corner_radius = radius;
 
-    visuals.widgets.hovered.bg_fill = white_wash(30);
-    visuals.widgets.hovered.weak_bg_fill = white_wash(26);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, white_wash(46));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    visuals.widgets.hovered.bg_fill = w(30);
+    visuals.widgets.hovered.weak_bg_fill = w(26);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, w(46));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, p.strong());
     visuals.widgets.hovered.corner_radius = radius;
     visuals.widgets.hovered.expansion = 1.0;
 
-    visuals.widgets.active.bg_fill = Color32::from_rgba_premultiplied(40, 74, 98, 200);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgba_premultiplied(40, 74, 98, 200);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+    let active = Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 64);
+    visuals.widgets.active.bg_fill = active;
+    visuals.widgets.active.weak_bg_fill = active;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5, p.strong());
     visuals.widgets.active.corner_radius = radius;
 
-    visuals.widgets.open.bg_fill = white_wash(30);
-    visuals.widgets.open.weak_bg_fill = white_wash(26);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, white_wash(46));
+    visuals.widgets.open.bg_fill = w(30);
+    visuals.widgets.open.weak_bg_fill = w(26);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, w(46));
     visuals.widgets.open.corner_radius = radius;
 
-    ctx.set_visuals_of(egui::Theme::Dark, visuals);
+    ctx.set_visuals_of(theme, visuals);
 
-    ctx.style_mut_of(egui::Theme::Dark, |style| {
+    ctx.style_mut_of(theme, |style| {
         style.spacing.item_spacing = Vec2::new(7.0, 6.0);
         style.spacing.button_padding = Vec2::new(10.0, 4.0);
         style.spacing.slider_width = 140.0;
@@ -187,17 +240,13 @@ pub fn apply_studio_theme(ctx: &egui::Context) {
 /// A card inside a glass panel: a faint white wash and hairline (the accent when selected).
 pub fn card_frame(selected: bool) -> Frame {
     Frame::new()
-        .fill(if selected {
-            white_wash(18)
-        } else {
-            white_wash(9)
-        })
+        .fill(if selected { wash(18) } else { wash(9) })
         .stroke(Stroke::new(
             1.0,
             if selected {
-                ACCENT.gamma_multiply(0.85)
+                accent().gamma_multiply(0.85)
             } else {
-                white_wash(16)
+                wash(16)
             },
         ))
         .corner_radius(CornerRadius::same(14))
@@ -212,7 +261,7 @@ pub fn section_header(ui: &mut Ui, title: &str) {
             .size(10.5)
             .strong()
             .extra_letter_spacing(0.6)
-            .color(TEXT_MUTED),
+            .color(text_muted()),
     );
     ui.add_space(2.0);
 }
@@ -286,7 +335,7 @@ pub fn colormap_legend_bar(
     painter.rect_stroke(
         rect,
         CornerRadius::same(7),
-        Stroke::new(1.0, white_wash(40)),
+        Stroke::new(1.0, wash(40)),
         egui::StrokeKind::Inside,
     );
 
@@ -299,14 +348,14 @@ pub fn colormap_legend_bar(
             egui::RichText::new(format!("{} {lo}", lang.tr("最小", "min")))
                 .size(10.5)
                 .monospace()
-                .color(TEXT_MUTED),
+                .color(text_muted()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(
                 egui::RichText::new(format!("{hi} {}", lang.tr("最大", "max")))
                     .size(10.5)
                     .monospace()
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
             );
         });
     });

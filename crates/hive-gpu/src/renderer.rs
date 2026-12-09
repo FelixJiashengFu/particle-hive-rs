@@ -1114,18 +1114,76 @@ fn push_brush_ring(
 fn background_uniforms(visual: &VisualOptions, width: u32, height: u32) -> BackgroundUniformsGpu {
     let bottom = visual.background_color;
     let aspect = width.max(1) as f32 / height.max(1) as f32;
+    let flat = [bottom[0], bottom[1], bottom[2], 1.0];
     match visual.background {
         SceneBackground::Solid => BackgroundUniformsGpu {
             top: [bottom[0], bottom[1], bottom[2], 0.0],
-            bottom: [bottom[0], bottom[1], bottom[2], 1.0],
-            glow: [0.0; 4],
+            mid: flat,
+            bottom: flat,
             params: [aspect, 0.5, 0.3, 0.5],
+            ..Default::default()
         },
         SceneBackground::Gradient { top, glow } => BackgroundUniformsGpu {
             top: [top[0], top[1], top[2], 1.0],
-            bottom: [bottom[0], bottom[1], bottom[2], 1.0],
+            mid: flat,
+            bottom: flat,
             glow,
             params: [aspect, 0.5, 0.32, 0.55],
+            ..Default::default()
         },
+        SceneBackground::Styled(style) => {
+            let [t, m, b] = style.stops;
+            BackgroundUniformsGpu {
+                top: [t[0], t[1], t[2], 2.0],
+                mid: [m[0], m[1], m[2], 0.0],
+                bottom: [b[0], b[1], b[2], 1.0],
+                glow: style.glow,
+                params: [aspect, style.glow_center[0], style.glow_center[1], 0.55],
+                pattern: [
+                    style.pattern as u32 as f32,
+                    style.pattern_color[3].clamp(0.0, 1.0),
+                    style.pattern_scale.clamp(0.25, 8.0),
+                    (style.seed % 4096) as f32,
+                ],
+                pattern_color: [
+                    style.pattern_color[0],
+                    style.pattern_color[1],
+                    style.pattern_color[2],
+                    0.0,
+                ],
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::*;
+    use crate::types::{BackdropPattern, BackdropStyle};
+
+    #[test]
+    fn backdrop_uniform_is_seven_vec4s() {
+        assert_eq!(std::mem::size_of::<BackgroundUniformsGpu>(), 7 * 16);
+    }
+
+    #[test]
+    fn styled_backdrop_carries_its_pattern_and_three_stops() {
+        let style = BackdropStyle {
+            pattern: BackdropPattern::StarrySky,
+            pattern_color: [0.9, 0.9, 1.0, 0.8],
+            ..Default::default()
+        };
+        let visual = VisualOptions {
+            background: SceneBackground::Styled(style),
+            ..Default::default()
+        };
+        let u = background_uniforms(&visual, 1600, 900);
+        assert_eq!(u.top[3], 2.0, "three-stop mode");
+        assert_eq!(u.pattern[0], BackdropPattern::StarrySky as u32 as f32);
+        assert!((u.pattern[1] - 0.8).abs() < 1e-6);
+        assert!((u.params[0] - 1600.0 / 900.0).abs() < 1e-5);
+        let solid = background_uniforms(&VisualOptions::default(), 10, 10);
+        assert_eq!(solid.top[3], 0.0);
+        assert_eq!(solid.pattern[0], 0.0);
     }
 }

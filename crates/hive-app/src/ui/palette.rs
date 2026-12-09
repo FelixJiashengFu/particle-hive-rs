@@ -2,7 +2,7 @@
 //! over the viewport. The palette finds presets, tools, colour modes and actions by fuzzy match
 //! in either language.
 
-use egui::{Align2, Color32, CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Vec2};
+use egui::{Align2, CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Sense, Vec2};
 use hive_core::builtin_presets;
 
 use crate::actions::{CameraAction, StudioAction};
@@ -11,7 +11,9 @@ use crate::cli::ColorModeChoice;
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL, SPRING_SLIDE};
 use crate::ui::i18n::{color_mode_label, preset_text, tool_label, UiLang};
 use crate::ui::icons::{self, Icon};
-use crate::ui::theme::{white_wash, ACCENT, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::ui::panels::{DockSide, LayoutPreset, PanelId};
+use crate::ui::theme::{accent, strong, text_muted, text_primary, text_secondary, wash};
+use crate::ui::themes::THEMES;
 
 /// The palette's own state.
 #[derive(Debug, Clone, Default)]
@@ -73,6 +75,8 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     let group_view = lang.tr("视图", "View");
     let group_color = lang.tr("着色", "Coloring");
     let group_file = lang.tr("文件", "File");
+    let group_layout = lang.tr("布局", "Layout");
+    let group_theme = lang.tr("主题", "Theme");
     let mut out = Vec::new();
 
     let play = if state.paused {
@@ -152,22 +156,95 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         "G",
         e.1 + " track",
     ));
-    let e = both("显示/隐藏左侧面板", "Toggle left panel");
+    let e = both("显示/隐藏工作台面板", "Toggle workbench panel");
     out.push(entry(
         StudioAction::ToggleLeft,
         e.0,
         group_view,
         "[",
-        e.1 + " sidebar",
+        e.1 + " sidebar left panel 左侧",
     ));
-    let e = both("显示/隐藏右侧面板", "Toggle right panel");
+    let e = both("显示/隐藏检视器面板", "Toggle inspector panel");
     out.push(entry(
         StudioAction::ToggleRight,
         e.0,
         group_view,
         "]",
-        e.1 + " sidebar",
+        e.1 + " sidebar right panel 右侧",
     ));
+    for preset in LayoutPreset::ALL {
+        out.push(entry(
+            StudioAction::ApplyLayout(preset),
+            format!(
+                "{}: {}",
+                lang.tr("布局", "Layout"),
+                preset.label(lang == UiLang::Zh)
+            ),
+            group_layout,
+            "",
+            format!("{} dock panels 停靠 面板", preset.label(lang != UiLang::Zh)),
+        ));
+    }
+    for id in PanelId::ALL {
+        for side in [
+            DockSide::Left,
+            DockSide::Right,
+            DockSide::Top,
+            DockSide::Bottom,
+            DockSide::Float,
+        ] {
+            out.push(entry(
+                StudioAction::DockPanel(id, side),
+                format!(
+                    "{}: {}",
+                    id.label(lang == UiLang::Zh),
+                    side.label(lang == UiLang::Zh)
+                ),
+                group_layout,
+                "",
+                format!(
+                    "{} {} dock 停靠",
+                    id.label(lang != UiLang::Zh),
+                    side.label(lang != UiLang::Zh)
+                ),
+            ));
+        }
+    }
+    let e = both("外观：主题与背景", "Appearance: themes & backdrop");
+    out.push(entry(
+        StudioAction::OpenAppearance,
+        e.0,
+        group_theme,
+        "",
+        e.1 + " theme background colour color 颜色 背景",
+    ));
+    let e = both("切换浅色/深色面板", "Toggle light / dark panels");
+    out.push(entry(
+        StudioAction::ToggleTone,
+        e.0,
+        group_theme,
+        "T",
+        e.1 + " dark mode light mode 夜间 日间",
+    ));
+    for t in THEMES {
+        out.push(entry(
+            StudioAction::SetTheme(t),
+            format!(
+                "{}: {}",
+                lang.tr("主题", "Theme"),
+                lang.tr(t.name_zh, t.name_en)
+            ),
+            group_theme,
+            "",
+            format!(
+                "{} {} {} {}",
+                other.tr(t.name_zh, t.name_en),
+                t.id,
+                lang.tr(t.desc_zh, t.desc_en),
+                t.group.label(lang != UiLang::Zh)
+            ),
+        ));
+    }
     let e = both(
         "降低透明度（无障碍）",
         "Reduce transparency (accessibility)",
@@ -384,7 +461,7 @@ pub fn show_palette(
         |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                icons::paint(ui.painter(), Icon::Search, r.shrink(2.0), TEXT_SECONDARY);
+                icons::paint(ui.painter(), Icon::Search, r.shrink(2.0), text_secondary());
                 let edit = egui::TextEdit::singleline(&mut palette.query)
                     .hint_text(lang.tr(
                         "搜索预设、工具、着色与操作…",
@@ -405,7 +482,7 @@ pub fn show_palette(
                     RichText::new("Esc")
                         .size(11.0)
                         .monospace()
-                        .color(TEXT_MUTED),
+                        .color(text_muted()),
                 );
             });
             ui.add_space(6.0);
@@ -420,7 +497,7 @@ pub fn show_palette(
                     Align2::LEFT_CENTER,
                     lang.tr("没有匹配项", "No matches"),
                     egui::FontId::proportional(13.0),
-                    TEXT_MUTED,
+                    text_muted(),
                 );
             }
             let cursor_y = list_rect.top() + (palette.cursor - first) as f32 * ROW;
@@ -456,24 +533,24 @@ pub fn show_palette(
                     Align2::LEFT_CENTER,
                     &e.title,
                     egui::FontId::proportional(14.0),
-                    if active { Color32::WHITE } else { TEXT_PRIMARY },
+                    if active { strong() } else { text_primary() },
                 );
                 let mut right = r.right() - 12.0;
                 if !e.keys.is_empty() {
                     let g = p.layout_no_wrap(
                         e.keys.to_string(),
                         egui::FontId::monospace(11.0),
-                        TEXT_SECONDARY,
+                        text_secondary(),
                     );
                     let kr = Rect::from_min_size(
                         Pos2::new(right - g.size().x - 12.0, r.center().y - 10.0),
                         Vec2::new(g.size().x + 12.0, 20.0),
                     );
-                    p.rect_filled(kr, CornerRadius::same(6), white_wash(16));
+                    p.rect_filled(kr, CornerRadius::same(6), wash(16));
                     p.galley(
                         kr.min + Vec2::new(6.0, (20.0 - g.size().y) * 0.5),
                         g,
-                        TEXT_SECONDARY,
+                        text_secondary(),
                     );
                     right = kr.left() - 10.0;
                 }
@@ -482,7 +559,7 @@ pub fn show_palette(
                     Align2::RIGHT_CENTER,
                     e.group,
                     egui::FontId::proportional(11.5),
-                    if active { ACCENT } else { TEXT_MUTED },
+                    if active { accent() } else { text_muted() },
                 );
             }
         },
@@ -559,7 +636,7 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
                     RichText::new(lang.tr("键盘快捷键", "Keyboard shortcuts"))
                         .size(17.0)
                         .strong()
-                        .color(Color32::WHITE),
+                        .color(strong()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if glass::icon_button(ui, 26.0, false, |p, r, c| {
@@ -577,11 +654,11 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
                 .spacing([22.0, 6.0])
                 .show(ui, |ui| {
                     for (keys, zh, en) in rows {
-                        ui.label(RichText::new(keys).monospace().size(12.0).color(ACCENT));
+                        ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
                         ui.label(
                             RichText::new(lang.tr(zh, en))
                                 .size(13.0)
-                                .color(TEXT_PRIMARY),
+                                .color(text_primary()),
                         );
                         ui.end_row();
                     }

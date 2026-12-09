@@ -28,14 +28,17 @@ use crate::export_helpers::{
 };
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
+use crate::ui::appearance_tab::show_appearance_tab;
 use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{preset_text, studio_window_title, UiLang};
 use crate::ui::inspect_overlay::{show_inspector, InspectAction};
 use crate::ui::palette::{show_help, show_palette, PaletteState};
+use crate::ui::panels::{self, DockSide, PanelId};
 use crate::ui::params_tab::show_params_tab;
 use crate::ui::presets_tab::show_presets_tab;
-use crate::ui::theme::{apply_studio_theme, BG_OBSIDIAN};
+use crate::ui::theme::{apply_palette, install_fonts, BG_OBSIDIAN};
+use crate::ui::themes::{find_theme, Palette, UiTone};
 use crate::ui::toasts::{show_toasts, ToastKind};
 use crate::ui::visuals_tab::{show_visuals_tab, LegendRange};
 use crate::ui::yaml_tab::{show_yaml_tab, YamlAction};
@@ -142,6 +145,20 @@ struct CameraGlide {
 
 type PendingResult = Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>;
 
+/// Panels glide into place on this spring when docked, undocked or dropped.
+const SPRING_DOCK: (f32, f32) = (19.0, 0.86);
+
+/// A panel held by its grip.
+#[derive(Debug, Clone, Copy)]
+struct PanelDrag {
+    id: PanelId,
+    /// Where the pointer holds the ghost: x as a share of its width, y in points from its top.
+    grab: egui::Vec2,
+    size: egui::Vec2,
+    start: Pos2,
+    ghost: Rect,
+}
+
 /// Interactive `eframe` + `wgpu` Liquid Glass Studio application.
 pub struct StudioApp {
     gpu_sim: Arc<Mutex<GpuSimulation>>,
@@ -152,6 +169,17 @@ pub struct StudioApp {
     /// Frame the camera into the free space once the layout is known (startup, new preset).
     pending_fit: bool,
     layout: Option<StudioLayout>,
+    /// The panel being dragged by its grip.
+    panel_drag: Option<PanelDrag>,
+    /// The panel drawn on top: the last one touched.
+    front_panel: PanelId,
+    /// The palette egui was last styled with (restyled only when the theme changes).
+    applied_palette: Option<Palette>,
+    /// Of the last frame: the backdrop's patterns are drawn in physical pixels.
+    pixels_per_point: f32,
+    /// The free region the panels settle on (normalised centre and size): when it changes,
+    /// the camera glides so the scene keeps its place in it.
+    settled_free: Option<([f32; 2], [f32; 2])>,
     analytics: AnalyticsCache,
     cached_snapshot: Option<ParticleSnapshot>,
     last_stats: GpuStatsOut,
@@ -224,7 +252,7 @@ impl StudioApp {
         gui_args: GuiArgs,
         lang: Option<UiLang>,
     ) -> Result<Self> {
-        apply_studio_theme(&cc.egui_ctx);
+        install_fonts(&cc.egui_ctx);
 
         let rs = cc
             .wgpu_render_state
@@ -249,12 +277,26 @@ impl StudioApp {
         if let Some(prefs) = &saved {
             prefs.apply_to(&mut state);
         }
+        if let Some(theme) = &gui_args.theme {
+            match find_theme(theme) {
+                Some(t) => state.appearance.theme_id = t.id.to_string(),
+                None => log::warn!("unknown theme {theme:?}; see `particle-hive-rs themes`"),
+            }
+        }
+        if let Some(layout) = gui_args.layout {
+            state.panels.apply_preset(layout.to_preset());
+        }
         let mut palette = PaletteState::default();
         match gui_args.ui_demo {
             Some(UiDemo::Palette) => palette.open(),
             Some(UiDemo::Help) => state.help_open = true,
             Some(UiDemo::Analytics) => state.right_tab = RightTab::Analytics,
             Some(UiDemo::Brush) => state.active_tool = InteractiveTool::Vortex,
+            Some(UiDemo::Appearance) => state.right_tab = RightTab::Appearance,
+            Some(UiDemo::Stats) => {
+                state.right_tab = RightTab::Analytics;
+                state.analytics.jump_to = Some(1);
+            }
             Some(UiDemo::Inspect) | None => {}
         }
         let is_3d = state.effective_config.simulation.three_dimensions;
@@ -288,13 +330,20 @@ impl StudioApp {
             &snap,
             state.analytics.velocity_bins,
         ));
+        analytics.n_particles = snap.len();
+        analytics.set_density(
+            &snap,
+            state.analytics.density_axis,
+            state.analytics.density_bins,
+        );
         if state.effective_config.simulation.count <= 8000 {
-            analytics.rdf = Some(compute_rdf(
+            let rdf = compute_rdf(
                 &snap,
                 &state.effective_config,
                 state.analytics.rdf_r_max,
                 state.analytics.rdf_bins,
-            ));
+            );
+            analytics.set_rdf(rdf, &snap);
             if state.analytics.auto_order {
                 let ord = compute_order_metrics(&snap, None);
                 analytics.set_order(ord, &snap);
@@ -312,6 +361,11 @@ impl StudioApp {
             camera_glide: None,
             pending_fit: true,
             layout: None,
+            panel_drag: None,
+            front_panel: PanelId::Inspector,
+            applied_palette: None,
+            pixels_per_point: cc.egui_ctx.pixels_per_point(),
+            settled_free: None,
             analytics,
             cached_snapshot: Some(snap),
             last_stats: stats,
@@ -377,6 +431,12 @@ impl StudioApp {
             snap,
             self.state.analytics.velocity_bins.max(8),
         ));
+        self.analytics.n_particles = snap.len();
+        self.analytics.set_density(
+            snap,
+            self.state.analytics.density_axis,
+            self.state.analytics.density_bins,
+        );
         self.last_stats = stats;
     }
 
@@ -482,20 +542,27 @@ impl StudioApp {
         self.analytics.thermo_history.push(point);
         self.analytics.msd_tracker.sample(snap);
         self.analytics.last_sample_step = snap.step;
+        self.analytics.n_particles = snap.len();
 
         let analytics_visible =
-            self.state.right_panel_open && self.state.right_tab == RightTab::Analytics;
+            self.state.panels.inspector.open && self.state.right_tab == RightTab::Analytics;
         if analytics_visible || force_heavy {
             self.analytics.velocity_hist =
                 Some(compute_velocity_histogram(snap, self.analytics_bins_vel()));
             if snap.len() <= 12_000 || force_heavy {
-                self.analytics.rdf = Some(compute_rdf(
+                let rdf = compute_rdf(
                     snap,
                     cfg,
                     self.state.analytics.rdf_r_max,
                     self.state.analytics.rdf_bins,
-                ));
+                );
+                self.analytics.set_rdf(rdf, snap);
             }
+            self.analytics.set_density(
+                snap,
+                self.state.analytics.density_axis,
+                self.state.analytics.density_bins,
+            );
         }
 
         let need_order = (self.state.analytics.auto_order && analytics_visible)
@@ -712,6 +779,9 @@ impl StudioApp {
                 clusters: self.analytics.clusters.as_ref(),
                 backend: "gpu",
                 wall_secs: None,
+                msd: Some(self.analytics.msd_tracker.history()),
+                rdf: self.analytics.rdf.as_ref(),
+                annealing: self.state.annealing_enabled,
             });
             match save_summary_json(&path, &summary) {
                 Ok(()) => self.state.notify(
@@ -824,9 +894,10 @@ impl StudioApp {
         let mut target = self.camera;
         target.apply_preset(preset, box_arr, is_3d);
         if let Some(layout) = &self.layout {
-            let (center, size) = layout.free_region_normalized();
+            let (center, size) = self.settled_free_region(layout.screen);
             let aspect = layout.screen.width() / layout.screen.height().max(1.0);
             target.frame_in_region(center, size, aspect);
+            self.settled_free = Some((center, size));
         }
         if glide && self.state.glass.motion {
             self.camera_glide = Some(CameraGlide {
@@ -836,6 +907,52 @@ impl StudioApp {
             });
         } else {
             self.camera = target;
+            self.camera_glide = None;
+        }
+    }
+
+    /// The free region once the panels have finished moving (normalised centre and size).
+    fn settled_free_region(&self, screen: Rect) -> ([f32; 2], [f32; 2]) {
+        let target_shown = PanelId::ALL.map(|id| {
+            if self.state.panels.get(id).open {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        StudioLayout::compute(screen, &self.state.panels, target_shown, None)
+            .free_region_normalized()
+    }
+
+    /// When panels dock, undock, hide or the window resizes, the free part of the scene
+    /// moves: carry the view along (gliding) so what was centred stays centred.
+    fn follow_free_region(&mut self, screen: Rect) {
+        if self.panel_drag.is_some() {
+            return;
+        }
+        let settled = self.settled_free_region(screen);
+        let Some(prev) = self.settled_free.replace(settled) else {
+            return;
+        };
+        let moved = (0..2).any(|k| {
+            (prev.0[k] - settled.0[k]).abs() > 1e-3 || (prev.1[k] - settled.1[k]).abs() > 1e-3
+        });
+        if !moved {
+            return;
+        }
+        let aspect = screen.width() / screen.height().max(1.0);
+        let from_cam = self.camera;
+        // Mid-glide, aim from where the glide was going.
+        let mut to = self.camera_glide.as_ref().map_or(self.camera, |g| g.to);
+        to.reframe_region(prev, settled, aspect);
+        if self.state.glass.motion {
+            self.camera_glide = Some(CameraGlide {
+                from: from_cam,
+                to,
+                start: Instant::now(),
+            });
+        } else {
+            self.camera = to;
             self.camera_glide = None;
         }
     }
@@ -893,7 +1010,8 @@ impl StudioApp {
 
     fn build_visual_options(&self, brush_preview: Option<BrushPreview>) -> VisualOptions {
         let v = &self.state.visuals;
-        let bg = v.background_bottom;
+        let style = self.state.appearance.backdrop_style(self.pixels_per_point);
+        let bg = style.stops[1];
         VisualOptions {
             color_mode: v.color_mode.to_gpu(),
             colormap: v.colormap.to_gpu(),
@@ -912,7 +1030,7 @@ impl StudioApp {
                 v.fog_strength * 0.25
             },
             background_color: [bg[0], bg[1], bg[2], 1.0],
-            background: v.background(),
+            background: hive_gpu::SceneBackground::Styled(style),
             selected_orig_id: self.state.selected_orig_id,
             brush_preview,
             color_range_min: v.range_lock.then_some(v.range_min),
@@ -1055,6 +1173,8 @@ impl StudioApp {
                 StudioAction::ToggleAutoRotate
             } else if plain && i.key_pressed(Key::G) {
                 StudioAction::ToggleFollow
+            } else if plain && i.key_pressed(Key::T) {
+                StudioAction::ToggleTone
             } else if i.key_pressed(Key::OpenBracket) {
                 StudioAction::ToggleLeft
             } else if i.key_pressed(Key::CloseBracket) {
@@ -1088,8 +1208,8 @@ impl StudioApp {
                     studio_window_title(self.state.lang).to_string(),
                 ));
             }
-            StudioAction::ToggleLeft => self.state.left_panel_open = !self.state.left_panel_open,
-            StudioAction::ToggleRight => self.state.right_panel_open = !self.state.right_panel_open,
+            StudioAction::ToggleLeft => self.state.panels.toggle(PanelId::Workbench),
+            StudioAction::ToggleRight => self.state.panels.toggle(PanelId::Inspector),
             StudioAction::SetTool(t) => self.state.active_tool = t,
             StudioAction::ToggleAutoRotate => {
                 self.state.auto_rotate = !self.state.auto_rotate;
@@ -1132,6 +1252,47 @@ impl StudioApp {
                 self.state.visuals.color_mode = mode;
                 self.on_color_mode_changed();
             }
+            StudioAction::OpenAppearance => {
+                let p = self.state.panels.get_mut(PanelId::Inspector);
+                let was_open = p.open;
+                p.open = true;
+                self.front_panel = PanelId::Inspector;
+                if was_open && self.state.right_tab == RightTab::Appearance {
+                    self.state.right_tab = RightTab::Visuals;
+                } else {
+                    self.state.right_tab = RightTab::Appearance;
+                }
+            }
+            StudioAction::SetTheme(t) => {
+                self.state.appearance.theme_id = t.id.to_string();
+                self.state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("主题", "Theme"),
+                        lang.tr(t.name_zh, t.name_en)
+                    ),
+                    ToastKind::Info,
+                );
+            }
+            StudioAction::ToggleTone => {
+                self.state.appearance.tone = if self.state.appearance.is_dark() {
+                    UiTone::Light
+                } else {
+                    UiTone::Dark
+                };
+            }
+            StudioAction::ApplyLayout(preset) => {
+                self.state.panels.apply_preset(preset);
+                self.panel_drag = None;
+            }
+            StudioAction::DockPanel(id, side) => {
+                if let Some(layout) = self.layout {
+                    self.dock_panel(id, side, &layout);
+                } else {
+                    self.state.panels.dock(id, side, None);
+                }
+                self.front_panel = id;
+            }
         }
     }
 
@@ -1153,12 +1314,9 @@ impl StudioApp {
         }
     }
 
-    fn show_left_card(&mut self, ctx: &egui::Context, layout: &StudioLayout, cur_step: u64) {
-        if layout.left_shown <= 0.003 {
-            return;
-        }
+    /// The Workbench's contents: presets, live parameters, annealing and the YAML editor.
+    fn workbench_contents(&mut self, ui: &mut egui::Ui, cur_step: u64) {
         let lang = self.state.lang;
-        let rect = layout.left;
         let tabs = [
             (LeftTab::Presets, lang.tr("预设", "Presets")),
             (LeftTab::LiveParams, lang.tr("参数", "Params")),
@@ -1170,124 +1328,328 @@ impl StudioApp {
             .position(|(t, _)| *t == self.state.left_tab)
             .unwrap_or(0);
         let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
-        let mut new_width = None;
-        glass::card(
-            ctx,
-            egui::Id::unique("left_card"),
-            egui::Order::Middle,
-            rect,
-            24.0,
-            GlassKind::Panel,
-            layout.left_shown,
-            egui::Margin::symmetric(14, 14),
-            |ui| {
-                if glass::lens_tabs(ui, egui::Id::unique("left_tabs"), &labels, &mut selected) {
-                    self.state.left_tab = tabs[selected].0;
+        if tab_bar(ui, "workbench_tabs", &labels, &mut selected) {
+            self.state.left_tab = tabs[selected].0;
+        }
+        ui.add_space(6.0);
+        match self.state.left_tab {
+            LeftTab::Presets => {
+                if let Some(p) = show_presets_tab(ui, lang, self.state.active_preset_id.as_deref())
+                {
+                    self.load_preset(p);
                 }
-                ui.add_space(6.0);
-                match self.state.left_tab {
-                    LeftTab::Presets => {
-                        if let Some(p) =
-                            show_presets_tab(ui, lang, self.state.active_preset_id.as_deref())
-                        {
-                            self.load_preset(p);
-                        }
-                    }
-                    LeftTab::LiveParams => {
-                        if show_params_tab(ui, &mut self.state) {
-                            self.sync_overrides_to_gpu();
-                        }
-                    }
-                    LeftTab::Annealing => {
-                        if show_annealing_tab(ui, &mut self.state, cur_step) {
-                            self.state.annealing_stages_dirty = true;
-                            self.sync_overrides_to_gpu();
-                        }
-                    }
-                    LeftTab::YamlEditor => match show_yaml_tab(ui, &mut self.state) {
-                        YamlAction::None => {}
-                        YamlAction::ApplyHotReload => {
-                            let yaml = self.state.yaml_text.clone();
-                            let file = self.state.active_file_path.clone();
-                            if parse_yaml_config(&yaml).is_ok() {
-                                self.reload_simulation_from_yaml(&yaml, None, file, false);
-                                self.state.notify(
-                                    lang.tr("YAML 配置已热重载", "Hot-reloaded YAML configuration"),
-                                    ToastKind::Success,
-                                );
-                            }
-                        }
-                        YamlAction::OpenFileDialog => self.handle_yaml_open_dialog(),
-                        YamlAction::SaveFileDialog => self.handle_yaml_save_dialog(),
-                        YamlAction::RevertToActive => {
-                            if let Ok(yaml) = serialize_yaml_config(&self.state.base_config) {
-                                self.state.yaml_text = yaml;
-                                self.state.revalidate_yaml_buffer();
-                                self.state.yaml_dirty = false;
-                            }
-                        }
-                    },
+            }
+            LeftTab::LiveParams => {
+                if show_params_tab(ui, &mut self.state) {
+                    self.sync_overrides_to_gpu();
                 }
-                new_width = resize_handle(ui, rect, true, self.state.left_width);
+            }
+            LeftTab::Annealing => {
+                if show_annealing_tab(ui, &mut self.state, cur_step) {
+                    self.state.annealing_stages_dirty = true;
+                    self.sync_overrides_to_gpu();
+                }
+            }
+            LeftTab::YamlEditor => match show_yaml_tab(ui, &mut self.state) {
+                YamlAction::None => {}
+                YamlAction::ApplyHotReload => {
+                    let yaml = self.state.yaml_text.clone();
+                    let file = self.state.active_file_path.clone();
+                    if parse_yaml_config(&yaml).is_ok() {
+                        self.reload_simulation_from_yaml(&yaml, None, file, false);
+                        self.state.notify(
+                            lang.tr("YAML 配置已热重载", "Hot-reloaded YAML configuration"),
+                            ToastKind::Success,
+                        );
+                    }
+                }
+                YamlAction::OpenFileDialog => self.handle_yaml_open_dialog(),
+                YamlAction::SaveFileDialog => self.handle_yaml_save_dialog(),
+                YamlAction::RevertToActive => {
+                    if let Ok(yaml) = serialize_yaml_config(&self.state.base_config) {
+                        self.state.yaml_text = yaml;
+                        self.state.revalidate_yaml_buffer();
+                        self.state.yaml_dirty = false;
+                    }
+                }
             },
-        );
-        if let Some(w) = new_width {
-            self.state.left_width = w.clamp(260.0, 560.0);
         }
     }
 
-    fn show_right_card(&mut self, ctx: &egui::Context, layout: &StudioLayout) {
-        if layout.right_shown <= 0.003 {
-            return;
-        }
+    /// The Inspector's contents: visuals, analytics and appearance.
+    fn inspector_contents(&mut self, ui: &mut egui::Ui) -> (AnalyticsAction, bool) {
         let lang = self.state.lang;
-        let rect = layout.right;
         let tabs = [
             (RightTab::Visuals, lang.tr("视觉", "Visuals")),
             (RightTab::Analytics, lang.tr("分析", "Analytics")),
+            (RightTab::Appearance, lang.tr("外观", "Appearance")),
         ];
         let mut selected = tabs
             .iter()
             .position(|(t, _)| *t == self.state.right_tab)
             .unwrap_or(0);
         let labels: Vec<&str> = tabs.iter().map(|(_, l)| *l).collect();
-        let legend = self.legend_range();
-        let mut new_width = None;
+        if tab_bar(ui, "inspector_tabs", &labels, &mut selected) {
+            self.state.right_tab = tabs[selected].0;
+        }
+        ui.add_space(6.0);
         let mut analytics_action = AnalyticsAction::None;
         let mut color_mode_changed = false;
-        glass::card(
+        match self.state.right_tab {
+            RightTab::Visuals => {
+                let legend = self.legend_range();
+                let prev_mode = self.state.visuals.color_mode;
+                show_visuals_tab(ui, &mut self.state, legend);
+                color_mode_changed = self.state.visuals.color_mode != prev_mode;
+            }
+            RightTab::Analytics => {
+                analytics_action = show_analytics_tab(ui, &mut self.state, &self.analytics);
+            }
+            RightTab::Appearance => show_appearance_tab(ui, &mut self.state),
+        }
+        (analytics_action, color_mode_changed)
+    }
+
+    /// How far a panel is shown (springs to 1 when open, 0 when hidden).
+    fn panel_shown(&self, ctx: &egui::Context, id: PanelId) -> f32 {
+        let open = self.state.panels.get(id).open || self.panel_drag.is_some_and(|d| d.id == id);
+        glass::spring(
             ctx,
-            egui::Id::unique("right_card"),
+            egui::Id::unique(("panel_shown", id.index())),
+            if open { 1.0 } else { 0.0 },
+            glass::SPRING_PANEL,
+        )
+        .clamp(0.0, 1.0)
+    }
+
+    /// A panel's rect on a spring, so docking, undocking and dropping glide into place.
+    /// `snap` jumps instead (while dragging or resizing, and when the window resizes).
+    fn animated_rect(ctx: &egui::Context, id: PanelId, target: Rect, snap: bool) -> Rect {
+        let key = egui::Id::unique(("panel_rect", id.index()));
+        let goal = [target.min.x, target.min.y, target.width(), target.height()];
+        let mut v = [0.0_f32; 4];
+        for (k, g) in goal.into_iter().enumerate() {
+            let kid = key.with(k);
+            if snap {
+                glass::spring_kick(ctx, kid, g);
+            }
+            v[k] = glass::spring(ctx, kid, g, SPRING_DOCK);
+        }
+        Rect::from_min_size(
+            Pos2::new(v[0], v[1]),
+            egui::vec2(v[2].max(1.0), v[3].max(1.0)),
+        )
+    }
+
+    /// Draws one panel and handles its chrome: dragging, docking, resizing and its menu.
+    fn show_panel(
+        &mut self,
+        ctx: &egui::Context,
+        id: PanelId,
+        layout: &StudioLayout,
+        cur_step: u64,
+        snap: bool,
+    ) {
+        let frame = *layout.frame(id);
+        if frame.shown <= 0.003 {
+            return;
+        }
+        let dragging_me = self.panel_drag.is_some_and(|d| d.id == id);
+        let resizing = ctx.data(|d| {
+            d.get_temp::<bool>(egui::Id::unique(("panel_resizing", id.index())))
+                .unwrap_or(false)
+        });
+        let home = Self::animated_rect(ctx, id, frame.home, snap || dragging_me || resizing);
+        let rect = home.translate(frame.rect.min - frame.home.min);
+        let zh = self.state.lang == UiLang::Zh;
+        let area_id = egui::Id::unique(("panel_card", id.index()));
+        if self.front_panel == id {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, area_id));
+        }
+        let mut analytics_action = AnalyticsAction::None;
+        let mut color_mode_changed = false;
+        let events = glass::card(
+            ctx,
+            area_id,
             egui::Order::Middle,
             rect,
             24.0,
             GlassKind::Panel,
-            layout.right_shown,
-            egui::Margin::symmetric(14, 14),
-            |ui| {
-                if glass::lens_tabs(ui, egui::Id::unique("right_tabs"), &labels, &mut selected) {
-                    self.state.right_tab = tabs[selected].0;
-                }
-                ui.add_space(6.0);
-                match self.state.right_tab {
-                    RightTab::Visuals => {
-                        let prev_mode = self.state.visuals.color_mode;
-                        show_visuals_tab(ui, &mut self.state, legend);
-                        color_mode_changed = self.state.visuals.color_mode != prev_mode;
-                    }
-                    RightTab::Analytics => {
-                        analytics_action = show_analytics_tab(ui, &mut self.state, &self.analytics);
-                    }
-                }
-                new_width = resize_handle(ui, rect, false, self.state.right_width);
+            frame.shown,
+            egui::Margin {
+                left: 14,
+                right: 14,
+                top: 15,
+                bottom: 12,
             },
-        );
-        if let Some(w) = new_width {
-            self.state.right_width = w.clamp(280.0, 600.0);
+            |ui| {
+                match id {
+                    PanelId::Workbench => self.workbench_contents(ui, cur_step),
+                    PanelId::Inspector => {
+                        (analytics_action, color_mode_changed) = self.inspector_contents(ui);
+                    }
+                }
+                panels::chrome(ui, id, rect, frame.side, zh)
+            },
+        )
+        .inner;
+        // Touching a panel brings it to the front.
+        let pressed_here = ctx.input(|i| {
+            i.pointer.primary_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| rect.contains(p))
+        });
+        if pressed_here {
+            self.front_panel = id;
         }
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique(("panel_resizing", id.index())),
+                events.resize.is_some(),
+            )
+        });
+        self.handle_chrome(ctx, id, layout, rect, events);
         if color_mode_changed {
             self.on_color_mode_changed();
         }
+        self.handle_analytics_action(analytics_action);
+    }
+
+    fn handle_chrome(
+        &mut self,
+        ctx: &egui::Context,
+        id: PanelId,
+        layout: &StudioLayout,
+        rect: Rect,
+        ev: panels::ChromeEvents,
+    ) {
+        let lang = self.state.lang;
+        let screen = layout.screen;
+        if let Some(p) = ev.drag_started {
+            let place = *self.state.panels.get(id);
+            let size = panels::float_rect(screen, &place, id).size();
+            let grab = egui::vec2(
+                ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.05, 0.95),
+                (p.y - rect.top()).clamp(2.0, 20.0),
+            );
+            let ghost = Rect::from_min_size(p - egui::vec2(grab.x * size.x, grab.y), size);
+            self.panel_drag = Some(PanelDrag {
+                id,
+                grab,
+                size,
+                start: p,
+                ghost: panels::clamp_onto(screen, ghost),
+            });
+            self.front_panel = id;
+        }
+        if let (Some(p), Some(drag)) = (ev.dragging, self.panel_drag.as_mut()) {
+            if drag.id == id {
+                let ghost = Rect::from_min_size(
+                    p - egui::vec2(drag.grab.x * drag.size.x, drag.grab.y),
+                    drag.size,
+                );
+                drag.ghost = panels::clamp_onto(screen, ghost);
+            }
+        }
+        if let Some(p) = ev.drag_stopped {
+            if let Some(drag) = self.panel_drag.take().filter(|d| d.id == id) {
+                let velocity = ctx.input(|i| i.pointer.velocity());
+                if let Some(edge) = panels::flick_edge(velocity, p - drag.start) {
+                    self.state.panels.dock(id, edge, None);
+                    self.state.panels.get_mut(id).open = false;
+                    self.state.notify(
+                        format!(
+                            "{}{}",
+                            id.label(lang == UiLang::Zh),
+                            lang.tr(
+                                "已收起：从窗口边缘的小标签拉回",
+                                " put away: pull it back from the edge tab"
+                            )
+                        ),
+                        ToastKind::Info,
+                    );
+                } else {
+                    let side = panels::drop_target(screen, p);
+                    self.state.panels.dock(id, side, Some(drag.ghost));
+                }
+            }
+        }
+        if ev.double_clicked {
+            let place = *self.state.panels.get(id);
+            if place.side == DockSide::Float {
+                self.state.panels.dock(id, place.last_edge, None);
+            } else {
+                // Float where it is now, at its floating size.
+                let size = panels::float_rect(screen, &place, id).size();
+                let r = panels::clamp_onto(
+                    screen,
+                    Rect::from_min_size(rect.min + egui::vec2(24.0, 24.0), size),
+                );
+                self.state.panels.dock(id, DockSide::Float, Some(r));
+            }
+        }
+        match ev.menu {
+            None => {}
+            Some(None) => self.state.panels.get_mut(id).open = false,
+            Some(Some(side)) => self.dock_panel(id, side, layout),
+        }
+        if let Some((edges, d)) = ev.resize {
+            let both_here =
+                self.state.panels.get(id.other()).side == self.state.panels.get(id).side;
+            let place = *self.state.panels.get(id);
+            let clampw = |w: f32| w.clamp(panels::MIN_WIDTH, panels::MAX_WIDTH);
+            let clamph = |h: f32| h.clamp(panels::MIN_HEIGHT, panels::MAX_HEIGHT);
+            match place.side {
+                DockSide::Left | DockSide::Right => {
+                    let sign = if place.side == DockSide::Left {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let w = clampw(place.width + sign * d.x);
+                    self.state.panels.get_mut(id).width = w;
+                    if both_here {
+                        self.state.panels.get_mut(id.other()).width = w;
+                    }
+                }
+                DockSide::Top | DockSide::Bottom => {
+                    let sign = if place.side == DockSide::Top {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let h = clamph(place.height + sign * d.y);
+                    self.state.panels.get_mut(id).height = h;
+                    if both_here {
+                        self.state.panels.get_mut(id.other()).height = h;
+                    }
+                }
+                DockSide::Float => {
+                    let home = layout.frame(id).home;
+                    let r = panels::resize_rect(home, edges, d);
+                    let p = self.state.panels.get_mut(id);
+                    p.float_pos = [r.left() - screen.left(), r.top() - screen.top()];
+                    p.float_size = [r.width(), r.height()];
+                }
+            }
+        }
+    }
+
+    /// Docks a panel from a menu or the palette, floating it where it would look natural.
+    fn dock_panel(&mut self, id: PanelId, side: DockSide, layout: &StudioLayout) {
+        if side == DockSide::Float {
+            let place = *self.state.panels.get(id);
+            let r = if place.side == DockSide::Float {
+                layout.frame(id).home
+            } else {
+                panels::float_rect(layout.screen, &place, id)
+            };
+            self.state.panels.dock(id, side, Some(r));
+        } else {
+            self.state.panels.dock(id, side, None);
+        }
+    }
+
+    fn handle_analytics_action(&mut self, analytics_action: AnalyticsAction) {
         match analytics_action {
             AnalyticsAction::None => {}
             AnalyticsAction::ClearThermo => {
@@ -1327,6 +1689,73 @@ impl StudioApp {
                 }
             }
             AnalyticsAction::SaveClustersCsv => self.handle_export_clusters_csv(),
+        }
+    }
+
+    /// Both panels, the divider between them, peek tabs for hidden ones and, while one is
+    /// dragged, where it would land.
+    fn show_panels(&mut self, ctx: &egui::Context, layout: &StudioLayout, cur_step: u64) {
+        let screen = layout.screen;
+        let snap = ctx.data_mut(|d| {
+            let key = egui::Id::unique("panels_last_screen");
+            let last: Option<Rect> = d.get_temp(key);
+            d.insert_temp(key, screen);
+            last.is_some_and(|l| l.size() != screen.size())
+        });
+        // The front panel's glass and widgets go last, so they sit on top.
+        let front = self.panel_drag.map(|d| d.id).unwrap_or(self.front_panel);
+        for id in [front.other(), front] {
+            self.show_panel(ctx, id, layout, cur_step, snap);
+        }
+        if let Some((side, r)) = layout.divider {
+            if let Some(d) = panels::divider(ctx, side, r) {
+                let a = layout.frame(PanelId::Workbench).home;
+                let b = layout.frame(PanelId::Inspector).home;
+                let len = if side.is_vertical_edge() {
+                    a.height() + b.height()
+                } else {
+                    a.width() + b.width()
+                };
+                // The workbench is first along the edge.
+                let first_is_workbench = if side.is_vertical_edge() {
+                    a.top() <= b.top()
+                } else {
+                    a.left() <= b.left()
+                };
+                let sign = if first_is_workbench { 1.0 } else { -1.0 };
+                self.state.panels.split =
+                    (self.state.panels.split + sign * d / len.max(1.0)).clamp(0.2, 0.8);
+            }
+        }
+        let zh = self.state.lang == UiLang::Zh;
+        for (id, r, side) in layout.peek_tabs(&self.state.panels) {
+            if panels::peek_tab(ctx, id, r, side, zh) {
+                self.state.panels.get_mut(id).open = true;
+                self.front_panel = id;
+            }
+        }
+        if let Some(drag) = self.panel_drag {
+            // A drag that ended outside the grip (the pointer left the window) still ends.
+            if !ctx.input(|i| i.pointer.any_down()) {
+                self.panel_drag = None;
+                return;
+            }
+            let pointer = ctx
+                .input(|i| i.pointer.latest_pos())
+                .unwrap_or(drag.ghost.center());
+            let target = panels::drop_target(screen, pointer);
+            let preview = (target != DockSide::Float).then(|| {
+                let mut hyp = self.state.panels;
+                hyp.dock(drag.id, target, None);
+                let shown = [
+                    if hyp.workbench.open { 1.0 } else { 0.0 },
+                    if hyp.inspector.open { 1.0 } else { 0.0 },
+                ];
+                StudioLayout::compute(screen, &hyp, shown, None)
+                    .frame(drag.id)
+                    .home
+            });
+            panels::paint_drop_preview(ctx, screen, layout.area, target, preview);
         }
     }
 
@@ -1483,7 +1912,7 @@ impl StudioApp {
                 glass: glass_layer.to_shapes(&self.state.glass, ppp),
                 pixels_per_point: ppp,
                 frost_taps: self.state.glass.frost_taps,
-                surface: self.state.visuals.background_bottom,
+                surface: self.state.appearance.backdrop().stops[1],
             },
         ));
     }
@@ -1534,40 +1963,24 @@ impl StudioApp {
     }
 }
 
-/// A drag handle on a card's inner edge; returns the new width while dragged.
-fn resize_handle(ui: &mut egui::Ui, card: Rect, left_card: bool, width: f32) -> Option<f32> {
-    let x = if left_card { card.right() } else { card.left() };
-    let handle = Rect::from_min_max(
-        Pos2::new(x - 5.0, card.top() + 28.0),
-        Pos2::new(x + 5.0, card.bottom() - 28.0),
-    );
-    let id = egui::Id::unique(("card_resize", left_card));
-    let resp = ui
-        .interact(handle, id, egui::Sense::drag())
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-    if resp.hovered() || resp.dragged() {
-        let inward = if left_card { -4.0 } else { 4.0 };
-        let bar = Rect::from_center_size(
-            Pos2::new(x + inward, card.center().y),
-            egui::vec2(3.0, 44.0),
-        );
-        ui.painter()
-            .rect_filled(bar, 2.0, egui::Color32::from_white_alpha(90));
-    }
-    if resp.dragged() {
-        let dx = resp.drag_delta().x;
-        Some(if left_card { width + dx } else { width - dx })
-    } else {
-        None
-    }
+/// A panel's tab bar: the travelling lens, no wider than 520 points on a wide panel.
+fn tab_bar(ui: &mut egui::Ui, salt: &str, labels: &[&str], selected: &mut usize) -> bool {
+    let w = ui.available_width().min(520.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(w, 30.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| glass::lens_tabs(ui, egui::Id::unique(salt), labels, selected),
+    )
+    .inner
 }
 
 impl eframe::App for StudioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        let c = self.applied_palette.unwrap_or_default().clear;
         [
-            BG_OBSIDIAN.r() as f32 / 255.0,
-            BG_OBSIDIAN.g() as f32 / 255.0,
-            BG_OBSIDIAN.b() as f32 / 255.0,
+            c.r() as f32 / 255.0,
+            c.g() as f32 / 255.0,
+            c.b() as f32 / 255.0,
             1.0,
         ]
     }
@@ -1585,6 +1998,13 @@ impl eframe::App for StudioApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Restyle egui only when the theme's palette changes.
+        let palette = self.state.appearance.palette();
+        if self.applied_palette != Some(palette) {
+            apply_palette(&ctx, &palette);
+            self.applied_palette = Some(palette);
+        }
+        self.pixels_per_point = ctx.pixels_per_point();
         glass::begin_frame(&ctx, self.state.glass);
         let mut action = self.process_global_inputs(&ctx);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
@@ -1642,19 +2062,25 @@ impl eframe::App for StudioApp {
 
         // 3. Layout and the floating glass chrome.
         let screen = ui.max_rect();
-        let layout = StudioLayout::compute(&ctx, screen, &self.state);
+        let shown = PanelId::ALL.map(|id| self.panel_shown(&ctx, id));
+        let layout = StudioLayout::compute(
+            screen,
+            &self.state.panels,
+            shown,
+            self.panel_drag.map(|d| (d.id, d.ghost)),
+        );
         self.layout = Some(layout);
         if self.pending_fit {
             self.pending_fit = false;
             self.frame_camera(CameraPreset::AutoFit, false);
         }
+        self.follow_free_region(screen);
         self.animate_camera(dt);
         if self.state.auto_rotate || self.state.follow_selected || self.camera_glide.is_some() {
             ctx.request_repaint();
         }
 
-        self.show_left_card(&ctx, &layout, cur_step);
-        self.show_right_card(&ctx, &layout);
+        self.show_panels(&ctx, &layout, cur_step);
         action = action.or(dock::show_top_bar(&ctx, &mut self.state, &layout));
         let (rail_action, rail_rect) = dock::show_tool_rail(&ctx, &mut self.state, &layout);
         action = action.or(rail_action);
@@ -1687,7 +2113,11 @@ impl eframe::App for StudioApp {
         };
         let status_rect = dock::show_status_bar(&ctx, &self.state, &layout, telemetry);
 
-        let inspector_anchor = Pos2::new(rail_rect.right() + GAP, layout.free.top());
+        let inspector_anchor = if layout.rail == panels::RailSide::Right {
+            Pos2::new(layout.free.left(), layout.free.top() + 48.0)
+        } else {
+            Pos2::new(rail_rect.right() + GAP, layout.free.top())
+        };
         match show_inspector(
             &ctx,
             inspector_anchor,

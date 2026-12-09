@@ -15,7 +15,8 @@ use egui::{Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke,
 use hive_gpu::{GlassMaterial, GlassPress, GlassShape};
 use serde::{Deserialize, Serialize};
 
-use crate::ui::theme::{ACCENT, TEXT_PRIMARY, TEXT_SECONDARY};
+use crate::ui::theme::{accent, strong, text_primary, text_secondary, wash};
+use crate::ui::themes::{pal, Palette};
 
 /// Springs of the kit: `(omega, zeta)`.
 pub const SPRING_SLIDE: (f32, f32) = (14.0, 0.75);
@@ -70,28 +71,64 @@ impl GlassPrefs {
     }
 
     /// The material of a kind of glass under these preferences.
+    /// The material of a kind of glass under these preferences, in the current theme's colours.
     pub fn material(&self, kind: GlassKind) -> GlassMaterial {
+        self.material_in(kind, &pal())
+    }
+
+    /// The material of a kind of glass on a given palette: panels take the theme's tint (dark or
+    /// light glass, as Yejian PDF's panels follow their background), lenses lean to the accent.
+    pub fn material_in(&self, kind: GlassKind, p: &Palette) -> GlassMaterial {
+        let a = p.accent;
+        let accent = [
+            a.r() as f32 / 255.0,
+            a.g() as f32 / 255.0,
+            a.b() as f32 / 255.0,
+        ];
+        let lean = |w: f32| -> [f32; 3] {
+            [
+                accent[0] + (1.0 - accent[0]) * w,
+                accent[1] + (1.0 - accent[1]) * w,
+                accent[2] + (1.0 - accent[2]) * w,
+            ]
+        };
+        // Light glass shows more of itself and wears a brighter rim, as on a light page.
+        let (cover_shift, line_alpha, shadow) = if p.dark {
+            (0.0, 0.16, 0.16)
+        } else {
+            (0.06, 0.62, 0.2)
+        };
+        let panel = |cover: f32| {
+            let mut m = GlassMaterial::panel_dark();
+            m.tint = p.panel_tint;
+            m.tint_cover = (cover + cover_shift).clamp(0.15, 0.97);
+            m.line = [1.0, 1.0, 1.0, line_alpha];
+            m.shadow = shadow;
+            m
+        };
         let mut m = match kind {
-            GlassKind::Panel => {
-                let mut m = GlassMaterial::panel_dark();
-                m.tint_cover = self.tint;
-                m
-            }
+            GlassKind::Panel => panel(self.tint),
             GlassKind::Dock => {
-                let mut m = GlassMaterial::dock_dark();
-                m.tint_cover = (self.tint - 0.1).max(0.15);
+                let mut m = panel((self.tint - 0.1).max(0.15));
+                m.frost_px = GlassMaterial::dock_dark().frost_px;
+                m.refraction = GlassMaterial::dock_dark().refraction;
+                m.line[3] = (line_alpha + 0.04).min(1.0);
                 m
             }
-            GlassKind::Toast => {
-                let mut m = GlassMaterial::dock_dark();
-                m.tint_cover = (self.tint + 0.08).min(0.95);
+            GlassKind::Toast => panel((self.tint + 0.08).min(0.95)),
+            GlassKind::Lens => {
+                let mut m = GlassMaterial::lens();
+                m.tint = lean(if p.dark { 0.55 } else { 0.8 });
+                m.tint_cover = if p.dark { 0.14 } else { 0.42 };
+                m.line = [1.0, 1.0, 1.0, if p.dark { 0.28 } else { 0.8 }];
                 m
             }
-            GlassKind::Lens => GlassMaterial::lens(),
             GlassKind::Highlight => GlassMaterial {
-                tint_cover: 0.24,
+                tint: lean(if p.dark { 0.6 } else { 0.85 }),
+                tint_cover: if p.dark { 0.24 } else { 0.5 },
                 frost_px: 7.0,
                 magnify: 0.0,
+                line: [1.0, 1.0, 1.0, if p.dark { 0.28 } else { 0.8 }],
                 ..GlassMaterial::lens()
             },
         };
@@ -324,11 +361,7 @@ pub fn lens_tabs(ui: &mut Ui, id: Id, labels: &[&str], selected: &mut usize) -> 
     let height = 30.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let painter = ui.painter_at(rect.expand(2.0));
-    painter.rect_filled(
-        rect,
-        CornerRadius::same((height * 0.5) as u8),
-        Color32::from_white_alpha(10),
-    );
+    painter.rect_filled(rect, CornerRadius::same((height * 0.5) as u8), wash(10));
     let font = FontId::proportional(13.0);
     let seg_w = rect.width() / n as f32;
     let mut changed = false;
@@ -380,7 +413,7 @@ pub fn lens_tabs(ui: &mut Ui, id: Id, labels: &[&str], selected: &mut usize) -> 
     for (i, label) in labels.iter().enumerate() {
         let center = Pos2::new(rect.left() + seg_w * (i as f32 + 0.5), rect.center().y);
         let near_lens = 1.0 - ((center.x - lens.center().x).abs() / seg_w).clamp(0.0, 1.0);
-        let col = lerp_color(TEXT_SECONDARY, Color32::WHITE, near_lens);
+        let col = lerp_color(text_secondary(), strong(), near_lens);
         painter.text(center, Align2::CENTER_CENTER, *label, font.clone(), col);
     }
     changed
@@ -450,9 +483,9 @@ pub fn lens_rail(
             Vec2::splat(cell),
         );
         let near = 1.0 - ((r.center().y - lens.center().y).abs() / cell).clamp(0.0, 1.0);
-        let mut col = lerp_color(TEXT_SECONDARY, Color32::WHITE, near);
+        let mut col = lerp_color(text_secondary(), strong(), near);
         if hovered == Some(i) && near < 0.5 {
-            col = TEXT_PRIMARY;
+            col = text_primary();
         }
         paint_item(&painter, i, r.shrink(cell * 0.27), col);
     }
@@ -538,11 +571,11 @@ pub fn icon_button(
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let painter = ui.painter_at(rect.expand(1.0));
     let wash = if resp.is_pointer_button_down_on() {
-        Color32::from_white_alpha(34)
+        wash(34)
     } else if resp.hovered() {
-        Color32::from_white_alpha(20)
+        wash(20)
     } else if active {
-        Color32::from_white_alpha(14)
+        wash(14)
     } else {
         Color32::TRANSPARENT
     };
@@ -550,11 +583,11 @@ pub fn icon_button(
         painter.rect_filled(rect, CornerRadius::same((size * 0.5) as u8), wash);
     }
     let col = if active {
-        ACCENT
+        accent()
     } else if resp.hovered() {
-        Color32::WHITE
+        strong()
     } else {
-        TEXT_PRIMARY
+        text_primary()
     };
     paint(&painter, rect.shrink(size * 0.26), col);
     resp
@@ -568,7 +601,7 @@ pub fn hairline_v(ui: &mut Ui, height: f32) {
             Pos2::new(rect.center().x, rect.top() + height * 0.2),
             Pos2::new(rect.center().x, rect.bottom() - height * 0.2),
         ],
-        Stroke::new(1.0, Color32::from_white_alpha(28)),
+        Stroke::new(1.0, wash(28)),
     );
 }
 

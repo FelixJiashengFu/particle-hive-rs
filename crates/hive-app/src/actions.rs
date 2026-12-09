@@ -4,6 +4,8 @@ use hive_core::PresetInfo;
 
 use crate::app_state::InteractiveTool;
 use crate::cli::ColorModeChoice;
+use crate::ui::panels::{DockSide, LayoutPreset, PanelId};
+use crate::ui::themes::ThemePreset;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CameraAction {
@@ -41,6 +43,13 @@ pub enum StudioAction {
     ToggleHelp,
     ToggleTransparency,
     SetColorMode(ColorModeChoice),
+    /// Open the inspector on its Appearance tab.
+    OpenAppearance,
+    SetTheme(&'static ThemePreset),
+    /// Flip the panels between light and dark.
+    ToggleTone,
+    ApplyLayout(LayoutPreset),
+    DockPanel(PanelId, DockSide),
 }
 
 impl StudioAction {

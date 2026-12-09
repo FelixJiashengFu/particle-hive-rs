@@ -109,6 +109,28 @@ pub fn cmd_presets() -> Result<()> {
     Ok(())
 }
 
+/// Lists the built-in themes: id, group, light or dark, and their names.
+pub fn cmd_themes() -> Result<()> {
+    use crate::ui::themes::THEMES;
+    println!(
+        "{:<18} {:<10} {:<6} {:<18} NAME",
+        "ID", "GROUP", "TONE", "PATTERN"
+    );
+    println!("{}", "-".repeat(72));
+    for t in THEMES {
+        println!(
+            "{:<18} {:<10} {:<6} {:<18} {} / {}",
+            t.id,
+            t.group.label(false),
+            if t.dark { "dark" } else { "light" },
+            format!("{:?}", t.pattern),
+            t.name_en,
+            t.name_zh
+        );
+    }
+    Ok(())
+}
+
 /// Parses and validates one or more YAML simulation files, returning an error if any has `Error` diagnostics.
 pub fn cmd_validate(configs: &[PathBuf]) -> Result<()> {
     let mut total_errors = 0usize;

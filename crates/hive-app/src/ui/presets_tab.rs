@@ -1,12 +1,12 @@
 use std::sync::OnceLock;
 
-use egui::{Color32, RichText, ScrollArea, Ui};
+use egui::{RichText, ScrollArea, Ui};
 use hive_core::{builtin_presets, parse_yaml_config, PresetInfo};
 
 use crate::ui::i18n::{preset_text, UiLang};
 use crate::ui::theme::{
-    card_frame, pill_badge, section_header, ACCENT_AMBER, ACCENT_AMBER_DIM, ACCENT_CYAN,
-    ACCENT_CYAN_DIM, ACCENT_EMERALD, ACCENT_EMERALD_DIM, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge,
+    section_header, strong, text_muted, text_primary, text_secondary,
 };
 
 struct PresetCardMeta {
@@ -91,7 +91,7 @@ pub fn show_presets_tab(
             "Click any preset card to initialize the GPU simulation and reset camera.",
         ))
         .size(11.5)
-        .color(TEXT_SECONDARY),
+        .color(text_secondary()),
     );
     ui.add_space(4.0);
 
@@ -115,16 +115,16 @@ pub fn show_presets_tab(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     if meta.is_3d {
-                                        pill_badge(ui, "3D", ACCENT_CYAN, ACCENT_CYAN_DIM);
+                                        pill_badge(ui, "3D", accent(), accent_dim());
                                     } else {
-                                        pill_badge(ui, "2D", ACCENT_EMERALD, ACCENT_EMERALD_DIM);
+                                        pill_badge(ui, "2D", emerald(), emerald_dim());
                                     }
                                     if meta.has_anneal {
                                         pill_badge(
                                             ui,
                                             lang.tr("退火", "ANNEAL"),
-                                            ACCENT_AMBER,
-                                            ACCENT_AMBER_DIM,
+                                            amber(),
+                                            amber_dim(),
                                         );
                                     }
                                     ui.with_layout(
@@ -134,9 +134,9 @@ pub fn show_presets_tab(
                                                 egui::Label::new(
                                                     RichText::new(title).strong().size(13.5).color(
                                                         if is_active {
-                                                            ACCENT_CYAN
+                                                            accent()
                                                         } else {
-                                                            TEXT_PRIMARY
+                                                            text_primary()
                                                         },
                                                     ),
                                                 )
@@ -163,18 +163,18 @@ pub fn show_presets_tab(
                                 ))
                                 .size(11.0)
                                 .monospace()
-                                .color(ACCENT_CYAN.linear_multiply(0.85)),
+                                .color(accent().linear_multiply(0.85)),
                             );
                         });
 
-                        ui.label(RichText::new(summary).size(11.5).color(TEXT_SECONDARY));
+                        ui.label(RichText::new(summary).size(11.5).color(text_secondary()));
 
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(meta.preset.id)
                                     .size(10.0)
                                     .monospace()
-                                    .color(TEXT_MUTED),
+                                    .color(text_muted()),
                             );
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -185,13 +185,13 @@ pub fn show_presets_tab(
                                         lang.tr("载入预设", "Load Preset")
                                     };
                                     if ui
-                                        .small_button(RichText::new(btn_label).color(
-                                            if is_active {
-                                                Color32::WHITE
+                                        .small_button(
+                                            RichText::new(btn_label).color(if is_active {
+                                                strong()
                                             } else {
-                                                ACCENT_CYAN
-                                            },
-                                        ))
+                                                accent()
+                                            }),
+                                        )
                                         .clicked()
                                     {
                                         chosen = Some(meta.preset);

@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{ColorModeChoice, ColormapChoice};
 use crate::ui::glass::GlassPrefs;
 use crate::ui::i18n::UiLang;
+use crate::ui::panels::PanelPrefs;
+use crate::ui::themes::{AppearanceState, ThemeGroup};
 use crate::ui::toasts::{push_toast, Toast, ToastKind};
 
 /// Active tab in the left studio sidebar.
@@ -27,6 +29,7 @@ pub enum LeftTab {
 pub enum RightTab {
     Visuals,
     Analytics,
+    Appearance,
 }
 
 /// Interactive viewport tool mode.
@@ -103,29 +106,10 @@ pub struct VisualSettingsState {
     pub trail_length: u32,
     pub show_box: bool,
     pub show_grid: bool,
-    /// Gradient backdrop (`false` = one flat colour).
-    pub background_gradient: bool,
-    /// sRGB colours of the backdrop's bottom (the flat colour) and top, and its glow (rgb, strength).
-    pub background_bottom: [f32; 3],
-    pub background_top: [f32; 3],
-    pub background_glow: [f32; 4],
     /// Lock the colormap to `[range_min, range_max]` instead of the live data range.
     pub range_lock: bool,
     pub range_min: f32,
     pub range_max: f32,
-}
-
-impl VisualSettingsState {
-    pub fn background(&self) -> hive_gpu::SceneBackground {
-        if self.background_gradient {
-            hive_gpu::SceneBackground::Gradient {
-                top: self.background_top,
-                glow: self.background_glow,
-            }
-        } else {
-            hive_gpu::SceneBackground::Solid
-        }
-    }
 }
 
 impl Default for VisualSettingsState {
@@ -143,10 +127,6 @@ impl Default for VisualSettingsState {
             trail_length: 24,
             show_box: true,
             show_grid: false,
-            background_gradient: true,
-            background_bottom: [0.03, 0.04, 0.062],
-            background_top: [0.075, 0.105, 0.17],
-            background_glow: [0.16, 0.42, 0.62, 0.22],
             range_lock: false,
             range_min: 0.0,
             range_max: 1.0,
@@ -186,6 +166,15 @@ pub struct AnalyticsUiState {
     pub auto_order: bool,
     /// Thermo plot y-axis ignores start-up spikes.
     pub robust_y: bool,
+    /// Share of the history treated as equilibration and left out of the statistics.
+    pub stats_discard: f32,
+    /// Share of the MSD's time span skipped (ballistic regime) before fitting D.
+    pub msd_fit_skip: f32,
+    /// Density profile: axis (0 = x, 1 = y, 2 = z) and slabs.
+    pub density_axis: usize,
+    pub density_bins: usize,
+    /// A section to scroll to (the quick-jump chips); consumed when reached.
+    pub jump_to: Option<u8>,
 }
 
 impl Default for AnalyticsUiState {
@@ -207,6 +196,11 @@ impl Default for AnalyticsUiState {
             dbscan_auto: false,
             auto_order: true,
             robust_y: true,
+            stats_discard: 0.2,
+            msd_fit_skip: 0.3,
+            density_axis: 0,
+            density_bins: 40,
+            jump_to: None,
         }
     }
 }
@@ -214,8 +208,8 @@ impl Default for AnalyticsUiState {
 /// Pure UI/simulation controller state independent of `wgpu` handles.
 pub struct StudioState {
     pub lang: UiLang,
-    pub left_panel_open: bool,
-    pub right_panel_open: bool,
+    /// Where the two panels and the tool rail are, and whether they are open.
+    pub panels: PanelPrefs,
     pub left_tab: LeftTab,
     pub right_tab: RightTab,
 
@@ -250,9 +244,10 @@ pub struct StudioState {
     pub frame_count: u64,
     pub last_frame_time: Option<Instant>,
 
-    /// Widths of the glass side cards (points).
-    pub left_width: f32,
-    pub right_width: f32,
+    /// Theme, accent and backdrop.
+    pub appearance: AppearanceState,
+    /// The group the theme picker shows (`None` = all).
+    pub theme_filter: Option<ThemeGroup>,
     /// Turntable: the camera turns about the box at `auto_rotate_speed` degrees per second.
     pub auto_rotate: bool,
     pub auto_rotate_speed: f32,
@@ -300,8 +295,7 @@ impl StudioState {
 
         Ok(Self {
             lang,
-            left_panel_open: true,
-            right_panel_open: true,
+            panels: PanelPrefs::default(),
             left_tab: LeftTab::Presets,
             right_tab: RightTab::Visuals,
 
@@ -336,8 +330,8 @@ impl StudioState {
             frame_count: 0,
             last_frame_time: None,
 
-            left_width: 340.0,
-            right_width: 360.0,
+            appearance: AppearanceState::default(),
+            theme_filter: None,
             auto_rotate: false,
             auto_rotate_speed: 12.0,
             follow_selected: false,
@@ -437,14 +431,13 @@ impl StudioState {
 
     /// Carries the interface (not the simulation) over to a state built from new YAML.
     pub fn carry_interface_to(&self, next: &mut StudioState) {
-        next.left_panel_open = self.left_panel_open;
-        next.right_panel_open = self.right_panel_open;
+        next.panels = self.panels;
+        next.appearance = self.appearance.clone();
+        next.theme_filter = self.theme_filter;
         next.left_tab = self.left_tab;
         next.right_tab = self.right_tab;
         next.fps_calibration = self.fps_calibration;
         next.target_fps = self.target_fps;
-        next.left_width = self.left_width;
-        next.right_width = self.right_width;
         next.auto_rotate = self.auto_rotate;
         next.auto_rotate_speed = self.auto_rotate_speed;
         next.glass = self.glass;
@@ -469,6 +462,9 @@ impl StudioState {
         next.analytics.show_msqv = self.analytics.show_msqv;
         next.analytics.show_pressure = self.analytics.show_pressure;
         next.analytics.robust_y = self.analytics.robust_y;
+        next.analytics.stats_discard = self.analytics.stats_discard;
+        next.analytics.msd_fit_skip = self.analytics.msd_fit_skip;
+        next.analytics.density_bins = self.analytics.density_bins;
     }
 
     /// Updates smoothed FPS, sims/sec, and optional FPS calibration on `passes_per_frame`.
@@ -517,10 +513,8 @@ impl StudioState {
 #[serde(default)]
 pub struct UiPrefs {
     pub lang: Option<String>,
-    pub left_panel_open: bool,
-    pub right_panel_open: bool,
-    pub left_width: f32,
-    pub right_width: f32,
+    pub panels: PanelPrefs,
+    pub appearance: AppearanceState,
     pub left_tab: u8,
     pub right_tab: u8,
     pub glass: GlassPrefs,
@@ -529,10 +523,6 @@ pub struct UiPrefs {
     pub sphere_scale: f32,
     pub ambient: f32,
     pub fog_strength: f32,
-    pub background_gradient: bool,
-    pub background_bottom: [f32; 3],
-    pub background_top: [f32; 3],
-    pub background_glow: [f32; 4],
     pub auto_rotate_speed: f32,
     pub fps_calibration: bool,
     pub target_fps: f32,
@@ -543,10 +533,8 @@ impl Default for UiPrefs {
         let v = VisualSettingsState::default();
         Self {
             lang: None,
-            left_panel_open: true,
-            right_panel_open: true,
-            left_width: 340.0,
-            right_width: 360.0,
+            panels: PanelPrefs::default(),
+            appearance: AppearanceState::default(),
             left_tab: 0,
             right_tab: 0,
             glass: GlassPrefs::default(),
@@ -555,10 +543,6 @@ impl Default for UiPrefs {
             sphere_scale: v.sphere_scale,
             ambient: v.ambient,
             fog_strength: v.fog_strength,
-            background_gradient: v.background_gradient,
-            background_bottom: v.background_bottom,
-            background_top: v.background_top,
-            background_glow: v.background_glow,
             auto_rotate_speed: 12.0,
             fps_calibration: false,
             target_fps: 60.0,
@@ -581,10 +565,8 @@ impl UiPrefs {
                 UiLang::Zh => "zh".into(),
                 UiLang::En => "en".into(),
             }),
-            left_panel_open: state.left_panel_open,
-            right_panel_open: state.right_panel_open,
-            left_width: state.left_width,
-            right_width: state.right_width,
+            panels: state.panels,
+            appearance: state.appearance.clone(),
             left_tab: match state.left_tab {
                 LeftTab::Presets => 0,
                 LeftTab::LiveParams => 1,
@@ -594,6 +576,7 @@ impl UiPrefs {
             right_tab: match state.right_tab {
                 RightTab::Visuals => 0,
                 RightTab::Analytics => 1,
+                RightTab::Appearance => 2,
             },
             glass: state.glass,
             color_mode: value_name(&state.visuals.color_mode),
@@ -601,10 +584,6 @@ impl UiPrefs {
             sphere_scale: state.visuals.sphere_scale,
             ambient: state.visuals.ambient,
             fog_strength: state.visuals.fog_strength,
-            background_gradient: state.visuals.background_gradient,
-            background_bottom: state.visuals.background_bottom,
-            background_top: state.visuals.background_top,
-            background_glow: state.visuals.background_glow,
             auto_rotate_speed: state.auto_rotate_speed,
             fps_calibration: state.fps_calibration,
             target_fps: state.target_fps,
@@ -624,21 +603,18 @@ impl UiPrefs {
     pub fn apply_to(&self, state: &mut StudioState) {
         let finite =
             |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
-        let unit3 = |c: [f32; 3]| c.map(|x| finite(x, 0.0, 1.0, 0.0));
-        state.left_panel_open = self.left_panel_open;
-        state.right_panel_open = self.right_panel_open;
-        state.left_width = finite(self.left_width, 260.0, 560.0, 340.0);
-        state.right_width = finite(self.right_width, 280.0, 600.0, 360.0);
+        state.panels = self.panels.sanitized();
+        state.appearance = self.appearance.clone().sanitized();
         state.left_tab = match self.left_tab {
             1 => LeftTab::LiveParams,
             2 => LeftTab::Annealing,
             3 => LeftTab::YamlEditor,
             _ => LeftTab::Presets,
         };
-        state.right_tab = if self.right_tab == 1 {
-            RightTab::Analytics
-        } else {
-            RightTab::Visuals
+        state.right_tab = match self.right_tab {
+            1 => RightTab::Analytics,
+            2 => RightTab::Appearance,
+            _ => RightTab::Visuals,
         };
         state.glass = self.glass.sanitized();
         if let Ok(mode) = ColorModeChoice::from_str(&self.color_mode, true) {
@@ -650,16 +626,6 @@ impl UiPrefs {
         state.visuals.sphere_scale = finite(self.sphere_scale, 0.2, 3.0, 1.0);
         state.visuals.ambient = finite(self.ambient, 0.0, 1.0, 0.25);
         state.visuals.fog_strength = finite(self.fog_strength, 0.0, 1.0, 0.14);
-        state.visuals.background_gradient = self.background_gradient;
-        state.visuals.background_bottom = unit3(self.background_bottom);
-        state.visuals.background_top = unit3(self.background_top);
-        let g = self.background_glow;
-        state.visuals.background_glow = [
-            finite(g[0], 0.0, 1.0, 0.16),
-            finite(g[1], 0.0, 1.0, 0.42),
-            finite(g[2], 0.0, 1.0, 0.62),
-            finite(g[3], 0.0, 1.0, 0.22),
-        ];
         state.auto_rotate_speed = finite(self.auto_rotate_speed, -120.0, 120.0, 12.0);
         state.fps_calibration = self.fps_calibration;
         state.target_fps = finite(self.target_fps, 24.0, 144.0, 60.0);
@@ -732,8 +698,10 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::Zh).expect("preset");
-        state.left_width = 420.0;
-        state.right_tab = RightTab::Analytics;
+        state.panels.workbench.width = 420.0;
+        state.panels.inspector.side = crate::ui::panels::DockSide::Bottom;
+        state.appearance.theme_id = "rice_paper".into();
+        state.right_tab = RightTab::Appearance;
         state.visuals.colormap = ColormapChoice::Turbo;
         state.glass.frost = 0.5;
         let prefs = UiPrefs::from_state(&state);
@@ -744,15 +712,27 @@ mod tests {
 
         let mut fresh = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
         back.apply_to(&mut fresh);
-        assert_eq!(fresh.left_width, 420.0);
-        assert_eq!(fresh.right_tab, RightTab::Analytics);
+        assert_eq!(fresh.panels.workbench.width, 420.0);
+        assert_eq!(
+            fresh.panels.inspector.side,
+            crate::ui::panels::DockSide::Bottom
+        );
+        assert_eq!(fresh.appearance.theme_id, "rice_paper");
+        assert!(!fresh.appearance.is_dark());
+        assert_eq!(fresh.right_tab, RightTab::Appearance);
         assert_eq!(fresh.visuals.colormap, ColormapChoice::Turbo);
 
         // Missing fields fall back to defaults; nonsense is clamped.
         let partial: UiPrefs =
-            serde_json::from_str(r#"{"left_width": 1e9, "sphere_scale": -4}"#).unwrap();
+            serde_json::from_str(r#"{"panels": {"workbench": {"width": 1e9}}, "appearance": {"theme_id": "no-such-theme"}, "sphere_scale": -4}"#).unwrap();
         partial.apply_to(&mut fresh);
-        assert_eq!(fresh.left_width, 560.0);
+        assert_eq!(fresh.panels.workbench.width, crate::ui::panels::MAX_WIDTH);
+        assert_eq!(
+            fresh.panels.inspector.side,
+            crate::ui::panels::DockSide::Right,
+            "missing = default"
+        );
+        assert_eq!(fresh.appearance.theme_id, "studio_navy");
         assert_eq!(fresh.visuals.sphere_scale, 0.2);
         assert_eq!(UiPrefs::default().saved_lang(), None);
     }
@@ -762,11 +742,13 @@ mod tests {
         let a = &builtin_presets()[2]; // water: has bond rules
         let b = &builtin_presets()[9]; // benchmark: none
         let mut old = StudioState::from_yaml(a.yaml, None, None, 1, UiLang::En).unwrap();
-        old.left_width = 300.0;
+        old.panels.workbench.width = 300.0;
+        old.appearance.theme_id = "linen".into();
         old.set_status("hello", false);
         let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
         old.carry_interface_to(&mut next);
-        assert_eq!(next.left_width, 300.0);
+        assert_eq!(next.panels.workbench.width, 300.0);
+        assert_eq!(next.appearance.theme_id, "linen");
         assert_eq!(next.toasts.len(), 1);
         assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
     }

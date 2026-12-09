@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use egui::{Align2, Id, Pos2, Rect, RichText, Vec2};
 
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
-use crate::ui::theme::{ACCENT, ACCENT_EMERALD, ACCENT_ROSE, TEXT_PRIMARY};
+use crate::ui::theme::{accent, emerald, rose, text_primary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -79,9 +79,9 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>, bottom_center: 
         );
         let opacity = rise.clamp(0.0, 1.0);
         let (accent, mark) = match toast.kind {
-            ToastKind::Info => (ACCENT, "●"),
-            ToastKind::Success => (ACCENT_EMERALD, "✔"),
-            ToastKind::Error => (ACCENT_ROSE, "⚠"),
+            ToastKind::Info => (accent(), "●"),
+            ToastKind::Success => (emerald(), "✔"),
+            ToastKind::Error => (rose(), "⚠"),
         };
         let galley_w = (toast.text.chars().count() as f32 * 7.2 + 56.0).clamp(160.0, 560.0);
         let size = Vec2::new(galley_w, 36.0);
@@ -111,7 +111,7 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>, bottom_center: 
                 );
                 ui.put(
                     text_rect,
-                    egui::Label::new(RichText::new(&toast.text).size(12.5).color(TEXT_PRIMARY))
+                    egui::Label::new(RichText::new(&toast.text).size(12.5).color(text_primary()))
                         .truncate(),
                 );
             });

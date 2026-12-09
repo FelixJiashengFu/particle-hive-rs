@@ -1,0 +1,785 @@
+//! Statistics on top of the raw observables: means with honest error bars (block averaging),
+//! drifts, heat capacity from energy fluctuations, the diffusion coefficient from the slope of
+//! the MSD, the structure of `g(r)` (peaks, coordination number), the static structure factor
+//! `S(q)` and density profiles. Reduced units with `k_B = 1` throughout.
+
+use std::f64::consts::PI;
+
+use hive_core::ParticleSnapshot;
+use serde::{Deserialize, Serialize};
+
+use crate::msd::MsdPoint;
+use crate::thermo::ThermoPoint;
+
+/// Summary of one time series.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SeriesStats {
+    /// Samples used (after discarding the equilibration part).
+    pub n: usize,
+    pub mean: f64,
+    /// Standard deviation of the samples.
+    pub std: f64,
+    /// Standard error of the mean from block averaging (Flyvbjerg–Petersen): correlated
+    /// samples make the naive `std / sqrt(n)` far too optimistic.
+    pub sem: f64,
+    /// Statistical inefficiency `(sem / naive sem)²`: about how many samples make one
+    /// independent one (≥ 1).
+    pub inefficiency: f64,
+    /// Least-squares slope per unit time.
+    pub drift: f64,
+    /// Standard error of the drift, from the blocked SEM (`SEM·√12 / span`): a drift several
+    /// times this is a real trend, not noise.
+    pub drift_err: f64,
+    /// Time spanned by the samples used.
+    pub span: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Mean, spread, blocked standard error and drift of `y(t)` after discarding the first
+/// `discard` share of the samples. `None` with fewer than 4 usable samples.
+pub fn series_stats(t: &[f64], y: &[f64], discard: f64) -> Option<SeriesStats> {
+    let pairs: Vec<(f64, f64)> = t
+        .iter()
+        .zip(y)
+        .map(|(&a, &b)| (a, b))
+        .filter(|(a, b)| a.is_finite() && b.is_finite())
+        .collect();
+    let skip = ((pairs.len() as f64) * discard.clamp(0.0, 0.9)).floor() as usize;
+    let pairs = &pairs[skip.min(pairs.len())..];
+    let n = pairs.len();
+    if n < 4 {
+        return None;
+    }
+    let ys: Vec<f64> = pairs.iter().map(|p| p.1).collect();
+    let mean = ys.iter().sum::<f64>() / n as f64;
+    let var = ys.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+    let std = var.sqrt();
+    let naive = (var / n as f64).sqrt();
+    let sem = blocked_sem(&ys).max(naive);
+    let inefficiency = if naive > 0.0 {
+        (sem / naive).powi(2)
+    } else {
+        1.0
+    };
+    let (slope, _, _) = linear_fit(pairs).unwrap_or((0.0, mean, 0.0));
+    let (min, max) = ys
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    let span = pairs[n - 1].0 - pairs[0].0;
+    let drift_err = if span > 0.0 {
+        sem * 12f64.sqrt() / span
+    } else {
+        f64::INFINITY
+    };
+    Some(SeriesStats {
+        n,
+        mean,
+        std,
+        sem,
+        inefficiency,
+        drift: slope,
+        drift_err,
+        span,
+        min,
+        max,
+    })
+}
+
+/// Flyvbjerg–Petersen blocking: halve the series repeatedly and take the largest error
+/// estimate among levels that still have at least 32 blocks (fewer make the estimate itself
+/// too noisy; very short series fall back to 8).
+pub fn blocked_sem(y: &[f64]) -> f64 {
+    let mut estimates: Vec<(usize, f64)> = Vec::new();
+    let mut level: Vec<f64> = y.to_vec();
+    while level.len() >= 8 {
+        let n = level.len() as f64;
+        let m = level.iter().sum::<f64>() / n;
+        let c0 = level.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n;
+        estimates.push((level.len(), (c0 / (n - 1.0)).sqrt()));
+        level = level.chunks_exact(2).map(|p| 0.5 * (p[0] + p[1])).collect();
+    }
+    let max_with = |blocks: usize| {
+        estimates
+            .iter()
+            .filter(|(n, _)| *n >= blocks)
+            .map(|(_, e)| *e)
+            .fold(None, |a: Option<f64>, e| Some(a.map_or(e, |a| a.max(e))))
+    };
+    max_with(32).or_else(|| max_with(8)).unwrap_or(0.0)
+}
+
+/// Ordinary least squares `y = slope·x + intercept`; returns `(slope, intercept, r²)`.
+pub fn linear_fit(xy: &[(f64, f64)]) -> Option<(f64, f64, f64)> {
+    let n = xy.len();
+    if n < 2 {
+        return None;
+    }
+    let nf = n as f64;
+    let mx = xy.iter().map(|p| p.0).sum::<f64>() / nf;
+    let my = xy.iter().map(|p| p.1).sum::<f64>() / nf;
+    let sxx: f64 = xy.iter().map(|p| (p.0 - mx).powi(2)).sum();
+    let sxy: f64 = xy.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+    let syy: f64 = xy.iter().map(|p| (p.1 - my).powi(2)).sum();
+    if sxx <= 0.0 {
+        return None;
+    }
+    let slope = sxy / sxx;
+    let intercept = my - slope * mx;
+    let r2 = if syy > 0.0 {
+        (sxy * sxy) / (sxx * syy)
+    } else {
+        1.0
+    };
+    Some((slope, intercept, r2))
+}
+
+/// Which ensemble the energy fluctuations come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ensemble {
+    /// Constant energy: heat capacity from kinetic-energy fluctuations (Lebowitz–Percus–Verlet).
+    Nve,
+    /// A canonical thermostat (e.g. Langevin): from total-energy fluctuations.
+    Nvt,
+}
+
+/// The thermodynamic statistics of a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThermoSummary {
+    pub temperature: SeriesStats,
+    pub kinetic: SeriesStats,
+    pub potential: SeriesStats,
+    pub total: SeriesStats,
+    pub pressure: SeriesStats,
+    pub ensemble: Ensemble,
+    /// Heat capacity per particle `C_V / (N k_B)`, when the fluctuations allow one.
+    pub cv_per_particle: Option<f64>,
+}
+
+/// Statistics of the thermodynamic history: the first `discard` share is treated as
+/// equilibration and left out.
+pub fn thermo_summary(
+    points: &[ThermoPoint],
+    n_particles: usize,
+    is_3d: bool,
+    ensemble: Ensemble,
+    discard: f64,
+) -> Option<ThermoSummary> {
+    let t: Vec<f64> = points.iter().map(|p| p.time).collect();
+    let col =
+        |f: fn(&ThermoPoint) -> f32| -> Vec<f64> { points.iter().map(|p| f(p) as f64).collect() };
+    let temperature = series_stats(&t, &col(|p| p.temperature), discard)?;
+    let kinetic = series_stats(&t, &col(|p| p.kinetic_energy), discard)?;
+    let potential = series_stats(&t, &col(|p| p.potential_energy), discard)?;
+    let total = series_stats(&t, &col(|p| p.total_energy), discard)?;
+    let pressure = series_stats(&t, &col(|p| p.pressure), discard)?;
+    let n = n_particles as f64;
+    let d = if is_3d { 3.0 } else { 2.0 };
+    let temp = temperature.mean;
+    let cv_per_particle = if n < 1.0 || temp <= 0.0 {
+        None
+    } else {
+        match ensemble {
+            Ensemble::Nvt => {
+                let cv = total.std.powi(2) / (temp * temp);
+                Some(cv / n)
+            }
+            Ensemble::Nve => {
+                // <δK²> = (d N T² / 2)(1 − d N / (2 C_V))  ⇒  C_V/N = (d/2) / (1 − x)
+                let x = 2.0 * kinetic.std.powi(2) / (d * n * temp * temp);
+                (x < 0.98).then(|| 0.5 * d / (1.0 - x))
+            }
+        }
+    }
+    .filter(|v| v.is_finite() && *v > 0.0);
+    Some(ThermoSummary {
+        temperature,
+        kinetic,
+        potential,
+        total,
+        pressure,
+        ensemble,
+        cv_per_particle,
+    })
+}
+
+/// The self-diffusion coefficient from the long-time slope of the MSD (Einstein relation,
+/// `MSD = 2 d D t`), and the anomalous exponent `α` of `MSD ∝ t^α` (≈ 2 ballistic, 1
+/// diffusive, < 1 caged or glassy).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DiffusionFit {
+    pub d: f64,
+    pub slope: f64,
+    pub intercept: f64,
+    pub r2: f64,
+    pub alpha: Option<f64>,
+    /// Time window of the fit.
+    pub t_from: f64,
+    pub t_to: f64,
+    pub n: usize,
+}
+
+/// Fits the MSD after skipping the first `skip` share of its time span (the ballistic part).
+pub fn diffusion_fit(history: &[MsdPoint], is_3d: bool, skip: f64) -> Option<DiffusionFit> {
+    let pts: Vec<(f64, f64)> = history
+        .iter()
+        .map(|p| (p.time, p.msd as f64))
+        .filter(|(t, m)| t.is_finite() && m.is_finite())
+        .collect();
+    if pts.len() < 5 {
+        return None;
+    }
+    let t0 = pts[0].0;
+    let span = pts[pts.len() - 1].0 - t0;
+    if span <= 0.0 {
+        return None;
+    }
+    let from = t0 + span * skip.clamp(0.0, 0.9);
+    let window: Vec<(f64, f64)> = pts.iter().copied().filter(|p| p.0 >= from).collect();
+    if window.len() < 3 {
+        return None;
+    }
+    let (slope, intercept, r2) = linear_fit(&window)?;
+    let d = slope / (2.0 * if is_3d { 3.0 } else { 2.0 });
+    // log–log slope over the same window, relative to the MSD's own origin in time.
+    let logs: Vec<(f64, f64)> = window
+        .iter()
+        .filter(|(t, m)| *t > t0 && *m > 0.0)
+        .map(|(t, m)| ((t - t0).ln(), m.ln()))
+        .collect();
+    let alpha = (logs.len() >= 3)
+        .then(|| linear_fit(&logs).map(|f| f.0))
+        .flatten();
+    Some(DiffusionFit {
+        d,
+        slope,
+        intercept,
+        r2,
+        alpha,
+        t_from: window[0].0,
+        t_to: window[window.len() - 1].0,
+        n: window.len(),
+    })
+}
+
+/// The shells of `g(r)`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RdfShells {
+    pub first_peak_r: f64,
+    pub first_peak_g: f64,
+    /// The first minimum after the first peak: where the first coordination shell ends.
+    pub first_min_r: Option<f64>,
+    /// Mean number of neighbours inside `first_min_r` (2D: `2πρ∫ g r dr`, 3D: `4πρ∫ g r² dr`).
+    pub coordination: Option<f64>,
+}
+
+/// Finds the first shell of `g(r)` for a number density `rho`.
+pub fn rdf_shells(r: &[f32], g: &[f32], rho: f64, is_3d: bool) -> Option<RdfShells> {
+    let n = r.len().min(g.len());
+    if n < 5 || rho.is_nan() || rho <= 0.0 {
+        return None;
+    }
+    // A light 3-point smoothing so noise does not fake a minimum.
+    let gs: Vec<f64> = (0..n)
+        .map(|i| {
+            let a = g[i.saturating_sub(1)] as f64;
+            let b = g[i] as f64;
+            let c = g[(i + 1).min(n - 1)] as f64;
+            (a + 2.0 * b + c) / 4.0
+        })
+        .collect();
+    // The first peak: the first local maximum above 1 that is at least 70 % of the highest.
+    let gmax = gs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    if gmax.is_nan() || gmax <= 1.0 {
+        return None;
+    }
+    let peak = (1..n - 1)
+        .find(|&i| gs[i] >= gs[i - 1] && gs[i] >= gs[i + 1] && gs[i] >= 0.7 * gmax)
+        .unwrap_or_else(|| {
+            gs.iter()
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(i, _)| i)
+                .unwrap_or(0)
+        });
+    let min =
+        (peak + 1..n - 1).find(|&i| gs[i] <= gs[i - 1] && gs[i] < gs[i + 1] && gs[i] < gs[peak]);
+    let coordination = min.map(|m| {
+        let mut sum = 0.0;
+        for i in 1..=m {
+            let (r0, r1) = (r[i - 1] as f64, r[i] as f64);
+            let f = |rr: f64, gg: f64| if is_3d { gg * rr * rr } else { gg * rr };
+            sum += 0.5 * (f(r0, g[i - 1] as f64) + f(r1, g[i] as f64)) * (r1 - r0);
+        }
+        rho * if is_3d { 4.0 * PI } else { 2.0 * PI } * sum
+    });
+    Some(RdfShells {
+        first_peak_r: r[peak] as f64,
+        first_peak_g: g[peak] as f64,
+        first_min_r: min.map(|m| r[m] as f64),
+        coordination,
+    })
+}
+
+/// Bessel function `J₀(x)` (Abramowitz & Stegun 9.4.1 / 9.4.3; |error| < 1e-7).
+pub fn bessel_j0(x: f64) -> f64 {
+    let ax = x.abs();
+    if ax <= 3.0 {
+        let y = (x / 3.0).powi(2);
+        1.0 + y
+            * (-2.249_999_7
+                + y * (1.265_620_8
+                    + y * (-0.316_386_6
+                        + y * (0.044_447_9 + y * (-0.003_944_4 + y * 0.000_210_0)))))
+    } else {
+        let y = 3.0 / ax;
+        let f0 = 0.797_884_56
+            + y * (-0.000_000_77
+                + y * (-0.005_527_40
+                    + y * (-0.000_095_12
+                        + y * (0.001_372_37 + y * (-0.000_728_05 + y * 0.000_144_76)))));
+        let t0 = ax - std::f64::consts::FRAC_PI_4
+            + y * (-0.041_663_97
+                + y * (-0.000_039_54
+                    + y * (0.002_625_73
+                        + y * (-0.000_541_25 + y * (-0.000_293_33 + y * 0.000_135_58)))));
+        f0 * t0.cos() / ax.sqrt()
+    }
+}
+
+/// The static structure factor from `g(r)` by Fourier transform, with a Lorch window against
+/// truncation ripples: 3D `S(q) = 1 + 4πρ ∫ r² (g−1) sin(qr)/(qr) dr`,
+/// 2D `S(q) = 1 + 2πρ ∫ r (g−1) J₀(qr) dr`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StructureFactor {
+    pub q: Vec<f64>,
+    pub s: Vec<f64>,
+    /// The main peak (`q*`, `S(q*)`), skipping the unreliable small-q end.
+    pub peak: Option<(f64, f64)>,
+}
+
+pub fn structure_factor(
+    r: &[f32],
+    g: &[f32],
+    rho: f64,
+    is_3d: bool,
+    q_points: usize,
+) -> Option<StructureFactor> {
+    let n = r.len().min(g.len());
+    if n < 8 || rho.is_nan() || rho <= 0.0 || q_points < 8 {
+        return None;
+    }
+    let dr = (r[n - 1] - r[0]) as f64 / (n - 1) as f64;
+    let r_max = r[n - 1] as f64 + 0.5 * dr;
+    if dr.is_nan() || dr <= 0.0 {
+        return None;
+    }
+    // From the smallest q the window resolves to a little past the resolution limit.
+    let q_min = 2.0 * PI / r_max;
+    let q_max = (PI / dr).min(40.0);
+    if q_max <= q_min {
+        return None;
+    }
+    let lorch = |rr: f64| {
+        let x = PI * rr / r_max;
+        if x.abs() < 1e-9 {
+            1.0
+        } else {
+            x.sin() / x
+        }
+    };
+    let mut q = Vec::with_capacity(q_points);
+    let mut s = Vec::with_capacity(q_points);
+    for k in 0..q_points {
+        let qq = q_min + (q_max - q_min) * k as f64 / (q_points - 1) as f64;
+        let mut sum = 0.0;
+        for i in 0..n {
+            let rr = r[i] as f64;
+            let h = g[i] as f64 - 1.0;
+            let kernel = if is_3d {
+                let x = qq * rr;
+                let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                rr * rr * sinc
+            } else {
+                rr * bessel_j0(qq * rr)
+            };
+            sum += h * kernel * lorch(rr) * dr;
+        }
+        let pref = if is_3d { 4.0 * PI } else { 2.0 * PI };
+        q.push(qq);
+        s.push(1.0 + pref * rho * sum);
+    }
+    // The main peak: the largest value beyond the first sixth of the q range.
+    let start = q_points / 6;
+    let peak = (start..q_points)
+        .max_by(|&a, &b| s[a].total_cmp(&s[b]))
+        .map(|i| (q[i], s[i]));
+    Some(StructureFactor { q, s, peak })
+}
+
+/// Number density `N / V` (2D: per area) of a snapshot.
+pub fn number_density(snapshot: &ParticleSnapshot) -> f64 {
+    let v = crate::spatial::effective_box_volume(snapshot, 1.0) as f64;
+    if v > 0.0 {
+        snapshot.len() as f64 / v
+    } else {
+        0.0
+    }
+}
+
+/// Number density per species in slabs along one axis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DensityProfile {
+    pub axis: usize,
+    pub centers: Vec<f64>,
+    pub total: Vec<f64>,
+    pub per_species: Vec<(String, Vec<f64>)>,
+    /// How unevenly the species are spread across the slabs: 0 for a perfect mix, 1 for
+    /// complete separation (mean over slabs of `1 − Σ x_s²`-normalised mixing, inverted).
+    pub segregation: f64,
+}
+
+/// Slab densities along `axis` (0 = x, 1 = y, 2 = z) in `bins` slabs.
+pub fn density_profile(
+    snapshot: &ParticleSnapshot,
+    axis: usize,
+    bins: usize,
+) -> Option<DensityProfile> {
+    let bins = bins.clamp(4, 400);
+    let axis = axis.min(if snapshot.is_3d { 2 } else { 1 });
+    let len = snapshot.box_size[axis] as f64;
+    if len.is_nan() || len <= 0.0 || snapshot.is_empty() {
+        return None;
+    }
+    let species = snapshot.species_names.len().max(
+        snapshot
+            .types
+            .iter()
+            .map(|&t| t as usize + 1)
+            .max()
+            .unwrap_or(1),
+    );
+    let mut counts = vec![vec![0usize; bins]; species];
+    for (i, p) in snapshot.positions.iter().enumerate() {
+        let x = p[axis] as f64;
+        if !x.is_finite() {
+            continue;
+        }
+        let k = ((x.rem_euclid(len) / len) * bins as f64).floor() as usize;
+        let ty = snapshot.types.get(i).copied().unwrap_or(0) as usize;
+        if ty < species {
+            counts[ty][k.min(bins - 1)] += 1;
+        }
+    }
+    let other: f64 = (0..if snapshot.is_3d { 3 } else { 2 })
+        .filter(|&a| a != axis)
+        .map(|a| snapshot.box_size[a] as f64)
+        .product();
+    let slab = len / bins as f64 * other.max(1e-12);
+    let centers: Vec<f64> = (0..bins)
+        .map(|k| (k as f64 + 0.5) * len / bins as f64)
+        .collect();
+    let per_species: Vec<(String, Vec<f64>)> = counts
+        .iter()
+        .enumerate()
+        .map(|(s, c)| {
+            let name = snapshot
+                .species_names
+                .get(s)
+                .cloned()
+                .unwrap_or_else(|| format!("S{s}"));
+            (name, c.iter().map(|&v| v as f64 / slab).collect())
+        })
+        .collect();
+    let total: Vec<f64> = (0..bins)
+        .map(|k| counts.iter().map(|c| c[k]).sum::<usize>() as f64 / slab)
+        .collect();
+    // Segregation: compare each slab's composition with the global one.
+    let n_total: usize = counts.iter().map(|c| c.iter().sum::<usize>()).sum();
+    let segregation = if species < 2 || n_total == 0 {
+        0.0
+    } else {
+        let global: Vec<f64> = counts
+            .iter()
+            .map(|c| c.iter().sum::<usize>() as f64 / n_total as f64)
+            .collect();
+        let max_dev = 1.0 - global.iter().map(|x| x * x).sum::<f64>();
+        if max_dev <= 1e-12 {
+            0.0
+        } else {
+            let mut acc = 0.0;
+            let mut weight = 0.0;
+            for k in 0..bins {
+                let nk: usize = counts.iter().map(|c| c[k]).sum();
+                if nk == 0 {
+                    continue;
+                }
+                // Squared distance of the slab's composition from the global one.
+                let dev: f64 = counts
+                    .iter()
+                    .zip(&global)
+                    .map(|(c, g)| (c[k] as f64 / nk as f64 - g).powi(2))
+                    .sum();
+                acc += dev * nk as f64;
+                weight += nk as f64;
+            }
+            (acc / weight / max_dev).clamp(0.0, 1.0)
+        }
+    };
+    Some(DensityProfile {
+        axis,
+        centers,
+        total,
+        per_species,
+        segregation,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deterministic AR(1) series: correlated noise with a known statistical inefficiency.
+    fn ar1(n: usize, phi: f64, seed: u64) -> Vec<f64> {
+        let mut s = seed;
+        let mut rnd = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            // Sum of uniforms ≈ normal.
+            (0..12)
+                .map(|_| {
+                    s = s
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (s >> 11) as f64 / (1u64 << 53) as f64
+                })
+                .sum::<f64>()
+                - 6.0
+        };
+        let mut x = 0.0;
+        (0..n)
+            .map(|_| {
+                x = phi * x + rnd();
+                x
+            })
+            .collect()
+    }
+
+    #[test]
+    fn blocking_sees_correlations_the_naive_error_misses() {
+        let y = ar1(16384, 0.9, 3);
+        let t: Vec<f64> = (0..y.len()).map(|i| i as f64).collect();
+        let s = series_stats(&t, &y, 0.0).unwrap();
+        // For AR(1) the statistical inefficiency is (1+φ)/(1−φ) = 19.
+        assert!(
+            s.inefficiency > 9.0 && s.inefficiency < 30.0,
+            "{}",
+            s.inefficiency
+        );
+        let white = ar1(16384, 0.0, 5);
+        let s = series_stats(&t, &white, 0.0).unwrap();
+        assert!(s.inefficiency < 1.6, "{}", s.inefficiency);
+        assert!(s.drift.abs() < 3.0 * s.drift_err, "noise is not a trend");
+    }
+
+    #[test]
+    fn linear_fit_and_drift_are_exact_on_a_line() {
+        let t: Vec<f64> = (0..50).map(|i| i as f64 * 0.1).collect();
+        let y: Vec<f64> = t.iter().map(|x| 3.0 * x - 1.0).collect();
+        let s = series_stats(&t, &y, 0.2).unwrap();
+        assert!((s.drift - 3.0).abs() < 1e-9);
+        assert!(s.drift.abs() > 3.0 * s.drift_err, "a line is a trend");
+        assert_eq!(s.n, 40);
+        let (m, b, r2) = linear_fit(&t.iter().copied().zip(y).collect::<Vec<_>>()).unwrap();
+        assert!((m - 3.0).abs() < 1e-12 && (b + 1.0).abs() < 1e-12 && (r2 - 1.0).abs() < 1e-12);
+        assert!(series_stats(&t[..3], &[1.0, 2.0, 3.0], 0.0).is_none());
+    }
+
+    #[test]
+    fn heat_capacity_of_an_ideal_gas_like_history() {
+        // NVT with Etot fluctuations σ_E² = (d/2) N T² gives C_V/N = d/2.
+        let n = 1000usize;
+        let temp = 1.5f64;
+        let sigma = (1.5 * n as f64).sqrt() * temp;
+        let noise = ar1(4000, 0.0, 9);
+        let pts: Vec<ThermoPoint> = noise
+            .iter()
+            .enumerate()
+            .map(|(i, z)| {
+                let e = 1500.0 * temp + sigma * z;
+                ThermoPoint {
+                    step: i as u64,
+                    time: i as f64,
+                    kinetic_energy: e as f32,
+                    potential_energy: 0.0,
+                    total_energy: e as f32,
+                    temperature: temp as f32,
+                    msqv: 0.0,
+                    pressure: 1.0,
+                    per_species_msqv: vec![],
+                }
+            })
+            .collect();
+        let s = thermo_summary(&pts, n, true, Ensemble::Nvt, 0.1).unwrap();
+        let cv = s.cv_per_particle.unwrap();
+        assert!((cv - 1.5).abs() < 0.12, "{cv}");
+        // NVE: with K fluctuations that large, C_V is unbounded (x ≈ 1): no estimate.
+        let s = thermo_summary(&pts, n, true, Ensemble::Nve, 0.1).unwrap();
+        assert!(s.cv_per_particle.is_none());
+    }
+
+    #[test]
+    fn diffusion_fit_recovers_d_and_the_exponent() {
+        // MSD = 6 D t in 3D with D = 0.25.
+        let hist: Vec<MsdPoint> = (0..100)
+            .map(|i| {
+                let t = i as f64 * 0.1;
+                MsdPoint {
+                    time: t,
+                    msd: (6.0 * 0.25 * t) as f32,
+                    diffusion_coeff: 0.0,
+                }
+            })
+            .collect();
+        let f = diffusion_fit(&hist, true, 0.3).unwrap();
+        assert!((f.d - 0.25).abs() < 1e-4, "{}", f.d);
+        assert!((f.alpha.unwrap() - 1.0).abs() < 1e-3);
+        assert!(f.r2 > 0.9999);
+        // Ballistic: MSD ∝ t² gives α ≈ 2.
+        let ballistic: Vec<MsdPoint> = (0..100)
+            .map(|i| {
+                let t = i as f64 * 0.1;
+                MsdPoint {
+                    time: t,
+                    msd: (t * t) as f32,
+                    diffusion_coeff: 0.0,
+                }
+            })
+            .collect();
+        let f = diffusion_fit(&ballistic, false, 0.3).unwrap();
+        assert!((f.alpha.unwrap() - 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn rdf_shells_and_coordination_of_an_ideal_shell() {
+        // g = 0 inside 1, a peak of height 3 around 1.1, a minimum at ~1.5, then 1.
+        let r: Vec<f32> = (0..200).map(|i| 0.025 + i as f32 * 0.05).collect();
+        let g: Vec<f32> = r
+            .iter()
+            .map(|&x| {
+                if x < 0.95 {
+                    0.0
+                } else {
+                    let x = x as f64;
+                    (1.0 + 2.0 * (-(x - 1.1).powi(2) / 0.01).exp()
+                        - 0.6 * (-(x - 1.5).powi(2) / 0.01).exp()) as f32
+                }
+            })
+            .collect();
+        let shells = rdf_shells(&r, &g, 0.8, true).unwrap();
+        assert!((shells.first_peak_r - 1.1).abs() < 0.06, "{shells:?}");
+        assert!(
+            (shells.first_min_r.unwrap() - 1.5).abs() < 0.08,
+            "{shells:?}"
+        );
+        let c = shells.coordination.unwrap();
+        assert!(c > 4.0 && c < 14.0, "{c}");
+        assert!(
+            rdf_shells(&r, &vec![1.0; r.len()], 0.8, true).is_none(),
+            "no structure, no shell"
+        );
+    }
+
+    #[test]
+    fn bessel_j0_matches_known_values() {
+        for (x, v) in [
+            (0.0, 1.0),
+            (1.0, 0.765_197_686_6),
+            (2.404_825_557_7, 0.0),
+            (5.0, -0.177_596_771_3),
+            (10.0, -0.245_935_764_5),
+        ] {
+            assert!(
+                (bessel_j0(x) - v).abs() < 2e-7,
+                "J0({x}) = {} vs {v}",
+                bessel_j0(x)
+            );
+        }
+    }
+
+    #[test]
+    fn structure_factor_of_an_ideal_gas_is_flat_and_of_a_liquid_has_a_peak() {
+        let r: Vec<f32> = (0..300).map(|i| 0.025 + i as f32 * 0.05).collect();
+        for is_3d in [true, false] {
+            let flat = structure_factor(&r, &vec![1.0; r.len()], 0.8, is_3d, 64).unwrap();
+            assert!(flat.s.iter().all(|s| (s - 1.0).abs() < 1e-9));
+            let liquid: Vec<f32> = r
+                .iter()
+                .map(|&x| {
+                    let x = x as f64;
+                    if x < 0.9 {
+                        0.0
+                    } else {
+                        (1.0 + 1.6 * (-(x - 0.8) * 1.2).exp() * (2.0 * PI * (x - 1.05) / 1.0).cos())
+                            as f32
+                    }
+                })
+                .collect();
+            let sq = structure_factor(&r, &liquid, 0.8, is_3d, 160).unwrap();
+            let (q_star, s_star) = sq.peak.unwrap();
+            // The first peak sits near 2π / (nearest-neighbour distance ≈ 1.05).
+            assert!(q_star > 4.5 && q_star < 8.5, "{is_3d}: q* {q_star}");
+            assert!(s_star > 1.3, "{is_3d}: S(q*) {s_star}");
+        }
+    }
+
+    #[test]
+    fn density_profiles_and_segregation() {
+        use hive_core::{BoundaryMode, ParticleSnapshot};
+        let mut snap = ParticleSnapshot {
+            positions: vec![],
+            velocities: vec![],
+            forces: vec![],
+            potential_energies: vec![],
+            unwrapped_positions: vec![],
+            types: vec![],
+            orig_ids: vec![],
+            local_counts: vec![],
+            cluster_ids: None,
+            step: 0,
+            sim_time: 0.0,
+            box_size: [10.0, 4.0, 1.0],
+            is_3d: false,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec!["A".into(), "B".into()],
+            species_masses: vec![1.0, 1.0],
+            species_radii: vec![0.5, 0.5],
+        };
+        // A on the left half, B on the right: fully separated.
+        for i in 0..200 {
+            let left = i % 2 == 0;
+            let x = if left {
+                0.1 + (i as f32 * 0.023) % 4.8
+            } else {
+                5.1 + (i as f32 * 0.023) % 4.8
+            };
+            snap.positions.push([x, (i as f32 * 0.37) % 4.0, 0.0]);
+            snap.types.push(if left { 0 } else { 1 });
+        }
+        let p = density_profile(&snap, 0, 10).unwrap();
+        assert_eq!(p.centers.len(), 10);
+        let total: f64 = p.total.iter().sum::<f64>() * (10.0 / 10.0) * 4.0;
+        assert!((total - 200.0).abs() < 1e-6, "{total}");
+        assert!(p.segregation > 0.95, "{}", p.segregation);
+        // Interleaved: well mixed.
+        for (i, t) in snap.types.iter_mut().enumerate() {
+            *t = (i / 2 % 2) as u32;
+        }
+        let p = density_profile(&snap, 0, 10).unwrap();
+        assert!(p.segregation < 0.1, "{}", p.segregation);
+    }
+}

@@ -1,14 +1,17 @@
 pub mod analytics_tab;
 pub mod annealing_tab;
+pub mod appearance_tab;
 pub mod dock;
 pub mod glass;
 pub mod i18n;
 pub mod icons;
 pub mod inspect_overlay;
 pub mod palette;
+pub mod panels;
 pub mod params_tab;
 pub mod presets_tab;
 pub mod theme;
+pub mod themes;
 pub mod toasts;
 pub mod visuals_tab;
 pub mod yaml_tab;

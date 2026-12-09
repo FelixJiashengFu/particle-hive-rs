@@ -48,6 +48,16 @@ impl Default for Camera3D {
     }
 }
 
+/// How much farther the camera stands so a full-height fit lands inside a region of the
+/// viewport `size` (normalised).
+fn region_factor(size: [f32; 2], aspect: f32) -> f32 {
+    let sx = size[0].clamp(0.05, 1.0);
+    let sy = size[1].clamp(0.05, 1.0);
+    // A fit frames the box in the full height; across, it spans about one height.
+    let needed_across = (1.0 / aspect).min(1.0);
+    (1.0 / sy).max(needed_across / sx).max(1.0)
+}
+
 impl Camera3D {
     /// Creates a camera automatically framed for the given simulation box.
     pub fn for_box(box_size: [f32; 3], is_3d: bool) -> Self {
@@ -118,13 +128,25 @@ impl Camera3D {
     /// after a fit when floating glass panels cover part of a full-window viewport.
     pub fn frame_in_region(&mut self, center: [f32; 2], size: [f32; 2], aspect: f32) {
         let aspect = aspect.max(1e-3);
-        let sx = size[0].clamp(0.05, 1.0);
-        let sy = size[1].clamp(0.05, 1.0);
-        // A fit frames the box in the full height; across, it spans about one height.
-        let needed_across = (1.0 / aspect).min(1.0);
-        let factor = (1.0 / sy).max(needed_across / sx).max(1.0);
-        self.zoom(factor);
+        self.zoom(region_factor(size, aspect));
         self.pan_screen(center[0] - 0.5, center[1] - 0.5, aspect);
+    }
+
+    /// Carries the current view from one free region to another (a panel docked, undocked or
+    /// hidden): whatever sat in the old region sits the same way in the new one, keeping the
+    /// user's own orbit, zoom and pan.
+    pub fn reframe_region(
+        &mut self,
+        from: ([f32; 2], [f32; 2]),
+        to: ([f32; 2], [f32; 2]),
+        aspect: f32,
+    ) {
+        let aspect = aspect.max(1e-3);
+        // Undo the old region (the inverse of `frame_in_region`, in reverse order)...
+        self.pan_screen(-(from.0[0] - 0.5), -(from.0[1] - 0.5), aspect);
+        self.zoom(1.0 / region_factor(from.1, aspect));
+        // ...and frame into the new one.
+        self.frame_in_region(to.0, to.1, aspect);
     }
 
     /// Interpolates between two cameras (`t` in 0..=1), turning the shorter way round.
@@ -420,6 +442,27 @@ mod tests {
             cam.distance > fitted.distance,
             "zoomed out to fit the smaller region"
         );
+    }
+
+    #[test]
+    fn reframing_carries_a_view_from_one_region_to_another() {
+        let box_size = [48.0, 48.0, 48.0];
+        let aspect = 1480.0 / 920.0;
+        let classic = ([0.5, 0.53], [0.48, 0.9]);
+        let drawer = ([0.62, 0.36], [0.74, 0.55]);
+        let mut fitted_then_moved = Camera3D::for_box(box_size, true);
+        fitted_then_moved.frame_in_region(classic.0, classic.1, aspect);
+        fitted_then_moved.reframe_region(classic, drawer, aspect);
+        // Same as fitting straight into the new region.
+        let mut direct = Camera3D::for_box(box_size, true);
+        direct.frame_in_region(drawer.0, drawer.1, aspect);
+        assert!((fitted_then_moved.distance - direct.distance).abs() < 1e-3 * direct.distance);
+        assert!((fitted_then_moved.target - direct.target).length() < 1e-3 * direct.distance);
+        // And back again is the identity.
+        let mut there_and_back = direct;
+        there_and_back.reframe_region(drawer, classic, aspect);
+        there_and_back.reframe_region(classic, drawer, aspect);
+        assert!((there_and_back.target - direct.target).length() < 1e-3 * direct.distance);
     }
 
     #[test]

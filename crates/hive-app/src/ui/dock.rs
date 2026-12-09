@@ -2,7 +2,7 @@
 //! rail with its travelling lens, the brush popover, the camera capsule and the status bar.
 //! Everything floats over a full-window scene, so the glass always has particles to bend.
 
-use egui::{Align2, Color32, ComboBox, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
+use egui::{Align2, ComboBox, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
 use hive_core::builtin_presets;
 
 use crate::actions::{CameraAction, StudioAction};
@@ -10,8 +10,9 @@ use crate::app_state::{InteractiveTool, StudioState};
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
 use crate::ui::i18n::{preset_text, tool_label};
 use crate::ui::icons::{self, Icon};
+use crate::ui::panels::{DockLayout, DockSide, LayoutPreset, PanelId, RailSide};
 use crate::ui::theme::{
-    ACCENT, ACCENT_AMBER, ACCENT_EMERALD, ACCENT_ROSE, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    accent, amber, emerald, rose, strong, text_muted, text_primary, text_secondary,
 };
 
 pub const MARGIN: f32 = 12.0;
@@ -19,110 +20,91 @@ pub const BAR_HEIGHT: f32 = 44.0;
 pub const GAP: f32 = 10.0;
 const RAIL_CELL: f32 = 38.0;
 
-/// Where everything goes this frame (points).
-#[derive(Debug, Clone, Copy)]
-pub struct StudioLayout {
-    pub screen: Rect,
-    /// Side cards and how far they are shown (0..=1; they slide out on a spring).
-    pub left: Rect,
-    pub left_shown: f32,
-    pub right: Rect,
-    pub right_shown: f32,
-    /// The part of the viewport no card covers.
-    pub free: Rect,
-}
+/// Where everything goes this frame: the dockable panels' geometry.
+pub type StudioLayout = DockLayout;
 
-impl StudioLayout {
-    pub fn compute(ctx: &egui::Context, screen: Rect, state: &StudioState) -> Self {
-        let left_shown = glass::spring(
-            ctx,
-            Id::unique("left_card_shown"),
-            if state.left_panel_open { 1.0 } else { 0.0 },
-            SPRING_PANEL,
-        )
-        .clamp(0.0, 1.0);
-        let right_shown = glass::spring(
-            ctx,
-            Id::unique("right_card_shown"),
-            if state.right_panel_open { 1.0 } else { 0.0 },
-            SPRING_PANEL,
-        )
-        .clamp(0.0, 1.0);
-        Self::from_parts(
-            screen,
-            state.left_width,
-            state.right_width,
-            left_shown,
-            right_shown,
-        )
-    }
-
-    pub fn from_parts(
-        screen: Rect,
-        left_width: f32,
-        right_width: f32,
-        left_shown: f32,
-        right_shown: f32,
-    ) -> Self {
-        let top = screen.top() + MARGIN + BAR_HEIGHT + GAP;
-        let bottom = (screen.bottom() - MARGIN).max(top + 40.0);
-        // On a narrow window the cards give way so the viewport keeps at least 280 points.
-        let budget = (screen.width() - 2.0 * MARGIN - 2.0 * GAP - 280.0).max(200.0);
-        let want = left_width * left_shown + right_width * right_shown;
-        let squeeze = if want > budget { budget / want } else { 1.0 };
-        let lw = left_width * squeeze;
-        let rw = right_width * squeeze;
-        let left = Rect::from_min_max(
-            Pos2::new(
-                screen.left() + MARGIN - (lw + MARGIN + 24.0) * (1.0 - left_shown),
-                top,
-            ),
-            Pos2::new(
-                screen.left() + MARGIN + lw - (lw + MARGIN + 24.0) * (1.0 - left_shown),
-                bottom,
-            ),
+/// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
+fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
+    let lang = state.lang;
+    let zh = lang == crate::ui::i18n::UiLang::Zh;
+    let resp = glass::icon_button(ui, 32.0, false, |p, r, c| {
+        icons::paint(p, Icon::Layout, r, c)
+    })
+    .on_hover_text(lang.tr(
+        "布局：拖动面板顶部的把手可停靠到任意边缘",
+        "Layout: drag a panel by its grip to dock it to any edge",
+    ));
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_min_width(250.0);
+        ui.label(
+            RichText::new(lang.tr("预设布局", "Arrangements"))
+                .size(11.5)
+                .color(text_muted()),
         );
-        let right = Rect::from_min_max(
-            Pos2::new(
-                screen.right() - MARGIN - rw + (rw + MARGIN + 24.0) * (1.0 - right_shown),
-                top,
-            ),
-            Pos2::new(
-                screen.right() - MARGIN + (rw + MARGIN + 24.0) * (1.0 - right_shown),
-                bottom,
-            ),
-        );
-        let free_left = screen.left() + MARGIN + (lw + GAP) * left_shown;
-        let free_right = screen.right() - MARGIN - (rw + GAP) * right_shown;
-        let free = Rect::from_min_max(
-            Pos2::new(free_left, top),
-            Pos2::new(free_right.max(free_left + 40.0), bottom),
-        );
-        Self {
-            screen,
-            left,
-            left_shown,
-            right,
-            right_shown,
-            free,
+        for preset in LayoutPreset::ALL {
+            if ui.button(preset.label(zh)).clicked() {
+                *action = StudioAction::ApplyLayout(preset);
+                ui.close();
+            }
         }
-    }
-
-    /// The free space as a share of the screen: `(centre, size)` for camera framing.
-    pub fn free_region_normalized(&self) -> ([f32; 2], [f32; 2]) {
-        let s = self.screen;
-        let f = self.free;
-        (
-            [
-                (f.center().x - s.left()) / s.width().max(1.0),
-                (f.center().y - s.top()) / s.height().max(1.0),
-            ],
-            [
-                f.width() / s.width().max(1.0),
-                f.height() / s.height().max(1.0),
-            ],
-        )
-    }
+        ui.separator();
+        for id in PanelId::ALL {
+            ui.label(
+                RichText::new(id.label(zh))
+                    .size(11.5)
+                    .color(text_muted()),
+            );
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let current = state.panels.get(id).side;
+                for side in [
+                    DockSide::Left,
+                    DockSide::Right,
+                    DockSide::Top,
+                    DockSide::Bottom,
+                    DockSide::Float,
+                ] {
+                    let short = match (side, zh) {
+                        (DockSide::Left, true) => "左",
+                        (DockSide::Right, true) => "右",
+                        (DockSide::Top, true) => "上",
+                        (DockSide::Bottom, true) => "下",
+                        (DockSide::Float, true) => "浮动",
+                        (DockSide::Left, false) => "Left",
+                        (DockSide::Right, false) => "Right",
+                        (DockSide::Top, false) => "Top",
+                        (DockSide::Bottom, false) => "Bottom",
+                        (DockSide::Float, false) => "Float",
+                    };
+                    if ui
+                        .selectable_label(current == side, short)
+                        .on_hover_text(side.label(zh))
+                        .clicked()
+                    {
+                        *action = StudioAction::DockPanel(id, side);
+                    }
+                }
+            });
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(lang.tr("工具栏", "Tool rail"))
+                    .size(11.5)
+                    .color(text_muted()),
+            );
+            ui.selectable_value(&mut state.panels.rail, RailSide::Left, lang.tr("左", "Left"));
+            ui.selectable_value(&mut state.panels.rail, RailSide::Right, lang.tr("右", "Right"));
+        });
+        ui.label(
+            RichText::new(lang.tr(
+                "提示：把面板快速甩向边缘即可收起，边缘的小标签可拉回",
+                "Tip: flick a panel toward an edge to put it away; pull the edge tab to bring it back",
+            ))
+            .size(10.5)
+            .color(text_muted()),
+        );
+    });
 }
 
 fn bar_pill<R>(
@@ -185,8 +167,8 @@ pub fn show_top_bar(
             if icon(
                 ui,
                 Icon::SidebarLeft,
-                state.left_panel_open,
-                lang.tr("左侧面板  [", "Left panel  ["),
+                state.panels.workbench.open,
+                lang.tr("工作台面板（预设/参数/退火/YAML）  [", "Workbench panel  ["),
             ) {
                 action = StudioAction::ToggleLeft;
             }
@@ -223,7 +205,7 @@ pub fn show_top_bar(
             };
             let rec = glass::icon_button(ui, 32.0, recording, |p, r, c| {
                 if recording {
-                    icons::paint(p, Icon::Stop, r, ACCENT_ROSE);
+                    icons::paint(p, Icon::Stop, r, rose());
                 } else {
                     icons::paint(p, Icon::Record, r, c.gamma_multiply(0.9));
                 }
@@ -236,7 +218,7 @@ pub fn show_top_bar(
             ui.label(
                 RichText::new(lang.tr("步/帧", "Passes"))
                     .size(11.5)
-                    .color(TEXT_SECONDARY),
+                    .color(text_secondary()),
             );
             let mut passes = state.effective_config.simulation.passes_per_frame;
             ui.spacing_mut().slider_width = 96.0;
@@ -345,7 +327,7 @@ pub fn show_top_bar(
                     egui::Button::new(
                         RichText::new(format!("⌕  {}   Ctrl K", lang.tr("搜索", "Search")))
                             .size(12.5)
-                            .color(TEXT_SECONDARY),
+                            .color(text_secondary()),
                     )
                     .corner_radius(14),
                 )
@@ -370,7 +352,7 @@ pub fn show_top_bar(
                         RichText::new(lang.toggle_label())
                             .strong()
                             .size(12.0)
-                            .color(ACCENT),
+                            .color(accent()),
                     )
                     .corner_radius(14),
                 )
@@ -382,12 +364,24 @@ pub fn show_top_bar(
             {
                 action = StudioAction::ToggleLanguage;
             }
+            if icon(
+                ui,
+                Icon::Appearance,
+                false,
+                lang.tr(
+                    "外观：主题、背景与强调色",
+                    "Appearance: themes, backdrop and accent",
+                ),
+            ) {
+                action = StudioAction::OpenAppearance;
+            }
+            layout_menu(ui, state, &mut action);
             glass::hairline_v(ui, 30.0);
             if icon(
                 ui,
                 Icon::SidebarRight,
-                state.right_panel_open,
-                lang.tr("右侧面板  ]", "Right panel  ]"),
+                state.panels.inspector.open,
+                lang.tr("检视器面板（视觉/分析/外观）  ]", "Inspector panel  ]"),
             ) {
                 action = StudioAction::ToggleRight;
             }
@@ -397,7 +391,7 @@ pub fn show_top_bar(
     action
 }
 
-/// The tool rail on the left edge of the viewport, and the brush popover beside it.
+/// The tool rail on one side of the viewport, and the brush popover beside it.
 pub fn show_tool_rail(
     ctx: &egui::Context,
     state: &mut StudioState,
@@ -410,11 +404,19 @@ pub fn show_tool_rail(
         .iter()
         .position(|&t| t == state.active_tool)
         .unwrap_or(0);
+    let on_right = layout.rail == RailSide::Right;
     let rail = glass::floating(
         ctx,
         Id::unique("tool_rail"),
-        Align2::LEFT_CENTER,
-        Pos2::new(free.left(), free.center().y),
+        if on_right {
+            Align2::RIGHT_CENTER
+        } else {
+            Align2::LEFT_CENTER
+        },
+        Pos2::new(
+            if on_right { free.right() } else { free.left() },
+            free.center().y,
+        ),
         GlassKind::Dock,
         None,
         egui::Margin::same(5),
@@ -451,14 +453,20 @@ pub fn show_tool_rail(
     )
     .clamp(0.0, 1.0);
     if brush_open > 0.01 {
+        let slide = (1.0 - brush_open) * 12.0;
         glass::floating(
             ctx,
             Id::unique("brush_popover"),
-            Align2::LEFT_TOP,
-            Pos2::new(
-                rail_rect.right() + GAP - (1.0 - brush_open) * 12.0,
-                rail_rect.top(),
-            ),
+            if on_right {
+                Align2::RIGHT_TOP
+            } else {
+                Align2::LEFT_TOP
+            },
+            if on_right {
+                Pos2::new(rail_rect.left() - GAP + slide, rail_rect.top())
+            } else {
+                Pos2::new(rail_rect.right() + GAP - slide, rail_rect.top())
+            },
             GlassKind::Panel,
             Some(18.0),
             egui::Margin::symmetric(12, 10),
@@ -470,14 +478,14 @@ pub fn show_tool_rail(
                     RichText::new(tool_label(lang, state.active_tool))
                         .strong()
                         .size(13.5)
-                        .color(Color32::WHITE),
+                        .color(strong()),
                 );
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(lang.tr("半径", "Radius"))
                             .size(12.0)
-                            .color(TEXT_SECONDARY),
+                            .color(text_secondary()),
                     );
                     ui.add(
                         Slider::new(&mut state.brush_radius, 1.0..=100.0)
@@ -489,7 +497,7 @@ pub fn show_tool_rail(
                         ui.label(
                             RichText::new(lang.tr("物种", "Species"))
                                 .size(12.0)
-                                .color(TEXT_SECONDARY),
+                                .color(text_secondary()),
                         );
                         let name = state
                             .effective_config
@@ -516,7 +524,7 @@ pub fn show_tool_rail(
                         ui.label(
                             RichText::new(lang.tr("强度", "Strength"))
                                 .size(12.0)
-                                .color(TEXT_SECONDARY),
+                                .color(text_secondary()),
                         );
                         ui.add(
                             Slider::new(&mut state.brush_strength, 1.0..=150.0)
@@ -530,7 +538,7 @@ pub fn show_tool_rail(
                         "Scroll: radius · RMB: orbit/pan",
                     ))
                     .size(11.0)
-                    .color(TEXT_MUTED),
+                    .color(text_muted()),
                 );
             },
         );
@@ -538,7 +546,7 @@ pub fn show_tool_rail(
     (action, rail_rect)
 }
 
-/// The camera capsule at the top right of the viewport.
+/// The camera capsule at the top of the viewport, opposite the tool rail.
 pub fn show_camera_pill(
     ctx: &egui::Context,
     state: &StudioState,
@@ -548,11 +556,40 @@ pub fn show_camera_pill(
     let lang = state.lang;
     let mut action = StudioAction::None;
     let free = layout.free;
-    glass::floating(
+    // Opposite the tool rail, so the two never meet on a short scene, and clear of floating
+    // panels in its row (it steps along the row past them).
+    let width = ctx
+        .data(|d| d.get_temp::<f32>(Id::unique("camera_pill_w")))
+        .unwrap_or(300.0);
+    let row = |x0: f32| Rect::from_min_size(Pos2::new(x0, free.top()), Vec2::new(width, 40.0));
+    let floats: Vec<Rect> = PanelId::ALL
+        .iter()
+        .map(|&id| layout.frame(id))
+        .filter(|f| f.side == DockSide::Float && f.shown > 0.3)
+        .map(|f| f.rect.expand(GAP * 0.5))
+        .collect();
+    let (pivot, pos) = if layout.rail == RailSide::Right {
+        let mut x = free.left();
+        for _ in 0..3 {
+            if let Some(r) = floats.iter().find(|r| r.intersects(row(x))) {
+                x = r.right() + GAP * 0.5;
+            }
+        }
+        (Align2::LEFT_TOP, Pos2::new(x, free.top()))
+    } else {
+        let mut x = free.right();
+        for _ in 0..3 {
+            if let Some(r) = floats.iter().find(|r| r.intersects(row(x - width))) {
+                x = r.left() - GAP * 0.5;
+            }
+        }
+        (Align2::RIGHT_TOP, Pos2::new(x, free.top()))
+    };
+    let pill = glass::floating(
         ctx,
         Id::unique("camera_pill"),
-        Align2::RIGHT_TOP,
-        Pos2::new(free.right(), free.top()),
+        pivot,
+        pos,
         GlassKind::Dock,
         None,
         egui::Margin::symmetric(7, 5),
@@ -630,6 +667,8 @@ pub fn show_camera_pill(
             });
         },
     );
+    let w = pill.response.rect.width();
+    ctx.data_mut(|d| d.insert_temp(Id::unique("camera_pill_w"), w));
     action
 }
 
@@ -668,20 +707,25 @@ pub fn show_status_bar(
                 ui.set_height(22.0);
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let (dot, label) = if let Some(rec) = &state.recording {
-                    (ACCENT_ROSE, format!("REC {}", rec.frames_written))
+                    (rose(), format!("REC {}", rec.frames_written))
                 } else if state.paused {
-                    (ACCENT_AMBER, lang.tr("已暂停", "Paused").to_string())
+                    (amber(), lang.tr("已暂停", "Paused").to_string())
                 } else {
-                    (ACCENT_EMERALD, lang.tr("运行中", "Running").to_string())
+                    (emerald(), lang.tr("运行中", "Running").to_string())
                 };
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 4.0, dot);
-                ui.label(RichText::new(label).size(12.0).strong().color(TEXT_PRIMARY));
+                ui.label(
+                    RichText::new(label)
+                        .size(12.0)
+                        .strong()
+                        .color(text_primary()),
+                );
                 let mono = |s: String| {
                     RichText::new(s)
                         .size(12.0)
                         .monospace()
-                        .color(TEXT_SECONDARY)
+                        .color(text_secondary())
                 };
                 ui.label(mono(format!("{:.0} FPS", state.fps_smoothed)));
                 if wide {
@@ -699,9 +743,9 @@ pub fn show_status_bar(
                 }
                 if let Some(drift) = t.energy_drift {
                     let col = if drift.abs() < 0.01 {
-                        ACCENT_EMERALD
+                        emerald()
                     } else {
-                        ACCENT_AMBER
+                        amber()
                     };
                     ui.label(
                         RichText::new(format!("ΔE/E₀ {:+.3}%", drift * 100.0))
@@ -724,49 +768,11 @@ pub fn show_status_bar(
                         .size(11.5)
                         .strong()
                         .monospace()
-                        .color(ACCENT),
+                        .color(accent()),
                 );
             });
         },
     )
     .response
     .rect
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn screen() -> Rect {
-        Rect::from_min_size(Pos2::ZERO, Vec2::new(1480.0, 920.0))
-    }
-
-    #[test]
-    fn layout_leaves_free_space_between_open_cards() {
-        let l = StudioLayout::from_parts(screen(), 340.0, 360.0, 1.0, 1.0);
-        assert!((l.left.left() - MARGIN).abs() < 1e-3);
-        assert!((l.right.right() - (1480.0 - MARGIN)).abs() < 1e-3);
-        assert!((l.free.left() - (l.left.right() + GAP)).abs() < 1e-3);
-        assert!((l.free.right() - (l.right.left() - GAP)).abs() < 1e-3);
-        assert!(l.free.top() > BAR_HEIGHT);
-        let (c, s) = l.free_region_normalized();
-        assert!(c[0] > 0.0 && c[0] < 1.0 && s[0] < 1.0);
-    }
-
-    #[test]
-    fn hidden_cards_slide_off_screen_and_free_the_viewport() {
-        let l = StudioLayout::from_parts(screen(), 340.0, 360.0, 0.0, 0.0);
-        assert!(l.left.right() < 0.0);
-        assert!(l.right.left() > 1480.0);
-        assert!((l.free.left() - MARGIN).abs() < 1e-3);
-        assert!((l.free.right() - (1480.0 - MARGIN)).abs() < 1e-3);
-    }
-
-    #[test]
-    fn narrow_windows_squeeze_the_cards_but_keep_a_viewport() {
-        let narrow = Rect::from_min_size(Pos2::ZERO, Vec2::new(900.0, 700.0));
-        let l = StudioLayout::from_parts(narrow, 500.0, 500.0, 1.0, 1.0);
-        assert!(l.free.width() >= 279.0, "free {}", l.free.width());
-        assert!(l.left.width() < 500.0);
-    }
 }
