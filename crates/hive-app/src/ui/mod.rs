@@ -8,6 +8,7 @@ pub mod icons;
 pub mod inspect_overlay;
 pub mod palette;
 pub mod panels;
+pub mod param_metadata;
 pub mod params_tab;
 pub mod presets_tab;
 pub mod theme;

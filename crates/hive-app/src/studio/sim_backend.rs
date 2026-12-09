@@ -95,7 +95,7 @@ pub type GpuSimHandle = SimMutex<GpuSimulation>;
 pub trait SimulationBackend {
     fn step_count(&self) -> Result<u64, SimLockError>;
     fn telemetry_counters(&self) -> Result<(u64, f64, usize), SimLockError>;
-    fn step(&self, passes: u32) -> Result<GpuStatsOut, SimLockError>;
+    fn step(&self, passes: u32) -> Result<(), SimLockError>;
     fn step_once_with_snapshot(&self) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError>;
     fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError>;
     fn set_brush(&self, brush: BrushState) -> Result<(), SimLockError>;
@@ -114,6 +114,11 @@ pub trait SimulationBackend {
     fn upload_clusters(&self, cluster_by_orig_id: &[i32]) -> Result<(), SimLockError>;
     fn upload_order_params(&self, order_by_orig_id: &[f32]) -> Result<(), SimLockError>;
     fn readback_snapshot(&self) -> Result<ParticleSnapshot, SimLockError>;
+    /// Snapshot plus, only when `include_stats` is set, the GPU stats readback.
+    fn readback_snapshot_with_stats(
+        &self,
+        include_stats: bool,
+    ) -> Result<(ParticleSnapshot, Option<GpuStatsOut>), SimLockError>;
     fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError);
 }
 
@@ -132,11 +137,8 @@ impl SimulationBackend for GpuSimHandle {
         })
     }
 
-    fn step(&self, passes: u32) -> Result<GpuStatsOut, SimLockError> {
-        self.with_sim("step", |sim| {
-            sim.step(passes);
-            sim.readback_stats()
-        })
+    fn step(&self, passes: u32) -> Result<(), SimLockError> {
+        self.with_sim("step", |sim| sim.step(passes))
     }
 
     fn step_once_with_snapshot(&self) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
@@ -192,6 +194,17 @@ impl SimulationBackend for GpuSimHandle {
 
     fn readback_snapshot(&self) -> Result<ParticleSnapshot, SimLockError> {
         self.with_sim("readback_snapshot", |sim| sim.readback_snapshot())
+    }
+
+    fn readback_snapshot_with_stats(
+        &self,
+        include_stats: bool,
+    ) -> Result<(ParticleSnapshot, Option<GpuStatsOut>), SimLockError> {
+        self.with_sim("readback_snapshot_with_stats", |sim| {
+            let snap = sim.readback_snapshot();
+            let stats = include_stats.then(|| sim.readback_stats());
+            (snap, stats)
+        })
     }
 
     fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {
@@ -333,7 +346,7 @@ pub mod mock {
             Ok((g.step, g.sim_time, g.snapshot.len()))
         }
 
-        fn step(&self, passes: u32) -> Result<GpuStatsOut, SimLockError> {
+        fn step(&self, passes: u32) -> Result<(), SimLockError> {
             let mut g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError { context: "step" });
@@ -343,11 +356,12 @@ pub mod mock {
             g.snapshot.step = g.step;
             g.snapshot.sim_time = g.sim_time;
             g.log.steps.push(passes);
-            Ok(g.stats)
+            Ok(())
         }
 
         fn step_once_with_snapshot(&self) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
-            let stats = self.step(1)?;
+            self.step(1)?;
+            let stats = self.inner.lock().unwrap().stats;
             let snap = self.readback_snapshot()?;
             Ok((stats, snap))
         }
@@ -439,6 +453,15 @@ pub mod mock {
                 });
             }
             Ok(g.snapshot.clone())
+        }
+
+        fn readback_snapshot_with_stats(
+            &self,
+            include_stats: bool,
+        ) -> Result<(ParticleSnapshot, Option<GpuStatsOut>), SimLockError> {
+            let snap = self.readback_snapshot()?;
+            let stats = include_stats.then(|| self.inner.lock().unwrap().stats);
+            Ok((snap, stats))
         }
 
         fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {

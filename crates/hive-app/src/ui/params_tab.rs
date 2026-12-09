@@ -424,10 +424,11 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
             }
 
             // 3. All Pairwise / Three-body / Individual Force Params grouped cleanly
-            let editable = state.sim.base_config.list_editable_force_params();
+            let editable =
+                super::param_metadata::list_editable_force_params(&state.sim.base_config);
             if !editable.is_empty() {
                 section_header(ui, lang.tr("力场相互作用参数", "Force-Field Parameters"));
-                let mut grouped: BTreeMap<String, Vec<hive_core::EditableForceParam>> =
+                let mut grouped: BTreeMap<String, Vec<super::param_metadata::EditableForceParam>> =
                     BTreeMap::new();
                 for item in editable {
                     grouped.entry(item.group.clone()).or_default().push(item);

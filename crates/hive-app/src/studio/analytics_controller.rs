@@ -21,6 +21,36 @@ use crate::ui::dock::Telemetry;
 /// The NVE energy-drift readout measures from the first sample at or after this step.
 const ENERGY_REFERENCE_STEP: u64 = 200;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeriodicReadbackPlan {
+    pub snapshot: bool,
+    pub stats: bool,
+}
+
+/// What the periodic readback needs this frame: stats only when analytics sample them.
+pub fn periodic_readback_plan(
+    paused: bool,
+    frame_count: u64,
+    has_selection: bool,
+    elapsed_since_inspect: Duration,
+    elapsed_since_analytics: Duration,
+    particle_count: usize,
+) -> PeriodicReadbackPlan {
+    let analytics_interval = if particle_count > 20_000 {
+        Duration::from_millis(450)
+    } else {
+        Duration::from_millis(160)
+    };
+    let need_inspect_live =
+        has_selection && !paused && elapsed_since_inspect >= Duration::from_millis(50);
+    let need_periodic_analytics =
+        (!paused || frame_count == 2) && elapsed_since_analytics >= analytics_interval;
+    PeriodicReadbackPlan {
+        snapshot: need_inspect_live || need_periodic_analytics,
+        stats: need_periodic_analytics,
+    }
+}
+
 /// Particle count cap for automatic / distribution-refresh heavy analytics (RDF, order).
 pub const HEAVY_ANALYTICS_PARTICLE_CAP: usize = 12_000;
 
@@ -286,7 +316,13 @@ impl AnalyticsController {
         self.last_stats = stats;
     }
 
-    pub fn sample_time_series(&mut self, state: &StudioState, snap: &ParticleSnapshot) {
+    pub fn sample_time_series(
+        &mut self,
+        state: &StudioState,
+        snap: &ParticleSnapshot,
+        stats: GpuStatsOut,
+    ) {
+        self.last_stats = stats;
         let point = compute_thermo(
             snap,
             &state.sim.effective_config,
@@ -548,22 +584,20 @@ impl AnalyticsController {
         sim: &dyn SimulationBackend,
         cur_count: usize,
     ) {
-        let analytics_interval = if cur_count > 20_000 {
-            Duration::from_millis(450)
-        } else {
-            Duration::from_millis(160)
-        };
-        let need_inspect_live = state.tool.selected_orig_id.is_some()
-            && !state.sim.paused
-            && self.last_inspect_poll.elapsed() >= Duration::from_millis(50);
-        let need_periodic_analytics = (!state.sim.paused || state.timing.frame_count == 2)
-            && self.last_analytics_poll.elapsed() >= analytics_interval;
-        if need_inspect_live || need_periodic_analytics {
-            match sim.readback_snapshot() {
-                Ok(snap) => {
+        let readback_plan = periodic_readback_plan(
+            state.sim.paused,
+            state.timing.frame_count,
+            state.tool.selected_orig_id.is_some(),
+            self.last_inspect_poll.elapsed(),
+            self.last_analytics_poll.elapsed(),
+            cur_count,
+        );
+        if readback_plan.snapshot {
+            match sim.readback_snapshot_with_stats(readback_plan.stats) {
+                Ok((snap, stats)) => {
                     let snap = Arc::new(snap);
-                    if need_periodic_analytics {
-                        self.sample_time_series(state, &snap);
+                    if let Some(stats) = stats {
+                        self.sample_time_series(state, &snap, stats);
                         self.enqueue_periodic_analytics(state, Arc::clone(&snap));
                         self.last_analytics_poll = Instant::now();
                     }
@@ -599,6 +633,127 @@ mod tests {
     use hive_core::{builtin_presets, BoundaryMode};
 
     #[test]
+    fn ordinary_unpaused_frame_skips_stats_and_snapshot_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(16),
+            Duration::from_millis(16),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false
+            }
+        );
+    }
+
+    #[test]
+    fn inspect_only_poll_skips_stats_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            true,
+            Duration::from_millis(60),
+            Duration::from_millis(60),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: false
+            }
+        );
+    }
+
+    #[test]
+    fn periodic_analytics_poll_reads_stats_at_particle_count_thresholds() {
+        let below_limit = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(160),
+            20_000,
+        );
+        assert_eq!(
+            below_limit,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true
+            }
+        );
+        let large_too_soon = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+            20_001,
+        );
+        assert_eq!(
+            large_too_soon,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false
+            }
+        );
+        let large_due = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(450),
+            20_001,
+        );
+        assert_eq!(
+            large_due,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true
+            }
+        );
+    }
+
+    #[test]
+    fn paused_frame_only_reads_stats_on_initial_warmup_frame() {
+        let paused_normal = periodic_readback_plan(
+            true,
+            10,
+            true,
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+            5_000,
+        );
+        assert_eq!(
+            paused_normal,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false
+            }
+        );
+        let paused_warmup = periodic_readback_plan(
+            true,
+            2,
+            false,
+            Duration::from_millis(0),
+            Duration::from_millis(160),
+            5_000,
+        );
+        assert_eq!(
+            paused_warmup,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true
+            }
+        );
+    }
+
+    #[test]
     fn sample_and_worker_updates_history_uploads_order_and_dbscan() {
         let preset = &builtin_presets()[0];
         let mut state =
@@ -617,7 +772,7 @@ mod tests {
             16,
             250,
         ));
-        ctrl.sample_time_series(&state, &step_snap);
+        ctrl.sample_time_series(&state, &step_snap, GpuStatsOut::default());
         ctrl.enqueue_periodic_analytics(&state, Arc::clone(&step_snap));
 
         let ctx = egui::Context::default();

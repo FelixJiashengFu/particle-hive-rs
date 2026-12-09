@@ -266,8 +266,11 @@ impl IoWorker {
                     ),
                 }
             }
-            DialogKind::ExportJson => match sim.readback_snapshot() {
-                Ok(snap) => {
+            DialogKind::ExportJson => match sim.readback_snapshot_with_stats(true) {
+                Ok((snap, stats)) => {
+                    if let Some(stats) = stats {
+                        analytics.last_stats = stats;
+                    }
                     let summary = build_summary_json(&SummaryContext {
                         config: &state.sim.effective_config,
                         snapshot: &snap,

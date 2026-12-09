@@ -202,10 +202,7 @@ impl StudioApp {
                 .passes_per_frame
                 .clamp(1, MAX_PASSES_PER_FRAME);
             match self.sim.step(passes) {
-                Ok(stats) => {
-                    passes_executed = passes;
-                    self.analytics.last_stats = stats;
-                }
+                Ok(()) => passes_executed = passes,
                 Err(err) => self.sim.report_lock_error(&mut self.state, &err),
             }
             ctx.request_repaint();
