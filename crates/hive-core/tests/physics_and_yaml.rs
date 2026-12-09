@@ -702,6 +702,126 @@ bond_rules:
 }
 
 #[test]
+fn yaml_size_cap_and_anchor_alias_rejection() {
+    // 1. Oversized YAML input (> MAX_YAML_BYTES) is rejected cleanly before deserialization
+    let oversized = format!("name: \"{}\"\n", "a".repeat(hive_core::MAX_YAML_BYTES + 1));
+    let err = parse_yaml_config(&oversized).expect_err("oversized YAML must fail");
+    assert!(
+        err.to_string().contains("exceeds maximum allowed size"),
+        "unexpected error: {err:#}"
+    );
+
+    // 2. Anchor/alias fanout bomb payload is rejected cleanly
+    let scalar = "A".repeat(16_384);
+    let mut bomb = String::new();
+    bomb.push_str(&format!("s: &s \"{scalar}\"\n"));
+    bomb.push_str(&format!("a: &a [{}]\n", vec!["*s"; 50].join(", ")));
+    bomb.push_str(&format!("b: [{}]\n", vec!["*a"; 50].join(", ")));
+    let err = parse_yaml_config(&bomb).expect_err("anchor/alias bomb must fail");
+    assert!(
+        err.to_string().contains("YAML anchors"),
+        "unexpected error: {err:#}"
+    );
+
+    // 3. Standalone alias, flow-context anchor/alias, JSON-like quoted key + anchor, and quote-spoofing attempts
+    let rejected_cases = [
+        ("alias_only", "simulation:\n  count: *missing\n"),
+        ("flow_anchor", "simulation: {a: &x 1, b: *x}\n"),
+        ("flow_compact", "simulation: {a:&x 1,b:*x}\n"),
+        ("quoted_key_anchor", "\"s\":&s \"AAA\"\n"),
+        (
+            "plain_scalar_quote_spoof_same_line",
+            "name: foo \"bar\ns: &s \"AAA\"\n",
+        ),
+        (
+            "plain_scalar_quote_spoof_multiline",
+            "name: foo\n  \"bar\ns: &s \"AAA\"\n",
+        ),
+        (
+            "plain_scalar_apostrophe_spoof",
+            "name: it's a test\ns: &s \"AAA\"\n",
+        ),
+        (
+            "after_block_scalar_exit",
+            "description: |\n  &safe_in_block\ns: &s \"AAA\"\n",
+        ),
+        (
+            "nested_seq_block_scalar_exit",
+            "items:\n  - - |\n      &safe_in_block\n    - &s \"AAA\"\n",
+        ),
+        ("tagged_anchor", "simulation:\n  count: !param &x 10\n"),
+    ];
+    for (case_name, payload) in rejected_cases {
+        let err = parse_yaml_config(payload)
+            .expect_err(&format!("case `{case_name}` should be rejected"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("YAML anchors") || msg.contains("YAML aliases"),
+            "case `{case_name}` had unexpected error: {msg}"
+        );
+    }
+
+    // 4. Valid YAML containing `&` and `*` inside quotes, comments, block scalars, and plain text parses cleanly
+    let valid_yaml = r##"
+# Comment with &anchor and *alias should be ignored
+name: "A &B and *C in double quotes with \"escaped &d *e\""
+description: |
+  Multiline literal block scalar:
+  &not_an_anchor
+  *not_an_alias
+simulation:
+  count: 16 # inline comment with &x *y
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size:
+    width: 40
+    height: 40
+particles:
+  A:
+    color: 'ff0000' # single-quoted with '&not_anchor' and '*not_alias'
+    radius: 1.0
+    distribution: 1
+interactions:
+  gravity:
+    "*": { force: -0.05 }
+"##;
+    let cfg = parse_yaml_config(valid_yaml).expect("valid YAML with quoted/block/comment &/*");
+    assert_eq!(
+        cfg.name,
+        "A &B and *C in double quotes with \"escaped &d *e\""
+    );
+    assert!(cfg.description.contains("&not_an_anchor"));
+    assert!(cfg.description.contains("*not_an_alias"));
+    assert_eq!(cfg.individual.len(), 1);
+    assert_eq!(cfg.individual[0].target, None);
+
+    // 5. Single-quoted multiline and folded block scalar `>-`, plus plain `A & B` and `2 * 3`
+    let valid_yaml_2 = r#"
+name: 'single quoted with ''escaped'' &anchor and
+  *alias across lines'
+description: >-
+  folded block with &foo and *bar
+simulation:
+  count: 8
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size: { width: 32, height: 32 }
+particles:
+  A & B:
+    color: "ffffff"
+    radius: 1.0
+    distribution: 1
+"#;
+    let cfg2 = parse_yaml_config(valid_yaml_2).expect("valid single-quoted & folded block YAML");
+    assert!(cfg2.name.contains("&anchor"));
+    assert!(cfg2.name.contains("*alias"));
+    assert!(cfg2.description.contains("&foo"));
+    assert_eq!(cfg2.species_names(), vec!["A & B"]);
+}
+
+#[test]
 fn passes_per_frame_validation_and_clamping() {
     use hive_core::{RuntimeOverrides, MAX_PASSES_PER_FRAME};
 
