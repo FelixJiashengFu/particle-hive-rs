@@ -67,12 +67,28 @@ impl AnalyticsCache {
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
     /// global order (ψ₆ in 2D, q₆ in 3D) over time.
     pub fn set_order(&mut self, order: OrderMetrics, snapshot: &ParticleSnapshot) {
-        let value = if snapshot.is_3d {
+        self.set_order_values(
+            order,
+            snapshot.orig_ids.clone(),
+            snapshot.sim_time,
+            snapshot.is_3d,
+        );
+    }
+
+    /// Stores precomputed order metrics and snapshot metadata from a background worker.
+    pub fn set_order_values(
+        &mut self,
+        order: OrderMetrics,
+        orig_ids: Vec<u32>,
+        sim_time: f64,
+        is_3d: bool,
+    ) {
+        let value = if is_3d {
             order.q6_global
         } else {
             order.psi6_global
         } as f64;
-        let t = snapshot.sim_time;
+        let t = sim_time;
         if self.order_history.last().is_some_and(|p| t < p[0]) {
             // Time went back: a reset or a new preset.
             self.order_history.clear();
@@ -84,7 +100,7 @@ impl AnalyticsCache {
             }
         }
         self.order = Some(order);
-        self.order_orig_ids = snapshot.orig_ids.clone();
+        self.order_orig_ids = orig_ids;
     }
 
     /// Stores a fresh `g(r)` and what follows from it: the first shell and `S(q)`.
@@ -470,8 +486,11 @@ pub fn show_analytics_tab(
             ui.horizontal(|ui| {
                 let mut bins = state.analytics.velocity_bins as u32;
                 ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 12..=64)).changed() {
+                let resp = ui.add(Slider::new(&mut bins, 12..=64));
+                if resp.changed() {
                     state.analytics.velocity_bins = bins as usize;
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
                     action = AnalyticsAction::RefreshDistributions;
                 }
                 if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
@@ -540,18 +559,19 @@ pub fn show_analytics_tab(
             );
             ui.horizontal(|ui| {
                 ui.label(lang.tr("截断半径 r_max", "r_max"));
-                if ui
-                    .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
-                    .changed()
-                {
+                let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
+                if resp.drag_stopped() || resp.lost_focus() {
                     action = AnalyticsAction::RefreshDistributions;
                 }
             });
             ui.horizontal(|ui| {
                 let mut bins = state.analytics.rdf_bins as u32;
                 ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 24..=160)).changed() {
+                let resp = ui.add(Slider::new(&mut bins, 24..=160));
+                if resp.changed() {
                     state.analytics.rdf_bins = bins as usize;
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
                     action = AnalyticsAction::RefreshDistributions;
                 }
                 ui.checkbox(
@@ -1182,11 +1202,11 @@ fn density_section(
             }
         }
         let mut bins = state.analytics.density_bins as u32;
-        if ui
-            .add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")))
-            .changed()
-        {
+        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")));
+        if resp.changed() {
             state.analytics.density_bins = bins as usize;
+        }
+        if resp.drag_stopped() || resp.lost_focus() {
             *action = AnalyticsAction::RefreshDistributions;
         }
     });
