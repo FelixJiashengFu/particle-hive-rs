@@ -9,6 +9,7 @@ use egui::{
 use hive_gpu::BackdropPattern;
 
 use crate::app_state::{SingleKeyShortcutMode, StudioState};
+use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
     accent, compact_button, section_header, strong, text_muted, text_secondary, wash,
@@ -242,10 +243,11 @@ fn swatch_card(
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    glass::a11y_selected(&resp, egui::Role::RadioButton, selected, name);
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    let painter = ui.painter_at(rect.expand(3.0));
+    let painter = ui.painter_at(rect.expand(4.0));
     let preview = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - 20.0));
     let radius = 9.0;
     painter.add(gradient_rounded_rect(preview, radius, b.stops));
@@ -324,6 +326,7 @@ fn swatch_card(
         egui::FontId::proportional(11.5),
         if selected { strong() } else { text_secondary() },
     );
+    glass::paint_focus_ring_rect(&painter, &resp, rect.expand(0.5), radius + 1.0);
     resp
 }
 
@@ -573,11 +576,12 @@ fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             } else {
                 acc.color(dark)
             };
+            let label = acc.label(lang == UiLang::Zh);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
             let resp = resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(acc.label(lang == UiLang::Zh));
-            let p = ui.painter_at(rect.expand(2.0));
+                .on_hover_text(label);
+            let p = ui.painter_at(rect.expand(4.0));
             let on = a.accent == acc;
             p.circle_filled(rect.center(), 8.5, col);
             if acc == Accent::Auto {
@@ -601,6 +605,9 @@ fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             if resp.clicked() {
                 a.accent = acc;
             }
+            let selected_now = a.accent == acc;
+            glass::a11y_selected(&resp, egui::Role::RadioButton, selected_now, label);
+            glass::paint_focus_ring_circle(&p, &resp, rect.center(), 12.5);
         }
     });
 }
@@ -831,5 +838,86 @@ mod tests {
             .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
             .unwrap();
         assert!(top.color.r() > 200 && bottom.color.b() > 200);
+    }
+
+    #[test]
+    fn swatch_card_and_accent_row_emit_accesskit_metadata() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut appearance = AppearanceState {
+            accent: Accent::Jade,
+            ..Default::default()
+        };
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let t0 = &THEMES[0];
+            let t1 = &THEMES[1];
+            let b0 = CustomBackdrop::from_preset(t0);
+            let b1 = CustomBackdrop::from_preset(t1);
+            let _ = swatch_card(
+                ui,
+                Vec2::new(100.0, 74.0),
+                &b0,
+                t0.name_en,
+                t0.dark,
+                true,
+                0,
+            );
+            let _ = swatch_card(
+                ui,
+                Vec2::new(100.0, 74.0),
+                &b1,
+                t1.name_en,
+                t1.dark,
+                false,
+                1,
+            );
+            accent_row(ui, UiLang::En, &mut appearance);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let (_, card0) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[0].name_en)
+            })
+            .expect("missing first swatch_card node");
+        assert_eq!(card0.toggled(), Some(egui::accesskit::Toggled::True));
+
+        let (_, card1) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[1].name_en)
+            })
+            .expect("missing second swatch_card node");
+        assert_eq!(card1.toggled(), Some(egui::accesskit::Toggled::False));
+
+        let (_, jade) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::RadioButton && n.label() == Some("Jade"))
+            .expect("missing Jade accent node");
+        assert_eq!(jade.toggled(), Some(egui::accesskit::Toggled::True));
+
+        // Verify Chinese localization for accent_row as well.
+        let mut zh_out = ctx.run_ui(Default::default(), |ui| {
+            accent_row(ui, UiLang::Zh, &mut appearance);
+        });
+        zh_out.textures_delta.clear();
+        let zh_update = zh_out
+            .platform_output
+            .accesskit_update
+            .expect("zh accesskit update");
+        assert!(zh_update.nodes.iter().any(|(_, n)| {
+            n.role() == egui::Role::RadioButton
+                && n.label() == Some("翡翠")
+                && n.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
     }
 }
