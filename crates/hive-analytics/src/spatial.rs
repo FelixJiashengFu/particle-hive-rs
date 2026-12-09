@@ -114,20 +114,21 @@ impl SpatialGrid {
             ];
             let total_cells = dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]);
             let mut counts = vec![0usize; total_cells];
-            iter_indices(&mut |_, pos| {
+            let mut cell_entries = Vec::with_capacity(count);
+            iter_indices(&mut |idx, pos| {
                 let c = periodic_cell(pos, box_size, actual_cell, dims, is_3d);
                 counts[c] += 1;
+                cell_entries.push((idx, c));
             });
 
             let offsets = prefix_sum_offsets(&counts);
             let total_items = offsets[total_cells];
             let mut cursor = offsets[..total_cells].to_vec();
             let mut items = vec![0usize; total_items];
-            iter_indices(&mut |idx, pos| {
-                let c = periodic_cell(pos, box_size, actual_cell, dims, is_3d);
+            for (idx, c) in cell_entries {
                 items[cursor[c]] = idx;
                 cursor[c] += 1;
-            });
+            }
 
             return Self {
                 is_3d,
@@ -192,20 +193,21 @@ impl SpatialGrid {
             let actual_cell = [cell_size; 3];
             let total_cells = dims[0].saturating_mul(dims[1]).saturating_mul(dims[2]);
             let mut counts = vec![0usize; total_cells];
-            iter_indices(&mut |_, pos| {
+            let mut cell_entries = Vec::with_capacity(count);
+            iter_indices(&mut |idx, pos| {
                 let c = bounded_cell(pos, min_p, actual_cell, dims, is_3d);
                 counts[c] += 1;
+                cell_entries.push((idx, c));
             });
 
             let offsets = prefix_sum_offsets(&counts);
             let total_items = offsets[total_cells];
             let mut cursor = offsets[..total_cells].to_vec();
             let mut items = vec![0usize; total_items];
-            iter_indices(&mut |idx, pos| {
-                let c = bounded_cell(pos, min_p, actual_cell, dims, is_3d);
+            for (idx, c) in cell_entries {
                 items[cursor[c]] = idx;
                 cursor[c] += 1;
-            });
+            }
 
             Self {
                 is_3d,
@@ -349,6 +351,257 @@ impl SpatialGrid {
             }
         }
     }
+
+    /// Visits candidate neighbor snapshot indices in cells whose minimum distance to `pos` is
+    /// within `radius`, respecting Periodic MIC for periodic grids and AABB distance otherwise.
+    pub fn for_each_candidate_within(
+        &self,
+        pos: [f32; 3],
+        radius: f32,
+        mut visitor: impl FnMut(usize),
+    ) {
+        if !is_finite_pos(pos, self.is_3d) || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let radius_tol = (radius as f64) * (1.0 + 1e-6) + 1e-6;
+        let radius_tol_sq = radius_tol * radius_tol;
+
+        match &self.backend {
+            GridBackend::Dense {
+                origin,
+                dims,
+                actual_cell,
+                offsets,
+                items,
+            } => {
+                if self.boundary == BoundaryMode::Periodic {
+                    let px = pos[0].rem_euclid(self.box_size[0]) as f64;
+                    let py = pos[1].rem_euclid(self.box_size[1]) as f64;
+                    let pz = if self.is_3d {
+                        pos[2].rem_euclid(self.box_size[2]) as f64
+                    } else {
+                        0.0
+                    };
+
+                    let lx = self.box_size[0] as f64;
+                    let ly = self.box_size[1] as f64;
+                    let lz = self.box_size[2] as f64;
+
+                    let cell_x = actual_cell[0] as f64;
+                    let cell_y = actual_cell[1] as f64;
+                    let cell_z = actual_cell[2] as f64;
+
+                    let cx = ((px / cell_x).floor() as isize).clamp(0, dims[0] as isize - 1);
+                    let cy = ((py / cell_y).floor() as isize).clamp(0, dims[1] as isize - 1);
+                    let cz = if self.is_3d {
+                        ((pz / cell_z).floor() as isize).clamp(0, dims[2] as isize - 1)
+                    } else {
+                        0
+                    };
+
+                    let x_range = periodic_axis_range(cx, radius_tol, cell_x, dims[0]);
+                    let y_range = periodic_axis_range(cy, radius_tol, cell_y, dims[1]);
+                    let z_range = if self.is_3d {
+                        periodic_axis_range(cz, radius_tol, cell_z, dims[2])
+                    } else {
+                        0..1
+                    };
+
+                    for kz in z_range {
+                        let nz = kz.rem_euclid(dims[2] as isize) as usize;
+                        let dz_sq = if self.is_3d {
+                            let dz = periodic_cell_axis_dist(pz, nz, dims[2], cell_z, lz);
+                            dz * dz
+                        } else {
+                            0.0
+                        };
+                        if dz_sq > radius_tol_sq {
+                            continue;
+                        }
+                        let z_base = nz * dims[1];
+                        for ky in y_range.clone() {
+                            let ny = ky.rem_euclid(dims[1] as isize) as usize;
+                            let dy = periodic_cell_axis_dist(py, ny, dims[1], cell_y, ly);
+                            let dyz_sq = dz_sq + dy * dy;
+                            if dyz_sq > radius_tol_sq {
+                                continue;
+                            }
+                            let yz_base = (z_base + ny) * dims[0];
+                            for kx in x_range.clone() {
+                                let nx = kx.rem_euclid(dims[0] as isize) as usize;
+                                let dx = periodic_cell_axis_dist(px, nx, dims[0], cell_x, lx);
+                                if dyz_sq + dx * dx > radius_tol_sq {
+                                    continue;
+                                }
+                                let flat = yz_base + nx;
+                                for &idx in &items[offsets[flat]..offsets[flat + 1]] {
+                                    visitor(idx);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let px = pos[0] as f64;
+                    let py = pos[1] as f64;
+                    let pz = if self.is_3d { pos[2] as f64 } else { 0.0 };
+
+                    let ox = origin[0] as f64;
+                    let oy = origin[1] as f64;
+                    let oz = origin[2] as f64;
+
+                    let cell_x = actual_cell[0] as f64;
+                    let cell_y = actual_cell[1] as f64;
+                    let cell_z = actual_cell[2] as f64;
+
+                    let Some((x0, x1)) = bounded_axis_range(px, radius_tol, ox, cell_x, dims[0])
+                    else {
+                        return;
+                    };
+                    let Some((y0, y1)) = bounded_axis_range(py, radius_tol, oy, cell_y, dims[1])
+                    else {
+                        return;
+                    };
+                    let (z0, z1) = if self.is_3d {
+                        let Some(zr) = bounded_axis_range(pz, radius_tol, oz, cell_z, dims[2])
+                        else {
+                            return;
+                        };
+                        zr
+                    } else {
+                        (0, 0)
+                    };
+
+                    for nz in z0..=z1 {
+                        let dz_sq = if self.is_3d {
+                            let lo = oz + nz as f64 * cell_z;
+                            let dz = axis_aabb_dist(pz, lo, lo + cell_z);
+                            dz * dz
+                        } else {
+                            0.0
+                        };
+                        if dz_sq > radius_tol_sq {
+                            continue;
+                        }
+                        let z_base = nz * dims[1];
+                        for ny in y0..=y1 {
+                            let lo = oy + ny as f64 * cell_y;
+                            let dy = axis_aabb_dist(py, lo, lo + cell_y);
+                            let dyz_sq = dz_sq + dy * dy;
+                            if dyz_sq > radius_tol_sq {
+                                continue;
+                            }
+                            let yz_base = (z_base + ny) * dims[0];
+                            for nx in x0..=x1 {
+                                let lo = ox + nx as f64 * cell_x;
+                                let dx = axis_aabb_dist(px, lo, lo + cell_x);
+                                if dyz_sq + dx * dx > radius_tol_sq {
+                                    continue;
+                                }
+                                let flat = yz_base + nx;
+                                for &idx in &items[offsets[flat]..offsets[flat + 1]] {
+                                    visitor(idx);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            GridBackend::Hash { buckets } => {
+                if buckets.is_empty() {
+                    return;
+                }
+                let px = pos[0] as f64;
+                let py = pos[1] as f64;
+                let pz = if self.is_3d { pos[2] as f64 } else { 0.0 };
+                let cell = self.cell_size as f64;
+
+                let x0_f = ((px - radius_tol) / cell).floor();
+                let x1_f = ((px + radius_tol) / cell).floor();
+                let y0_f = ((py - radius_tol) / cell).floor();
+                let y1_f = ((py + radius_tol) / cell).floor();
+                let (z0_f, z1_f) = if self.is_3d {
+                    (
+                        ((pz - radius_tol) / cell).floor(),
+                        ((pz + radius_tol) / cell).floor(),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
+
+                let bounds_fit_i32 = x0_f >= i32::MIN as f64
+                    && x1_f <= i32::MAX as f64
+                    && y0_f >= i32::MIN as f64
+                    && y1_f <= i32::MAX as f64
+                    && z0_f >= i32::MIN as f64
+                    && z1_f <= i32::MAX as f64;
+
+                let probe_grid = if bounds_fit_i32 {
+                    let nx = (x1_f as i64 - x0_f as i64 + 1).max(0) as u128;
+                    let ny = (y1_f as i64 - y0_f as i64 + 1).max(0) as u128;
+                    let nz = (z1_f as i64 - z0_f as i64 + 1).max(0) as u128;
+                    nx.saturating_mul(ny).saturating_mul(nz) <= buckets.len() as u128
+                } else {
+                    false
+                };
+
+                if probe_grid {
+                    let (x0, x1) = (x0_f as i32, x1_f as i32);
+                    let (y0, y1) = (y0_f as i32, y1_f as i32);
+                    let (z0, z1) = (z0_f as i32, z1_f as i32);
+                    for bz in z0..=z1 {
+                        let dz_sq = if self.is_3d {
+                            let lo = bz as f64 * cell;
+                            let dz = axis_aabb_dist(pz, lo, lo + cell);
+                            dz * dz
+                        } else {
+                            0.0
+                        };
+                        if dz_sq > radius_tol_sq {
+                            continue;
+                        }
+                        for by in y0..=y1 {
+                            let lo = by as f64 * cell;
+                            let dy = axis_aabb_dist(py, lo, lo + cell);
+                            let dyz_sq = dz_sq + dy * dy;
+                            if dyz_sq > radius_tol_sq {
+                                continue;
+                            }
+                            for bx in x0..=x1 {
+                                let lo = bx as f64 * cell;
+                                let dx = axis_aabb_dist(px, lo, lo + cell);
+                                if dyz_sq + dx * dx > radius_tol_sq {
+                                    continue;
+                                }
+                                if let Some(list) = buckets.get(&(bx, by, bz)) {
+                                    for &idx in list {
+                                        visitor(idx);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for (&(bx, by, bz), list) in buckets {
+                        let lo_x = bx as f64 * cell;
+                        let dx = axis_aabb_dist(px, lo_x, lo_x + cell);
+                        let lo_y = by as f64 * cell;
+                        let dy = axis_aabb_dist(py, lo_y, lo_y + cell);
+                        let dz = if self.is_3d {
+                            let lo_z = bz as f64 * cell;
+                            axis_aabb_dist(pz, lo_z, lo_z + cell)
+                        } else {
+                            0.0
+                        };
+                        if dx * dx + dy * dy + dz * dz <= radius_tol_sq {
+                            for &idx in list {
+                                visitor(idx);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[inline]
@@ -453,9 +706,113 @@ fn prefix_sum_offsets(counts: &[usize]) -> Vec<usize> {
     offsets
 }
 
+#[inline]
+fn periodic_axis_range(
+    center: isize,
+    radius_tol: f64,
+    cell: f64,
+    dim: usize,
+) -> std::ops::Range<isize> {
+    if dim <= 1 {
+        return 0..(dim as isize);
+    }
+    let span_f = (radius_tol / cell).ceil();
+    if !span_f.is_finite() || span_f >= (dim as f64) * 0.5 {
+        return 0..(dim as isize);
+    }
+    let span = span_f as usize;
+    if 2 * span + 1 >= dim {
+        0..(dim as isize)
+    } else {
+        let s = span as isize;
+        (center - s)..(center + s + 1)
+    }
+}
+
+#[inline]
+fn periodic_cell_axis_dist(p: f64, idx: usize, dim: usize, cell: f64, box_len: f64) -> f64 {
+    let lo = idx as f64 * cell;
+    let hi = if idx + 1 == dim {
+        box_len
+    } else {
+        (idx + 1) as f64 * cell
+    };
+    let mid = 0.5 * (lo + hi);
+    let half = 0.5 * (hi - lo);
+    let mut delta = p - mid;
+    delta -= (delta / box_len).round() * box_len;
+    (delta.abs() - half).max(0.0)
+}
+
+#[inline]
+fn bounded_axis_range(
+    p: f64,
+    radius_tol: f64,
+    origin: f64,
+    cell: f64,
+    dim: usize,
+) -> Option<(usize, usize)> {
+    if dim == 0 {
+        return None;
+    }
+    let i0 = ((p - radius_tol - origin) / cell).floor();
+    let i1 = ((p + radius_tol - origin) / cell).floor();
+    if i1 < 0.0 || i0 >= dim as f64 {
+        return None;
+    }
+    let lo = (i0.max(0.0) as usize).min(dim - 1);
+    let hi = (i1.min((dim - 1) as f64).max(0.0)) as usize;
+    if lo > hi {
+        None
+    } else {
+        Some((lo, hi))
+    }
+}
+
+#[inline]
+fn axis_aabb_dist(p: f64, lo: f64, hi: f64) -> f64 {
+    if p < lo {
+        lo - p
+    } else if p > hi {
+        p - hi
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
+
+    fn make_snap(
+        positions: Vec<[f32; 3]>,
+        is_3d: bool,
+        boundary: BoundaryMode,
+        box_size: [f32; 3],
+    ) -> ParticleSnapshot {
+        let n = positions.len();
+        ParticleSnapshot {
+            unwrapped_positions: positions.clone(),
+            positions,
+            velocities: vec![[0.0; 3]; n],
+            forces: vec![[0.0; 3]; n],
+            potential_energies: vec![0.0; n],
+            types: vec![0; n],
+            orig_ids: (0..n as u32).collect(),
+            local_counts: vec![0.0; n],
+            cluster_ids: None,
+            step: 0,
+            sim_time: 0.0,
+            box_size,
+            is_3d,
+            boundary,
+            species_names: vec!["A".into()],
+            species_masses: vec![1.0],
+            species_radii: vec![0.5],
+        }
+    }
 
     fn snapshot_with_positions(
         positions: Vec<[f32; 3]>,
@@ -504,6 +861,27 @@ mod tests {
             species_masses: vec![1.0],
             species_radii: vec![1.0],
         }
+    }
+
+    fn lcg_positions(n: usize, is_3d: bool, lo: [f32; 3], hi: [f32; 3]) -> Vec<[f32; 3]> {
+        let mut s = 0x1234_5678_9abc_def1u64;
+        let mut next_f = || -> f32 {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+            ((s >> 40) as f32) / ((1u32 << 24) as f32)
+        };
+        (0..n)
+            .map(|_| {
+                [
+                    lo[0] + (hi[0] - lo[0]) * next_f(),
+                    lo[1] + (hi[1] - lo[1]) * next_f(),
+                    if is_3d {
+                        lo[2] + (hi[2] - lo[2]) * next_f()
+                    } else {
+                        0.0
+                    },
+                ]
+            })
+            .collect()
     }
 
     #[test]
@@ -609,6 +987,135 @@ mod tests {
                 found.contains(&0),
                 "expected particle 0 in candidate neighborhood for box {box_size:?}"
             );
+        }
+    }
+
+    #[test]
+    fn for_each_candidate_within_prunes_distant_cells_and_never_duplicates_periodic() {
+        // 3D Periodic grid with default 0.45 * box_min cutoff subdivided by 4
+        let box_size = [40.0, 40.0, 40.0];
+        let r_max = 0.45 * 40.0;
+        let positions = lcg_positions(1000, true, [0.0; 3], box_size);
+        let snap = make_snap(positions.clone(), true, BoundaryMode::Periodic, box_size);
+        let grid = SpatialGrid::build(&snap, None, r_max / 4.0);
+
+        let mut total_visited = 0usize;
+        for (i, &pos) in positions.iter().enumerate().take(64) {
+            let mut seen = HashSet::new();
+            grid.for_each_candidate_within(pos, r_max, |j| {
+                assert!(
+                    seen.insert(j),
+                    "duplicate candidate {j} visited for center {i}"
+                );
+            });
+            total_visited += seen.len();
+
+            // Verify 100% recall of all true neighbors within r_max
+            let r_sq = (r_max as f64) * (r_max as f64);
+            for (j, &pos_j) in positions.iter().enumerate() {
+                let d = snap.min_image_delta(pos_j, pos);
+                let d2 = (d[0] as f64).powi(2) + (d[1] as f64).powi(2) + (d[2] as f64).powi(2);
+                if d2 < r_sq {
+                    assert!(
+                        seen.contains(&j),
+                        "missed neighbor {j} for center {i} at d={}",
+                        d2.sqrt()
+                    );
+                }
+            }
+        }
+
+        // With r_max = 0.45 * L in 3D, a sphere occupies ~38.2% of the cube; cell pruning should
+        // visit substantially fewer than all 1000 particles per center.
+        let avg_visited = total_visited as f64 / 64.0;
+        assert!(
+            avg_visited < 800.0,
+            "expected cell pruning to visit < 800 candidates on average, got {avg_visited:.1}"
+        );
+    }
+
+    #[test]
+    fn for_each_candidate_within_handles_small_dims_and_capped_dims() {
+        // Small dims (2x2x2) where 2*span+1 >= dims
+        let box_size = [10.0, 10.0, 10.0];
+        let positions = lcg_positions(80, true, [0.0; 3], box_size);
+        let snap = make_snap(positions.clone(), true, BoundaryMode::Periodic, box_size);
+        let grid_small = SpatialGrid::build(&snap, None, 4.5);
+        let mut seen = HashSet::new();
+        grid_small.for_each_candidate_within(positions[0], 4.5, |j| {
+            assert!(seen.insert(j), "duplicate candidate in small periodic grid");
+        });
+        assert!(seen.contains(&0));
+
+        // Capped dims: tiny cell_size triggers cap_dims, so actual_cell > cell_size
+        let grid_capped = SpatialGrid::build(&snap, None, 0.05);
+        let mut seen_capped = HashSet::new();
+        let radius = 2.0;
+        grid_capped.for_each_candidate_within(positions[0], radius, |j| {
+            assert!(seen_capped.insert(j), "duplicate candidate in capped grid");
+        });
+        for (j, &pos_j) in positions.iter().enumerate() {
+            let d = snap.min_image_delta(pos_j, positions[0]);
+            let d2 = (d[0] as f64).powi(2) + (d[1] as f64).powi(2) + (d[2] as f64).powi(2);
+            if d2 < (radius as f64).powi(2) {
+                assert!(
+                    seen_capped.contains(&j),
+                    "missed neighbor {j} in capped dims grid"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn for_each_candidate_within_non_periodic_dense_and_hash() {
+        // Dense non-periodic (SoftWall)
+        let positions = lcg_positions(300, true, [-5.0; 3], [25.0; 3]);
+        let snap = make_snap(
+            positions.clone(),
+            true,
+            BoundaryMode::SoftWall,
+            [20.0, 20.0, 20.0],
+        );
+        let radius = 6.0f32;
+        let dense_grid = SpatialGrid::build(&snap, None, radius / 4.0);
+        let mut seen_dense = HashSet::new();
+        dense_grid.for_each_candidate_within(positions[0], radius, |j| {
+            assert!(seen_dense.insert(j));
+        });
+        assert!(seen_dense.len() < positions.len());
+        for (j, &pos_j) in positions.iter().enumerate() {
+            let d = snap.min_image_delta(pos_j, positions[0]);
+            let d2 = (d[0] as f64).powi(2) + (d[1] as f64).powi(2) + (d[2] as f64).powi(2);
+            if d2 < (radius as f64).powi(2) {
+                assert!(seen_dense.contains(&j));
+            }
+        }
+
+        // Hash non-periodic: spread points far apart so nx*ny*nz > MAX_DENSE_CELLS
+        let mut hash_positions = lcg_positions(100, true, [0.0; 3], [20.0; 3]);
+        hash_positions.push([10_000.0, 10_000.0, 10_000.0]);
+        let hash_snap = make_snap(
+            hash_positions.clone(),
+            true,
+            BoundaryMode::SoftWall,
+            [20.0, 20.0, 20.0],
+        );
+        let hash_grid = SpatialGrid::build(&hash_snap, None, 1.5);
+        assert!(matches!(hash_grid.backend, GridBackend::Hash { .. }));
+        let mut seen_hash = HashSet::new();
+        hash_grid.for_each_candidate_within(hash_positions[0], radius, |j| {
+            assert!(seen_hash.insert(j));
+        });
+        assert!(
+            !seen_hash.contains(&100),
+            "distant outlier in hash grid should be pruned"
+        );
+        for (j, &pos_j) in hash_positions.iter().enumerate() {
+            let d = hash_snap.min_image_delta(pos_j, hash_positions[0]);
+            let d2 = (d[0] as f64).powi(2) + (d[1] as f64).powi(2) + (d[2] as f64).powi(2);
+            if d2 < (radius as f64).powi(2) {
+                assert!(seen_hash.contains(&j));
+            }
         }
     }
 }

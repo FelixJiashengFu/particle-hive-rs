@@ -7,13 +7,8 @@ use wgpu::util::DeviceExt;
 
 fn run_gpu_scan(input: &[u32]) -> Vec<u32> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: None,
-        force_fallback_adapter: false,
-        ..Default::default()
-    }))
-    .expect("GPU adapter required");
+    let adapter = hive_gpu::engine::request_headless_adapter(&instance)
+        .expect("GPU or software fallback adapter required");
     let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("prefix_sum_test_dev"),
         required_features: wgpu::Features::empty(),
@@ -78,4 +73,15 @@ fn gpu_prefix_sum_matches_cpu_scan() {
         let got = run_gpu_scan(&input);
         assert_eq!(got, expected, "mismatch for size={size}");
     }
+}
+
+#[test]
+fn headless_adapter_request_succeeds_with_fallback() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = hive_gpu::engine::request_headless_adapter(&instance)
+        .expect("GPU or software fallback adapter should be available");
+    assert!(
+        !adapter.get_info().name.is_empty(),
+        "adapter name should be non-empty"
+    );
 }

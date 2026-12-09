@@ -12,11 +12,6 @@ struct SimUniformsGpu {
     wall_cutoff: vec4<f32>,
     brush_pos: vec4<f32>,
     brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
 };
 
 struct ParticleGpu {
@@ -51,21 +46,6 @@ struct ReactionRuleGpu {
 @group(0) @binding(5) var<storage, read> cell_offsets: array<u32>;
 @group(0) @binding(6) var<storage, read> cell_counts: array<u32>;
 @group(0) @binding(7) var<storage, read_write> claims: array<atomic<u32>>;
-
-fn pcg_hash(input: u32) -> u32 {
-    var state = input * 747796405u + 2891336453u;
-    var word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn rand_f32(seed: u32) -> f32 {
-    return f32(pcg_hash(seed)) / 4294967296.0;
-}
-
-fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
-}
 
 @compute @workgroup_size(64, 1, 1)
 fn zero_claims(@builtin(global_invocation_id) gid: vec3<u32>) {

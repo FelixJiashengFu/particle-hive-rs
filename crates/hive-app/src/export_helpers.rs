@@ -2,7 +2,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, diffusion_fit, number_density, rdf_shells,
+    compute_order_metrics, compute_thermo, diffusion_fit_with_origin, number_density, rdf_shells,
     structure_factor, thermo_summary, write_clusters_csv, write_extended_xyz, write_summary_json,
     write_thermo_csv, ClusterResult, MsdPoint, OrderMetrics, RdfResult, ThermoHistory,
 };
@@ -21,6 +21,8 @@ pub struct SummaryContext<'a> {
     pub wall_secs: Option<f64>,
     /// MSD history for the diffusion fit, when one was tracked.
     pub msd: Option<&'a [MsdPoint]>,
+    /// Reference origin time `t₀` of the MSD history, when known.
+    pub msd_origin_time: Option<f64>,
     /// `g(r)` for the shell analysis and `S(q)`.
     pub rdf: Option<&'a RdfResult>,
     /// An annealing schedule ran (fluctuations are then not canonical).
@@ -73,7 +75,9 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         ensemble,
         equilibration_discard,
     );
-    let diffusion = ctx.msd.and_then(|m| diffusion_fit(m, is_3d, msd_fit_skip));
+    let diffusion = ctx
+        .msd
+        .and_then(|m| diffusion_fit_with_origin(m, is_3d, msd_fit_skip, ctx.msd_origin_time));
     let rho = number_density(ctx.snapshot);
     let shells = ctx
         .rdf
@@ -175,6 +179,7 @@ mod tests {
             backend: "cpu",
             wall_secs: Some(0.12),
             msd: None,
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: EXPORT_DISCARD,
@@ -232,6 +237,7 @@ mod tests {
             backend: "cpu",
             wall_secs: Some(0.1),
             msd: Some(&msd),
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: 0.5,
@@ -270,6 +276,7 @@ mod tests {
             backend: "cpu",
             wall_secs: None,
             msd: None,
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: f64::NAN,
@@ -294,6 +301,7 @@ mod tests {
             backend: "cpu",
             wall_secs: None,
             msd: None,
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: -0.25,

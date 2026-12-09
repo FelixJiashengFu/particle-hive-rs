@@ -1,9 +1,11 @@
 mod actions;
+mod analytics_worker;
 mod app_state;
 mod cli;
 mod config_io;
 mod export_helpers;
 mod headless;
+mod studio;
 mod studio_app;
 mod ui;
 

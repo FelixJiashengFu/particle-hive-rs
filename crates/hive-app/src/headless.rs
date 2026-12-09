@@ -5,7 +5,7 @@ use hive_analytics::{
     compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
     MsdTracker, OrderMetrics, ThermoHistory,
 };
-use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
+use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer, VisualOptions};
 
 use crate::cli::{
@@ -67,6 +67,38 @@ impl SimBackend {
     }
 }
 
+fn resolve_thermo_stride(steps: u64, thermo_every: Option<u64>, need_thermo: bool) -> Option<u64> {
+    need_thermo.then(|| {
+        thermo_every
+            .filter(|&k| k > 0)
+            .unwrap_or_else(|| (steps / 400).max(1))
+    })
+}
+
+fn expected_thermo_samples(steps: u64, stride: u64) -> usize {
+    let stride = stride.max(1);
+    let interior = steps / stride;
+    let final_extra = u64::from(steps > 0 && !steps.is_multiple_of(stride));
+    let total = 1u64.saturating_add(interior).saturating_add(final_extra);
+    usize::try_from(total).unwrap_or(usize::MAX)
+}
+
+fn next_scheduled_step(
+    done_steps: u64,
+    steps: u64,
+    thermo_stride: Option<u64>,
+    xyz_stride: Option<u64>,
+) -> u64 {
+    let mut target = steps;
+    if let Some(k) = thermo_stride {
+        target = target.min(done_steps.saturating_add(k - (done_steps % k)));
+    }
+    if let Some(k) = xyz_stride {
+        target = target.min(done_steps.saturating_add(k - (done_steps % k)));
+    }
+    target
+}
+
 /// Executes the `run` headless simulation subcommand.
 pub fn cmd_run(args: RunArgs) -> Result<()> {
     if args.config.is_none() && args.preset.is_none() {
@@ -78,12 +110,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         "01_morse_liquids",
     )?;
     let cfg = loaded.config;
+    ensure_valid_config(&cfg)?;
 
     let mut sim = match args.backend {
         BackendChoice::Gpu => {
             SimBackend::Gpu(Box::new(GpuSimulation::new_headless(&cfg, args.seed)?))
         }
-        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::new(&cfg, args.seed))),
+        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::try_new(&cfg, args.seed)?)),
     };
 
     if let SimBackend::Gpu(ref gs) = sim {
@@ -101,15 +134,21 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         );
     }
 
-    let mut history = ThermoHistory::new(4096);
-    let mut msd = MsdTracker::new();
     let need_thermo_series = args.out_csv.is_some() || args.out_json.is_some();
-    let xyz_stride = args.xyz_every.filter(|&k| k > 0);
+    let thermo_stride = resolve_thermo_stride(args.steps, args.thermo_every, need_thermo_series);
+    let xyz_stride = args
+        .out_xyz
+        .is_some()
+        .then(|| args.xyz_every.filter(|&k| k > 0))
+        .flatten();
+    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(args.steps, k));
+    let mut history = ThermoHistory::new(history_cap);
+    let mut msd = MsdTracker::new();
     let mut last_xyz_step: Option<u64> = None;
 
-    if need_thermo_series || xyz_stride.is_some() {
+    if thermo_stride.is_some() || xyz_stride.is_some() {
         let snap0 = sim.snapshot();
-        if need_thermo_series {
+        if thermo_stride.is_some() {
             history.push(compute_thermo(&snap0, &cfg, sim.virial()));
             msd.sample(&snap0);
         }
@@ -122,30 +161,24 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     let t0 = Instant::now();
-    let sample_stride = match (xyz_stride, need_thermo_series) {
-        (Some(k), _) => k,
-        (None, true) => (args.steps / 50).clamp(1, 100),
-        (None, false) => args.steps.max(1),
-    };
-
     let mut done_steps = 0u64;
     while done_steps < args.steps {
-        let chunk = (args.steps - done_steps)
-            .min(sample_stride)
-            .min(u32::MAX as u64) as u32;
+        let target_step = next_scheduled_step(done_steps, args.steps, thermo_stride, xyz_stride);
+        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
         sim.step(chunk);
         done_steps += chunk as u64;
 
-        let need_snap =
-            need_thermo_series || xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if need_snap {
+        let take_thermo =
+            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == args.steps);
+        let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
+        if take_thermo || take_xyz {
             let snap = sim.snapshot();
-            if need_thermo_series {
+            if take_thermo {
                 history.push(compute_thermo(&snap, &cfg, sim.virial()));
                 msd.sample(&snap);
             }
-            if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
-                if done_steps.is_multiple_of(k) {
+            if take_xyz {
+                if let Some(xyz_path) = &args.out_xyz {
                     save_xyz(xyz_path, &snap, &cfg, last_xyz_step.is_some())?;
                     last_xyz_step = Some(done_steps);
                 }
@@ -202,6 +235,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
             msd: Some(msd.history()),
+            msd_origin_time: Some(msd.origin_time()),
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
             equilibration_discard: args.equilibration_discard,
@@ -235,13 +269,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
             }
             SimBackend::Cpu(_) => {
-                let mut gs = GpuSimulation::new_headless(&cfg, args.seed)?;
-                let mut left = args.steps;
-                while left > 0 {
-                    let chunk = left.min(u32::MAX as u64) as u32;
-                    gs.step(chunk);
-                    left -= chunk as u64;
-                }
+                let mut gs = GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap)?;
                 let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
                 renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
             }
@@ -285,6 +313,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
 
     for &count in &args.counts {
         let cfg = scale_benchmark_config(&base_cfg, count);
+        ensure_valid_config(&cfg)?;
         match args.backend {
             BackendChoice::Gpu => {
                 let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
@@ -312,7 +341,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 );
             }
             BackendChoice::Cpu => {
-                let mut sim = CpuSimulation::new(&cfg, args.seed);
+                let mut sim = CpuSimulation::try_new(&cfg, args.seed)?;
                 sim.step(2);
 
                 let t0 = Instant::now();
@@ -349,6 +378,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         "03_water_hexagonal_ice",
     )?;
     let cfg = loaded.config;
+    ensure_valid_config(&cfg)?;
     let is_3d = cfg.simulation.three_dimensions;
     let box_arr = cfg.simulation.size.as_array(is_3d);
 
@@ -433,10 +463,47 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::cmd_run;
+    use super::*;
     use crate::cli::{BackendChoice, ColorModeChoice, ColormapChoice, RunArgs};
     use crate::export_helpers::{EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP};
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "particle_hive_headless_{tag}_{}_{}",
+            std::process::id(),
+            id
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    fn tiny_yaml_config() -> &'static str {
+        r#"
+name: "Tiny Headless Test"
+simulation:
+  count: 8
+  minGridSize: 5.0
+  dT: 0.005
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: langevin
+  targetVelocity: 2.0
+  size:
+    width: 20
+    height: 20
+    depth: 20
+particles:
+  A:
+    color: "38bdf8"
+    radius: 0.5
+    distribution: 1
+"#
+    }
 
     const SMALL_TEST_CONFIG_YAML: &str = r#"
 name: "Headless MSD Test"
@@ -513,6 +580,7 @@ interactions:
             width: 640,
             height: 480,
             xyz_every: None,
+            thermo_every: None,
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         }
@@ -528,6 +596,180 @@ interactions:
             let gpu_c = c.to_gpu();
             assert_eq!(gpu_c.label(), c.label());
         }
+    }
+
+    #[test]
+    fn thermo_stride_and_expected_samples_calculations() {
+        assert_eq!(resolve_thermo_stride(1000, None, false), None);
+        assert_eq!(resolve_thermo_stride(1000, Some(5), false), None);
+        assert_eq!(resolve_thermo_stride(1000, None, true), Some(2));
+        assert_eq!(resolve_thermo_stride(5000, None, true), Some(12));
+        assert_eq!(resolve_thermo_stride(100, None, true), Some(1));
+        assert_eq!(resolve_thermo_stride(0, None, true), Some(1));
+        assert_eq!(resolve_thermo_stride(1000, Some(0), true), Some(2));
+        assert_eq!(resolve_thermo_stride(1000, Some(7), true), Some(7));
+
+        assert_eq!(expected_thermo_samples(0, 1), 1);
+        assert_eq!(expected_thermo_samples(1000, 2), 501);
+        assert_eq!(expected_thermo_samples(5000, 12), 418);
+        assert_eq!(expected_thermo_samples(4500, 1), 4501);
+        assert_eq!(expected_thermo_samples(5, 10), 2);
+    }
+
+    #[test]
+    fn xyz_every_500_does_not_starve_thermo_statistics() {
+        let dir = temp_test_dir("xyz_every_500");
+        let cfg_path = dir.join("tiny.yml");
+        let json_path = dir.join("summary.json");
+        let xyz_path = dir.join("traj.xyz");
+        std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 1000,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: Some(xyz_path.clone()),
+            out_csv: None,
+            out_json: Some(json_path.clone()),
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: Some(500),
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with --xyz-every 500");
+
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary json"))
+                .expect("parse summary json");
+        assert_eq!(json["thermodynamics"]["samples_recorded"], 501);
+        assert!(
+            !json["statistics"]["thermo"].is_null(),
+            "statistics.thermo should be populated even with --xyz-every 500"
+        );
+        let n_used = json["statistics"]["thermo"]["temperature"]["n"]
+            .as_u64()
+            .expect("thermo temperature n");
+        assert_eq!(n_used, 401);
+
+        // XYZ should only contain 3 frames: step 0, step 500, step 1000 (each 4 particles -> 6 lines/frame).
+        let xyz_text = std::fs::read_to_string(&xyz_path).expect("read xyz");
+        let frame_headers: Vec<&str> = xyz_text
+            .lines()
+            .filter(|line| line.starts_with("Lattice="))
+            .collect();
+        assert_eq!(frame_headers.len(), 3, "expected 3 XYZ frames");
+        assert!(frame_headers[0].contains("Step=0"));
+        assert!(frame_headers[1].contains("Step=500"));
+        assert!(frame_headers[2].contains("Step=1000"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_retains_more_than_4096_samples_without_truncation() {
+        let dir = temp_test_dir("history_retention");
+        let cfg_path = dir.join("tiny.yml");
+        let csv_path = dir.join("thermo.csv");
+        let json_path = dir.join("summary.json");
+        std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 4500,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: Some(csv_path.clone()),
+            out_json: Some(json_path.clone()),
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: Some(1),
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with 4500 steps and --thermo-every 1");
+
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary json"))
+                .expect("parse summary json");
+        assert_eq!(json["thermodynamics"]["samples_recorded"], 4501);
+
+        let csv_text = std::fs::read_to_string(&csv_path).expect("read csv");
+        // 1 header line + 4501 data rows
+        assert_eq!(csv_text.lines().count(), 4502);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thermo_every_zero_and_zero_steps_edge_cases() {
+        let dir = temp_test_dir("edge_cases");
+        let cfg_path = dir.join("tiny.yml");
+        let json_zero_stride = dir.join("zero_stride.json");
+        let json_zero_steps = dir.join("zero_steps.json");
+        std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path.clone()),
+            preset: None,
+            steps: 100,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(json_zero_stride.clone()),
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: Some(0),
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with --thermo-every 0 should not stall");
+
+        let json: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&json_zero_stride).expect("read zero_stride json"),
+        )
+        .expect("parse zero_stride json");
+        assert_eq!(json["thermodynamics"]["samples_recorded"], 101);
+        assert!(!json["statistics"]["thermo"].is_null());
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 0,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(json_zero_steps.clone()),
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with 0 steps should succeed");
+
+        let json0: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&json_zero_steps).expect("read zero_steps json"),
+        )
+        .expect("parse zero_steps json");
+        assert_eq!(json0["thermodynamics"]["samples_recorded"], 1);
+        assert!(json0["statistics"]["thermo"].is_null());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

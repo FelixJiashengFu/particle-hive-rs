@@ -1,9 +1,9 @@
 use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, VLine};
 use hive_analytics::{
-    density_profile, diffusion_fit, number_density, rdf_shells, structure_factor, thermo_summary,
-    ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult, RdfShells,
-    SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
+    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
+    thermo_summary, ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult,
+    RdfShells, SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
 
@@ -67,31 +67,58 @@ impl AnalyticsCache {
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
     /// global order (ψ₆ in 2D, q₆ in 3D) over time.
     pub fn set_order(&mut self, order: OrderMetrics, snapshot: &ParticleSnapshot) {
-        let value = if snapshot.is_3d {
+        self.set_order_precomputed(
+            order,
+            snapshot.orig_ids.clone(),
+            snapshot.sim_time,
+            snapshot.is_3d,
+        );
+    }
+
+    /// Stores precomputed order metrics from the background analytics worker.
+    pub fn set_order_precomputed(
+        &mut self,
+        order: OrderMetrics,
+        orig_ids: Vec<u32>,
+        sim_time: f64,
+        is_3d: bool,
+    ) {
+        let value = if is_3d {
             order.q6_global
         } else {
             order.psi6_global
         } as f64;
-        let t = snapshot.sim_time;
-        if self.order_history.last().is_some_and(|p| t < p[0]) {
+        if self.order_history.last().is_some_and(|p| sim_time < p[0]) {
             // Time went back: a reset or a new preset.
             self.order_history.clear();
         }
-        if value.is_finite() && self.order_history.last().is_none_or(|p| t > p[0]) {
-            self.order_history.push([t, value]);
+        if value.is_finite() && self.order_history.last().is_none_or(|p| sim_time > p[0]) {
+            self.order_history.push([sim_time, value]);
             if self.order_history.len() > 1024 {
                 self.order_history.drain(0..self.order_history.len() - 1024);
             }
         }
         self.order = Some(order);
-        self.order_orig_ids = snapshot.orig_ids.clone();
+        self.order_orig_ids = orig_ids;
     }
 
     /// Stores a fresh `g(r)` and what follows from it: the first shell and `S(q)`.
     pub fn set_rdf(&mut self, rdf: RdfResult, snapshot: &ParticleSnapshot) {
         let rho = number_density(snapshot);
-        self.shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d);
-        self.structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d, 140);
+        let shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d);
+        let structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d, 140);
+        self.set_rdf_precomputed(rdf, shells, structure);
+    }
+
+    /// Stores precomputed `g(r)`, coordination shells, and `S(q)` from the background worker.
+    pub fn set_rdf_precomputed(
+        &mut self,
+        rdf: RdfResult,
+        shells: Option<RdfShells>,
+        structure: Option<StructureFactor>,
+    ) {
+        self.shells = shells;
+        self.structure = structure;
         self.rdf = Some(rdf);
     }
 
@@ -237,11 +264,23 @@ fn robust_range_sorted(v: &mut [f64]) -> Option<(f64, f64)> {
     Some((lo - pad, hi + pad))
 }
 
+/// Which distribution(s) should be recomputed on the background analytics worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributionTarget {
+    Velocity,
+    Rdf,
+    Density,
+    All,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalyticsAction {
     None,
     ClearThermo,
-    RefreshDistributions,
+    RefreshDistribution {
+        target: DistributionTarget,
+        debounced: bool,
+    },
     ResetMsd,
     ComputeOrder,
     ComputeClusters,
@@ -308,7 +347,7 @@ pub fn show_analytics_tab(
     cache: &AnalyticsCache,
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     // Quick jumps: the tab is long.
     ui.horizontal_wrapped(|ui| {
@@ -470,12 +509,24 @@ pub fn show_analytics_tab(
             ui.horizontal(|ui| {
                 let mut bins = state.analytics.velocity_bins as u32;
                 ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 12..=64)).changed() {
+                let resp = ui.add(Slider::new(&mut bins, 12..=64));
+                if resp.changed() {
                     state.analytics.velocity_bins = bins as usize;
-                    action = AnalyticsAction::RefreshDistributions;
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Velocity,
+                        debounced: resp.dragged(),
+                    };
+                } else if resp.drag_stopped() || resp.lost_focus() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Velocity,
+                        debounced: false,
+                    };
                 }
                 if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
-                    action = AnalyticsAction::RefreshDistributions;
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::All,
+                        debounced: false,
+                    };
                 }
             });
 
@@ -540,19 +591,34 @@ pub fn show_analytics_tab(
             );
             ui.horizontal(|ui| {
                 ui.label(lang.tr("截断半径 r_max", "r_max"));
-                if ui
-                    .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
-                    .changed()
-                {
-                    action = AnalyticsAction::RefreshDistributions;
+                let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
+                if resp.changed() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: resp.dragged(),
+                    };
+                } else if resp.drag_stopped() || resp.lost_focus() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: false,
+                    };
                 }
             });
             ui.horizontal(|ui| {
                 let mut bins = state.analytics.rdf_bins as u32;
                 ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 24..=160)).changed() {
+                let resp = ui.add(Slider::new(&mut bins, 24..=160));
+                if resp.changed() {
                     state.analytics.rdf_bins = bins as usize;
-                    action = AnalyticsAction::RefreshDistributions;
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: resp.dragged(),
+                    };
+                } else if resp.drag_stopped() || resp.lost_focus() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: false,
+                    };
                 }
                 ui.checkbox(
                     &mut state.analytics.rdf_show_pairs,
@@ -655,7 +721,7 @@ pub fn show_analytics_tab(
             card_frame(false).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(ord) = &cache.order {
-                    if state.effective_config.simulation.three_dimensions {
+                    if state.sim.effective_config.simulation.three_dimensions {
                         let txt = match lang {
                             UiLang::Zh => {
                                 format!(
@@ -720,11 +786,12 @@ pub fn show_analytics_tab(
                 }
             });
 
-            let is_3d = state.effective_config.simulation.three_dimensions;
-            let fit = diffusion_fit(
+            let is_3d = state.sim.effective_config.simulation.three_dimensions;
+            let fit = diffusion_fit_with_origin(
                 cache.msd_tracker.history(),
                 is_3d,
                 state.analytics.msd_fit_skip as f64,
+                Some(cache.msd_tracker.origin_time()),
             );
             ui.horizontal(|ui| {
                 ui.label(
@@ -824,6 +891,7 @@ pub fn show_analytics_tab(
             let selected_label = match state.analytics.dbscan_species {
                 None => lang.tr("全部物种", "ALL Species").to_string(),
                 Some(idx) => state
+                    .sim
                     .effective_config
                     .particles
                     .get(idx)
@@ -841,7 +909,7 @@ pub fn show_analytics_tab(
                             None,
                             lang.tr("全部物种", "ALL Species"),
                         );
-                        for (idx, sp) in state.effective_config.particles.iter().enumerate() {
+                        for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
                             ui.selectable_value(
                                 &mut state.analytics.dbscan_species,
                                 Some(idx),
@@ -944,8 +1012,8 @@ pub fn show_analytics_tab(
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
 /// spreads and drifts, the heat capacity and the number of independent samples.
 fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(lang.tr("统计摘要 · 舍弃前", "Statistics · discard first"))
@@ -962,7 +1030,8 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
             "The first part is treated as equilibration and left out",
         ));
     });
-    let (ensemble, canonical) = ensemble_of(&state.effective_config, state.annealing_enabled);
+    let (ensemble, canonical) =
+        ensemble_of(&state.sim.effective_config, state.sim.annealing_enabled);
     let Some(sum) = thermo_summary(
         cache.thermo_history.points(),
         cache.n_particles.max(1),
@@ -1109,7 +1178,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
 
 /// `S(q)` from `g(r)`, with its main peak.
 fn structure_section(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     section_header(
         ui,
         lang.tr("6. 静态结构因子 S(q)", "6. Static structure factor S(q)"),
@@ -1161,8 +1230,8 @@ fn density_section(
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     section_header(ui, lang.tr("7. 密度剖面 ρ(x)", "7. Density profile ρ(x)"));
     ui.horizontal(|ui| {
         ui.label(
@@ -1178,16 +1247,25 @@ fn density_section(
                 && state.analytics.density_axis != k
             {
                 state.analytics.density_axis = k;
-                *action = AnalyticsAction::RefreshDistributions;
+                *action = AnalyticsAction::RefreshDistribution {
+                    target: DistributionTarget::Density,
+                    debounced: false,
+                };
             }
         }
         let mut bins = state.analytics.density_bins as u32;
-        if ui
-            .add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")))
-            .changed()
-        {
+        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")));
+        if resp.changed() {
             state.analytics.density_bins = bins as usize;
-            *action = AnalyticsAction::RefreshDistributions;
+            *action = AnalyticsAction::RefreshDistribution {
+                target: DistributionTarget::Density,
+                debounced: resp.dragged(),
+            };
+        } else if resp.drag_stopped() || resp.lost_focus() {
+            *action = AnalyticsAction::RefreshDistribution {
+                target: DistributionTarget::Density,
+                debounced: false,
+            };
         }
     });
     let Some(d) = &cache.density else {
