@@ -15,6 +15,7 @@ use crate::potentials::{
     eval_individual_forces, eval_pairwise_entry, stillinger_weber_three_body, tersoff_cutoff, wca,
 };
 use crate::state::ParticleSnapshot;
+use crate::yaml_compat::ValidatedConfig;
 
 #[inline]
 fn hash_u64(mut x: u64) -> u64 {
@@ -245,8 +246,8 @@ fn min_image_vec(a: Vec3, b: Vec3, box_arr: [f32; 3], is_3d: bool, is_pbc: bool)
 
 /// Rayon-parallel CPU molecular dynamics reference simulator.
 pub struct CpuSimulation {
-    base_config: SimulationConfig,
-    effective_config: SimulationConfig,
+    base_config: ValidatedConfig,
+    effective_config: ValidatedConfig,
     overrides: RuntimeOverrides,
     particles: Vec<ParticleGpu>,
     aux: Vec<AuxParticleGpu>,
@@ -261,7 +262,7 @@ pub struct CpuSimulation {
 }
 
 impl CpuSimulation {
-    pub fn new(config: &SimulationConfig, seed: u64) -> Self {
+    pub fn new(config: &ValidatedConfig, seed: u64) -> Self {
         let init = init_particles(config, seed);
         let mut sim = Self {
             base_config: config.clone(),
@@ -299,16 +300,29 @@ impl CpuSimulation {
     }
 
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        let Ok(effective) = self.base_config.apply_overrides(overrides) else {
+            log::warn!("Rejected invalid RuntimeOverrides in CpuSimulation::update_overrides");
+            return;
+        };
         self.overrides = overrides.clone();
-        self.effective_config = self.base_config.apply_overrides(overrides);
+        self.effective_config = effective;
         self.species_gpu = self.effective_config.to_gpu_species();
         self.pair_table = self.effective_config.to_gpu_pair_table();
         self.reactions_gpu = self.effective_config.to_gpu_reactions();
     }
 
-    pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) {
+    pub fn reload_config(&mut self, config: &ValidatedConfig, seed: u64) {
         self.base_config = config.clone();
-        self.effective_config = config.apply_overrides(&self.overrides);
+        self.effective_config = match config.apply_overrides(&self.overrides) {
+            Ok(eff) => eff,
+            Err(err) => {
+                log::warn!(
+                    "Clearing incompatible RuntimeOverrides in CpuSimulation::reload_config: {err}"
+                );
+                self.overrides.clear();
+                config.clone()
+            }
+        };
         self.seed = seed;
         let init = init_particles(&self.effective_config, seed);
         self.particles = init.particles;

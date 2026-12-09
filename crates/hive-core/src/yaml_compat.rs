@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::ops::Deref;
 
 use anyhow::{Context, Result};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::config::{
     split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
-    PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
-    ThreeBodyForceRule, MAX_GRID_CELLS,
+    PairwiseForceRule, ParticleDef, ReactionDef, RuntimeOverrides, SimSettings, SimulationConfig,
+    SpeciesSpec, ThreeBodyForceRule, MAX_GRID_CELLS,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,120 @@ pub enum ValidationLevel {
 pub struct ValidationMessage {
     pub level: ValidationLevel,
     pub message: String,
+}
+
+/// Error returned when a `SimulationConfig` fails `validate_config` with one or more `Error` diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub struct ValidationError {
+    messages: Vec<ValidationMessage>,
+}
+
+impl ValidationError {
+    pub fn messages(&self) -> &[ValidationMessage] {
+        &self.messages
+    }
+
+    pub fn errors(&self) -> impl Iterator<Item = &ValidationMessage> {
+        self.messages
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+    }
+}
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let errs: Vec<&str> = self.errors().map(|m| m.message.as_str()).collect();
+        write!(
+            f,
+            "Configuration validation failed with {} error(s): {}",
+            errs.len(),
+            errs.join("; ")
+        )
+    }
+}
+
+/// A `SimulationConfig` guaranteed to have passed `validate_config` with zero `ValidationLevel::Error` diagnostics.
+///
+/// The only way to construct a `ValidatedConfig` is through `ValidatedConfig::try_new` (or `TryFrom<SimulationConfig>`),
+/// ensuring engine boundaries (`init_particles`, `CpuSimulation`, `GpuSimulation`) cannot receive unvalidated configs.
+///
+/// ```compile_fail
+/// use hive_core::{init_particles, SimulationConfig};
+/// let raw = SimulationConfig::default();
+/// let _ = init_particles(&raw, 42);
+/// ```
+///
+/// ```compile_fail
+/// use hive_core::{CpuSimulation, SimulationConfig};
+/// let raw = SimulationConfig::default();
+/// let _ = CpuSimulation::new(&raw, 42);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidatedConfig {
+    config: SimulationConfig,
+    diagnostics: Vec<ValidationMessage>,
+}
+
+impl ValidatedConfig {
+    /// Validates `config` and returns `Ok(ValidatedConfig)` if there are zero `ValidationLevel::Error` messages.
+    /// Non-blocking `Warning` and `Info` messages are preserved in `diagnostics()`.
+    pub fn try_new(config: SimulationConfig) -> std::result::Result<Self, ValidationError> {
+        let diagnostics = validate_config(&config);
+        if diagnostics
+            .iter()
+            .any(|m| m.level == ValidationLevel::Error)
+        {
+            return Err(ValidationError {
+                messages: diagnostics,
+            });
+        }
+        Ok(Self {
+            config,
+            diagnostics,
+        })
+    }
+
+    pub fn inner(&self) -> &SimulationConfig {
+        &self.config
+    }
+
+    pub fn into_inner(self) -> SimulationConfig {
+        self.config
+    }
+
+    pub fn diagnostics(&self) -> &[ValidationMessage] {
+        &self.diagnostics
+    }
+
+    /// Applies `overrides` to the inner config and re-validates the resulting configuration.
+    pub fn apply_overrides(
+        &self,
+        overrides: &RuntimeOverrides,
+    ) -> std::result::Result<Self, ValidationError> {
+        Self::try_new(self.config.apply_overrides(overrides))
+    }
+}
+
+impl TryFrom<SimulationConfig> for ValidatedConfig {
+    type Error = ValidationError;
+
+    fn try_from(config: SimulationConfig) -> std::result::Result<Self, Self::Error> {
+        Self::try_new(config)
+    }
+}
+
+impl Deref for ValidatedConfig {
+    type Target = SimulationConfig;
+
+    fn deref(&self) -> &Self::Target {
+        &self.config
+    }
+}
+
+impl AsRef<SimulationConfig> for ValidatedConfig {
+    fn as_ref(&self) -> &SimulationConfig {
+        &self.config
+    }
 }
 
 /// Escapes `;` and `=` inside unquoted `!param...` YAML tags so `serde_yaml_ng`
@@ -598,6 +714,15 @@ pub fn serialize_yaml_config(config: &SimulationConfig) -> Result<String> {
     Ok(serde_yaml_ng::to_string(&Value::Mapping(root))?)
 }
 
+fn check_finite(msgs: &mut Vec<ValidationMessage>, label: &str, value: f32) {
+    if !value.is_finite() {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!("`{label}` must be a finite number (got {value})."),
+        });
+    }
+}
+
 /// Validates a `SimulationConfig` for structural errors and physics/numerical stability warnings.
 pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     let mut msgs = Vec::new();
@@ -608,17 +733,22 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
             level: ValidationLevel::Error,
             message: "No particle species defined under `particles`.".into(),
         });
-    } else if cfg.simulation.count > 0 && cfg.particles.iter().all(|s| s.def.distribution <= 0.0) {
+    } else if cfg.simulation.count > 0
+        && cfg
+            .particles
+            .iter()
+            .all(|s| !s.def.distribution.is_finite() || s.def.distribution <= 0.0)
+    {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
             message: "All species have `distribution <= 0`; cannot spawn particles.".into(),
         });
     }
 
-    if cfg.simulation.dt <= 0.0 {
+    if !cfg.simulation.dt.is_finite() || cfg.simulation.dt <= 0.0 {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
-            message: "`simulation.dT` must be > 0.".into(),
+            message: "`simulation.dT` must be finite and > 0.".into(),
         });
     } else if cfg.simulation.dt > 0.02 {
         msgs.push(ValidationMessage {
@@ -630,33 +760,84 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         });
     }
 
-    if cfg.simulation.min_grid_size <= 0.0 {
+    if !cfg.simulation.min_grid_size.is_finite() || cfg.simulation.min_grid_size <= 0.0 {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
-            message: "`simulation.minGridSize` must be > 0.".into(),
+            message: "`simulation.minGridSize` must be finite and > 0.".into(),
         });
     }
 
-    if cfg.simulation.size.width <= 0.0
-        || cfg.simulation.size.height <= 0.0
-        || (cfg.simulation.three_dimensions && cfg.simulation.size.depth <= 0.0)
-    {
+    check_finite(
+        &mut msgs,
+        "simulation.maxVelocity",
+        cfg.simulation.max_velocity,
+    );
+    check_finite(&mut msgs, "simulation.maxForce", cfg.simulation.max_force);
+    check_finite(
+        &mut msgs,
+        "simulation.targetVelocity",
+        cfg.simulation.target_velocity,
+    );
+    check_finite(
+        &mut msgs,
+        "simulation.targetVelocityStrength",
+        cfg.simulation.target_velocity_strength,
+    );
+    check_finite(
+        &mut msgs,
+        "simulation.langevinGamma",
+        cfg.simulation.langevin_gamma,
+    );
+    check_finite(&mut msgs, "simulation.wallSigma", cfg.simulation.wall_sigma);
+    check_finite(
+        &mut msgs,
+        "simulation.wallEpsilon",
+        cfg.simulation.wall_epsilon,
+    );
+    check_finite(&mut msgs, "simulation.cutoffR", cfg.simulation.cutoff_r);
+    check_finite(&mut msgs, "simulation.cutoffD", cfg.simulation.cutoff_d);
+    if let Some(temp) = cfg.simulation.init_temperature {
+        check_finite(&mut msgs, "simulation.initTemperature", temp);
+    }
+
+    let box_valid = cfg.simulation.size.width.is_finite()
+        && cfg.simulation.size.height.is_finite()
+        && cfg.simulation.size.depth.is_finite()
+        && cfg.simulation.size.width > 0.0
+        && cfg.simulation.size.height > 0.0
+        && (!cfg.simulation.three_dimensions || cfg.simulation.size.depth > 0.0);
+    if !box_valid {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
-            message: "Active `simulation.size` dimensions must be > 0.".into(),
+            message: "Active `simulation.size` dimensions must be finite and > 0.".into(),
         });
     }
 
     for sp in &cfg.particles {
-        if sp.def.mass <= 0.0 {
+        if !sp.def.mass.is_finite() || sp.def.mass <= 0.0 {
             msgs.push(ValidationMessage {
                 level: ValidationLevel::Error,
                 message: format!(
-                    "Species `{}` has non-positive mass {}.",
+                    "Species `{}` has non-positive or non-finite mass {}.",
                     sp.name, sp.def.mass
                 ),
             });
         }
+        check_finite(
+            &mut msgs,
+            &format!("particles.{}.radius", sp.name),
+            sp.def.radius,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("particles.{}.distribution", sp.name),
+            sp.def.distribution,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("particles.{}.charge", sp.name),
+            sp.def.charge,
+        );
         if let Some(conv) = &sp.def.convert_to {
             if !names.contains(conv.target_type.as_str()) {
                 msgs.push(ValidationMessage {
@@ -667,6 +848,11 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                     ),
                 });
             }
+            check_finite(
+                &mut msgs,
+                &format!("particles.{}.convertTo.chance", sp.name),
+                conv.chance,
+            );
         }
     }
 
@@ -682,10 +868,22 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 });
             }
         }
+        for (k, &v) in &rule.params {
+            check_finite(
+                &mut msgs,
+                &format!(
+                    "interactions.{}.{}-{}.{k}",
+                    rule.kind.canonical_name(),
+                    rule.pair[0],
+                    rule.pair[1]
+                ),
+                v,
+            );
+        }
         if rule.kind == ForceKind::Mie {
             let n = rule.params.get("n").copied().unwrap_or(12.0);
             let m = rule.params.get("m").copied().unwrap_or(6.0);
-            if n <= m {
+            if n.is_finite() && m.is_finite() && n <= m {
                 msgs.push(ValidationMessage {
                     level: ValidationLevel::Warning,
                     message: format!(
@@ -693,6 +891,20 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                     ),
                 });
             }
+        }
+    }
+
+    for rule in &cfg.three_body {
+        let scope = match &rule.triplet {
+            Some([a, b, c]) => format!("{a}-{b}-{c}"),
+            None => "global".to_string(),
+        };
+        for (k, &v) in &rule.params {
+            check_finite(
+                &mut msgs,
+                &format!("interactions.{}.{scope}.{k}", rule.kind.canonical_name()),
+                v,
+            );
         }
     }
 
@@ -708,9 +920,17 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 });
             }
         }
+        let scope = rule.target.as_deref().unwrap_or("global");
+        for (k, &v) in &rule.params {
+            check_finite(
+                &mut msgs,
+                &format!("interactions.{}.{scope}.{k}", rule.kind.canonical_name()),
+                v,
+            );
+        }
     }
 
-    for rxn in &cfg.reactions {
+    for (idx, rxn) in cfg.reactions.iter().enumerate() {
         for r in rxn.reactants.iter().chain(rxn.products.iter()) {
             if !names.contains(r.as_str()) {
                 msgs.push(ValidationMessage {
@@ -719,43 +939,95 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 });
             }
         }
+        check_finite(&mut msgs, &format!("reactions[{idx}].cutoff"), rxn.cutoff);
+        check_finite(
+            &mut msgs,
+            &format!("reactions[{idx}].probability"),
+            rxn.probability,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("reactions[{idx}].energyBarrier"),
+            rxn.energy_barrier,
+        );
     }
 
     let species_list = cfg.species_names();
-    for br in &cfg.bond_rules {
+    for (idx, br) in cfg.bond_rules.iter().enumerate() {
         if split_pair_name(&br.pair, &species_list).is_none() {
             msgs.push(ValidationMessage {
                 level: ValidationLevel::Warning,
                 message: format!("Bond rule `{}` does not match two known species.", br.pair),
             });
         }
+        check_finite(&mut msgs, &format!("bond_rules[{idx}].cutoff"), br.cutoff);
+        if let Some(radius) = br.radius {
+            check_finite(&mut msgs, &format!("bond_rules[{idx}].radius"), radius);
+        }
+        if let Some(color) = br.color {
+            for (c_idx, &ch) in color.iter().enumerate() {
+                check_finite(&mut msgs, &format!("bond_rules[{idx}].color[{c_idx}]"), ch);
+            }
+        }
     }
 
-    // Grid cell cap info check
-    let is_3d = cfg.simulation.three_dimensions;
-    let bx = cfg.simulation.size.width.max(1e-3);
-    let by = cfg.simulation.size.height.max(1e-3);
-    let bz = if is_3d {
-        cfg.simulation.size.depth.max(1e-3)
-    } else {
-        1.0
-    };
-    let raw_nx = (bx / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
-    let raw_ny = (by / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
-    let raw_nz = if is_3d {
-        (bz / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64
-    } else {
-        1
-    };
-    if raw_nx * raw_ny * raw_nz > MAX_GRID_CELLS as u64 {
-        let eff = cfg.effective_grid_size();
-        msgs.push(ValidationMessage {
-            level: ValidationLevel::Info,
-            message: format!(
-                "Spatial grid auto-scaled from minGridSize={} to {:.2} to fit within {MAX_GRID_CELLS} cells.",
-                cfg.simulation.min_grid_size, eff
-            ),
-        });
+    for (idx, stage) in cfg.annealing.iter().enumerate() {
+        check_finite(
+            &mut msgs,
+            &format!("annealing[{idx}].startTargetV2"),
+            stage.start_target_v2,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("annealing[{idx}].endTargetV2"),
+            stage.end_target_v2,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("annealing[{idx}].strength"),
+            stage.strength,
+        );
+    }
+
+    for (idx, lp) in cfg.live_params.iter().enumerate() {
+        check_finite(&mut msgs, &format!("live_params[{idx}].min"), lp.min);
+        check_finite(&mut msgs, &format!("live_params[{idx}].max"), lp.max);
+        check_finite(
+            &mut msgs,
+            &format!("live_params[{idx}].default"),
+            lp.default,
+        );
+    }
+
+    // Grid cell cap info check (only when box and minGridSize are finite and positive)
+    if box_valid && cfg.simulation.min_grid_size.is_finite() && cfg.simulation.min_grid_size > 0.0 {
+        let is_3d = cfg.simulation.three_dimensions;
+        let bx = cfg.simulation.size.width.max(1e-3) as f64;
+        let by = cfg.simulation.size.height.max(1e-3) as f64;
+        let bz = if is_3d {
+            cfg.simulation.size.depth.max(1e-3) as f64
+        } else {
+            1.0
+        };
+        let min_g = cfg.simulation.min_grid_size.max(1e-3) as f64;
+        let raw_nx = (bx / min_g).ceil().max(1.0) as u128;
+        let raw_ny = (by / min_g).ceil().max(1.0) as u128;
+        let raw_nz = if is_3d {
+            (bz / min_g).ceil().max(1.0) as u128
+        } else {
+            1u128
+        };
+        let raw_total = raw_nx.saturating_mul(raw_ny).saturating_mul(raw_nz);
+        if raw_total > MAX_GRID_CELLS as u128 {
+            let eff = cfg.effective_grid_size();
+            msgs.push(ValidationMessage {
+                level: ValidationLevel::Info,
+                message: format!(
+                    "Spatial grid auto-scaled from minGridSize={} to {:.2} to fit within {MAX_GRID_CELLS} cells.",
+                    cfg.simulation.min_grid_size, eff
+                ),
+            });
+        }
     }
 
     msgs

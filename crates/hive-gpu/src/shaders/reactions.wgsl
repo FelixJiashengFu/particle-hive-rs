@@ -82,7 +82,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (id >= uniforms.counts.x) {
         return;
     }
-    let rxn_count = uniforms.flags.w;
+    let rxn_count = min(uniforms.flags.w, arrayLength(&reactions));
     if (rxn_count == 0u) {
         return;
     }

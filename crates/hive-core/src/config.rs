@@ -664,36 +664,69 @@ impl SimulationConfig {
     /// so that `nx * ny * nz <= MAX_GRID_CELLS` (262,144).
     pub fn effective_grid(&self) -> (f32, [u32; 3]) {
         let is_3d = self.simulation.three_dimensions;
-        let bx = self.simulation.size.width.max(1e-3);
-        let by = self.simulation.size.height.max(1e-3);
+        let sanitize = |v: f32| -> f32 {
+            if v.is_finite() {
+                v.max(1e-3)
+            } else {
+                1.0
+            }
+        };
+        let bx = sanitize(self.simulation.size.width);
+        let by = sanitize(self.simulation.size.height);
         let bz = if is_3d {
-            self.simulation.size.depth.max(1e-3)
+            sanitize(self.simulation.size.depth)
         } else {
             1.0
         };
-        let mut g = self.simulation.min_grid_size.max(1e-3);
+        let mut g = sanitize(self.simulation.min_grid_size);
 
         let compute_cells = |cell_size: f32| -> [u32; 3] {
-            let nx = (bx / cell_size).ceil().max(1.0) as u32;
-            let ny = (by / cell_size).ceil().max(1.0) as u32;
+            let nx = ((bx as f64 / cell_size as f64).ceil().max(1.0)).min(u32::MAX as f64) as u32;
+            let ny = ((by as f64 / cell_size as f64).ceil().max(1.0)).min(u32::MAX as f64) as u32;
             let nz = if is_3d {
-                (bz / cell_size).ceil().max(1.0) as u32
+                ((bz as f64 / cell_size as f64).ceil().max(1.0)).min(u32::MAX as f64) as u32
             } else {
                 1
             };
             [nx, ny, nz]
         };
 
+        let total = |c: [u32; 3]| -> u128 { c[0] as u128 * c[1] as u128 * c[2] as u128 };
         let mut cells = compute_cells(g);
-        let total = |c: [u32; 3]| -> u64 { c[0] as u64 * c[1] as u64 * c[2] as u64 };
-        if total(cells) > MAX_GRID_CELLS as u64 {
-            let ratio = total(cells) as f64 / MAX_GRID_CELLS as f64;
+        if total(cells) > MAX_GRID_CELLS as u128 {
+            // Compute initial cell counts in f64 to avoid u32 saturation on extreme box dimensions.
+            let raw_nx = (bx as f64 / g as f64).ceil().max(1.0);
+            let raw_ny = (by as f64 / g as f64).ceil().max(1.0);
+            let raw_nz = if is_3d {
+                (bz as f64 / g as f64).ceil().max(1.0)
+            } else {
+                1.0
+            };
+            let raw_total = raw_nx * raw_ny * raw_nz;
+            let ratio = raw_total / MAX_GRID_CELLS as f64;
             let scale = if is_3d { ratio.cbrt() } else { ratio.sqrt() };
-            g = (g as f64 * scale * 1.002) as f32;
-            cells = compute_cells(g);
-            while total(cells) > MAX_GRID_CELLS as u64 {
-                g *= 1.02;
+            let scaled_g = (g as f64) * scale * 1.002;
+            let max_dim = bx.max(by).max(bz);
+            if scaled_g.is_finite() && scaled_g <= f32::MAX as f64 {
+                g = (scaled_g as f32).max(g);
                 cells = compute_cells(g);
+                for _ in 0..1024 {
+                    if total(cells) <= MAX_GRID_CELLS as u128 {
+                        break;
+                    }
+                    let next_g = g * 1.02;
+                    if !next_g.is_finite() || next_g <= g {
+                        g = max_dim;
+                        cells = [1, 1, 1];
+                        break;
+                    }
+                    g = next_g;
+                    cells = compute_cells(g);
+                }
+            }
+            if !g.is_finite() || total(cells) > MAX_GRID_CELLS as u128 {
+                g = max_dim;
+                cells = [1, 1, 1];
             }
         }
         (g, cells)
@@ -1143,7 +1176,7 @@ impl SimulationConfig {
                 0, // brush_mode
                 u32::from(self.has_stillinger_weber()),
                 u32::from(self.requires_local_count()),
-                self.reactions.len() as u32,
+                self.gpu_reaction_count() as u32,
             ],
             box_size: [box_arr[0], box_arr[1], box_arr[2], grid_size],
             step_params: [
@@ -1494,6 +1527,19 @@ impl SimulationConfig {
         }
 
         table
+    }
+
+    /// Counts reactions whose reactant and product species all resolve, matching `to_gpu_reactions().len()`.
+    pub fn gpu_reaction_count(&self) -> usize {
+        self.reactions
+            .iter()
+            .filter(|r| {
+                self.species_index(&r.reactants[0]).is_some()
+                    && self.species_index(&r.reactants[1]).is_some()
+                    && self.species_index(&r.products[0]).is_some()
+                    && self.species_index(&r.products[1]).is_some()
+            })
+            .count()
     }
 
     pub fn to_gpu_reactions(&self) -> Vec<ReactionRuleGpu> {

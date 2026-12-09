@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use clap::ValueEnum;
 use hive_core::{
-    parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
-    ValidationMessage,
+    parse_yaml_config, validate_config, AnnealStage, RuntimeOverrides, ValidatedConfig,
+    ValidationLevel, ValidationMessage,
 };
 use serde::{Deserialize, Serialize};
 
@@ -216,8 +216,8 @@ pub struct StudioState {
     pub paused: bool,
     pub active_preset_id: Option<String>,
     pub active_file_path: Option<PathBuf>,
-    pub base_config: SimulationConfig,
-    pub effective_config: SimulationConfig,
+    pub base_config: ValidatedConfig,
+    pub effective_config: ValidatedConfig,
     pub overrides: RuntimeOverrides,
     pub seed: u64,
     pub annealing_enabled: bool,
@@ -269,8 +269,9 @@ impl StudioState {
         seed: u64,
         lang: UiLang,
     ) -> anyhow::Result<Self> {
-        let cfg = parse_yaml_config(yaml)?;
-        let validation = validate_config(&cfg);
+        let raw_cfg = parse_yaml_config(yaml)?;
+        let cfg = ValidatedConfig::try_from(raw_cfg)?;
+        let validation = cfg.diagnostics().to_vec();
         let has_bonds = !cfg.bond_rules.is_empty();
         let annealing_enabled = !cfg.annealing.is_empty();
         let box_min = if cfg.simulation.three_dimensions {
@@ -345,8 +346,28 @@ impl StudioState {
     }
 
     /// Recomputes `effective_config` from `base_config` + `overrides`.
+    /// Rejects overrides that would violate `ValidatedConfig` invariants.
     pub fn recompute_effective(&mut self) {
-        self.effective_config = self.base_config.apply_overrides(&self.overrides);
+        if let Ok(effective) = self.base_config.apply_overrides(&self.overrides) {
+            self.effective_config = effective;
+        }
+    }
+
+    /// Replaces the annealing schedule on `base_config` if the resulting configuration validates.
+    pub fn update_annealing_stages(&mut self, stages: Vec<AnnealStage>) -> bool {
+        let mut next = self.base_config.inner().clone();
+        next.annealing = stages;
+        match ValidatedConfig::try_from(next) {
+            Ok(validated) => {
+                self.base_config = validated;
+                self.recompute_effective();
+                true
+            }
+            Err(err) => {
+                log::warn!("Rejected invalid annealing schedule edit: {err}");
+                false
+            }
+        }
     }
 
     /// Resets all runtime parameter overrides back to YAML defaults.
@@ -372,13 +393,23 @@ impl StudioState {
 
     /// Sets or updates a live parameter override, returning true if changed.
     pub fn set_param_override(&mut self, path: &str, value: f32) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
         let prev = self.current_param_value(path, value);
         if (prev - value).abs() <= f32::EPSILON {
             return false;
         }
-        self.overrides.params.insert(path.to_string(), value);
-        self.recompute_effective();
-        true
+        let mut candidate_overrides = self.overrides.clone();
+        candidate_overrides.params.insert(path.to_string(), value);
+        match self.base_config.apply_overrides(&candidate_overrides) {
+            Ok(effective) => {
+                self.overrides = candidate_overrides;
+                self.effective_config = effective;
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// Clears a single parameter override back to its base YAML value.
@@ -764,5 +795,55 @@ mod tests {
             let diff = (c0[0] - c1[0]).abs() + (c0[1] - c1[1]).abs() + (c0[2] - c1[2]).abs();
             assert!(diff > 0.1, "colormap {map:?} endpoints too similar");
         }
+    }
+
+    #[test]
+    fn studio_state_rejects_invalid_yaml_and_nonfinite_runtime_edits() {
+        let invalid_yaml = r#"
+simulation:
+  count: 10
+  dT: .nan
+  minGridSize: 5.0
+  size: { width: 20, height: 20 }
+particles:
+  A: { color: "ffffff", radius: 1.0, distribution: 1.0, mass: 0.0 }
+"#;
+        assert!(
+            StudioState::from_yaml(invalid_yaml, None, None, 1, UiLang::En).is_err(),
+            "StudioState::from_yaml must reject invalid YAML"
+        );
+
+        // Non-blocking warning YAML still succeeds and preserves diagnostics.
+        let warning_yaml = r#"
+simulation:
+  count: 10
+  dT: 0.05
+  minGridSize: 5.0
+  size: { width: 20, height: 20 }
+particles:
+  A: { color: "ffffff", radius: 1.0, distribution: 1.0, mass: 1.0 }
+"#;
+        let mut state =
+            StudioState::from_yaml(warning_yaml, None, None, 1, UiLang::En).expect("warning ok");
+        assert!(state.yaml_can_apply());
+        assert!(state
+            .yaml_validation
+            .iter()
+            .any(|m| m.level == ValidationLevel::Warning));
+
+        // Non-finite parameter overrides and annealing stages are rejected without corrupting state.
+        assert!(!state.set_param_override("simulation.dT", f32::NAN));
+        assert!(!state.set_param_override("simulation.dT", -1.0));
+        assert!((state.effective_config.simulation.dt - 0.05).abs() < 1e-6);
+
+        assert!(!state.update_annealing_stages(vec![AnnealStage {
+            name: "bad".into(),
+            duration_steps: 100,
+            start_target_v2: f32::INFINITY,
+            end_target_v2: 1.0,
+            strength: 2.0,
+            enabled: true,
+        }]));
+        assert!(state.base_config.annealing.is_empty());
     }
 }

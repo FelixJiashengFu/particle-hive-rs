@@ -5,7 +5,7 @@ use anyhow::Context;
 use hive_core::{
     init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu, ParticleGpu,
     ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu, SimulationConfig,
-    SpeciesGpu, ThermostatMode,
+    SpeciesGpu, ThermostatMode, ValidatedConfig,
 };
 use pollster::block_on;
 
@@ -24,8 +24,8 @@ pub struct GpuSimulation {
     queue: Arc<wgpu::Queue>,
     adapter_name: String,
 
-    base_config: SimulationConfig,
-    effective_config: SimulationConfig,
+    base_config: ValidatedConfig,
+    effective_config: ValidatedConfig,
     overrides: RuntimeOverrides,
     brush: BrushState,
 
@@ -47,7 +47,7 @@ impl GpuSimulation {
     pub fn new_with_device(
         device: Arc<wgpu::Device>,
         queue: Arc<wgpu::Queue>,
-        config: &SimulationConfig,
+        config: &ValidatedConfig,
         seed: u64,
     ) -> anyhow::Result<Self> {
         let mut pipelines = ComputePipelines::new(&device);
@@ -112,7 +112,14 @@ impl GpuSimulation {
     }
 
     /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter.
-    pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
+    ///
+    /// ```compile_fail
+    /// use hive_core::SimulationConfig;
+    /// use hive_gpu::GpuSimulation;
+    /// let raw = SimulationConfig::default();
+    /// let _ = GpuSimulation::new_headless(&raw, 42);
+    /// ```
+    pub fn new_headless(config: &ValidatedConfig, seed: u64) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -530,8 +537,12 @@ impl GpuSimulation {
     }
 
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        let Ok(effective) = self.base_config.apply_overrides(overrides) else {
+            log::warn!("Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides");
+            return;
+        };
         self.overrides = overrides.clone();
-        self.effective_config = self.base_config.apply_overrides(overrides);
+        self.effective_config = effective;
 
         let species = self.effective_config.to_gpu_species();
         let pair_table = self.effective_config.to_gpu_pair_table();
@@ -577,9 +588,18 @@ impl GpuSimulation {
             .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
     }
 
-    pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) {
+    pub fn reload_config(&mut self, config: &ValidatedConfig, seed: u64) {
         self.base_config = config.clone();
-        self.effective_config = config.apply_overrides(&self.overrides);
+        self.effective_config = match config.apply_overrides(&self.overrides) {
+            Ok(eff) => eff,
+            Err(err) => {
+                log::warn!(
+                    "Clearing incompatible RuntimeOverrides in GpuSimulation::reload_config: {err}"
+                );
+                self.overrides.clear();
+                config.clone()
+            }
+        };
         let init = init_particles(&self.effective_config, seed);
         self.particle_count = init.particles.len() as u32;
         self.next_orig_id = self.particle_count;

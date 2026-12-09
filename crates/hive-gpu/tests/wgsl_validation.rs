@@ -60,3 +60,12 @@ fn glass_shader_declares_the_entry_points_the_compositor_uses() {
         hive_gpu::MAX_GLASS_SHAPES
     )));
 }
+
+#[test]
+fn reactions_shader_clamps_rxn_count_to_storage_buffer_length() {
+    let source = std::fs::read_to_string(shader_dir().join("reactions.wgsl")).unwrap();
+    assert!(
+        source.contains("min(uniforms.flags.w, arrayLength(&reactions))"),
+        "reactions.wgsl must clamp rxn_count against arrayLength(&reactions)"
+    );
+}

@@ -19,6 +19,9 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         lang.tr("退火控温调度", "Temperature Annealing Schedule"),
     );
 
+    let mut stages = state.base_config.annealing.clone();
+    let mut stages_changed = false;
+
     ui.horizontal(|ui| {
         if ui
             .checkbox(
@@ -31,8 +34,8 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(lang.tr("+ 新增阶段", "+ Add Stage")).clicked() {
-                let idx = state.base_config.annealing.len() + 1;
-                state.base_config.annealing.push(AnnealStage {
+                let idx = stages.len() + 1;
+                stages.push(AnnealStage {
                     name: match lang {
                         UiLang::Zh => format!("阶段 {idx}"),
                         UiLang::En => format!("Stage {idx}"),
@@ -44,6 +47,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                     enabled: true,
                 });
                 state.annealing_enabled = true;
+                stages_changed = true;
                 changed = true;
             }
         });
@@ -107,7 +111,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                     amber_dim(),
                 );
                 ui.label(
-                    RichText::new(if state.base_config.annealing.is_empty() {
+                    RichText::new(if stages.is_empty() {
                         lang.tr("未定义退火阶段", "No annealing stages defined")
                     } else {
                         lang.tr("退火调度已暂停或关闭", "Schedule paused or disabled")
@@ -127,12 +131,13 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
     ScrollArea::vertical()
         .id_salt("annealing_scroll")
         .show(ui, |ui| {
-            for (idx, stage) in state.base_config.annealing.iter_mut().enumerate() {
+            for (idx, stage) in stages.iter_mut().enumerate() {
                 let is_curr = active_idx == Some(idx);
                 card_frame(is_curr).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         if ui.checkbox(&mut stage.enabled, "").changed() {
+                            stages_changed = true;
                             changed = true;
                         }
                         ui.label(
@@ -148,6 +153,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                             )
                             .changed()
                         {
+                            stages_changed = true;
                             changed = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -175,6 +181,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
+                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -188,6 +195,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
+                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -201,6 +209,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
+                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -214,6 +223,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
+                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -224,11 +234,16 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         });
 
     if let Some(idx) = remove_idx {
-        state.base_config.annealing.remove(idx);
+        stages.remove(idx);
+        stages_changed = true;
         changed = true;
     }
 
-    if changed {
+    if stages_changed {
+        if !state.update_annealing_stages(stages) {
+            changed = false;
+        }
+    } else if changed {
         state.recompute_effective();
     }
     changed

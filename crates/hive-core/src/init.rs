@@ -5,8 +5,8 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rand_distr::StandardNormal;
 
-use crate::config::SimulationConfig;
 use crate::gpu_types::{AuxParticleGpu, ParticleGpu};
+use crate::yaml_compat::ValidatedConfig;
 
 /// A placed particle's position and radius.
 type PlacedSite = ([f32; 3], f32);
@@ -16,8 +16,30 @@ pub struct InitializedParticles {
     pub aux: Vec<AuxParticleGpu>,
 }
 
+/// Samples a coordinate along an axis inside `[margin, extent - margin]` without panicking
+/// on extreme finite extents or degenerate intervals.
+fn sample_axis(rng: &mut ChaCha8Rng, margin: f32, extent: f32) -> f32 {
+    let lo = if margin.is_finite() {
+        margin.max(0.0)
+    } else {
+        0.0
+    };
+    let hi = if extent.is_finite() {
+        (extent - lo).max(lo)
+    } else {
+        lo
+    };
+    if hi > lo && (hi - lo).is_finite() {
+        rng.gen_range(lo..hi)
+    } else if extent.is_finite() && extent > 0.0 {
+        extent * 0.5
+    } else {
+        0.0
+    }
+}
+
 /// Initializes particles deterministically from `config` and `seed`.
-pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedParticles {
+pub fn init_particles(config: &ValidatedConfig, seed: u64) -> InitializedParticles {
     let count = config.simulation.count as usize;
     if count == 0 || config.particles.is_empty() {
         return InitializedParticles {
@@ -93,10 +115,10 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
         };
 
         let mut chosen = [
-            rng.gen_range(margin_x..(box_arr[0] - margin_x).max(margin_x + 1e-3)),
-            rng.gen_range(margin_y..(box_arr[1] - margin_y).max(margin_y + 1e-3)),
+            sample_axis(&mut rng, margin_x, box_arr[0]),
+            sample_axis(&mut rng, margin_y, box_arr[1]),
             if is_3d {
-                rng.gen_range(margin_z..(box_arr[2] - margin_z).max(margin_z + 1e-3))
+                sample_axis(&mut rng, margin_z, box_arr[2])
             } else {
                 0.0
             },
@@ -110,10 +132,10 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
                     chosen
                 } else {
                     [
-                        rng.gen_range(margin_x..(box_arr[0] - margin_x).max(margin_x + 1e-3)),
-                        rng.gen_range(margin_y..(box_arr[1] - margin_y).max(margin_y + 1e-3)),
+                        sample_axis(&mut rng, margin_x, box_arr[0]),
+                        sample_axis(&mut rng, margin_y, box_arr[1]),
                         if is_3d {
-                            rng.gen_range(margin_z..(box_arr[2] - margin_z).max(margin_z + 1e-3))
+                            sample_axis(&mut rng, margin_z, box_arr[2])
                         } else {
                             0.0
                         },
@@ -131,7 +153,12 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
                 'check: for dx in -1..=1 {
                     for dy in -1..=1 {
                         for dz in dz_range.clone() {
-                            if let Some(pts) = occupied.get(&(cx + dx, cy + dy, cz + dz)) {
+                            let key = (
+                                cx.saturating_add(dx),
+                                cy.saturating_add(dy),
+                                cz.saturating_add(dz),
+                            );
+                            if let Some(pts) = occupied.get(&key) {
                                 for (p, other_radius) in pts {
                                     // The larger of the two radii sets the separation: a small
                                     // particle must not land inside a large one placed before it.

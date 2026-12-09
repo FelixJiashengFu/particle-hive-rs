@@ -282,7 +282,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
     println!("{}", "-".repeat(86));
 
     for &count in &args.counts {
-        let cfg = scale_benchmark_config(&base_cfg, count);
+        let cfg = scale_benchmark_config(&base_cfg, count)?;
         match args.backend {
             BackendChoice::Gpu => {
                 let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;

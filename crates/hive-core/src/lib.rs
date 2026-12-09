@@ -22,5 +22,6 @@ pub use init::{init_particles, InitializedParticles};
 pub use presets::{builtin_presets, find_preset, PresetInfo};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
-    parse_yaml_config, serialize_yaml_config, validate_config, ValidationLevel, ValidationMessage,
+    parse_yaml_config, serialize_yaml_config, validate_config, ValidatedConfig, ValidationError,
+    ValidationLevel, ValidationMessage,
 };
