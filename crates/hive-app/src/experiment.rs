@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 
 use crate::cli::{BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
-use crate::export_helpers::{build_summary_json, save_summary_json, SummaryContext};
+use crate::export_helpers::{
+    build_summary_json, save_summary_json, SummaryContext, EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP,
+};
 use crate::headless::default_cluster_radius;
 
 /// One validated parameter sweep axis with its canonical path and ordered values.
@@ -324,6 +326,8 @@ fn execute_sweep_job(
         preset: preset_id,
         config_path,
         overrides: Some(&job.applied_overrides),
+        equilibration_discard: EXPORT_DISCARD,
+        msd_fit_skip: EXPORT_MSD_FIT_SKIP,
     });
 
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.

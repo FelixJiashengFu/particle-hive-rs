@@ -8,6 +8,7 @@ use crate::config::{
     normalize_ident, parse_three_body_scope, split_pair_name, AnnealStage, BondRule, ForceKind,
     IndividualForceRule, LiveParamSpec, PairwiseForceRule, ParticleDef, ReactionDef, SimSettings,
     SimulationConfig, SpeciesSpec, ThreeBodyForceRule, ThreeBodyScopeMatch, MAX_GRID_CELLS,
+    MAX_PASSES_PER_FRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -785,6 +786,18 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         });
     }
 
+    if cfg.simulation.passes_per_frame == 0
+        || cfg.simulation.passes_per_frame > MAX_PASSES_PER_FRAME
+    {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`simulation.passesPerFrame` must be in 1..={MAX_PASSES_PER_FRAME}, got {}.",
+                cfg.simulation.passes_per_frame
+            ),
+        });
+    }
+
     if cfg.simulation.min_grid_size <= 0.0 {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
@@ -895,14 +908,15 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     } else {
         1.0
     };
-    let raw_nx = (bx / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
-    let raw_ny = (by / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
+    let min_grid = cfg.simulation.min_grid_size.max(1e-3);
+    let raw_nx = (bx / min_grid).ceil().max(1.0) as u64;
+    let raw_ny = (by / min_grid).ceil().max(1.0) as u64;
     let raw_nz = if is_3d {
-        (bz / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64
+        (bz / min_grid).ceil().max(1.0) as u64
     } else {
         1
     };
-    if raw_nx * raw_ny * raw_nz > MAX_GRID_CELLS as u64 {
+    if raw_nx.saturating_mul(raw_ny).saturating_mul(raw_nz) > MAX_GRID_CELLS as u64 {
         let eff = cfg.effective_grid_size();
         msgs.push(ValidationMessage {
             level: ValidationLevel::Info,

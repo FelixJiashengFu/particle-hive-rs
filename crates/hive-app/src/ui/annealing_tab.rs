@@ -4,8 +4,8 @@ use hive_core::AnnealStage;
 use crate::app_state::StudioState;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
-    accent, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose, section_header,
-    text_muted, text_primary, text_secondary,
+    accent, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim, pill_badge, rose,
+    section_header, text_muted, text_primary, text_secondary,
 };
 
 /// Renders the multi-stage Annealing schedule editor and live progress indicator.
@@ -151,11 +151,11 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                             changed = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .small_button(
-                                    RichText::new(lang.tr("删除", "Delete")).color(rose()),
-                                )
-                                .clicked()
+                            if compact_button(
+                                ui,
+                                RichText::new(lang.tr("删除", "Delete")).color(rose()),
+                            )
+                            .clicked()
                             {
                                 remove_idx = Some(idx);
                             }

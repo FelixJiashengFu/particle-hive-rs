@@ -2,7 +2,20 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+use crate::export_helpers::{EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP};
 use crate::ui::i18n::UiLang;
+
+fn parse_window_fraction(s: &str) -> Result<f64, String> {
+    let v: f64 = s
+        .parse()
+        .map_err(|_| format!("invalid floating-point value `{s}`"))?;
+    if !v.is_finite() || !(0.0..=0.9).contains(&v) {
+        return Err(format!(
+            "value `{s}` must be a finite number in the range 0.0..=0.9"
+        ));
+    }
+    Ok(if v == 0.0 { 0.0 } else { v })
+}
 
 /// GUI interface language override.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -294,6 +307,24 @@ pub struct RunArgs {
     /// Override a simulation, species, or interaction parameter (repeatable: `PATH=VALUE`)
     #[arg(long = "set", value_name = "PATH=VALUE")]
     pub set: Vec<String>,
+
+    /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
+    #[arg(
+        long,
+        value_name = "FRAC",
+        default_value_t = EXPORT_DISCARD,
+        value_parser = parse_window_fraction
+    )]
+    pub equilibration_discard: f64,
+
+    /// Fraction of MSD time span skipped before fitting diffusion slope (0.0..=0.9)
+    #[arg(
+        long,
+        value_name = "FRAC",
+        default_value_t = EXPORT_MSD_FIT_SKIP,
+        value_parser = parse_window_fraction
+    )]
+    pub msd_fit_skip: f64,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -578,8 +609,76 @@ mod tests {
                 assert_eq!(r.width, 1600);
                 assert_eq!(r.height, 900);
                 assert_eq!(r.xyz_every, Some(50));
+                assert_eq!(r.equilibration_discard, EXPORT_DISCARD);
+                assert_eq!(r.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
             }
             other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_window_fractions_valid_and_invalid() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "01_morse_liquids",
+            "--equilibration-discard",
+            "0.0",
+            "--msd-fit-skip",
+            "0.9",
+        ])
+        .expect("parse boundary window fractions");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.equilibration_discard, 0.0);
+                assert_eq!(r.msd_fit_skip, 0.9);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli2 = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "01_morse_liquids",
+            "--equilibration-discard",
+            "0.35",
+            "--msd-fit-skip",
+            "0.45",
+        ])
+        .expect("parse custom window fractions");
+        match cli2.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.equilibration_discard, 0.35);
+                assert_eq!(r.msd_fit_skip, 0.45);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        for bad in ["-0.1", "0.91", "1.0", "NaN", "inf", "-inf", "abc"] {
+            assert!(
+                Cli::try_parse_from([
+                    "particle-hive-rs",
+                    "run",
+                    "--preset",
+                    "01_morse_liquids",
+                    &format!("--equilibration-discard={bad}"),
+                ])
+                .is_err(),
+                "expected --equilibration-discard={bad} to fail"
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "particle-hive-rs",
+                    "run",
+                    "--preset",
+                    "01_morse_liquids",
+                    &format!("--msd-fit-skip={bad}"),
+                ])
+                .is_err(),
+                "expected --msd-fit-skip={bad} to fail"
+            );
         }
     }
 
