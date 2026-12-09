@@ -6,8 +6,12 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::config::{
     split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
     PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
-    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PASSES_PER_FRAME,
+    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME,
+    MAX_SPECIES_COUNT,
 };
+
+/// Maximum allowed YAML input size (1 MiB) to prevent memory exhaustion on untrusted configs.
+pub const MAX_YAML_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidationLevel {
@@ -380,8 +384,339 @@ fn parse_interactions(
     (pairwise, three_body, individual)
 }
 
+fn is_yaml_anchor_char(ch: char) -> bool {
+    !ch.is_whitespace() && !matches!(ch, ',' | '[' | ']' | '{' | '}')
+}
+
+/// Parses the remainder of a line after `|` or `>` to determine whether it is a valid
+/// YAML block scalar header (optional chomp `-`/`+` and/or indent digit `1..=9`, followed
+/// only by optional spaces/tabs and an optional `# comment`).
+/// Returns `Some(explicit_indent_digit)` if valid, or `None` otherwise.
+fn parse_block_scalar_header(rest: &str) -> Option<Option<usize>> {
+    let mut chars = rest.chars().peekable();
+    let mut chomp_seen = false;
+    let mut indent_digit: Option<usize> = None;
+
+    for _ in 0..2 {
+        match chars.peek().copied() {
+            Some('-' | '+') if !chomp_seen => {
+                chomp_seen = true;
+                chars.next();
+            }
+            Some(d @ '1'..='9') if indent_digit.is_none() => {
+                indent_digit = Some((d as u8 - b'0') as usize);
+                chars.next();
+            }
+            _ => break,
+        }
+    }
+
+    let mut saw_ws = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            ' ' | '\t' => saw_ws = true,
+            '\r' => {
+                if chars.peek().is_none() {
+                    break;
+                }
+                return None;
+            }
+            '#' if saw_ws => break,
+            _ => return None,
+        }
+    }
+
+    Some(indent_digit)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BlockScalarState {
+    parent_indent: usize,
+    content_indent: Option<usize>,
+}
+
+/// Scans YAML input before deserialization and rejects any unquoted YAML anchor (`&name`)
+/// or alias (`*name`) tokens while ignoring `&` and `*` inside single/double-quoted strings,
+/// block scalars (`|` / `>`), and `#` comments.
+fn reject_yaml_anchors_and_aliases(input: &str) -> Result<()> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_double_escape = false;
+    let mut flow_depth: usize = 0;
+    let mut block_scalar: Option<BlockScalarState> = None;
+    let mut plain_scalar_indent: Option<usize> = None;
+
+    for (line_idx, raw_line) in input.split('\n').enumerate() {
+        let line_no = line_idx + 1;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+
+        // Handle block scalar continuation lines before normal lexical scanning.
+        if let Some(ref mut bs) = block_scalar {
+            let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+            if leading_spaces == line.len() {
+                // Blank / whitespace-only line stays inside the block scalar.
+                continue;
+            }
+            let min_indent = bs.content_indent.unwrap_or(bs.parent_indent + 1);
+            if leading_spaces >= min_indent {
+                if bs.content_indent.is_none() {
+                    bs.content_indent = Some(leading_spaces);
+                }
+                continue;
+            }
+            block_scalar = None;
+        }
+
+        let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+        if leading_spaces == line.len() {
+            // Blank line: does not terminate multiline quoted strings.
+            continue;
+        }
+
+        let mut can_start_quote = true;
+        let mut block_scalar_allowed = flow_depth == 0;
+        let mut can_start_anchor = true;
+        let mut prev_was_ws = true;
+        let mut just_closed_quote = false;
+        let mut struct_indent = leading_spaces;
+        let mut expecting_struct_token = true;
+
+        if !in_single && !in_double {
+            if let Some(parent) = plain_scalar_indent {
+                if leading_spaces > parent {
+                    can_start_quote = false;
+                    block_scalar_allowed = false;
+                    expecting_struct_token = false;
+                } else {
+                    plain_scalar_indent = None;
+                }
+            }
+        }
+
+        let mut i = 0;
+        let mut col = 0;
+        while let Some(ch) = line[i..].chars().next() {
+            let ch_len = ch.len_utf8();
+            let next_i = i + ch_len;
+            let next_ch = line[next_i..].chars().next();
+
+            if in_single {
+                if ch == '\'' {
+                    if next_ch == Some('\'') {
+                        // Escaped single quote `''` inside single-quoted scalar.
+                        i = next_i + 1;
+                        col += 2;
+                        continue;
+                    }
+                    in_single = false;
+                    can_start_quote = false;
+                    block_scalar_allowed = false;
+                    can_start_anchor = false;
+                    prev_was_ws = false;
+                    just_closed_quote = true;
+                }
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if in_double {
+                if in_double_escape {
+                    in_double_escape = false;
+                } else if ch == '\\' {
+                    in_double_escape = true;
+                } else if ch == '"' {
+                    in_double = false;
+                    can_start_quote = false;
+                    block_scalar_allowed = false;
+                    can_start_anchor = false;
+                    prev_was_ws = false;
+                    just_closed_quote = true;
+                }
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == ' ' || ch == '\t' {
+                prev_was_ws = true;
+                can_start_anchor = true;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == '#' && prev_was_ws {
+                // Comment consumes the rest of the line.
+                break;
+            }
+
+            if (ch == '&' || ch == '*')
+                && can_start_anchor
+                && next_ch.is_some_and(is_yaml_anchor_char)
+            {
+                if ch == '&' {
+                    anyhow::bail!("YAML anchors (`&...`) are not allowed (line {line_no})");
+                }
+                anyhow::bail!("YAML aliases (`*...`) are not allowed (line {line_no})");
+            }
+
+            if ch == '\'' && can_start_quote {
+                in_single = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == '"' && can_start_quote {
+                in_double = true;
+                in_double_escape = false;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if (ch == '|' || ch == '>') && block_scalar_allowed && flow_depth == 0 {
+                if let Some(explicit_indent) = parse_block_scalar_header(&line[next_i..]) {
+                    block_scalar = Some(BlockScalarState {
+                        parent_indent: struct_indent,
+                        content_indent: explicit_indent.map(|d| struct_indent + d),
+                    });
+                    plain_scalar_indent = None;
+                    break;
+                }
+            }
+
+            if ch == '!' && can_start_quote {
+                // YAML tag (e.g. `!param;min=0;max=10` or `!!str`): skip tag token while
+                // preserving node-start state for a following scalar, quote, or block scalar.
+                i = next_i;
+                col += 1;
+                while let Some(tc) = line[i..].chars().next() {
+                    if tc.is_whitespace() || matches!(tc, ',' | '[' | ']' | '{' | '}') {
+                        break;
+                    }
+                    i += tc.len_utf8();
+                    col += 1;
+                }
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                continue;
+            }
+
+            if matches!(ch, '[' | '{') {
+                flow_depth += 1;
+                can_start_quote = true;
+                block_scalar_allowed = false;
+                can_start_anchor = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                plain_scalar_indent = None;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if matches!(ch, ']' | '}') {
+                flow_depth = flow_depth.saturating_sub(1);
+                can_start_quote = false;
+                block_scalar_allowed = false;
+                can_start_anchor = false;
+                prev_was_ws = false;
+                just_closed_quote = true;
+                plain_scalar_indent = None;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == ',' && flow_depth > 0 {
+                can_start_quote = true;
+                block_scalar_allowed = false;
+                can_start_anchor = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == ':' {
+                let next_is_ws_or_eol = matches!(next_ch, None | Some(' ' | '\t'));
+                if flow_depth > 0 || just_closed_quote || next_is_ws_or_eol {
+                    can_start_quote = true;
+                    block_scalar_allowed = flow_depth == 0;
+                    can_start_anchor = true;
+                    prev_was_ws = false;
+                    just_closed_quote = false;
+                    plain_scalar_indent = None;
+                    expecting_struct_token = false;
+                    i = next_i;
+                    col += 1;
+                    continue;
+                }
+            }
+
+            if matches!(ch, '-' | '?')
+                && flow_depth == 0
+                && block_scalar_allowed
+                && matches!(next_ch, None | Some(' ' | '\t'))
+            {
+                struct_indent = col;
+                can_start_quote = true;
+                block_scalar_allowed = true;
+                can_start_anchor = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                plain_scalar_indent = None;
+                expecting_struct_token = true;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            // Plain scalar character.
+            if expecting_struct_token && flow_depth == 0 {
+                struct_indent = col;
+                expecting_struct_token = false;
+            }
+            if flow_depth == 0 && plain_scalar_indent.is_none() {
+                plain_scalar_indent = Some(struct_indent);
+            }
+            can_start_quote = false;
+            block_scalar_allowed = false;
+            can_start_anchor = false;
+            prev_was_ws = false;
+            just_closed_quote = false;
+            i = next_i;
+            col += 1;
+        }
+    }
+
+    Ok(())
+}
+
 /// Parses any `particle-hive` or `particle-hive-rs` YAML configuration string.
 pub fn parse_yaml_config(yaml_str: &str) -> Result<SimulationConfig> {
+    if yaml_str.len() > MAX_YAML_BYTES {
+        anyhow::bail!(
+            "YAML input exceeds maximum allowed size of {} bytes (got {} bytes)",
+            MAX_YAML_BYTES,
+            yaml_str.len()
+        );
+    }
+    reject_yaml_anchors_and_aliases(yaml_str)?;
     let cleaned = preprocess_param_tags(yaml_str);
     let mut root: Value =
         serde_yaml_ng::from_str(&cleaned).context("Failed to parse YAML document")?;
@@ -598,6 +933,19 @@ pub fn serialize_yaml_config(config: &SimulationConfig) -> Result<String> {
     Ok(serde_yaml_ng::to_string(&Value::Mapping(root))?)
 }
 
+/// Pushes a `ValidationLevel::Error` if `value` is NaN or infinite.
+fn check_finite(msgs: &mut Vec<ValidationMessage>, field: &str, value: f32) -> bool {
+    if !value.is_finite() {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!("`{field}` must be a finite number (got {value})."),
+        });
+        false
+    } else {
+        true
+    }
+}
+
 /// Validates a `SimulationConfig` for structural errors and physics/numerical stability warnings.
 pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     let mut msgs = Vec::new();
@@ -608,26 +956,53 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
             level: ValidationLevel::Error,
             message: "No particle species defined under `particles`.".into(),
         });
-    } else if cfg.simulation.count > 0 && cfg.particles.iter().all(|s| s.def.distribution <= 0.0) {
+    } else if cfg.simulation.count > 0
+        && cfg
+            .particles
+            .iter()
+            .all(|s| s.def.distribution.is_finite() && s.def.distribution <= 0.0)
+    {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
             message: "All species have `distribution <= 0`; cannot spawn particles.".into(),
         });
     }
 
-    if cfg.simulation.dt <= 0.0 {
+    if cfg.simulation.count > MAX_PARTICLE_COUNT {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
-            message: "`simulation.dT` must be > 0.".into(),
-        });
-    } else if cfg.simulation.dt > 0.02 {
-        msgs.push(ValidationMessage {
-            level: ValidationLevel::Warning,
             message: format!(
-                "`simulation.dT = {}` is large; steep potentials may become unstable.",
-                cfg.simulation.dt
+                "`simulation.count` ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+                cfg.simulation.count
             ),
         });
+    }
+
+    if cfg.particles.len() > MAX_SPECIES_COUNT {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`particles` defines {} species, exceeding the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+                cfg.particles.len()
+            ),
+        });
+    }
+
+    if check_finite(&mut msgs, "simulation.dT", cfg.simulation.dt) {
+        if cfg.simulation.dt <= 0.0 {
+            msgs.push(ValidationMessage {
+                level: ValidationLevel::Error,
+                message: "`simulation.dT` must be > 0.".into(),
+            });
+        } else if cfg.simulation.dt > 0.02 {
+            msgs.push(ValidationMessage {
+                level: ValidationLevel::Warning,
+                message: format!(
+                    "`simulation.dT = {}` is large; steep potentials may become unstable.",
+                    cfg.simulation.dt
+                ),
+            });
+        }
     }
 
     if cfg.simulation.passes_per_frame == 0
@@ -642,16 +1017,37 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         });
     }
 
-    if cfg.simulation.min_grid_size <= 0.0 {
+    let min_grid_finite = check_finite(
+        &mut msgs,
+        "simulation.minGridSize",
+        cfg.simulation.min_grid_size,
+    );
+    if min_grid_finite && cfg.simulation.min_grid_size <= 0.0 {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
             message: "`simulation.minGridSize` must be > 0.".into(),
         });
     }
 
-    if cfg.simulation.size.width <= 0.0
-        || cfg.simulation.size.height <= 0.0
-        || (cfg.simulation.three_dimensions && cfg.simulation.size.depth <= 0.0)
+    let width_finite = check_finite(
+        &mut msgs,
+        "simulation.size.width",
+        cfg.simulation.size.width,
+    );
+    let height_finite = check_finite(
+        &mut msgs,
+        "simulation.size.height",
+        cfg.simulation.size.height,
+    );
+    let depth_finite = check_finite(
+        &mut msgs,
+        "simulation.size.depth",
+        cfg.simulation.size.depth,
+    );
+
+    if (width_finite && cfg.simulation.size.width <= 0.0)
+        || (height_finite && cfg.simulation.size.height <= 0.0)
+        || (cfg.simulation.three_dimensions && depth_finite && cfg.simulation.size.depth <= 0.0)
     {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
@@ -659,8 +1055,46 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         });
     }
 
+    check_finite(
+        &mut msgs,
+        "simulation.maxVelocity",
+        cfg.simulation.max_velocity,
+    );
+    check_finite(&mut msgs, "simulation.maxForce", cfg.simulation.max_force);
+    check_finite(
+        &mut msgs,
+        "simulation.targetVelocity",
+        cfg.simulation.target_velocity,
+    );
+    check_finite(
+        &mut msgs,
+        "simulation.targetVelocityStrength",
+        cfg.simulation.target_velocity_strength,
+    );
+    check_finite(
+        &mut msgs,
+        "simulation.langevinGamma",
+        cfg.simulation.langevin_gamma,
+    );
+    check_finite(&mut msgs, "simulation.wallSigma", cfg.simulation.wall_sigma);
+    check_finite(
+        &mut msgs,
+        "simulation.wallEpsilon",
+        cfg.simulation.wall_epsilon,
+    );
+    if let Some(temp) = cfg.simulation.init_temperature {
+        check_finite(&mut msgs, "simulation.initTemperature", temp);
+    }
+    check_finite(&mut msgs, "simulation.cutoffR", cfg.simulation.cutoff_r);
+    check_finite(&mut msgs, "simulation.cutoffD", cfg.simulation.cutoff_d);
+
     for sp in &cfg.particles {
-        if sp.def.mass <= 0.0 {
+        if check_finite(
+            &mut msgs,
+            &format!("particles.{}.mass", sp.name),
+            sp.def.mass,
+        ) && sp.def.mass <= 0.0
+        {
             msgs.push(ValidationMessage {
                 level: ValidationLevel::Error,
                 message: format!(
@@ -669,7 +1103,27 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 ),
             });
         }
+        check_finite(
+            &mut msgs,
+            &format!("particles.{}.radius", sp.name),
+            sp.def.radius,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("particles.{}.distribution", sp.name),
+            sp.def.distribution,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("particles.{}.charge", sp.name),
+            sp.def.charge,
+        );
         if let Some(conv) = &sp.def.convert_to {
+            check_finite(
+                &mut msgs,
+                &format!("particles.{}.convertTo.chance", sp.name),
+                conv.chance,
+            );
             if !names.contains(conv.target_type.as_str()) {
                 msgs.push(ValidationMessage {
                     level: ValidationLevel::Error,
@@ -694,10 +1148,22 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 });
             }
         }
+        for (k, &v) in &rule.params {
+            check_finite(
+                &mut msgs,
+                &format!(
+                    "interactions.{}.{}-{}.{k}",
+                    rule.kind.canonical_name(),
+                    rule.pair[0],
+                    rule.pair[1]
+                ),
+                v,
+            );
+        }
         if rule.kind == ForceKind::Mie {
             let n = rule.params.get("n").copied().unwrap_or(12.0);
             let m = rule.params.get("m").copied().unwrap_or(6.0);
-            if n <= m {
+            if n.is_finite() && m.is_finite() && n <= m {
                 msgs.push(ValidationMessage {
                     level: ValidationLevel::Warning,
                     message: format!(
@@ -705,6 +1171,16 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                     ),
                 });
             }
+        }
+    }
+
+    for rule in &cfg.three_body {
+        for (k, &v) in &rule.params {
+            check_finite(
+                &mut msgs,
+                &format!("interactions.{}.{k}", rule.kind.canonical_name()),
+                v,
+            );
         }
     }
 
@@ -720,9 +1196,38 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 });
             }
         }
+        let target_label = rule.target.as_deref().unwrap_or("global");
+        for (k, &v) in &rule.params {
+            check_finite(
+                &mut msgs,
+                &format!(
+                    "interactions.{}.{target_label}.{k}",
+                    rule.kind.canonical_name()
+                ),
+                v,
+            );
+        }
     }
 
-    for rxn in &cfg.reactions {
+    for (idx, stage) in cfg.annealing.iter().enumerate() {
+        check_finite(
+            &mut msgs,
+            &format!("annealing[{idx}].start_target_v2"),
+            stage.start_target_v2,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("annealing[{idx}].end_target_v2"),
+            stage.end_target_v2,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("annealing[{idx}].strength"),
+            stage.strength,
+        );
+    }
+
+    for (idx, rxn) in cfg.reactions.iter().enumerate() {
         for r in rxn.reactants.iter().chain(rxn.products.iter()) {
             if !names.contains(r.as_str()) {
                 msgs.push(ValidationMessage {
@@ -731,44 +1236,103 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 });
             }
         }
+        check_finite(&mut msgs, &format!("reactions[{idx}].cutoff"), rxn.cutoff);
+        check_finite(
+            &mut msgs,
+            &format!("reactions[{idx}].probability"),
+            rxn.probability,
+        );
+        check_finite(
+            &mut msgs,
+            &format!("reactions[{idx}].energy_barrier"),
+            rxn.energy_barrier,
+        );
     }
 
     let species_list = cfg.species_names();
-    for br in &cfg.bond_rules {
+    for (idx, br) in cfg.bond_rules.iter().enumerate() {
         if split_pair_name(&br.pair, &species_list).is_none() {
             msgs.push(ValidationMessage {
                 level: ValidationLevel::Warning,
                 message: format!("Bond rule `{}` does not match two known species.", br.pair),
             });
         }
+        check_finite(&mut msgs, &format!("bond_rules[{idx}].cutoff"), br.cutoff);
+        if let Some(radius) = br.radius {
+            check_finite(&mut msgs, &format!("bond_rules[{idx}].radius"), radius);
+        }
+        if let Some(color) = br.color {
+            for (c_idx, c) in color.iter().copied().enumerate() {
+                check_finite(&mut msgs, &format!("bond_rules[{idx}].color[{c_idx}]"), c);
+            }
+        }
     }
 
-    // Grid cell cap info check
+    for lp in &cfg.live_params {
+        check_finite(&mut msgs, &format!("live_params.{}.min", lp.path), lp.min);
+        check_finite(&mut msgs, &format!("live_params.{}.max", lp.path), lp.max);
+        check_finite(
+            &mut msgs,
+            &format!("live_params.{}.default", lp.path),
+            lp.default,
+        );
+    }
+
+    // Grid cell cap info check (skip if dimensions or minGridSize are non-finite / non-positive)
     let is_3d = cfg.simulation.three_dimensions;
-    let bx = cfg.simulation.size.width.max(1e-3);
-    let by = cfg.simulation.size.height.max(1e-3);
-    let bz = if is_3d {
-        cfg.simulation.size.depth.max(1e-3)
-    } else {
-        1.0
-    };
-    let raw_nx = (bx / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
-    let raw_ny = (by / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
-    let raw_nz = if is_3d {
-        (bz / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64
-    } else {
-        1
-    };
-    if raw_nx * raw_ny * raw_nz > MAX_GRID_CELLS as u64 {
-        let eff = cfg.effective_grid_size();
-        msgs.push(ValidationMessage {
-            level: ValidationLevel::Info,
-            message: format!(
-                "Spatial grid auto-scaled from minGridSize={} to {:.2} to fit within {MAX_GRID_CELLS} cells.",
-                cfg.simulation.min_grid_size, eff
-            ),
-        });
+    let grid_inputs_valid = min_grid_finite
+        && cfg.simulation.min_grid_size > 0.0
+        && width_finite
+        && cfg.simulation.size.width > 0.0
+        && height_finite
+        && cfg.simulation.size.height > 0.0
+        && (!is_3d || (depth_finite && cfg.simulation.size.depth > 0.0));
+
+    if grid_inputs_valid {
+        let bx = cfg.simulation.size.width.max(1e-3);
+        let by = cfg.simulation.size.height.max(1e-3);
+        let bz = if is_3d {
+            cfg.simulation.size.depth.max(1e-3)
+        } else {
+            1.0
+        };
+        let min_grid = cfg.simulation.min_grid_size.max(1e-3);
+        let raw_nx = (bx / min_grid).ceil().max(1.0) as u64;
+        let raw_ny = (by / min_grid).ceil().max(1.0) as u64;
+        let raw_nz = if is_3d {
+            (bz / min_grid).ceil().max(1.0) as u64
+        } else {
+            1
+        };
+        let raw_total = raw_nx.saturating_mul(raw_ny).saturating_mul(raw_nz);
+        if raw_total > MAX_GRID_CELLS as u64 {
+            let eff = cfg.effective_grid_size();
+            msgs.push(ValidationMessage {
+                level: ValidationLevel::Info,
+                message: format!(
+                    "Spatial grid auto-scaled from minGridSize={} to {:.2} to fit within {MAX_GRID_CELLS} cells.",
+                    cfg.simulation.min_grid_size, eff
+                ),
+            });
+        }
     }
 
     msgs
+}
+
+/// Returns `Ok(())` if `validate_config(cfg)` emits no `ValidationLevel::Error` diagnostics,
+/// or an error listing all blocking validation errors.
+pub fn ensure_valid_config(cfg: &SimulationConfig) -> Result<()> {
+    let errors: Vec<String> = validate_config(cfg)
+        .into_iter()
+        .filter(|m| m.level == ValidationLevel::Error)
+        .map(|m| m.message)
+        .collect();
+    if !errors.is_empty() {
+        anyhow::bail!(
+            "Configuration validation failed:\n  - {}",
+            errors.join("\n  - ")
+        );
+    }
+    Ok(())
 }

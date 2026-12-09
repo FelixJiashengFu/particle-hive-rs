@@ -4,7 +4,7 @@ use std::time::Instant;
 use clap::ValueEnum;
 use hive_core::{
     parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
-    ValidationMessage, MAX_PASSES_PER_FRAME,
+    ValidationMessage, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,68 @@ use crate::ui::i18n::UiLang;
 use crate::ui::panels::PanelPrefs;
 use crate::ui::themes::{AppearanceState, ThemeGroup};
 use crate::ui::toasts::{push_toast, Toast, ToastKind, ToastPrefs};
+
+/// Controls how the 18 single-character global shortcuts behave (WCAG 2.2 SC 2.1.4 / G217).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SingleKeyShortcutMode {
+    /// Single-character shortcuts work without modifier keys (default).
+    #[default]
+    Enabled,
+    /// Single-character shortcuts require holding `Alt`.
+    RequireAlt,
+    /// Single-character shortcuts are turned off; modifier/function commands stay active.
+    Disabled,
+}
+
+impl SingleKeyShortcutMode {
+    pub const ALL: [Self; 3] = [Self::Enabled, Self::RequireAlt, Self::Disabled];
+
+    pub fn label(self, lang: UiLang) -> &'static str {
+        match self {
+            Self::Enabled => lang.tr("启用", "Enabled"),
+            Self::RequireAlt => lang.tr("需要 Alt", "Require Alt"),
+            Self::Disabled => lang.tr("禁用", "Disabled"),
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Enabled => Self::RequireAlt,
+            Self::RequireAlt => Self::Disabled,
+            Self::Disabled => Self::Enabled,
+        }
+    }
+
+    /// Formats a single-character shortcut hint for badges and shortcut sheets.
+    /// Returns an empty string when single-key shortcuts are disabled.
+    pub fn format_hint(self, key: &str) -> String {
+        match self {
+            Self::Enabled => key.to_string(),
+            Self::RequireAlt => format!("Alt+{key}"),
+            Self::Disabled => String::new(),
+        }
+    }
+
+    /// Formats a pair/range of single-character shortcuts (e.g. `1` – `8` or `[`   `]`).
+    pub fn format_pair_hint(self, first: &str, second: &str, sep: &str) -> String {
+        match self {
+            Self::Enabled => format!("{first}{sep}{second}"),
+            Self::RequireAlt => format!("Alt+{first}{sep}Alt+{second}"),
+            Self::Disabled => String::new(),
+        }
+    }
+
+    /// Appends a formatted single-key hint to a tooltip label, or omits it when disabled.
+    pub fn format_tooltip(self, label: &str, key: &str) -> String {
+        let hint = self.format_hint(key);
+        if hint.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} ({hint})")
+        }
+    }
+}
 
 /// Active tab in the left studio sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -205,14 +267,8 @@ impl Default for AnalyticsUiState {
     }
 }
 
-/// Pure UI/simulation controller state independent of `wgpu` handles.
-pub struct StudioState {
-    pub lang: UiLang,
-    /// Where the two panels and the tool rail are, and whether they are open.
-    pub panels: PanelPrefs,
-    pub left_tab: LeftTab,
-    pub right_tab: RightTab,
-
+/// Simulation configuration, runtime overrides, and annealing controls.
+pub struct SimConfigState {
     pub paused: bool,
     pub active_preset_id: Option<String>,
     pub active_file_path: Option<PathBuf>,
@@ -222,30 +278,42 @@ pub struct StudioState {
     pub seed: u64,
     pub annealing_enabled: bool,
     pub annealing_stages_dirty: bool,
+}
 
+/// Interactive viewport tool, brush parameters, and particle selection.
+pub struct ToolState {
     pub active_tool: InteractiveTool,
     pub brush_radius: f32,
     pub brush_strength: f32,
     pub spawn_species_idx: usize,
     pub selected_orig_id: Option<u32>,
+}
 
-    pub yaml_text: String,
-    pub yaml_dirty: bool,
-    pub yaml_parse_error: Option<String>,
-    pub yaml_validation: Vec<ValidationMessage>,
+/// Live YAML editor buffer and validation diagnostics.
+pub struct YamlEditorState {
+    pub text: String,
+    pub dirty: bool,
+    pub parse_error: Option<String>,
+    pub validation: Vec<ValidationMessage>,
+}
 
-    pub visuals: VisualSettingsState,
-    pub analytics: AnalyticsUiState,
-
+/// Frame timing, FPS smoothing, and adaptive passes-per-frame calibration.
+pub struct TimingState {
     pub fps_calibration: bool,
     pub target_fps: f32,
     pub fps_smoothed: f32,
     pub sims_per_sec: f32,
     pub frame_count: u64,
     pub last_frame_time: Option<Instant>,
+}
 
-    /// Theme, accent and backdrop.
-    pub appearance: AppearanceState,
+/// Studio chrome: language, dockable panels, tabs, glass, overlays, recording, and toasts.
+pub struct UiChromeState {
+    pub lang: UiLang,
+    /// Where the two panels and the tool rail are, and whether they are open.
+    pub panels: PanelPrefs,
+    pub left_tab: LeftTab,
+    pub right_tab: RightTab,
     /// The group the theme picker shows (`None` = all).
     pub theme_filter: Option<ThemeGroup>,
     /// Turntable: the camera turns about the box at `auto_rotate_speed` degrees per second.
@@ -254,12 +322,25 @@ pub struct StudioState {
     /// Keep the camera centred on the selected particle.
     pub follow_selected: bool,
     pub help_open: bool,
+    pub single_key_shortcuts: SingleKeyShortcutMode,
     pub glass: GlassPrefs,
     pub recording: Option<RecordingState>,
-
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub toast_prefs: ToastPrefs,
+}
+
+/// Pure UI/simulation controller state independent of `wgpu` handles.
+pub struct StudioState {
+    pub sim: SimConfigState,
+    pub tool: ToolState,
+    pub yaml: YamlEditorState,
+    pub timing: TimingState,
+    pub chrome: UiChromeState,
+    pub visuals: VisualSettingsState,
+    pub analytics: AnalyticsUiState,
+    /// Theme, accent and backdrop.
+    pub appearance: AppearanceState,
 }
 
 impl StudioState {
@@ -271,10 +352,22 @@ impl StudioState {
         lang: UiLang,
     ) -> anyhow::Result<Self> {
         let cfg = parse_yaml_config(yaml)?;
+        if cfg.simulation.count > MAX_PARTICLE_COUNT {
+            anyhow::bail!(
+                "`simulation.count` ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+                cfg.simulation.count
+            );
+        }
+        if cfg.particles.len() > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "`particles` defines {} species, exceeding the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+                cfg.particles.len()
+            );
+        }
         let validation = validate_config(&cfg);
         let has_bonds = !cfg.bond_rules.is_empty();
         let annealing_enabled = !cfg.annealing.is_empty();
-        let box_min = if cfg.simulation.three_dimensions {
+        let raw_box_min = if cfg.simulation.three_dimensions {
             cfg.simulation
                 .size
                 .width
@@ -282,6 +375,11 @@ impl StudioState {
                 .min(cfg.simulation.size.depth)
         } else {
             cfg.simulation.size.width.min(cfg.simulation.size.height)
+        };
+        let box_min = if raw_box_min.is_finite() {
+            raw_box_min
+        } else {
+            16.0
         };
 
         let visuals = VisualSettingsState {
@@ -301,80 +399,85 @@ impl StudioState {
             .clamp(1, MAX_PASSES_PER_FRAME);
 
         Ok(Self {
-            lang,
-            panels: PanelPrefs::default(),
-            left_tab: LeftTab::Presets,
-            right_tab: RightTab::Visuals,
-
-            paused: false,
-            active_preset_id: preset_id,
-            active_file_path: file_path,
-            effective_config,
-            base_config: cfg,
-            overrides: RuntimeOverrides::default(),
-            seed,
-            annealing_enabled,
-            annealing_stages_dirty: false,
-
-            active_tool: InteractiveTool::Orbit,
-            brush_radius: (box_min * 0.14).clamp(4.0, 40.0),
-            brush_strength: 25.0,
-            spawn_species_idx: 0,
-            selected_orig_id: None,
-
-            yaml_text: yaml.to_string(),
-            yaml_dirty: false,
-            yaml_parse_error: None,
-            yaml_validation: validation,
-
+            sim: SimConfigState {
+                paused: false,
+                active_preset_id: preset_id,
+                active_file_path: file_path,
+                effective_config,
+                base_config: cfg,
+                overrides: RuntimeOverrides::default(),
+                seed,
+                annealing_enabled,
+                annealing_stages_dirty: false,
+            },
+            tool: ToolState {
+                active_tool: InteractiveTool::Orbit,
+                brush_radius: (box_min * 0.14).clamp(4.0, 40.0),
+                brush_strength: 25.0,
+                spawn_species_idx: 0,
+                selected_orig_id: None,
+            },
+            yaml: YamlEditorState {
+                text: yaml.to_string(),
+                dirty: false,
+                parse_error: None,
+                validation,
+            },
+            timing: TimingState {
+                fps_calibration: false,
+                target_fps: 60.0,
+                fps_smoothed: 60.0,
+                sims_per_sec: 0.0,
+                frame_count: 0,
+                last_frame_time: None,
+            },
+            chrome: UiChromeState {
+                lang,
+                panels: PanelPrefs::default(),
+                left_tab: LeftTab::Presets,
+                right_tab: RightTab::Visuals,
+                theme_filter: None,
+                auto_rotate: false,
+                auto_rotate_speed: 12.0,
+                follow_selected: false,
+                help_open: false,
+                single_key_shortcuts: SingleKeyShortcutMode::default(),
+                glass: GlassPrefs::default(),
+                recording: None,
+                toasts: Vec::new(),
+                next_toast_id: 0,
+                toast_prefs: ToastPrefs::default(),
+            },
             visuals,
             analytics,
-
-            fps_calibration: false,
-            target_fps: 60.0,
-            fps_smoothed: 60.0,
-            sims_per_sec: 0.0,
-            frame_count: 0,
-            last_frame_time: None,
-
             appearance: AppearanceState::default(),
-            theme_filter: None,
-            auto_rotate: false,
-            auto_rotate_speed: 12.0,
-            follow_selected: false,
-            help_open: false,
-            glass: GlassPrefs::default(),
-            recording: None,
-
-            toasts: Vec::new(),
-            next_toast_id: 0,
-            toast_prefs: ToastPrefs::default(),
         })
     }
 
     /// Recomputes `effective_config` from `base_config` + `overrides`.
     pub fn recompute_effective(&mut self) {
-        self.effective_config = self.base_config.apply_overrides(&self.overrides);
+        self.sim.effective_config = self.sim.base_config.apply_overrides(&self.sim.overrides);
     }
 
     /// Resets all runtime parameter overrides back to YAML defaults.
     pub fn reset_all_overrides(&mut self) {
-        self.overrides.clear();
+        self.sim.overrides.clear();
         self.recompute_effective();
     }
 
     /// Checks whether a given `!param` or force path currently has an override.
     pub fn has_param_override(&self, path: &str) -> bool {
-        self.overrides.params.contains_key(path)
+        self.sim.overrides.params.contains_key(path)
     }
 
     /// Reads the current live value of a parameter path (from `effective_config`).
     pub fn current_param_value(&self, path: &str, fallback: f32) -> f32 {
-        self.overrides
+        self.sim
+            .overrides
             .params
             .get(path)
             .copied()
-            .or_else(|| self.effective_config.get_param_by_path(path))
+            .or_else(|| self.sim.effective_config.get_param_by_path(path))
             .unwrap_or(fallback)
     }
 
@@ -384,14 +487,14 @@ impl StudioState {
         if (prev - value).abs() <= f32::EPSILON {
             return false;
         }
-        self.overrides.params.insert(path.to_string(), value);
+        self.sim.overrides.params.insert(path.to_string(), value);
         self.recompute_effective();
         true
     }
 
     /// Clears a single parameter override back to its base YAML value.
     pub fn clear_param_override(&mut self, path: &str) -> bool {
-        if self.overrides.params.remove(path).is_some() {
+        if self.sim.overrides.params.remove(path).is_some() {
             self.recompute_effective();
             true
         } else {
@@ -401,24 +504,25 @@ impl StudioState {
 
     /// Re-runs live YAML parsing + `validate_config` as the user edits the YAML buffer.
     pub fn revalidate_yaml_buffer(&mut self) {
-        self.yaml_dirty = true;
-        match parse_yaml_config(&self.yaml_text) {
+        self.yaml.dirty = true;
+        match parse_yaml_config(&self.yaml.text) {
             Ok(cfg) => {
-                self.yaml_validation = validate_config(&cfg);
-                self.yaml_parse_error = None;
+                self.yaml.validation = validate_config(&cfg);
+                self.yaml.parse_error = None;
             }
             Err(err) => {
-                self.yaml_parse_error = Some(err.to_string());
-                self.yaml_validation.clear();
+                self.yaml.parse_error = Some(err.to_string());
+                self.yaml.validation.clear();
             }
         }
     }
 
     /// Returns true if the YAML editor buffer has zero parse errors and zero `ValidationLevel::Error`.
     pub fn yaml_can_apply(&self) -> bool {
-        self.yaml_parse_error.is_none()
+        self.yaml.parse_error.is_none()
             && !self
-                .yaml_validation
+                .yaml
+                .validation
                 .iter()
                 .any(|m| m.level == ValidationLevel::Error)
     }
@@ -434,28 +538,34 @@ impl StudioState {
     }
 
     pub fn notify(&mut self, msg: impl Into<String>, kind: ToastKind) {
-        push_toast(&mut self.toasts, &mut self.next_toast_id, msg.into(), kind);
+        push_toast(
+            &mut self.chrome.toasts,
+            &mut self.chrome.next_toast_id,
+            msg.into(),
+            kind,
+        );
     }
 
     /// Carries the interface (not the simulation) over to a state built from new YAML.
     pub fn carry_interface_to(&self, next: &mut StudioState) {
-        next.panels = self.panels;
+        next.chrome.panels = self.chrome.panels;
         next.appearance = self.appearance.clone();
-        next.theme_filter = self.theme_filter;
-        next.left_tab = self.left_tab;
-        next.right_tab = self.right_tab;
-        next.fps_calibration = self.fps_calibration;
-        next.target_fps = self.target_fps;
-        next.auto_rotate = self.auto_rotate;
-        next.auto_rotate_speed = self.auto_rotate_speed;
-        next.glass = self.glass;
-        next.recording = self.recording.clone();
-        next.toasts = self.toasts.clone();
-        next.next_toast_id = self.next_toast_id;
-        next.toast_prefs = self.toast_prefs;
-        next.frame_count = self.frame_count;
-        next.last_frame_time = self.last_frame_time;
-        next.fps_smoothed = self.fps_smoothed;
+        next.chrome.theme_filter = self.chrome.theme_filter;
+        next.chrome.left_tab = self.chrome.left_tab;
+        next.chrome.right_tab = self.chrome.right_tab;
+        next.timing.fps_calibration = self.timing.fps_calibration;
+        next.timing.target_fps = self.timing.target_fps;
+        next.chrome.auto_rotate = self.chrome.auto_rotate;
+        next.chrome.auto_rotate_speed = self.chrome.auto_rotate_speed;
+        next.chrome.single_key_shortcuts = self.chrome.single_key_shortcuts;
+        next.chrome.glass = self.chrome.glass;
+        next.chrome.recording = self.chrome.recording.clone();
+        next.chrome.toasts = self.chrome.toasts.clone();
+        next.chrome.next_toast_id = self.chrome.next_toast_id;
+        next.chrome.toast_prefs = self.chrome.toast_prefs;
+        next.timing.frame_count = self.timing.frame_count;
+        next.timing.last_frame_time = self.timing.last_frame_time;
+        next.timing.fps_smoothed = self.timing.fps_smoothed;
         let show_bonds = next.visuals.show_bonds;
         next.visuals = self.visuals.clone();
         // Bonds follow the new configuration: on when it defines bond rules.
@@ -480,41 +590,41 @@ impl StudioState {
     pub fn record_frame_timing(&mut self, passes_executed: u32) -> bool {
         let now = Instant::now();
         let mut passes_changed = false;
-        if let Some(prev) = self.last_frame_time {
+        if let Some(prev) = self.timing.last_frame_time {
             let dt = (now - prev).as_secs_f32().clamp(1e-4, 1.0);
             let inst_fps = 1.0 / dt;
-            self.fps_smoothed = if self.frame_count <= 2 {
+            self.timing.fps_smoothed = if self.timing.frame_count <= 2 {
                 inst_fps
             } else {
-                self.fps_smoothed * 0.90 + inst_fps * 0.10
+                self.timing.fps_smoothed * 0.90 + inst_fps * 0.10
             };
-            self.sims_per_sec = passes_executed as f32 * self.fps_smoothed;
+            self.timing.sims_per_sec = passes_executed as f32 * self.timing.fps_smoothed;
 
-            if self.fps_calibration && !self.paused && self.frame_count > 10 {
-                let current = self.effective_config.simulation.passes_per_frame;
-                if self.fps_smoothed < self.target_fps * 0.85 && current > 1 {
+            if self.timing.fps_calibration && !self.sim.paused && self.timing.frame_count > 10 {
+                let current = self.sim.effective_config.simulation.passes_per_frame;
+                if self.timing.fps_smoothed < self.timing.target_fps * 0.85 && current > 1 {
                     let next = (current.saturating_sub(1))
                         .max((current as f32 * 0.92) as u32)
                         .max(1);
                     if next != current {
-                        self.overrides.sim.passes_per_frame = Some(next);
+                        self.sim.overrides.sim.passes_per_frame = Some(next);
                         self.recompute_effective();
                         passes_changed = true;
                     }
-                } else if self.fps_smoothed > self.target_fps * 1.12
+                } else if self.timing.fps_smoothed > self.timing.target_fps * 1.12
                     && current < MAX_PASSES_PER_FRAME
                 {
                     let next = (current + 1).min(MAX_PASSES_PER_FRAME);
                     if next != current {
-                        self.overrides.sim.passes_per_frame = Some(next);
+                        self.sim.overrides.sim.passes_per_frame = Some(next);
                         self.recompute_effective();
                         passes_changed = true;
                     }
                 }
             }
         }
-        self.last_frame_time = Some(now);
-        self.frame_count = self.frame_count.saturating_add(1);
+        self.timing.last_frame_time = Some(now);
+        self.timing.frame_count = self.timing.frame_count.saturating_add(1);
         passes_changed
     }
 }
@@ -538,6 +648,7 @@ pub struct UiPrefs {
     pub auto_rotate_speed: f32,
     pub fps_calibration: bool,
     pub target_fps: f32,
+    pub single_key_shortcuts: SingleKeyShortcutMode,
 }
 
 impl Default for UiPrefs {
@@ -559,6 +670,7 @@ impl Default for UiPrefs {
             auto_rotate_speed: 12.0,
             fps_calibration: false,
             target_fps: 60.0,
+            single_key_shortcuts: SingleKeyShortcutMode::default(),
         }
     }
 }
@@ -574,33 +686,34 @@ impl UiPrefs {
 
     pub fn from_state(state: &StudioState) -> Self {
         Self {
-            lang: Some(match state.lang {
+            lang: Some(match state.chrome.lang {
                 UiLang::Zh => "zh".into(),
                 UiLang::En => "en".into(),
             }),
-            panels: state.panels,
+            panels: state.chrome.panels,
             appearance: state.appearance.clone(),
-            left_tab: match state.left_tab {
+            left_tab: match state.chrome.left_tab {
                 LeftTab::Presets => 0,
                 LeftTab::LiveParams => 1,
                 LeftTab::Annealing => 2,
                 LeftTab::YamlEditor => 3,
             },
-            right_tab: match state.right_tab {
+            right_tab: match state.chrome.right_tab {
                 RightTab::Visuals => 0,
                 RightTab::Analytics => 1,
                 RightTab::Appearance => 2,
             },
-            glass: state.glass,
-            toast_prefs: state.toast_prefs,
+            glass: state.chrome.glass,
+            toast_prefs: state.chrome.toast_prefs,
             color_mode: value_name(&state.visuals.color_mode),
             colormap: value_name(&state.visuals.colormap),
             sphere_scale: state.visuals.sphere_scale,
             ambient: state.visuals.ambient,
             fog_strength: state.visuals.fog_strength,
-            auto_rotate_speed: state.auto_rotate_speed,
-            fps_calibration: state.fps_calibration,
-            target_fps: state.target_fps,
+            auto_rotate_speed: state.chrome.auto_rotate_speed,
+            fps_calibration: state.timing.fps_calibration,
+            target_fps: state.timing.target_fps,
+            single_key_shortcuts: state.chrome.single_key_shortcuts,
         }
     }
 
@@ -617,21 +730,21 @@ impl UiPrefs {
     pub fn apply_to(&self, state: &mut StudioState) {
         let finite =
             |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
-        state.panels = self.panels.sanitized();
+        state.chrome.panels = self.panels.sanitized();
         state.appearance = self.appearance.clone().sanitized();
-        state.left_tab = match self.left_tab {
+        state.chrome.left_tab = match self.left_tab {
             1 => LeftTab::LiveParams,
             2 => LeftTab::Annealing,
             3 => LeftTab::YamlEditor,
             _ => LeftTab::Presets,
         };
-        state.right_tab = match self.right_tab {
+        state.chrome.right_tab = match self.right_tab {
             1 => RightTab::Analytics,
             2 => RightTab::Appearance,
             _ => RightTab::Visuals,
         };
-        state.glass = self.glass.sanitized();
-        state.toast_prefs = self.toast_prefs.sanitized();
+        state.chrome.glass = self.glass.sanitized();
+        state.chrome.toast_prefs = self.toast_prefs.sanitized();
         if let Ok(mode) = ColorModeChoice::from_str(&self.color_mode, true) {
             state.visuals.color_mode = mode;
         }
@@ -641,9 +754,10 @@ impl UiPrefs {
         state.visuals.sphere_scale = finite(self.sphere_scale, 0.2, 3.0, 1.0);
         state.visuals.ambient = finite(self.ambient, 0.0, 1.0, 0.25);
         state.visuals.fog_strength = finite(self.fog_strength, 0.0, 1.0, 0.14);
-        state.auto_rotate_speed = finite(self.auto_rotate_speed, -120.0, 120.0, 12.0);
-        state.fps_calibration = self.fps_calibration;
-        state.target_fps = finite(self.target_fps, 24.0, 144.0, 60.0);
+        state.chrome.auto_rotate_speed = finite(self.auto_rotate_speed, -120.0, 120.0, 12.0);
+        state.timing.fps_calibration = self.fps_calibration;
+        state.timing.target_fps = finite(self.target_fps, 24.0, 144.0, 60.0);
+        state.chrome.single_key_shortcuts = self.single_key_shortcuts;
     }
 }
 
@@ -668,7 +782,7 @@ mod tests {
                 UiLang::En,
             )
             .unwrap_or_else(|e| panic!("failed to init StudioState for {}: {e}", preset.id));
-            assert_eq!(state.active_preset_id.as_deref(), Some(preset.id));
+            assert_eq!(state.sim.active_preset_id.as_deref(), Some(preset.id));
             assert!(state.yaml_can_apply());
         }
     }
@@ -684,9 +798,9 @@ mod tests {
             UiLang::Zh,
         )
         .expect("preset load");
-        assert!(!state.base_config.live_params.is_empty());
-        let first_path = state.base_config.live_params[0].path.clone();
-        let default_val = state.base_config.live_params[0].default;
+        assert!(!state.sim.base_config.live_params.is_empty());
+        let first_path = state.sim.base_config.live_params[0].path.clone();
+        let default_val = state.sim.base_config.live_params[0].default;
 
         assert!(!state.has_param_override(&first_path));
         let changed = state.set_param_override(&first_path, default_val + 1.25);
@@ -698,13 +812,14 @@ mod tests {
         assert!(!state.has_param_override(&first_path));
         assert!((state.current_param_value(&first_path, 0.0) - default_val).abs() < 1e-4);
 
-        state.overrides.sim.dt = Some(0.009);
+        state.sim.overrides.sim.dt = Some(0.009);
         state.recompute_effective();
-        assert!((state.effective_config.simulation.dt - 0.009).abs() < 1e-6);
+        assert!((state.sim.effective_config.simulation.dt - 0.009).abs() < 1e-6);
         state.reset_all_overrides();
-        assert!(state.overrides.is_empty());
+        assert!(state.sim.overrides.is_empty());
         assert!(
-            (state.effective_config.simulation.dt - state.base_config.simulation.dt).abs() < 1e-6
+            (state.sim.effective_config.simulation.dt - state.sim.base_config.simulation.dt).abs()
+                < 1e-6
         );
     }
 
@@ -713,13 +828,14 @@ mod tests {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::Zh).expect("preset");
-        state.panels.workbench.width = 420.0;
-        state.panels.inspector.side = crate::ui::panels::DockSide::Bottom;
+        state.chrome.panels.workbench.width = 420.0;
+        state.chrome.panels.inspector.side = crate::ui::panels::DockSide::Bottom;
         state.appearance.theme_id = "rice_paper".into();
-        state.right_tab = RightTab::Appearance;
+        state.chrome.right_tab = RightTab::Appearance;
         state.visuals.colormap = ColormapChoice::Turbo;
-        state.glass.frost = 0.5;
-        state.toast_prefs = ToastPrefs {
+        state.chrome.glass.frost = 0.5;
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
+        state.chrome.toast_prefs = ToastPrefs {
             auto_dismiss: false,
             persist_errors: false,
             timeout_scale: 4.5,
@@ -729,46 +845,68 @@ mod tests {
         let back: UiPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back, prefs);
         assert_eq!(back.saved_lang(), Some(UiLang::Zh));
+        assert_eq!(back.single_key_shortcuts, SingleKeyShortcutMode::RequireAlt);
 
         let mut fresh = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
         back.apply_to(&mut fresh);
-        assert_eq!(fresh.panels.workbench.width, 420.0);
+        assert_eq!(fresh.chrome.panels.workbench.width, 420.0);
         assert_eq!(
-            fresh.panels.inspector.side,
+            fresh.chrome.panels.inspector.side,
             crate::ui::panels::DockSide::Bottom
         );
         assert_eq!(fresh.appearance.theme_id, "rice_paper");
         assert!(!fresh.appearance.is_dark());
-        assert_eq!(fresh.right_tab, RightTab::Appearance);
+        assert_eq!(fresh.chrome.right_tab, RightTab::Appearance);
         assert_eq!(fresh.visuals.colormap, ColormapChoice::Turbo);
-        assert_eq!(fresh.toast_prefs, state.toast_prefs);
+        assert_eq!(
+            fresh.chrome.single_key_shortcuts,
+            SingleKeyShortcutMode::RequireAlt
+        );
+        assert_eq!(fresh.chrome.toast_prefs, state.chrome.toast_prefs);
+
+        // Disabled mode also round-trips cleanly.
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
+        let disabled_json = serde_json::to_string(&UiPrefs::from_state(&state)).unwrap();
+        let disabled_back: UiPrefs = serde_json::from_str(&disabled_json).unwrap();
+        assert_eq!(
+            disabled_back.single_key_shortcuts,
+            SingleKeyShortcutMode::Disabled
+        );
 
         // Missing fields fall back to defaults; nonsense is clamped.
         let partial: UiPrefs =
             serde_json::from_str(r#"{"panels": {"workbench": {"width": 1e9}}, "appearance": {"theme_id": "no-such-theme"}, "sphere_scale": -4}"#).unwrap();
         partial.apply_to(&mut fresh);
-        assert_eq!(fresh.panels.workbench.width, crate::ui::panels::MAX_WIDTH);
         assert_eq!(
-            fresh.panels.inspector.side,
+            fresh.chrome.panels.workbench.width,
+            crate::ui::panels::MAX_WIDTH
+        );
+        assert_eq!(
+            fresh.chrome.panels.inspector.side,
             crate::ui::panels::DockSide::Right,
             "missing = default"
         );
         assert_eq!(fresh.appearance.theme_id, "studio_navy");
         assert_eq!(fresh.visuals.sphere_scale, 0.2);
-        assert_eq!(fresh.toast_prefs, ToastPrefs::default());
+        assert_eq!(
+            fresh.chrome.single_key_shortcuts,
+            SingleKeyShortcutMode::Enabled,
+            "legacy JSON without single_key_shortcuts defaults to Enabled"
+        );
+        assert_eq!(fresh.chrome.toast_prefs, ToastPrefs::default());
         assert_eq!(UiPrefs::default().saved_lang(), None);
 
         // Out-of-range and NaN toast_prefs values are sanitized.
         let mut garbage = UiPrefs::default();
         garbage.toast_prefs.timeout_scale = f32::NAN;
         garbage.apply_to(&mut fresh);
-        assert_eq!(fresh.toast_prefs.timeout_scale, 1.0);
+        assert_eq!(fresh.chrome.toast_prefs.timeout_scale, 1.0);
         garbage.toast_prefs.timeout_scale = 999.0;
         garbage.apply_to(&mut fresh);
-        assert_eq!(fresh.toast_prefs.timeout_scale, 10.0);
+        assert_eq!(fresh.chrome.toast_prefs.timeout_scale, 10.0);
         garbage.toast_prefs.timeout_scale = 0.1;
         garbage.apply_to(&mut fresh);
-        assert_eq!(fresh.toast_prefs.timeout_scale, 1.0);
+        assert_eq!(fresh.chrome.toast_prefs.timeout_scale, 1.0);
     }
 
     #[test]
@@ -776,17 +914,68 @@ mod tests {
         let a = &builtin_presets()[2]; // water: has bond rules
         let b = &builtin_presets()[9]; // benchmark: none
         let mut old = StudioState::from_yaml(a.yaml, None, None, 1, UiLang::En).unwrap();
-        old.panels.workbench.width = 300.0;
+        old.chrome.panels.workbench.width = 300.0;
         old.appearance.theme_id = "linen".into();
+        old.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
         old.set_status("hello", false);
-        old.toast_prefs.timeout_scale = 5.0;
+        old.chrome.toast_prefs.timeout_scale = 5.0;
         let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
         old.carry_interface_to(&mut next);
-        assert_eq!(next.panels.workbench.width, 300.0);
+        assert_eq!(next.chrome.panels.workbench.width, 300.0);
         assert_eq!(next.appearance.theme_id, "linen");
-        assert_eq!(next.toasts.len(), 1);
-        assert_eq!(next.toast_prefs.timeout_scale, 5.0);
+        assert_eq!(
+            next.chrome.single_key_shortcuts,
+            SingleKeyShortcutMode::Disabled
+        );
+        assert_eq!(next.chrome.toasts.len(), 1);
+        assert_eq!(next.chrome.toast_prefs.timeout_scale, 5.0);
         assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
+    }
+
+    #[test]
+    fn single_key_shortcut_mode_formatting_and_cycle() {
+        assert_eq!(
+            SingleKeyShortcutMode::Enabled.cycle(),
+            SingleKeyShortcutMode::RequireAlt
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::RequireAlt.cycle(),
+            SingleKeyShortcutMode::Disabled
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::Disabled.cycle(),
+            SingleKeyShortcutMode::Enabled
+        );
+
+        assert_eq!(SingleKeyShortcutMode::Enabled.format_hint("R"), "R");
+        assert_eq!(SingleKeyShortcutMode::RequireAlt.format_hint("R"), "Alt+R");
+        assert_eq!(SingleKeyShortcutMode::Disabled.format_hint("R"), "");
+
+        assert_eq!(
+            SingleKeyShortcutMode::Enabled.format_pair_hint("1", "8", " – "),
+            "1 – 8"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::RequireAlt.format_pair_hint("1", "8", " – "),
+            "Alt+1 – Alt+8"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::Disabled.format_pair_hint("1", "8", " – "),
+            ""
+        );
+
+        assert_eq!(
+            SingleKeyShortcutMode::Enabled.format_tooltip("Reset simulation", "R"),
+            "Reset simulation (R)"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::RequireAlt.format_tooltip("Reset simulation", "R"),
+            "Reset simulation (Alt+R)"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::Disabled.format_tooltip("Reset simulation", "R"),
+            "Reset simulation"
+        );
     }
 
     #[test]
@@ -803,6 +992,32 @@ mod tests {
     }
 
     #[test]
+    fn studio_state_from_yaml_enforces_particle_and_species_limits() {
+        let at_limit = format!(
+            "simulation:\n  count: {MAX_PARTICLE_COUNT}\nparticles:\n  A:\n    mass: 1.0\n"
+        );
+        assert!(StudioState::from_yaml(&at_limit, None, None, 42, UiLang::En).is_ok());
+
+        let over_particles = format!(
+            "simulation:\n  count: {}\nparticles:\n  A:\n    mass: 1.0\n",
+            MAX_PARTICLE_COUNT + 1
+        );
+        let err = StudioState::from_yaml(&over_particles, None, None, 42, UiLang::En)
+            .err()
+            .expect("StudioState::from_yaml must reject particle count above limit");
+        assert!(err.to_string().contains(&MAX_PARTICLE_COUNT.to_string()));
+
+        let mut over_species = String::from("simulation:\n  count: 10\nparticles:\n");
+        for i in 0..=MAX_SPECIES_COUNT {
+            over_species.push_str(&format!("  S{i}:\n    mass: 1.0\n"));
+        }
+        let err = StudioState::from_yaml(&over_species, None, None, 42, UiLang::En)
+            .err()
+            .expect("StudioState::from_yaml must reject species count above limit");
+        assert!(err.to_string().contains(&MAX_SPECIES_COUNT.to_string()));
+    }
+
+    #[test]
     fn from_yaml_and_overrides_clamp_out_of_range_passes_per_frame() {
         let huge_yaml = r#"
 simulation:
@@ -816,17 +1031,17 @@ particles:
             StudioState::from_yaml(huge_yaml, None, None, 1, UiLang::En).expect("parse huge yaml");
         assert!(!huge_state.yaml_can_apply());
         assert_eq!(
-            huge_state.effective_config.simulation.passes_per_frame,
+            huge_state.sim.effective_config.simulation.passes_per_frame,
             MAX_PASSES_PER_FRAME
         );
         huge_state.recompute_effective();
         assert_eq!(
-            huge_state.effective_config.simulation.passes_per_frame,
+            huge_state.sim.effective_config.simulation.passes_per_frame,
             MAX_PASSES_PER_FRAME
         );
         huge_state.reset_all_overrides();
         assert_eq!(
-            huge_state.effective_config.simulation.passes_per_frame,
+            huge_state.sim.effective_config.simulation.passes_per_frame,
             MAX_PASSES_PER_FRAME
         );
 
@@ -841,14 +1056,20 @@ particles:
         let mut zero_state =
             StudioState::from_yaml(zero_yaml, None, None, 1, UiLang::En).expect("parse zero yaml");
         assert!(!zero_state.yaml_can_apply());
-        assert_eq!(zero_state.effective_config.simulation.passes_per_frame, 1);
+        assert_eq!(
+            zero_state.sim.effective_config.simulation.passes_per_frame,
+            1
+        );
 
         zero_state.set_param_override("simulation.passesPerFrame", 1e9);
         assert_eq!(
-            zero_state.effective_config.simulation.passes_per_frame,
+            zero_state.sim.effective_config.simulation.passes_per_frame,
             MAX_PASSES_PER_FRAME
         );
         zero_state.set_param_override("simulation.passesPerFrame", 0.0);
-        assert_eq!(zero_state.effective_config.simulation.passes_per_frame, 1);
+        assert_eq!(
+            zero_state.sim.effective_config.simulation.passes_per_frame,
+            1
+        );
     }
 }

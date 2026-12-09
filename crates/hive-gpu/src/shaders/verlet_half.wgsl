@@ -13,11 +13,6 @@ struct SimUniformsGpu {
     wall_cutoff: vec4<f32>,
     brush_pos: vec4<f32>,
     brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
 };
 
 struct ParticleGpu {
@@ -45,24 +40,6 @@ fn apply_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
     let oid = particles[id].p_meta.y;
     let cid = cluster_by_orig[oid];
     particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
-}
-
-fn pcg_hash(input: u32) -> u32 {
-    var state = input * 747796405u + 2891336453u;
-    var word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn rand_f32(seed: u32) -> f32 {
-    return f32(pcg_hash(seed)) / 4294967296.0;
-}
-
-fn rand_normal2(s0: u32, s1: u32) -> vec2<f32> {
-    let u1 = clamp(rand_f32(s0), 1e-6, 0.999999);
-    let u2 = rand_f32(s1);
-    let r = sqrt(-2.0 * log(u1));
-    let ang = 6.28318530718 * u2;
-    return vec2<f32>(r * cos(ang), r * sin(ang));
 }
 
 fn wrap_periodic(x: f32, size: f32) -> f32 {
@@ -180,10 +157,6 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Track unwrapped coordinates for exact MSD before wrapping/reflecting
     let raw_disp = pos - old_pos;
     var unwrapped = a_data.unwrapped_local.xyz + raw_disp;
-    if (!is_3d) {
-        unwrapped.z = 0.0;
-    }
-    a_data.unwrapped_local = vec4<f32>(unwrapped, a_data.unwrapped_local.w);
 
     // Apply boundary conditions
     let bx = max(uniforms.box_size.x, 1e-3);
@@ -211,16 +184,21 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
         unwrapped = pos;
     } else {
         // SoftWall: keep particles strictly inside the grid bounds if velocity carried them slightly out
-        pos.x = clamp(pos.x, 1e-4, bx - 1e-4);
-        pos.y = clamp(pos.y, 1e-4, by - 1e-4);
+        pos.x = clamp(pos.x, SOFT_WALL_CLAMP_EPS, max(bx - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
+        pos.y = clamp(pos.y, SOFT_WALL_CLAMP_EPS, max(by - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
         if (is_3d) {
-            pos.z = clamp(pos.z, 1e-4, bz - 1e-4);
+            pos.z = clamp(pos.z, SOFT_WALL_CLAMP_EPS, max(bz - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
         }
         unwrapped = pos;
     }
 
+    if (!is_3d) {
+        unwrapped.z = 0.0;
+    }
+
     p.pos_radius = vec4<f32>(pos, p.pos_radius.w);
     p.vel_inv_mass = vec4<f32>(vel, inv_mass);
+    a_data.unwrapped_local = vec4<f32>(unwrapped, a_data.unwrapped_local.w);
     particles[id] = p;
     aux[id] = a_data;
 }

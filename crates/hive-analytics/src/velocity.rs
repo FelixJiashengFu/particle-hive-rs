@@ -42,15 +42,16 @@ pub fn compute_velocity_histogram(snapshot: &ParticleSnapshot, bins: usize) -> V
     let mut mass_counts: HashMap<u32, usize> = HashMap::new();
 
     for i in 0..n {
-        let vel = snapshot.velocities[i];
-        let v2 = if snapshot.is_3d {
+        let vel = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
+        let raw_v2 = if snapshot.is_3d {
             (vel[0] as f64) * (vel[0] as f64)
                 + (vel[1] as f64) * (vel[1] as f64)
                 + (vel[2] as f64) * (vel[2] as f64)
         } else {
             (vel[0] as f64) * (vel[0] as f64) + (vel[1] as f64) * (vel[1] as f64)
         };
-        let v = if v2.is_finite() { v2.sqrt() } else { 0.0 };
+        let v2 = if raw_v2.is_finite() { raw_v2 } else { 0.0 };
+        let v = v2.sqrt();
         let type_id = snapshot.types.get(i).copied().unwrap_or(0) as usize;
         let mass = snapshot
             .species_masses
