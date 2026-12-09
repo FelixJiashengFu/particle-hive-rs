@@ -13,11 +13,6 @@ struct SimUniformsGpu {
     wall_cutoff: vec4<f32>,
     brush_pos: vec4<f32>,
     brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
 };
 
 struct ParticleGpu {
@@ -180,10 +175,6 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Track unwrapped coordinates for exact MSD before wrapping/reflecting
     let raw_disp = pos - old_pos;
     var unwrapped = a_data.unwrapped_local.xyz + raw_disp;
-    if (!is_3d) {
-        unwrapped.z = 0.0;
-    }
-    a_data.unwrapped_local = vec4<f32>(unwrapped, a_data.unwrapped_local.w);
 
     // Apply boundary conditions
     let bx = max(uniforms.box_size.x, 1e-3);
@@ -219,8 +210,13 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
         unwrapped = pos;
     }
 
+    if (!is_3d) {
+        unwrapped.z = 0.0;
+    }
+
     p.pos_radius = vec4<f32>(pos, p.pos_radius.w);
     p.vel_inv_mass = vec4<f32>(vel, inv_mass);
+    a_data.unwrapped_local = vec4<f32>(unwrapped, a_data.unwrapped_local.w);
     particles[id] = p;
     aux[id] = a_data;
 }
