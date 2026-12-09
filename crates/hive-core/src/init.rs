@@ -5,7 +5,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use rand_distr::StandardNormal;
 
-use crate::config::SimulationConfig;
+use crate::config::{SimulationConfig, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
 use crate::gpu_types::{AuxParticleGpu, ParticleGpu};
 
 /// A placed particle's position and radius.
@@ -29,12 +29,34 @@ fn sample_finite_coord(rng: &mut ChaCha8Rng, low: f32, dim: f32) -> f32 {
 
 /// Initializes particles deterministically from `config` and `seed`.
 pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedParticles {
+    try_init_particles(config, seed).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Initializes particles deterministically from `config` and `seed`, enforcing particle/species
+/// limits and using fallible reservations to prevent unchecked OOM aborts.
+pub fn try_init_particles(
+    config: &SimulationConfig,
+    seed: u64,
+) -> anyhow::Result<InitializedParticles> {
+    if config.simulation.count > MAX_PARTICLE_COUNT {
+        anyhow::bail!(
+            "Particle count ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+            config.simulation.count
+        );
+    }
+    if config.particles.len() > MAX_SPECIES_COUNT {
+        anyhow::bail!(
+            "Species count ({}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+            config.particles.len()
+        );
+    }
+
     let count = config.simulation.count as usize;
     if count == 0 || config.particles.is_empty() {
-        return InitializedParticles {
+        return Ok(InitializedParticles {
             particles: Vec::new(),
             aux: Vec::new(),
-        };
+        });
     }
 
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -69,12 +91,19 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
         .iter()
         .map(|s| finite_weight(s.def.distribution))
         .sum();
-    let mut counts = vec![0usize; config.particles.len()];
+    let mut counts = Vec::new();
+    counts
+        .try_reserve_exact(config.particles.len())
+        .map_err(|e| anyhow::anyhow!("Failed to allocate species counts buffer: {e}"))?;
+    counts.resize(config.particles.len(), 0usize);
     if !total_weight.is_finite() || total_weight <= 0.0 {
         counts[0] = count;
     } else {
         let mut assigned = 0usize;
-        let mut remainders: Vec<(usize, f64)> = Vec::with_capacity(config.particles.len());
+        let mut remainders: Vec<(usize, f64)> = Vec::new();
+        remainders
+            .try_reserve_exact(config.particles.len())
+            .map_err(|e| anyhow::anyhow!("Failed to allocate species remainder buffer: {e}"))?;
         for (i, s) in config.particles.iter().enumerate() {
             let exact = count as f64 * (finite_weight(s.def.distribution) / total_weight);
             let base = exact.floor() as usize;
@@ -89,7 +118,10 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
     }
 
     // Build species ID sequence and shuffle so species are spatially well-mixed.
-    let mut type_ids = Vec::with_capacity(count);
+    let mut type_ids = Vec::new();
+    type_ids
+        .try_reserve_exact(count)
+        .map_err(|e| anyhow::anyhow!("Failed to allocate type IDs for {count} particles: {e}"))?;
     for (sp_idx, &c) in counts.iter().enumerate() {
         type_ids.resize(type_ids.len() + c, sp_idx as u32);
     }
@@ -115,8 +147,14 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
     // Placed positions with their radii, bucketed by cell, for the anti-overlap check.
     let mut occupied: HashMap<(i32, i32, i32), Vec<PlacedSite>> = HashMap::new();
 
-    let mut particles = Vec::with_capacity(count);
-    let mut aux = Vec::with_capacity(count);
+    let mut particles = Vec::new();
+    particles
+        .try_reserve_exact(count)
+        .map_err(|e| anyhow::anyhow!("Failed to allocate {count} particles: {e}"))?;
+    let mut aux = Vec::new();
+    aux.try_reserve_exact(count).map_err(|e| {
+        anyhow::anyhow!("Failed to allocate auxiliary data for {count} particles: {e}")
+    })?;
 
     for (orig_id, &type_id) in type_ids.iter().enumerate() {
         let def = &config.particles[type_id as usize].def;
@@ -267,5 +305,5 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
         }
     }
 
-    InitializedParticles { particles, aux }
+    Ok(InitializedParticles { particles, aux })
 }

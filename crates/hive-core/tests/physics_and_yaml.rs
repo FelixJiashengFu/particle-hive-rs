@@ -880,6 +880,98 @@ bond_rules:
 }
 
 #[test]
+fn particle_and_species_limit_validation_and_allocation_guards() {
+    use hive_core::{
+        ensure_valid_config, try_init_particles, ParticleDef, SpeciesSpec, MAX_PARTICLE_COUNT,
+        MAX_SPECIES_COUNT,
+    };
+
+    let make_cfg = |count: u32, species_count: usize| {
+        let mut cfg = parse_yaml_config(
+            "simulation:\n  count: 10\n  dT: 0.002\n  minGridSize: 5.0\n  size:\n    width: 100\n    height: 100\nparticles:\n  S0:\n    mass: 1.0\n",
+        )
+        .unwrap();
+        cfg.simulation.count = count;
+        cfg.particles = (0..species_count)
+            .map(|i| SpeciesSpec {
+                name: format!("S{i}"),
+                def: ParticleDef::default(),
+            })
+            .collect();
+        cfg
+    };
+
+    // Below and at MAX_PARTICLE_COUNT pass validation
+    for count in [MAX_PARTICLE_COUNT - 1, MAX_PARTICLE_COUNT] {
+        let cfg = make_cfg(count, 1);
+        let msgs = validate_config(&cfg);
+        assert!(
+            !msgs.iter().any(|m| m.level == ValidationLevel::Error),
+            "expected count={count} to be valid, got: {msgs:?}"
+        );
+        assert!(ensure_valid_config(&cfg).is_ok());
+    }
+
+    // Above MAX_PARTICLE_COUNT fails validation and try_init_particles without allocating
+    for count in [MAX_PARTICLE_COUNT + 1, 2_000_000_000] {
+        let cfg = make_cfg(count, 1);
+        let msgs = validate_config(&cfg);
+        let err = msgs
+            .iter()
+            .find(|m| m.level == ValidationLevel::Error)
+            .expect("expected validation error for excessive particle count");
+        assert!(err.message.contains(&count.to_string()));
+        assert!(err.message.contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(ensure_valid_config(&cfg).is_err());
+
+        let init_err = try_init_particles(&cfg, 42)
+            .err()
+            .expect("try_init_particles must reject excessive particle count");
+        assert!(init_err
+            .to_string()
+            .contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(CpuSimulation::try_new(&cfg, 42).is_err());
+    }
+
+    // Below and at MAX_SPECIES_COUNT pass validation and pair table creation
+    for species_count in [MAX_SPECIES_COUNT - 1, MAX_SPECIES_COUNT] {
+        let cfg = make_cfg(10, species_count);
+        let msgs = validate_config(&cfg);
+        assert!(
+            !msgs.iter().any(|m| m.level == ValidationLevel::Error),
+            "expected species_count={species_count} to be valid, got: {msgs:?}"
+        );
+        assert!(ensure_valid_config(&cfg).is_ok());
+        let table = cfg
+            .try_to_gpu_pair_table()
+            .expect("pair table within limit should succeed");
+        assert_eq!(table.len(), species_count * species_count);
+    }
+
+    // Above MAX_SPECIES_COUNT fails validation, try_to_gpu_pair_table, and try_init_particles
+    for species_count in [MAX_SPECIES_COUNT + 1, 5000] {
+        let cfg = make_cfg(10, species_count);
+        let msgs = validate_config(&cfg);
+        let err = msgs
+            .iter()
+            .find(|m| m.level == ValidationLevel::Error)
+            .expect("expected validation error for excessive species count");
+        assert!(err.message.contains(&species_count.to_string()));
+        assert!(err.message.contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(ensure_valid_config(&cfg).is_err());
+
+        let pair_err = cfg
+            .try_to_gpu_pair_table()
+            .expect_err("try_to_gpu_pair_table must reject excessive species count");
+        assert!(pair_err
+            .to_string()
+            .contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(try_init_particles(&cfg, 42).is_err());
+        assert!(CpuSimulation::try_new(&cfg, 42).is_err());
+    }
+}
+
+#[test]
 fn validate_config_rejects_non_finite_floats_without_panicking() {
     for literal in [".inf", "-.inf", ".nan"] {
         let yaml = format!(

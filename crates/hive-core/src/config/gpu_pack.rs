@@ -9,6 +9,7 @@ use crate::gpu_types::{
 
 use super::reflection::{get_param_any, get_param_opt, normalize_ident};
 use super::schema::{ForceKind, SimulationConfig};
+use super::MAX_SPECIES_COUNT;
 
 impl SimulationConfig {
     pub fn to_gpu_uniforms(&self, step_index: u64, rng_seed: u32) -> SimUniformsGpu {
@@ -145,11 +146,29 @@ impl SimulationConfig {
     }
 
     pub fn to_gpu_pair_table(&self) -> Vec<PairInteractionGpu> {
+        self.try_to_gpu_pair_table()
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Builds the `n * n` GPU pairwise interaction table with species-limit and overflow guards.
+    pub fn try_to_gpu_pair_table(&self) -> anyhow::Result<Vec<PairInteractionGpu>> {
         let n = self.particles.len();
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let mut table = vec![PairInteractionGpu::default(); n * n];
+        if n > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "Species count ({n}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT})."
+            );
+        }
+        let total = n
+            .checked_mul(n)
+            .ok_or_else(|| anyhow::anyhow!("Pair table size overflow for {n} species."))?;
+        let mut table = Vec::new();
+        table.try_reserve_exact(total).map_err(|e| {
+            anyhow::anyhow!("Failed to allocate pair table for {n} species ({total} entries): {e}")
+        })?;
+        table.resize(total, PairInteractionGpu::default());
 
         for rule in &self.pairwise {
             let (Some(a), Some(b)) = (
@@ -308,7 +327,7 @@ impl SimulationConfig {
             }
         }
 
-        table
+        Ok(table)
     }
 
     pub fn to_gpu_reactions(&self) -> Vec<ReactionRuleGpu> {

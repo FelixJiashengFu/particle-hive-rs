@@ -85,15 +85,33 @@ pub fn reload_simulation_from_yaml(
                 );
                 return false;
             }
+            // Reload from the new config first: if the GPU rejects it (limits, allocation),
+            // the current simulation and interface state stay untouched.
+            let reloaded = match sim.reload_config(
+                &new_state.sim.effective_config,
+                &RuntimeOverrides::default(),
+                new_state.sim.seed,
+            ) {
+                Ok(Ok(snap_stats)) => Some(snap_stats),
+                Ok(Err(err)) => {
+                    state.set_status(
+                        format!(
+                            "{}: {err:#}",
+                            lang.tr("YAML 加载失败", "Failed to load YAML")
+                        ),
+                        true,
+                    );
+                    return false;
+                }
+                Err(err) => {
+                    sim.report_lock_error(state, &err);
+                    None
+                }
+            };
             state.carry_interface_to(&mut new_state);
             *state = new_state;
-            match sim.reload_config(
-                &state.sim.effective_config,
-                &RuntimeOverrides::default(),
-                state.sim.seed,
-            ) {
-                Ok((snap, stats)) => restart_after_reload(state, sim, analytics, snap, stats),
-                Err(err) => sim.report_lock_error(state, &err),
+            if let Some((snap, stats)) = reloaded {
+                restart_after_reload(state, sim, analytics, snap, stats);
             }
             if reset_camera {
                 camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
@@ -154,7 +172,7 @@ pub fn load_preset(
     layout: Option<&StudioLayout>,
     preset: &'static PresetInfo,
 ) {
-    reload_simulation_from_yaml(
+    if !reload_simulation_from_yaml(
         state,
         sim,
         camera,
@@ -164,7 +182,9 @@ pub fn load_preset(
         Some(preset.id.to_string()),
         None,
         true,
-    );
+    ) {
+        return;
+    }
     let lang = state.chrome.lang;
     let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
     state.notify(
@@ -181,7 +201,15 @@ pub fn reset_simulation(
     let cfg = state.sim.base_config.clone();
     let ov = effective_overrides_for_gpu(state, 0);
     match sim.reload_config(&cfg, &ov, state.sim.seed) {
-        Ok((snap, stats)) => {
+        Ok(Err(err)) => {
+            let lang = state.chrome.lang;
+            state.set_status(
+                format!("{}: {err:#}", lang.tr("重置失败", "Reset failed")),
+                true,
+            );
+            return;
+        }
+        Ok(Ok((snap, stats))) => {
             let need_order =
                 state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP;
             restart_after_reload(state, sim, analytics, snap, stats);

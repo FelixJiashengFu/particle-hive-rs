@@ -1271,7 +1271,8 @@ interactions:
     // 2. Generation tagging on reload_config: in-flight readback is dropped safely.
     let gen_before = gpu.buffer_generation();
     assert!(gpu.request_snapshot_readback());
-    gpu.reload_config(&cfg, 456);
+    gpu.reload_config(&cfg, 456)
+        .expect("reload_config should succeed");
     assert_ne!(gpu.buffer_generation(), gen_before);
     assert!(
         !gpu.has_inflight_snapshot_readback(),

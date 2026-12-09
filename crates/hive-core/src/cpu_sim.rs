@@ -8,7 +8,7 @@ use crate::config::{
 use crate::gpu_types::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SpeciesGpu,
 };
-use crate::init::init_particles;
+use crate::init::{init_particles, try_init_particles};
 use crate::potentials::{
     derive_rng_seed, eval_individual_forces, eval_pairwise_entry, rand_f32, rand_normal3,
     stillinger_weber_three_body_precomputed, tersoff_cutoff, wca, SwPrecomputedPair,
@@ -240,7 +240,13 @@ pub struct CpuSimulation {
 
 impl CpuSimulation {
     pub fn new(config: &SimulationConfig, seed: u64) -> Self {
-        let init = init_particles(config, seed);
+        Self::try_new(config, seed).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Creates a `CpuSimulation` while enforcing particle/species limits and fallible allocations.
+    pub fn try_new(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
+        let init = try_init_particles(config, seed)?;
+        let pair_table = config.try_to_gpu_pair_table()?;
         let mut sim = Self {
             base_config: config.clone(),
             effective_config: config.clone(),
@@ -248,7 +254,7 @@ impl CpuSimulation {
             particles: init.particles,
             aux: init.aux,
             species_gpu: config.to_gpu_species(),
-            pair_table: config.to_gpu_pair_table(),
+            pair_table,
             reactions_gpu: config.to_gpu_reactions(),
             step: 0,
             sim_time: 0.0,
@@ -257,7 +263,7 @@ impl CpuSimulation {
             last_virial: 0.0,
         };
         sim.initialize_forces();
-        sim
+        Ok(sim)
     }
 
     pub fn config(&self) -> &SimulationConfig {

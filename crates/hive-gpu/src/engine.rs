@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use hive_core::{
-    init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu, ParticleGpu,
-    ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu, SimulationConfig,
-    SpeciesGpu, ThermostatMode,
+    try_init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu,
+    ParticleGpu, ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu,
+    SimulationConfig, SpeciesGpu, ThermostatMode, MAX_PARTICLE_COUNT,
 };
 use pollster::block_on;
 
@@ -80,7 +80,7 @@ impl GpuSimulation {
     ) -> anyhow::Result<Self> {
         let mut pipelines = ComputePipelines::new(&device);
         let effective_config = config.clone();
-        let init = init_particles(&effective_config, seed);
+        let init = try_init_particles(&effective_config, seed)?;
         let particle_count = init.particles.len() as u32;
         let (_, grid_cells) = effective_config.effective_grid();
         let total_cells = grid_cells[0]
@@ -88,7 +88,7 @@ impl GpuSimulation {
             .saturating_mul(grid_cells[2]);
 
         let species_data = effective_config.to_gpu_species();
-        let pair_data = effective_config.to_gpu_pair_table();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
         let rxn_data = effective_config.to_gpu_reactions();
 
         let buffers = GpuBuffers::allocate(
@@ -99,7 +99,7 @@ impl GpuSimulation {
             species_data.len(),
             rxn_data.len(),
             total_cells,
-        );
+        )?;
 
         let has_convert_to = effective_config
             .particles
@@ -159,7 +159,7 @@ impl GpuSimulation {
             .saturating_mul(grid_cells[2]);
 
         let species_data = effective_config.to_gpu_species();
-        let pair_data = effective_config.to_gpu_pair_table();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
         let rxn_data = effective_config.to_gpu_reactions();
 
         let buffers = GpuBuffers::allocate(
@@ -170,7 +170,7 @@ impl GpuSimulation {
             species_data.len(),
             rxn_data.len(),
             total_cells,
-        );
+        )?;
 
         let has_convert_to = effective_config
             .particles
@@ -683,25 +683,13 @@ impl GpuSimulation {
             .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
     }
 
-    pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) {
-        self.base_config = config.clone();
-        self.effective_config = config.apply_overrides(&self.overrides);
-        let init = init_particles(&self.effective_config, seed);
-        self.particle_count = init.particles.len() as u32;
-        self.next_orig_id = self.particle_count;
-        self.has_convert_to = self
-            .effective_config
-            .particles
-            .iter()
-            .any(|p| p.def.convert_to.is_some());
-        self.step_count = 0;
-        self.sim_time = 0.0;
-        self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
-
-        let species_data = self.effective_config.to_gpu_species();
-        let pair_data = self.effective_config.to_gpu_pair_table();
-        let rxn_data = self.effective_config.to_gpu_reactions();
-        let (_, grid_cells) = self.effective_config.effective_grid();
+    pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) -> anyhow::Result<()> {
+        let effective_config = config.apply_overrides(&self.overrides);
+        let init = try_init_particles(&effective_config, seed)?;
+        let species_data = effective_config.to_gpu_species();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let rxn_data = effective_config.to_gpu_reactions();
+        let (_, grid_cells) = effective_config.effective_grid();
         let total_cells = grid_cells[0]
             .saturating_mul(grid_cells[1])
             .saturating_mul(grid_cells[2]);
@@ -719,7 +707,7 @@ impl GpuSimulation {
                 species_data.len(),
                 rxn_data.len(),
                 total_cells,
-            );
+            )?;
         } else if total_cells != self.buffers.total_cells {
             self.buffers.refresh_prefix_sum_count(
                 &self.device,
@@ -734,6 +722,19 @@ impl GpuSimulation {
         self.snapshot_ring.clear();
         self.inspect_ring.clear();
 
+        self.base_config = config.clone();
+        self.effective_config = effective_config;
+        self.particle_count = init.particles.len() as u32;
+        self.next_orig_id = self.particle_count;
+        self.has_convert_to = self
+            .effective_config
+            .particles
+            .iter()
+            .any(|p| p.def.convert_to.is_some());
+        self.step_count = 0;
+        self.sim_time = 0.0;
+        self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
+
         self.upload_initial_buffers(
             &init.particles,
             &init.aux,
@@ -742,6 +743,7 @@ impl GpuSimulation {
             &rxn_data,
         );
         self.initialize_forces();
+        Ok(())
     }
 
     /// Spawns an additional particle at `pos` with velocity `vel`, returning its assigned `orig_id`.
@@ -774,6 +776,10 @@ impl GpuSimulation {
         self.next_orig_id = self.next_orig_id.saturating_add(1);
         let old_count = self.particle_count as usize;
         let new_count = old_count + 1;
+        if new_count > MAX_PARTICLE_COUNT as usize {
+            self.next_orig_id = orig_id;
+            return 0;
+        }
 
         if new_count > self.buffers.particle_cap {
             let snap_particles = self.readback_raw_particles();
@@ -783,8 +789,10 @@ impl GpuSimulation {
                 self.next_orig_id = orig_id;
                 return 0;
             }
-            let new_cap = (self.buffers.particle_cap * 2).max(new_count);
-            self.buffers = GpuBuffers::allocate(
+            let new_cap = (self.buffers.particle_cap.saturating_mul(2))
+                .max(new_count)
+                .min(MAX_PARTICLE_COUNT as usize);
+            let Ok(new_buffers) = GpuBuffers::allocate(
                 &self.device,
                 &self.queue,
                 &mut self.pipelines,
@@ -792,7 +800,11 @@ impl GpuSimulation {
                 self.buffers.species_cap,
                 self.buffers.reaction_cap,
                 self.buffers.total_cells,
-            );
+            ) else {
+                self.next_orig_id = orig_id;
+                return 0;
+            };
+            self.buffers = new_buffers;
             self.buffer_generation = self.buffer_generation.wrapping_add(1);
             self.snapshot_ring.clear();
             self.inspect_ring.clear();

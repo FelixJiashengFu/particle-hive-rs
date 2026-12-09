@@ -91,6 +91,10 @@ impl<T> SimMutex<T> {
 /// Shared lock-safe handle to the live [`GpuSimulation`].
 pub type GpuSimHandle = SimMutex<GpuSimulation>;
 
+/// A reload either yields the fresh snapshot and stats, or the reason the new config was
+/// rejected (allocation or limit guard); the previous simulation is then left running.
+pub type ReloadResult = anyhow::Result<(ParticleSnapshot, GpuStatsOut)>;
+
 /// Completed non-blocking GPU readbacks polled once per frame.
 pub struct AsyncReadbacks {
     pub snapshot: Option<RawSnapshotReadback>,
@@ -111,7 +115,7 @@ pub trait SimulationBackend {
         config: &SimulationConfig,
         overrides: &RuntimeOverrides,
         seed: u64,
-    ) -> Result<(ParticleSnapshot, GpuStatsOut), SimLockError>;
+    ) -> Result<ReloadResult, SimLockError>;
     fn spawn_particle(
         &self,
         species_idx: usize,
@@ -179,11 +183,11 @@ impl SimulationBackend for GpuSimHandle {
         config: &SimulationConfig,
         overrides: &RuntimeOverrides,
         seed: u64,
-    ) -> Result<(ParticleSnapshot, GpuStatsOut), SimLockError> {
+    ) -> Result<ReloadResult, SimLockError> {
         self.with_sim("reload_config", |sim| {
             sim.update_overrides(overrides);
-            sim.reload_config(config, seed);
-            (sim.readback_snapshot(), sim.readback_stats())
+            sim.reload_config(config, seed)?;
+            Ok((sim.readback_snapshot(), sim.readback_stats()))
         })
     }
 
@@ -451,7 +455,7 @@ pub mod mock {
             config: &SimulationConfig,
             overrides: &RuntimeOverrides,
             _seed: u64,
-        ) -> Result<(ParticleSnapshot, GpuStatsOut), SimLockError> {
+        ) -> Result<ReloadResult, SimLockError> {
             let mut g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
@@ -464,7 +468,7 @@ pub mod mock {
             g.log.overrides.push(overrides.clone());
             g.log.reloads += 1;
             g.buffer_generation += 1;
-            Ok((g.snapshot.clone(), g.stats))
+            Ok(Ok((g.snapshot.clone(), g.stats)))
         }
 
         fn spawn_particle(

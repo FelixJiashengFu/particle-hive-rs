@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use bytemuck::{Pod, Zeroable};
 use hive_core::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu, MAX_GRID_CELLS,
+    SpeciesGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
 };
 use wgpu::util::DeviceExt;
 
@@ -579,13 +579,79 @@ impl GpuBuffers {
         species_count: usize,
         reaction_count: usize,
         total_cells: u32,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
+        if particle_count > MAX_PARTICLE_COUNT as usize {
+            anyhow::bail!(
+                "GPU particle count ({particle_count}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT})."
+            );
+        }
+        if species_count > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "GPU species count ({species_count}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT})."
+            );
+        }
+
         let particle_cap = particle_count.max(64);
         let species_cap = species_count.max(1);
         let reaction_cap = reaction_count.max(1);
         let cell_cap = total_cells.clamp(1, MAX_GRID_CELLS);
 
-        let align = (device.limits().min_uniform_buffer_offset_alignment as u64).max(256);
+        let limits = device.limits();
+        let max_buf = limits.max_buffer_size;
+        let max_storage = limits.max_storage_buffer_binding_size;
+        let max_allowed = max_buf.min(max_storage);
+
+        let checked_bytes = |count: usize, elem_size: usize, label: &str| -> anyhow::Result<u64> {
+            let bytes = (count as u64)
+                .checked_mul(elem_size as u64)
+                .ok_or_else(|| anyhow::anyhow!("GPU buffer `{label}` byte size overflow."))?;
+            if bytes > max_allowed {
+                anyhow::bail!(
+                    "GPU buffer `{label}` requires {bytes} bytes, exceeding device limit ({max_allowed} bytes)."
+                );
+            }
+            Ok(bytes)
+        };
+
+        let p_bytes = checked_bytes(
+            particle_cap,
+            std::mem::size_of::<ParticleGpu>(),
+            "particles",
+        )?;
+        let a_bytes = checked_bytes(particle_cap, std::mem::size_of::<AuxParticleGpu>(), "aux")?;
+        let c_bytes = checked_bytes(
+            particle_cap,
+            std::mem::size_of::<[f32; 4]>(),
+            "particle_colors",
+        )?;
+        let f_bytes = checked_bytes(particle_cap, 4, "particle_scalars")?;
+        let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
+        let partial_stats_bytes = num_wg_256
+            .checked_mul(16)
+            .ok_or_else(|| anyhow::anyhow!("GPU buffer `partial_stats` byte size overflow."))?;
+        let partial_minmax_bytes = num_wg_256
+            .checked_mul(8)
+            .ok_or_else(|| anyhow::anyhow!("GPU buffer `partial_minmax` byte size overflow."))?;
+        let species_bytes = checked_bytes(
+            species_cap,
+            std::mem::size_of::<SpeciesGpu>(),
+            "species_buf",
+        )?;
+        let pair_entries = species_cap.checked_mul(species_cap).ok_or_else(|| {
+            anyhow::anyhow!("GPU pair table entry count overflow for {species_cap} species.")
+        })?;
+        let pair_table_bytes = checked_bytes(
+            pair_entries,
+            std::mem::size_of::<PairInteractionGpu>(),
+            "pair_table_buf",
+        )?;
+        let reaction_bytes = checked_bytes(
+            reaction_cap,
+            std::mem::size_of::<ReactionRuleGpu>(),
+            "reactions_buf",
+        )?;
+
+        let align = (limits.min_uniform_buffer_offset_alignment as u64).max(256);
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
         let uniform_stride = align.max(sim_u_sz.div_ceil(align) * align);
 
@@ -623,12 +689,6 @@ impl GpuBuffers {
             })
         };
 
-        let p_bytes = (particle_cap * std::mem::size_of::<ParticleGpu>()) as u64;
-        let a_bytes = (particle_cap * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        let c_bytes = (particle_cap * std::mem::size_of::<[f32; 4]>()) as u64;
-        let f_bytes = (particle_cap * 4) as u64;
-        let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
-
         let particles_a = mk_rw("particles_a", p_bytes, true);
         let particles_b = mk_rw("particles_b", p_bytes, true);
         let aux_a = mk_rw("aux_a", a_bytes, true);
@@ -643,25 +703,13 @@ impl GpuBuffers {
         let cell_offsets = mk_rw("cell_offsets", grid_bytes, true);
         let cell_cursor = mk_rw("cell_cursor", grid_bytes, false);
 
-        let species = mk_rw(
-            "species_buf",
-            (species_cap * std::mem::size_of::<SpeciesGpu>()) as u64,
-            false,
-        );
-        let pair_table = mk_rw(
-            "pair_table_buf",
-            (species_cap * species_cap * std::mem::size_of::<PairInteractionGpu>()) as u64,
-            false,
-        );
-        let reactions = mk_rw(
-            "reactions_buf",
-            (reaction_cap * std::mem::size_of::<ReactionRuleGpu>()) as u64,
-            false,
-        );
+        let species = mk_rw("species_buf", species_bytes, false);
+        let pair_table = mk_rw("pair_table_buf", pair_table_bytes, false);
+        let reactions = mk_rw("reactions_buf", reaction_bytes, false);
         let reaction_claims = mk_rw("reaction_claims", f_bytes, false);
 
-        let partial_stats = mk_rw("partial_stats", num_wg_256 * 16, false);
-        let partial_minmax = mk_rw("partial_minmax", num_wg_256 * 8, false);
+        let partial_stats = mk_rw("partial_stats", partial_stats_bytes, false);
+        let partial_minmax = mk_rw("partial_minmax", partial_minmax_bytes, false);
         let stats_out = mk_rw("stats_out", std::mem::size_of::<GpuStatsOut>() as u64, true);
         let stats_readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stats_readback"),
@@ -1025,7 +1073,7 @@ impl GpuBuffers {
             cell_cap,
         );
 
-        Self {
+        Ok(Self {
             particle_cap,
             species_cap,
             reaction_cap,
@@ -1068,7 +1116,7 @@ impl GpuBuffers {
             bg_bonds,
             bg_pick,
             prefix_sum_dispatch,
-        }
+        })
     }
 
     pub fn refresh_prefix_sum_count(

@@ -4,7 +4,7 @@ use std::time::Instant;
 use clap::ValueEnum;
 use hive_core::{
     parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
-    ValidationMessage, MAX_PASSES_PER_FRAME,
+    ValidationMessage, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -289,6 +289,18 @@ impl StudioState {
         lang: UiLang,
     ) -> anyhow::Result<Self> {
         let cfg = parse_yaml_config(yaml)?;
+        if cfg.simulation.count > MAX_PARTICLE_COUNT {
+            anyhow::bail!(
+                "`simulation.count` ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+                cfg.simulation.count
+            );
+        }
+        if cfg.particles.len() > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "`particles` defines {} species, exceeding the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+                cfg.particles.len()
+            );
+        }
         let validation = validate_config(&cfg);
         let has_bonds = !cfg.bond_rules.is_empty();
         let annealing_enabled = !cfg.annealing.is_empty();
@@ -837,6 +849,32 @@ mod tests {
             let diff = (c0[0] - c1[0]).abs() + (c0[1] - c1[1]).abs() + (c0[2] - c1[2]).abs();
             assert!(diff > 0.1, "colormap {map:?} endpoints too similar");
         }
+    }
+
+    #[test]
+    fn studio_state_from_yaml_enforces_particle_and_species_limits() {
+        let at_limit = format!(
+            "simulation:\n  count: {MAX_PARTICLE_COUNT}\nparticles:\n  A:\n    mass: 1.0\n"
+        );
+        assert!(StudioState::from_yaml(&at_limit, None, None, 42, UiLang::En).is_ok());
+
+        let over_particles = format!(
+            "simulation:\n  count: {}\nparticles:\n  A:\n    mass: 1.0\n",
+            MAX_PARTICLE_COUNT + 1
+        );
+        let err = StudioState::from_yaml(&over_particles, None, None, 42, UiLang::En)
+            .err()
+            .expect("StudioState::from_yaml must reject particle count above limit");
+        assert!(err.to_string().contains(&MAX_PARTICLE_COUNT.to_string()));
+
+        let mut over_species = String::from("simulation:\n  count: 10\nparticles:\n");
+        for i in 0..=MAX_SPECIES_COUNT {
+            over_species.push_str(&format!("  S{i}:\n    mass: 1.0\n"));
+        }
+        let err = StudioState::from_yaml(&over_species, None, None, 42, UiLang::En)
+            .err()
+            .expect("StudioState::from_yaml must reject species count above limit");
+        assert!(err.to_string().contains(&MAX_SPECIES_COUNT.to_string()));
     }
 
     #[test]

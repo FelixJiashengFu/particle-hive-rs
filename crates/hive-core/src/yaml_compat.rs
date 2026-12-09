@@ -6,7 +6,8 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::config::{
     split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
     PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
-    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PASSES_PER_FRAME,
+    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME,
+    MAX_SPECIES_COUNT,
 };
 
 /// Maximum allowed YAML input size (1 MiB) to prevent memory exhaustion on untrusted configs.
@@ -967,6 +968,26 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         });
     }
 
+    if cfg.simulation.count > MAX_PARTICLE_COUNT {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`simulation.count` ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+                cfg.simulation.count
+            ),
+        });
+    }
+
+    if cfg.particles.len() > MAX_SPECIES_COUNT {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`particles` defines {} species, exceeding the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+                cfg.particles.len()
+            ),
+        });
+    }
+
     if check_finite(&mut msgs, "simulation.dT", cfg.simulation.dt) {
         if cfg.simulation.dt <= 0.0 {
             msgs.push(ValidationMessage {
@@ -1297,4 +1318,21 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     }
 
     msgs
+}
+
+/// Returns `Ok(())` if `validate_config(cfg)` emits no `ValidationLevel::Error` diagnostics,
+/// or an error listing all blocking validation errors.
+pub fn ensure_valid_config(cfg: &SimulationConfig) -> Result<()> {
+    let errors: Vec<String> = validate_config(cfg)
+        .into_iter()
+        .filter(|m| m.level == ValidationLevel::Error)
+        .map(|m| m.message)
+        .collect();
+    if !errors.is_empty() {
+        anyhow::bail!(
+            "Configuration validation failed:\n  - {}",
+            errors.join("\n  - ")
+        );
+    }
+    Ok(())
 }
