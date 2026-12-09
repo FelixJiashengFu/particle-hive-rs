@@ -10,7 +10,7 @@ use hive_analytics::{
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
-    RuntimeOverrides, ThermostatMode,
+    RuntimeOverrides, ThermostatMode, MAX_PASSES_PER_FRAME,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -24,7 +24,7 @@ use crate::analytics_worker::{
 };
 use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs};
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
-use crate::config_io::LoadedConfig;
+use crate::config_io::{read_yaml_file_bounded, LoadedConfig};
 use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
@@ -36,7 +36,7 @@ use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{preset_text, studio_window_title, UiLang};
 use crate::ui::inspect_overlay::{show_inspector, InspectAction};
-use crate::ui::palette::{show_help, show_palette, PaletteState};
+use crate::ui::palette::{show_help, show_palette, ModalFocusState, PaletteState};
 use crate::ui::panels::{self, DockSide, PanelId};
 use crate::ui::params_tab::show_params_tab;
 use crate::ui::presets_tab::show_presets_tab;
@@ -50,6 +50,9 @@ static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 /// The NVE energy-drift readout measures from the first sample at or after this step.
 const ENERGY_REFERENCE_STEP: u64 = 200;
+
+/// Particle count cap for automatic / distribution-refresh heavy analytics (RDF, order).
+const HEAVY_ANALYTICS_PARTICLE_CAP: usize = 12_000;
 
 /// How long a camera move (fit, view presets) glides.
 const CAMERA_GLIDE: Duration = Duration::from_millis(480);
@@ -193,6 +196,7 @@ pub struct StudioApp {
     last_analytics_poll: Instant,
     last_inspect_poll: Instant,
     palette: PaletteState,
+    help_focus: ModalFocusState,
     studio_shot: PendingResult,
 
     gui_args: GuiArgs,
@@ -298,9 +302,13 @@ impl StudioApp {
             state.panels.apply_preset(layout.to_preset());
         }
         let mut palette = PaletteState::default();
+        let mut help_focus = ModalFocusState::default();
         match gui_args.ui_demo {
-            Some(UiDemo::Palette) => palette.open(),
-            Some(UiDemo::Help) => state.help_open = true,
+            Some(UiDemo::Palette) => palette.open(&cc.egui_ctx),
+            Some(UiDemo::Help) => {
+                state.help_open = true;
+                help_focus.on_open(&cc.egui_ctx);
+            }
             Some(UiDemo::Analytics) => state.right_tab = RightTab::Analytics,
             Some(UiDemo::Brush) => state.active_tool = InteractiveTool::Vortex,
             Some(UiDemo::Appearance) => state.right_tab = RightTab::Appearance,
@@ -391,6 +399,7 @@ impl StudioApp {
             last_analytics_poll: Instant::now(),
             last_inspect_poll: Instant::now(),
             palette,
+            help_focus,
             studio_shot: Arc::new(Mutex::new(None)),
             gui_args,
             screenshot_requested: false,
@@ -533,13 +542,15 @@ impl StudioApp {
             self.restart_analytics(&snap, stats);
             self.analytics_worker
                 .reset_for_generation(gen_id, Arc::clone(&snap));
-            if self.state.analytics.auto_order && snap.len() <= 12_000 {
+            let need_order =
+                self.state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP;
+            self.cached_snapshot = Some(snap);
+            if need_order {
                 self.dispatch_targeted_analytics(TargetedFlags {
                     order: true,
                     ..Default::default()
                 });
             }
-            self.cached_snapshot = Some(snap);
         }
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
@@ -712,7 +723,7 @@ impl StudioApp {
             .add_filter("YAML Config", &["yml", "yaml"])
             .pick_file()
         {
-            match std::fs::read_to_string(&path) {
+            match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
                     self.state.notify(
@@ -878,11 +889,12 @@ impl StudioApp {
             .set_file_name("summary.json")
             .save_file()
         {
-            let snap = if let Ok(sim) = self.gpu_sim.lock() {
-                sim.readback_snapshot()
+            let (snap, stats) = if let Ok(sim) = self.gpu_sim.lock() {
+                (sim.readback_snapshot(), sim.readback_stats())
             } else {
                 return;
             };
+            self.last_stats = stats;
             let summary = build_summary_json(&SummaryContext {
                 config: &self.state.effective_config,
                 snapshot: &snap,
@@ -895,6 +907,8 @@ impl StudioApp {
                 msd: Some(self.analytics.msd_tracker.history()),
                 rdf: self.analytics.rdf.as_ref(),
                 annealing: self.state.annealing_enabled,
+                equilibration_discard: self.state.analytics.stats_discard as f64,
+                msd_fit_skip: self.state.analytics.msd_fit_skip as f64,
             });
             match save_summary_json(&path, &summary) {
                 Ok(()) => self.state.notify(
@@ -1211,7 +1225,7 @@ impl StudioApp {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
         }) {
-            match std::fs::read_to_string(&path) {
+            match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
                     self.state.notify(
@@ -1251,6 +1265,18 @@ impl StudioApp {
         }
         if ctx.egui_wants_keyboard_input() || self.palette.open {
             return StudioAction::None;
+        }
+        if self.state.help_open {
+            let close_help = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
+            });
+            return if close_help {
+                StudioAction::ToggleHelp
+            } else {
+                StudioAction::None
+            };
         }
         // A focused button takes Space itself (egui clicks it); don't toggle twice.
         let space_taken = ctx.memory(|m| m.focused().is_some());
@@ -1356,12 +1382,27 @@ impl StudioApp {
             StudioAction::ToggleRecording => self.toggle_recording(),
             StudioAction::OpenPalette => {
                 if self.palette.open {
-                    self.palette.close();
+                    self.palette.close(ctx);
                 } else {
-                    self.palette.open();
+                    if self.state.help_open {
+                        self.state.help_open = false;
+                        self.help_focus.on_close(ctx);
+                    }
+                    self.palette.open(ctx);
                 }
             }
-            StudioAction::ToggleHelp => self.state.help_open = !self.state.help_open,
+            StudioAction::ToggleHelp => {
+                if self.state.help_open {
+                    self.state.help_open = false;
+                    self.help_focus.on_close(ctx);
+                } else {
+                    if self.palette.open {
+                        self.palette.close(ctx);
+                    }
+                    self.state.help_open = true;
+                    self.help_focus.on_open(ctx);
+                }
+            }
             StudioAction::ToggleTransparency => {
                 self.state.glass.transparency = !self.state.glass.transparency;
             }
@@ -1593,7 +1634,7 @@ impl StudioApp {
             egui::Margin {
                 left: 14,
                 right: 14,
-                top: 15,
+                top: 26,
                 bottom: 12,
             },
             |ui| {
@@ -1816,8 +1857,9 @@ impl StudioApp {
         for id in [front.other(), front] {
             self.show_panel(ctx, id, layout, cur_step, snap);
         }
+        let zh = self.state.lang == UiLang::Zh;
         if let Some((side, r)) = layout.divider {
-            if let Some(d) = panels::divider(ctx, side, r) {
+            if let Some(d) = panels::divider(ctx, side, r, zh) {
                 let a = layout.frame(PanelId::Workbench).home;
                 let b = layout.frame(PanelId::Inspector).home;
                 let len = if side.is_vertical_edge() {
@@ -1836,7 +1878,6 @@ impl StudioApp {
                     (self.state.panels.split + sign * d / len.max(1.0)).clamp(0.2, 0.8);
             }
         }
-        let zh = self.state.lang == UiLang::Zh;
         for (id, r, side) in layout.peek_tabs(&self.state.panels) {
             if panels::peek_tab(ctx, id, r, side, zh) {
                 self.state.panels.get_mut(id).open = true;
@@ -2138,7 +2179,12 @@ impl eframe::App for StudioApp {
             if self.state.annealing_enabled && self.state.annealing_stages_dirty {
                 self.sync_overrides_to_gpu();
             }
-            let passes = self.state.effective_config.simulation.passes_per_frame;
+            let passes = self
+                .state
+                .effective_config
+                .simulation
+                .passes_per_frame
+                .clamp(1, MAX_PASSES_PER_FRAME);
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.step(passes);
                 passes_executed = passes;
@@ -2160,16 +2206,21 @@ impl eframe::App for StudioApp {
         };
 
         // 2. Non-blocking targeted inspection (20 Hz) and periodic snapshot readback requests.
-        let analytics_interval = if cur_count > 20_000 {
-            Duration::from_millis(450)
-        } else {
-            Duration::from_millis(160)
-        };
-        let need_inspect_live = self.state.selected_orig_id.is_some()
-            && !self.state.paused
-            && self.last_inspect_poll.elapsed() >= Duration::from_millis(50);
-        let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
-            && self.last_analytics_poll.elapsed() >= analytics_interval;
+        let elapsed_inspect = self.last_inspect_poll.elapsed();
+        let readback_plan = periodic_readback_plan(
+            self.state.paused,
+            self.state.frame_count,
+            self.state.selected_orig_id.is_some(),
+            elapsed_inspect,
+            self.last_analytics_poll.elapsed(),
+            cur_count,
+        );
+        let need_periodic_analytics = readback_plan.stats;
+        let need_inspect_live = readback_plan.snapshot
+            && (!need_periodic_analytics
+                || (self.state.selected_orig_id.is_some()
+                    && !self.state.paused
+                    && elapsed_inspect >= Duration::from_millis(50)));
         if need_inspect_live || need_periodic_analytics {
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 if need_inspect_live {
@@ -2291,19 +2342,32 @@ impl eframe::App for StudioApp {
             &ctx,
             &mut self.state.toasts,
             Pos2::new(status_rect.center().x, status_rect.top() - 10.0),
+            dt,
+            self.state.lang,
+            self.state.toast_prefs,
         );
 
-        // Esc closes an open overlay first; with none open it clears the selection.
+        // Esc closes an open overlay first, then active toasts, then clears the selection.
         let overlay_open = self.palette.open || self.state.help_open;
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let palette_action = show_palette(&ctx, screen, &mut self.palette, &self.state);
         action = action.or(palette_action);
         let lang = self.state.lang;
-        show_help(&ctx, screen, &mut self.state.help_open, lang);
+        show_help(
+            &ctx,
+            screen,
+            &mut self.state.help_open,
+            &mut self.help_focus,
+            lang,
+        );
         if escape && !overlay_open {
-            self.state.selected_orig_id = None;
-            self.state.follow_selected = false;
-            self.inspected_particle = None;
+            if !self.state.toasts.is_empty() {
+                self.state.toasts.clear();
+            } else {
+                self.state.selected_orig_id = None;
+                self.state.follow_selected = false;
+                self.inspected_particle = None;
+            }
         }
 
         self.apply_action(&ctx, action);
@@ -2324,6 +2388,35 @@ impl eframe::App for StudioApp {
         }
 
         self.handle_automated_exit_and_screenshot(&ctx);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PeriodicReadbackPlan {
+    snapshot: bool,
+    stats: bool,
+}
+
+fn periodic_readback_plan(
+    paused: bool,
+    frame_count: u64,
+    has_selection: bool,
+    elapsed_since_inspect: Duration,
+    elapsed_since_analytics: Duration,
+    particle_count: usize,
+) -> PeriodicReadbackPlan {
+    let analytics_interval = if particle_count > 20_000 {
+        Duration::from_millis(450)
+    } else {
+        Duration::from_millis(160)
+    };
+    let need_inspect_live =
+        has_selection && !paused && elapsed_since_inspect >= Duration::from_millis(50);
+    let need_periodic_analytics =
+        (!paused || frame_count == 2) && elapsed_since_analytics >= analytics_interval;
+    PeriodicReadbackPlan {
+        snapshot: need_inspect_live || need_periodic_analytics,
+        stats: need_periodic_analytics,
     }
 }
 
@@ -2392,5 +2485,129 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    #[test]
+    fn ordinary_unpaused_frame_skips_stats_and_snapshot_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(16),
+            Duration::from_millis(16),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        );
+    }
+
+    #[test]
+    fn inspect_only_poll_skips_stats_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            true,
+            Duration::from_millis(60),
+            Duration::from_millis(60),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: false,
+            }
+        );
+    }
+
+    #[test]
+    fn periodic_analytics_poll_reads_stats_at_particle_count_thresholds() {
+        let below_limit = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(160),
+            20_000,
+        );
+        assert_eq!(
+            below_limit,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true,
+            }
+        );
+
+        let large_scene_too_soon = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+            20_001,
+        );
+        assert_eq!(
+            large_scene_too_soon,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        );
+
+        let large_scene_due = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(450),
+            20_001,
+        );
+        assert_eq!(
+            large_scene_due,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true,
+            }
+        );
+    }
+
+    #[test]
+    fn paused_frame_only_reads_stats_on_initial_warmup_frame() {
+        let paused_normal = periodic_readback_plan(
+            true,
+            10,
+            true,
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+            5_000,
+        );
+        assert_eq!(
+            paused_normal,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        );
+
+        let paused_warmup = periodic_readback_plan(
+            true,
+            2,
+            false,
+            Duration::from_millis(0),
+            Duration::from_millis(160),
+            5_000,
+        );
+        assert_eq!(
+            paused_warmup,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true,
+            }
+        );
     }
 }
