@@ -368,9 +368,12 @@ cargo build --release -p hive-app
 # Mesa's lavapipe works: `sudo apt-get install mesa-vulkan-drivers`)
 cargo test --workspace
 
-# GPU-free checks CI runs everywhere: every WGSL shader validated by naga, glass/camera unit tests
+# GPU-free checks CI runs on Linux, Windows, and macOS: WGSL validation + all hive-gpu CPU unit tests
 cargo test -p hive-gpu --test wgsl_validation
-cargo test -p hive-gpu --lib -- glass camera
+cargo test -p hive-gpu --lib
+
+# GPU integration test suite (run in CI on Ubuntu 24.04 with Mesa lavapipe)
+cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --test prefix_sum
 ```
 
 ---

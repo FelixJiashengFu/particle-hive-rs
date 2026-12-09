@@ -11,8 +11,8 @@ use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMo
 use crate::app_state::StudioState;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
-    accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose,
-    section_header, strong, text_muted, text_primary, text_secondary, wash,
+    accent, accent_dim, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim,
+    pill_badge, rose, section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
 
 type RobustRangeKey = (u64, u8);
@@ -513,7 +513,7 @@ fn thermo_section(
         ui.checkbox(&mut state.analytics.show_temp, lang.tr("温度 T", "T"));
         ui.checkbox(&mut state.analytics.show_msqv, lang.tr("均方速度", "<v^2>"));
         ui.checkbox(&mut state.analytics.show_pressure, lang.tr("压强 P", "P"));
-        if ui.small_button(lang.tr("清空", "Clear")).clicked() {
+        if compact_button(ui, lang.tr("清空", "Clear")).clicked() {
             *action = AnalyticsAction::ClearThermo;
         }
     });
@@ -609,7 +609,7 @@ fn velocity_section(
             state.analytics.velocity_bins = bins as usize;
             *action = AnalyticsAction::RefreshDistributions;
         }
-        if ui.small_button(lang.tr("刷新", "Refresh")).clicked() {
+        if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
             *action = AnalyticsAction::RefreshDistributions;
         }
     });
@@ -844,16 +844,10 @@ fn order_msd_section(
             &mut state.analytics.auto_order,
             lang.tr("自动计算序参量", "Auto Order"),
         );
-        if ui
-            .small_button(lang.tr("计算序参量", "Compute Order"))
-            .clicked()
-        {
+        if compact_button(ui, lang.tr("计算序参量", "Compute Order")).clicked() {
             *action = AnalyticsAction::ComputeOrder;
         }
-        if ui
-            .small_button(lang.tr("重置 MSD 起点", "Reset MSD t0"))
-            .clicked()
-        {
+        if compact_button(ui, lang.tr("重置 MSD 起点", "Reset MSD t0")).clicked() {
             *action = AnalyticsAction::ResetMsd;
         }
     });
@@ -1168,8 +1162,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
             "相邻样本相关：SEM 用 Flyvbjerg–Petersen 块平均估计，而不是 σ/√n",
             "Neighbouring samples are correlated: the SEM comes from Flyvbjerg–Petersen blocking, not σ/√n",
         ));
-        if ui
-            .small_button(lang.tr("复制为表格", "Copy as table"))
+        if compact_button(ui, lang.tr("复制为表格", "Copy as table"))
             .on_hover_text(lang.tr(
                 "Markdown 表格，可直接粘贴到笔记或论文草稿",
                 "A Markdown table for notes or drafts",

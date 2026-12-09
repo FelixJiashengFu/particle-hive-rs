@@ -368,9 +368,12 @@ cargo build --release -p hive-app
 # sudo apt-get install mesa-vulkan-drivers）
 cargo test --workspace
 
-# 无需 GPU、CI 中处处运行的检查：naga 校验全部 WGSL 着色器，以及玻璃/相机单元测试
+# 无需 GPU、CI 在 Linux/Windows/macOS 均运行的检查：WGSL 着色器校验与全部 hive-gpu CPU 单元测试
 cargo test -p hive-gpu --test wgsl_validation
-cargo test -p hive-gpu --lib -- glass camera
+cargo test -p hive-gpu --lib
+
+# GPU 集成测试套件（CI 在 Ubuntu 24.04 上通过 Mesa lavapipe 运行）
+cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --test prefix_sum
 ```
 
 ---
