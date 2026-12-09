@@ -237,6 +237,18 @@ pub struct DiffusionFit {
 
 /// Fits the MSD after skipping the first `skip` share of its time span (the ballistic part).
 pub fn diffusion_fit(history: &[MsdPoint], is_3d: bool, skip: f64) -> Option<DiffusionFit> {
+    diffusion_fit_with_origin(history, is_3d, skip, None)
+}
+
+/// Fits the MSD after skipping the first `skip` share of its time span (the ballistic part),
+/// using `origin_time` as the MSD reference time `t₀` for the log–log exponent `α` when
+/// finite and not after the first retained sample.
+pub fn diffusion_fit_with_origin(
+    history: &[MsdPoint],
+    is_3d: bool,
+    skip: f64,
+    origin_time: Option<f64>,
+) -> Option<DiffusionFit> {
     let pts: Vec<(f64, f64)> = history
         .iter()
         .map(|p| (p.time, p.msd as f64))
@@ -245,23 +257,26 @@ pub fn diffusion_fit(history: &[MsdPoint], is_3d: bool, skip: f64) -> Option<Dif
     if pts.len() < 5 {
         return None;
     }
-    let t0 = pts[0].0;
-    let span = pts[pts.len() - 1].0 - t0;
+    let t_first = pts[0].0;
+    let span = pts[pts.len() - 1].0 - t_first;
     if span <= 0.0 {
         return None;
     }
-    let from = t0 + span * skip.clamp(0.0, 0.9);
+    let from = t_first + span * skip.clamp(0.0, 0.9);
     let window: Vec<(f64, f64)> = pts.iter().copied().filter(|p| p.0 >= from).collect();
     if window.len() < 3 {
         return None;
     }
     let (slope, intercept, r2) = linear_fit(&window)?;
     let d = slope / (2.0 * if is_3d { 3.0 } else { 2.0 });
-    // log–log slope over the same window, relative to the MSD's own origin in time.
+    // log–log slope over the same window, relative to the MSD's true origin in time.
+    let origin = origin_time
+        .filter(|&o| o.is_finite() && o <= t_first)
+        .unwrap_or(t_first);
     let logs: Vec<(f64, f64)> = window
         .iter()
-        .filter(|(t, m)| *t > t0 && *m > 0.0)
-        .map(|(t, m)| ((t - t0).ln(), m.ln()))
+        .filter(|(t, m)| *t > origin && *m > 0.0)
+        .map(|(t, m)| ((t - origin).ln(), m.ln()))
         .collect();
     let alpha = (logs.len() >= 3)
         .then(|| linear_fit(&logs).map(|f| f.0))
@@ -889,5 +904,86 @@ mod tests {
         }
         let p = density_profile(&snap, 0, 10).unwrap();
         assert!(p.segregation < 0.1, "{}", p.segregation);
+    }
+
+    #[test]
+    fn blocked_sem_runs_blocking_on_length_41_correlated_series() {
+        let y = ar1(41, 0.9, 17);
+        let t: Vec<f64> = (0..y.len()).map(|i| i as f64).collect();
+        let s = series_stats(&t, &y, 0.0).unwrap();
+        assert_eq!(s.n, 41);
+        assert!(
+            s.inefficiency > 1.5,
+            "expected blocked SEM to exceed naive SEM on n=41 correlated series, got inefficiency={}",
+            s.inefficiency
+        );
+    }
+
+    #[test]
+    fn structure_factor_detects_low_q_primary_peak_below_one_sixth_index() {
+        // Nearest-neighbour spacing d ≈ 2.61 -> primary diffraction peak near q* ≈ 2π / 2.61 ≈ 2.41.
+        // With dr = 0.1 and n = 120, r_max = 12.0, q_min ≈ 0.524, q_max ≈ 31.4, so q[140/6] ≈ 5.6 > 2.41.
+        let r: Vec<f32> = (0..120).map(|i| 0.05 + i as f32 * 0.1).collect();
+        let d_spacing = 2.6137f64;
+        let g: Vec<f32> = r
+            .iter()
+            .map(|&x| {
+                let x = x as f64;
+                if x < 2.0 {
+                    0.0
+                } else {
+                    (1.0 + 1.8
+                        * (-(x - 2.0) * 0.35).exp()
+                        * (2.0 * PI * (x - d_spacing) / d_spacing).cos()) as f32
+                }
+            })
+            .collect();
+        let q_points = 140;
+        let sq = structure_factor(&r, &g, 0.08, true, q_points).unwrap();
+        let (q_star, s_star) = sq.peak.unwrap();
+        let old_cutoff_q = sq.q[q_points / 6];
+        assert!(
+            q_star < old_cutoff_q,
+            "expected primary peak q*={q_star} below old cutoff q[q_points/6]={old_cutoff_q}"
+        );
+        assert!(
+            (q_star - 2.0 * PI / d_spacing).abs() < 0.6,
+            "expected q* near {:.3}, got {q_star:.3}",
+            2.0 * PI / d_spacing
+        );
+        assert!(s_star > 1.2, "expected S(q*) > 1.2, got {s_star}");
+    }
+
+    #[test]
+    fn diffusion_fit_with_origin_preserves_alpha_after_ring_buffer_wrap() {
+        // Simulate an MSD ring buffer that drained early points (t < 400) while t0 = 0.0.
+        let wrapped: Vec<MsdPoint> = (400..500)
+            .map(|i| {
+                let t = i as f64 * 0.1;
+                MsdPoint {
+                    time: t,
+                    msd: (6.0 * 0.25 * t) as f32,
+                    diffusion_coeff: 0.25,
+                }
+            })
+            .collect();
+        let with_origin = diffusion_fit_with_origin(&wrapped, true, 0.3, Some(0.0)).unwrap();
+        assert!((with_origin.d - 0.25).abs() < 1e-4, "d = {}", with_origin.d);
+        assert!(
+            (with_origin.alpha.unwrap() - 1.0).abs() < 1e-3,
+            "expected alpha ≈ 1.0 with true origin, got {:?}",
+            with_origin.alpha
+        );
+
+        // Without origin_time, t0 falls back to pts[0].0, depressing alpha.
+        let without_origin = diffusion_fit(&wrapped, true, 0.3).unwrap();
+        assert!(without_origin.alpha.unwrap() < 0.5);
+
+        // Non-finite or future origin_time safely falls back to pts[0].0.
+        let nan_origin = diffusion_fit_with_origin(&wrapped, true, 0.3, Some(f64::NAN)).unwrap();
+        let future_origin =
+            diffusion_fit_with_origin(&wrapped, true, 0.3, Some(wrapped[0].time + 10.0)).unwrap();
+        assert_eq!(nan_origin.alpha, without_origin.alpha);
+        assert_eq!(future_origin.alpha, without_origin.alpha);
     }
 }

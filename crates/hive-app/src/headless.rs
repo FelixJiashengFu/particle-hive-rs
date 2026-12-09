@@ -234,6 +234,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
             msd: Some(msd.history()),
+            msd_origin_time: Some(msd.origin_time()),
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
             equilibration_discard: args.equilibration_discard,
@@ -267,13 +268,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
             }
             SimBackend::Cpu(_) => {
-                let mut gs = GpuSimulation::new_headless(&cfg, args.seed)?;
-                let mut left = args.steps;
-                while left > 0 {
-                    let chunk = left.min(u32::MAX as u64) as u32;
-                    gs.step(chunk);
-                    left -= chunk as u64;
-                }
+                let mut gs = GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap)?;
                 let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
                 renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
             }
