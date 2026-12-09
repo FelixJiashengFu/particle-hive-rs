@@ -14,6 +14,11 @@ use crate::ui::analytics_tab::AnalyticsCache;
 /// Application version string recorded in `RunProvenance`.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Share of the history treated as equilibration in exported statistics.
+pub const EXPORT_DISCARD: f64 = 0.2;
+/// Share of the MSD time span skipped before fitting the diffusive slope.
+pub const EXPORT_MSD_FIT_SKIP: f64 = 0.3;
+
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.
 pub fn export_config_from_ui(ui: &AnalyticsUiState, include_curves: bool) -> AnalyticsExportConfig {
     let round4 = |v: f32| ((v as f64) * 10_000.0).round() / 10_000.0;
@@ -117,8 +122,65 @@ pub fn save_clusters_csv(path: &Path, result: &ClusterResult) -> Result<()> {
 mod tests {
     use super::*;
     use crate::ui::i18n::UiLang;
-    use hive_analytics::{compute_thermo, MsdTracker};
+    use hive_analytics::{
+        compute_thermo, MsdPoint, MsdTracker, OrderMetrics, RdfResult, ThermoPoint,
+    };
     use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    struct SummaryContext<'a> {
+        config: &'a SimulationConfig,
+        snapshot: &'a ParticleSnapshot,
+        history: &'a ThermoHistory,
+        virial: f32,
+        order: Option<&'a OrderMetrics>,
+        clusters: Option<&'a ClusterResult>,
+        backend: &'a str,
+        wall_secs: Option<f64>,
+        msd: Option<&'a [MsdPoint]>,
+        rdf: Option<&'a RdfResult>,
+        annealing: bool,
+        equilibration_discard: f64,
+        msd_fit_skip: f64,
+    }
+
+    fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
+        let mut export_config = AnalyticsExportConfig::for_config(ctx.config);
+        export_config.params.stats_discard = ctx.equilibration_discard;
+        export_config.params.msd_fit_skip = ctx.msd_fit_skip;
+        export_config.params = export_config.params.sanitized();
+        let provenance = RunProvenance::new(
+            APP_VERSION,
+            0,
+            None,
+            None,
+            ctx.config.simulation.dt,
+            ctx.backend,
+            ctx.annealing,
+            RuntimeOverrides::default(),
+            export_config.params.clone(),
+        );
+        let cached = CachedObservables {
+            step: Some(ctx.snapshot.step),
+            rdf: ctx.rdf,
+            order: ctx.order,
+            clusters: ctx.clusters,
+            ..Default::default()
+        };
+        AnalyticsExportPipeline::build(&AnalyticsExportInput {
+            config: ctx.config,
+            snapshot: ctx.snapshot,
+            thermo_history: ctx.history,
+            virial: ctx.virial,
+            msd_history: ctx.msd,
+            order_history: None,
+            wall_secs: ctx.wall_secs,
+            export_config,
+            provenance,
+            cached,
+            force_recompute: false,
+        })
+        .summary_json
+    }
 
     #[test]
     fn summary_json_contains_expected_sections() {
@@ -167,6 +229,8 @@ mod tests {
         assert!(val["density_profile"]["bins"].is_number());
         assert!(val["order_parameters"]["psi6_global"].is_number());
         assert!(val["clusters"]["num_clusters"].is_number());
+        assert_eq!(val["statistics"]["equilibration_discard"], EXPORT_DISCARD);
+        assert_eq!(val["statistics"]["msd_fit_skip"], EXPORT_MSD_FIT_SKIP);
     }
 
     #[test]
@@ -324,5 +388,120 @@ mod tests {
             b1.summary_json["statistics"]["diffusion"]["n"],
             b2.summary_json["statistics"]["diffusion"]["n"]
         );
+    }
+
+    #[test]
+    fn summary_json_applies_custom_window_fractions() {
+        let cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        let sim = CpuSimulation::new(&cfg, 42);
+        let snap = sim.snapshot();
+
+        let mut history = ThermoHistory::new(64);
+        for i in 0..20 {
+            history.push(ThermoPoint {
+                step: i as u64,
+                time: i as f64,
+                kinetic_energy: 10.0,
+                potential_energy: -5.0,
+                total_energy: 5.0,
+                temperature: if i < 10 { 100.0 } else { 1.0 },
+                msqv: 1.0,
+                pressure: 0.5,
+                per_species_msqv: vec![],
+            });
+        }
+
+        // First half has slope 1.0, second half has slope 4.0 so changing skip alters the fit.
+        let msd: Vec<MsdPoint> = (0..21)
+            .map(|i| {
+                let t = i as f64;
+                let m = if i <= 10 { t } else { 10.0 + 4.0 * (t - 10.0) };
+                MsdPoint {
+                    time: t,
+                    msd: m as f32,
+                    diffusion_coeff: 0.0,
+                }
+            })
+            .collect();
+
+        let val = build_summary_json(&SummaryContext {
+            config: &cfg,
+            snapshot: &snap,
+            history: &history,
+            virial: 0.0,
+            order: None,
+            clusters: None,
+            backend: "cpu",
+            wall_secs: Some(0.1),
+            msd: Some(&msd),
+            rdf: None,
+            annealing: false,
+            equilibration_discard: 0.5,
+            msd_fit_skip: 0.5,
+        });
+
+        assert_eq!(val["statistics"]["equilibration_discard"], 0.5);
+        assert_eq!(val["statistics"]["msd_fit_skip"], 0.5);
+        assert_eq!(val["statistics"]["thermo"]["temperature"]["n"], 10);
+        let mean_t = val["statistics"]["thermo"]["temperature"]["mean"]
+            .as_f64()
+            .expect("mean temperature");
+        assert!((mean_t - 1.0).abs() < 1e-9);
+
+        let diff = &val["statistics"]["diffusion"];
+        assert!(diff.is_object(), "diffusion should be populated");
+        let slope = diff["slope"].as_f64().expect("diffusion slope");
+        assert!((slope - 4.0).abs() < 1e-6);
+        assert_eq!(diff["n"], 11);
+    }
+
+    #[test]
+    fn summary_json_sanitizes_non_finite_and_out_of_range_window_fractions() {
+        let cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        let sim = CpuSimulation::new(&cfg, 42);
+        let snap = sim.snapshot();
+        let history = ThermoHistory::new(64);
+
+        let non_finite = build_summary_json(&SummaryContext {
+            config: &cfg,
+            snapshot: &snap,
+            history: &history,
+            virial: 0.0,
+            order: None,
+            clusters: None,
+            backend: "cpu",
+            wall_secs: None,
+            msd: None,
+            rdf: None,
+            annealing: false,
+            equilibration_discard: f64::NAN,
+            msd_fit_skip: f64::INFINITY,
+        });
+        assert_eq!(
+            non_finite["statistics"]["equilibration_discard"],
+            EXPORT_DISCARD
+        );
+        assert_eq!(
+            non_finite["statistics"]["msd_fit_skip"],
+            EXPORT_MSD_FIT_SKIP
+        );
+
+        let clamped = build_summary_json(&SummaryContext {
+            config: &cfg,
+            snapshot: &snap,
+            history: &history,
+            virial: 0.0,
+            order: None,
+            clusters: None,
+            backend: "cpu",
+            wall_secs: None,
+            msd: None,
+            rdf: None,
+            annealing: false,
+            equilibration_discard: -0.25,
+            msd_fit_skip: 1.5,
+        });
+        assert_eq!(clamped["statistics"]["equilibration_discard"], 0.0);
+        assert_eq!(clamped["statistics"]["msd_fit_skip"], 0.9);
     }
 }

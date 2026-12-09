@@ -56,6 +56,10 @@ pub fn strong() -> Color32 {
 pub fn wash(alpha: u8) -> Color32 {
     pal().wash(alpha)
 }
+/// Calibrated resting control and card border (>= 3.0:1 against `panel_tint`).
+pub fn border() -> Color32 {
+    pal().border
+}
 
 const CJK_FONT_CANDIDATES: &[&str] = &[
     // Windows
@@ -185,13 +189,13 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
 
     visuals.widgets.inactive.bg_fill = w(18);
     visuals.widgets.inactive.weak_bg_fill = w(14);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, w(14));
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
     visuals.widgets.inactive.corner_radius = radius;
 
     visuals.widgets.hovered.bg_fill = w(30);
     visuals.widgets.hovered.weak_bg_fill = w(26);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, w(46));
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, p.strong());
     visuals.widgets.hovered.corner_radius = radius;
     visuals.widgets.hovered.expansion = 1.0;
@@ -205,7 +209,7 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
 
     visuals.widgets.open.bg_fill = w(30);
     visuals.widgets.open.weak_bg_fill = w(26);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, w(46));
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.open.corner_radius = radius;
 
     ctx.set_visuals_of(theme, visuals);
@@ -214,7 +218,8 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
         style.spacing.item_spacing = Vec2::new(7.0, 6.0);
         style.spacing.button_padding = Vec2::new(10.0, 4.0);
         style.spacing.slider_width = 140.0;
-        style.spacing.interact_size.y = 22.0;
+        style.spacing.interact_size.x = style.spacing.interact_size.x.max(24.0);
+        style.spacing.interact_size.y = 24.0;
         style.spacing.menu_margin = Margin::same(8);
         style.spacing.window_margin = Margin::same(10);
         style.spacing.combo_width = 120.0;
@@ -246,7 +251,7 @@ pub fn card_frame(selected: bool) -> Frame {
             if selected {
                 accent().gamma_multiply(0.85)
             } else {
-                wash(16)
+                border()
             },
         ))
         .corner_radius(CornerRadius::same(14))
@@ -264,6 +269,15 @@ pub fn section_header(ui: &mut Ui, title: &str) {
             .color(text_muted()),
     );
     ui.add_space(2.0);
+}
+
+/// A compact action button that still meets the WCAG 2.2 24×24 logical-pixel minimum target size.
+pub fn compact_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    let prev_padding = ui.spacing().button_padding;
+    ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
+    let response = ui.add(egui::Button::new(text).min_size(Vec2::new(24.0, 24.0)));
+    ui.spacing_mut().button_padding = prev_padding;
+    response
 }
 
 /// A compact pill badge (`2D`, `3D`, `(*)`, `PBC`, …).
@@ -373,5 +387,63 @@ mod tests {
         assert_eq!(format_legend_value(12345.0), "1.23e4");
         assert_eq!(format_legend_value(0.000_12), "1.20e-4");
         assert_eq!(format_legend_value(f32::NAN), "–");
+    }
+
+    #[test]
+    fn apply_palette_sets_wcag_min_interact_size() {
+        let ctx = egui::Context::default();
+        for theme in crate::ui::themes::THEMES {
+            let p = crate::ui::themes::AppearanceState {
+                theme_id: theme.id.into(),
+                ..Default::default()
+            }
+            .palette();
+            apply_palette(&ctx, &p);
+            let egui_theme = if p.dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            };
+            let style = ctx.style_of(egui_theme);
+            assert_eq!(style.spacing.interact_size.y, 24.0);
+            assert!(style.spacing.interact_size.x >= 24.0);
+            assert_eq!(style.spacing.item_spacing, Vec2::new(7.0, 6.0));
+        }
+    }
+
+    #[test]
+    fn compact_button_enforces_24px_minimum_in_en_and_zh() {
+        let ctx = egui::Context::default();
+        let p = Palette::default();
+        apply_palette(&ctx, &p);
+        let labels = [
+            "x",
+            "Reset",
+            "重置",
+            "Flat",
+            "单色",
+            "Load Preset",
+            "当前预设 · 重载",
+            "Copy as table",
+            "复制为表格",
+        ];
+        let mut rects = Vec::new();
+        let mut padding_restored = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let before = ui.spacing().button_padding;
+            for label in labels {
+                let resp = compact_button(ui, label);
+                rects.push((label, resp.rect));
+            }
+            padding_restored = ui.spacing().button_padding == before;
+        });
+        out.textures_delta.clear();
+        assert!(padding_restored, "button_padding should be restored");
+        for (label, rect) in rects {
+            assert!(
+                rect.width() >= 24.0 && rect.height() >= 24.0,
+                "compact_button({label:?}) too small: {rect:?}"
+            );
+        }
     }
 }
