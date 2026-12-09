@@ -235,7 +235,7 @@ pub fn show_toasts(
 
                 let close_resp = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(close_rect), |ui| {
-                        glass::icon_button(ui, close_size, false, |p, r, c| {
+                        glass::icon_button(ui, close_size, false, close_label, |p, r, c| {
                             icons::paint(p, Icon::Close, r, c)
                         })
                         .on_hover_text(close_label)

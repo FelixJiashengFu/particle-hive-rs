@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::spatial::effective_box_volume;
 
 const DEFAULT_HISTORY_CAPACITY: usize = 2048;
+const MAX_THERMO_SPECIES: usize = 256;
 
 /// Thermodynamic summary computed from a particle snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +44,14 @@ impl ThermoHistory {
     }
 
     pub fn push(&mut self, point: ThermoPoint) {
+        if let Some(last) = self.points.last() {
+            if point.step < last.step || point.time < last.time {
+                // Step or time moved backward: a reset or a new preset.
+                self.points.clear();
+            } else if point.step <= last.step && point.time <= last.time {
+                return;
+            }
+        }
         self.points.push(point);
         if self.points.len() > self.capacity {
             let excess = self.points.len() - self.capacity;
@@ -96,12 +105,13 @@ pub fn compute_thermo(
         .iter()
         .copied()
         .max()
-        .map_or(0, |t| t as usize + 1);
+        .map_or(0, |t| (t as usize).saturating_add(1));
     let num_species = snapshot
         .species_names
         .len()
         .max(config.species_count())
-        .max(max_type);
+        .max(max_type)
+        .min(MAX_THERMO_SPECIES);
 
     let mut sp_v2_sum = vec![0.0f64; num_species];
     let mut sp_counts = vec![0usize; num_species];
@@ -110,7 +120,7 @@ pub fn compute_thermo(
     let mut sum_pe = 0.0f64;
 
     for i in 0..n {
-        let v = snapshot.velocities[i];
+        let v = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
         let v2 = if snapshot.is_3d {
             (v[0] as f64) * (v[0] as f64)
                 + (v[1] as f64) * (v[1] as f64)
@@ -128,16 +138,19 @@ pub fn compute_thermo(
             .unwrap_or(1.0)
             .max(1e-6) as f64;
 
-        sum_v2 += v2;
-        sum_ke += 0.5 * mass * v2;
+        let ke_i = 0.5 * mass * v2;
+        if v2.is_finite() && ke_i.is_finite() {
+            sum_v2 += v2;
+            sum_ke += ke_i;
+            if type_id < num_species {
+                sp_v2_sum[type_id] += v2;
+                sp_counts[type_id] += 1;
+            }
+        }
         if let Some(&pe) = snapshot.potential_energies.get(i) {
             if pe.is_finite() {
                 sum_pe += pe as f64;
             }
-        }
-        if type_id < num_species {
-            sp_v2_sum[type_id] += v2;
-            sp_counts[type_id] += 1;
         }
     }
 

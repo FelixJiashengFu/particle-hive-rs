@@ -2,18 +2,27 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
-    MsdTracker, OrderMetrics, ThermoHistory,
+    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
+    dbscan_clusters, density_profile, number_density, structure_factor, DensityProfile, MsdTracker,
+    StructureFactor, ThermoHistory,
 };
-use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
-use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer, VisualOptions};
+use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot};
+use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
+use crate::app_state::VisualSettingsState;
 use crate::cli::{
-    BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs, RunArgs,
+    BackdropChoice, BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs,
+    RunArgs,
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::export_helpers::{
-    build_summary_json, save_summary_json, save_thermo_csv, save_xyz, SummaryContext,
+    build_summary_json, save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_summary_json, save_thermo_csv, save_velocity_csv, save_xyz,
+    SummaryContext,
+};
+use crate::orchestration::{
+    backdrop_from_choice, build_visual_options, default_cluster_options, resolve_theme_backdrop,
+    step_chunked, sync_color_mode_analytics,
 };
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
@@ -23,13 +32,6 @@ pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
         CameraPresetChoice::Xz => CameraPreset::FrontXZ,
         CameraPresetChoice::Yz => CameraPreset::SideYZ,
     }
-}
-
-pub fn default_cluster_radius(cfg: &SimulationConfig) -> f32 {
-    if let Some(br) = cfg.bond_rules.first() {
-        return br.cutoff.max(1.0);
-    }
-    (cfg.simulation.min_grid_size * 0.4).clamp(2.0, 8.0)
 }
 
 enum SimBackend {
@@ -67,6 +69,38 @@ impl SimBackend {
     }
 }
 
+fn resolve_thermo_stride(steps: u64, thermo_every: Option<u64>, need_thermo: bool) -> Option<u64> {
+    need_thermo.then(|| {
+        thermo_every
+            .filter(|&k| k > 0)
+            .unwrap_or_else(|| (steps / 400).max(1))
+    })
+}
+
+fn expected_thermo_samples(steps: u64, stride: u64) -> usize {
+    let stride = stride.max(1);
+    let interior = steps / stride;
+    let final_extra = u64::from(steps > 0 && !steps.is_multiple_of(stride));
+    let total = 1u64.saturating_add(interior).saturating_add(final_extra);
+    usize::try_from(total).unwrap_or(usize::MAX)
+}
+
+fn next_scheduled_step(
+    done_steps: u64,
+    steps: u64,
+    thermo_stride: Option<u64>,
+    xyz_stride: Option<u64>,
+) -> u64 {
+    let mut target = steps;
+    if let Some(k) = thermo_stride {
+        target = target.min(done_steps.saturating_add(k - (done_steps % k)));
+    }
+    if let Some(k) = xyz_stride {
+        target = target.min(done_steps.saturating_add(k - (done_steps % k)));
+    }
+    target
+}
+
 /// Executes the `run` headless simulation subcommand.
 pub fn cmd_run(args: RunArgs) -> Result<()> {
     if args.config.is_none() && args.preset.is_none() {
@@ -78,12 +112,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         "01_morse_liquids",
     )?;
     let cfg = loaded.config;
+    ensure_valid_config(&cfg)?;
 
     let mut sim = match args.backend {
         BackendChoice::Gpu => {
             SimBackend::Gpu(Box::new(GpuSimulation::new_headless(&cfg, args.seed)?))
         }
-        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::new(&cfg, args.seed))),
+        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::try_new(&cfg, args.seed)?)),
     };
 
     if let SimBackend::Gpu(ref gs) = sim {
@@ -101,52 +136,53 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         );
     }
 
-    let mut history = ThermoHistory::new(4096);
+    let need_thermo_series =
+        args.out_csv.is_some() || args.out_json.is_some() || args.out_msd.is_some();
+    let thermo_stride = resolve_thermo_stride(args.steps, args.thermo_every, need_thermo_series);
+    let xyz_stride = args
+        .out_xyz
+        .is_some()
+        .then(|| args.xyz_every.filter(|&k| k > 0))
+        .flatten();
+    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(args.steps, k));
+    let mut history = ThermoHistory::new(history_cap);
     let mut msd = MsdTracker::new();
-    let need_thermo_series = args.out_csv.is_some() || args.out_json.is_some();
-    let xyz_stride = args.xyz_every.filter(|&k| k > 0);
     let mut last_xyz_step: Option<u64> = None;
 
-    if need_thermo_series || xyz_stride.is_some() {
+    if thermo_stride.is_some() || xyz_stride.is_some() {
         let snap0 = sim.snapshot();
-        if need_thermo_series {
+        if thermo_stride.is_some() {
             history.push(compute_thermo(&snap0, &cfg, sim.virial()));
             msd.sample(&snap0);
         }
         if xyz_stride.is_some() {
             if let Some(xyz_path) = &args.out_xyz {
-                save_xyz(xyz_path, &snap0, &cfg, false)?;
+                save_xyz(xyz_path, &snap0, &cfg, None, None, false)?;
                 last_xyz_step = Some(0);
             }
         }
     }
 
     let t0 = Instant::now();
-    let sample_stride = match (xyz_stride, need_thermo_series) {
-        (Some(k), _) => k,
-        (None, true) => (args.steps / 50).clamp(1, 100),
-        (None, false) => args.steps.max(1),
-    };
-
     let mut done_steps = 0u64;
     while done_steps < args.steps {
-        let chunk = (args.steps - done_steps)
-            .min(sample_stride)
-            .min(u32::MAX as u64) as u32;
+        let target_step = next_scheduled_step(done_steps, args.steps, thermo_stride, xyz_stride);
+        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
         sim.step(chunk);
         done_steps += chunk as u64;
 
-        let need_snap =
-            need_thermo_series || xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if need_snap {
+        let take_thermo =
+            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == args.steps);
+        let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
+        if take_thermo || take_xyz {
             let snap = sim.snapshot();
-            if need_thermo_series {
+            if take_thermo {
                 history.push(compute_thermo(&snap, &cfg, sim.virial()));
                 msd.sample(&snap);
             }
-            if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
-                if done_steps.is_multiple_of(k) {
-                    save_xyz(xyz_path, &snap, &cfg, last_xyz_step.is_some())?;
+            if take_xyz {
+                if let Some(xyz_path) = &args.out_xyz {
+                    save_xyz(xyz_path, &snap, &cfg, None, None, last_xyz_step.is_some())?;
                     last_xyz_step = Some(done_steps);
                 }
             }
@@ -157,9 +193,41 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let final_virial = sim.virial();
     let wall_secs = t0.elapsed().as_secs_f64();
 
+    let need_order = args.out_json.is_some() || (args.out_xyz.is_some() && xyz_stride.is_none());
+    let computed_order = need_order.then(|| compute_order_metrics(&final_snap, None));
+
+    let need_clusters = args.out_json.is_some()
+        || args.out_clusters.is_some()
+        || (args.out_xyz.is_some() && xyz_stride.is_none());
+    let computed_clusters =
+        need_clusters.then(|| dbscan_clusters(&final_snap, &default_cluster_options(&cfg)));
+
+    let need_rdf = args.out_rdf.is_some()
+        || args.out_sq.is_some()
+        || (args.out_json.is_some() && final_snap.len() <= 20_000);
+    let computed_rdf = need_rdf.then(|| {
+        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
+            .iter()
+            .cloned()
+            .fold(f32::INFINITY, f32::min);
+        compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
+    });
+
     if let Some(xyz_path) = &args.out_xyz {
         if last_xyz_step != Some(final_snap.step) {
-            save_xyz(xyz_path, &final_snap, &cfg, last_xyz_step.is_some())?;
+            let (ord_ref, cl_ref) = if xyz_stride.is_none() {
+                (computed_order.as_ref(), computed_clusters.as_ref())
+            } else {
+                (None, None)
+            };
+            save_xyz(
+                xyz_path,
+                &final_snap,
+                &cfg,
+                ord_ref,
+                cl_ref,
+                last_xyz_step.is_some(),
+            )?;
         }
         println!("Wrote Extended XYZ: {}", xyz_path.display());
     }
@@ -168,64 +236,97 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if history.is_empty() {
             history.push(compute_thermo(&final_snap, &cfg, final_virial));
         }
-        save_thermo_csv(csv_path, &history)?;
+        save_thermo_csv(csv_path, &history, &cfg.species_names())?;
         println!("Wrote Thermodynamics CSV: {}", csv_path.display());
     }
 
-    let mut computed_order: Option<OrderMetrics> = None;
-    let mut computed_clusters: Option<ClusterResult> = None;
+    if let Some(speeds_path) = &args.out_speeds {
+        let vh = compute_velocity_histogram(&final_snap, 32);
+        save_velocity_csv(speeds_path, &vh)?;
+        println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+    }
+
+    if let Some(rdf_path) = &args.out_rdf {
+        if let Some(rdf) = &computed_rdf {
+            save_rdf_csv(rdf_path, rdf)?;
+            println!("Wrote RDF CSV: {}", rdf_path.display());
+        }
+    }
+
+    if let Some(msd_path) = &args.out_msd {
+        if msd.history().is_empty() {
+            msd.sample(&final_snap);
+        }
+        save_msd_csv(msd_path, msd.history())?;
+        println!("Wrote MSD CSV: {}", msd_path.display());
+    }
+
+    if let Some(clusters_path) = &args.out_clusters {
+        if let Some(cl) = &computed_clusters {
+            save_clusters_csv(clusters_path, cl)?;
+            println!("Wrote Clusters CSV: {}", clusters_path.display());
+        }
+    }
+
+    if let Some(sq_path) = &args.out_sq {
+        let rho = number_density(&final_snap);
+        let sq = computed_rdf
+            .as_ref()
+            .and_then(|rdf| {
+                structure_factor(&rdf.r_bins, &rdf.total_gr, rho, final_snap.is_3d, 140)
+            })
+            .unwrap_or(StructureFactor {
+                q: Vec::new(),
+                s: Vec::new(),
+                peak: None,
+            });
+        save_structure_factor_csv(sq_path, &sq)?;
+        println!("Wrote Structure Factor CSV: {}", sq_path.display());
+    }
+
+    if let Some(density_path) = &args.out_density {
+        let prof = density_profile(&final_snap, 0, 48).unwrap_or(DensityProfile {
+            axis: 0,
+            centers: Vec::new(),
+            total: Vec::new(),
+            per_species: Vec::new(),
+            segregation: 0.0,
+        });
+        save_density_profile_csv(density_path, &prof)?;
+        println!("Wrote Density Profile CSV: {}", density_path.display());
+    }
 
     if let Some(json_path) = &args.out_json {
-        let ord = compute_order_metrics(&final_snap, None);
-        let cl = dbscan_clusters(
-            &final_snap,
-            &ClusterOptions {
-                species_filter: None,
-                radius: default_cluster_radius(&cfg),
-                min_points: 3,
-            },
-        );
-        let rdf = (final_snap.len() <= 20_000).then(|| {
-            let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-                .iter()
-                .cloned()
-                .fold(f32::INFINITY, f32::min);
-            hive_analytics::compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
-        });
         let summary = build_summary_json(&SummaryContext {
             config: &cfg,
             snapshot: &final_snap,
             history: &history,
             virial: final_virial,
-            order: Some(&ord),
-            clusters: Some(&cl),
+            order: computed_order.as_ref(),
+            clusters: computed_clusters.as_ref(),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
             msd: Some(msd.history()),
-            rdf: rdf.as_ref(),
+            msd_origin_time: Some(msd.origin_time()),
+            rdf: computed_rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
+            equilibration_discard: args.equilibration_discard,
+            msd_fit_skip: args.msd_fit_skip,
         });
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
-        computed_order = Some(ord);
-        computed_clusters = Some(cl);
     }
 
     if let Some(png_path) = &args.render_png {
-        let box_arr = cfg
-            .simulation
-            .size
-            .as_array(cfg.simulation.three_dimensions);
-        let cam = Camera3D::for_box(box_arr, cfg.simulation.three_dimensions);
-        let vis = VisualOptions {
+        let is_3d = cfg.simulation.three_dimensions;
+        let box_arr = cfg.simulation.size.as_array(is_3d);
+        let cam = Camera3D::for_box(box_arr, is_3d);
+        let (bg_color, bg) = backdrop_from_choice(BackdropChoice::Solid);
+        let vis_settings = VisualSettingsState {
             show_bonds: !cfg.bond_rules.is_empty(),
-            fog_strength: if cfg.simulation.three_dimensions {
-                0.14
-            } else {
-                0.0
-            },
             ..Default::default()
         };
+        let vis = build_visual_options(&vis_settings, is_3d, bg_color, bg, None, None);
 
         match &mut sim {
             SimBackend::Gpu(gs) => {
@@ -233,13 +334,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
             }
             SimBackend::Cpu(_) => {
-                let mut gs = GpuSimulation::new_headless(&cfg, args.seed)?;
-                let mut left = args.steps;
-                while left > 0 {
-                    let chunk = left.min(u32::MAX as u64) as u32;
-                    gs.step(chunk);
-                    left -= chunk as u64;
-                }
+                let mut gs = GpuSimulation::new_headless_from_snapshot(&cfg, &final_snap)?;
                 let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
                 renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
             }
@@ -283,6 +378,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
 
     for &count in &args.counts {
         let cfg = scale_benchmark_config(&base_cfg, count);
+        ensure_valid_config(&cfg)?;
         match args.backend {
             BackendChoice::Gpu => {
                 let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
@@ -291,12 +387,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 let _ = sim.readback_stats();
 
                 let t0 = Instant::now();
-                let mut rem = args.steps;
-                while rem > 0 {
-                    let c = rem.min(u32::MAX as u64) as u32;
-                    sim.step(c);
-                    rem -= c as u64;
-                }
+                step_chunked(args.steps, |c| sim.step(c));
                 // Force full GPU completion before reading wall time
                 let _ = sim.readback_stats();
                 let secs = t0.elapsed().as_secs_f64();
@@ -310,16 +401,11 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 );
             }
             BackendChoice::Cpu => {
-                let mut sim = CpuSimulation::new(&cfg, args.seed);
+                let mut sim = CpuSimulation::try_new(&cfg, args.seed)?;
                 sim.step(2);
 
                 let t0 = Instant::now();
-                let mut rem = args.steps;
-                while rem > 0 {
-                    let c = rem.min(u32::MAX as u64) as u32;
-                    sim.step(c);
-                    rem -= c as u64;
-                }
+                step_chunked(args.steps, |c| sim.step(c));
                 let secs = t0.elapsed().as_secs_f64();
 
                 let ms = secs * 1000.0;
@@ -347,37 +433,21 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         "03_water_hexagonal_ice",
     )?;
     let cfg = loaded.config;
+    ensure_valid_config(&cfg)?;
     let is_3d = cfg.simulation.three_dimensions;
     let box_arr = cfg.simulation.size.as_array(is_3d);
 
     let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
     let t0 = Instant::now();
-    let mut rem = args.steps;
-    while rem > 0 {
-        let c = rem.min(u32::MAX as u64) as u32;
-        sim.step(c);
-        rem -= c as u64;
-    }
+    step_chunked(args.steps, |c| sim.step(c));
 
-    match args.color_mode {
-        ColorModeChoice::Cluster => {
-            let snap = sim.readback_snapshot();
-            let cl = dbscan_clusters(
-                &snap,
-                &ClusterOptions {
-                    species_filter: None,
-                    radius: default_cluster_radius(&cfg),
-                    min_points: 3,
-                },
-            );
-            sim.upload_clusters(&cl.assignments_by_orig_id);
-        }
-        ColorModeChoice::Order => {
-            let snap = sim.readback_snapshot();
-            let ord = compute_order_metrics(&snap, None);
-            sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-        }
-        _ => {}
+    if matches!(
+        args.color_mode,
+        ColorModeChoice::Cluster | ColorModeChoice::Order
+    ) {
+        let snap = sim.readback_snapshot();
+        let cluster_opts = default_cluster_options(&cfg);
+        sync_color_mode_analytics(&mut sim, &snap, args.color_mode, &cluster_opts);
     }
 
     let mut cam = Camera3D::for_box(box_arr, is_3d);
@@ -385,28 +455,18 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         cam.apply_preset(to_gpu_camera_preset(cp), box_arr, is_3d);
     }
 
-    let mut vis = VisualOptions {
-        color_mode: args.color_mode.to_gpu(),
-        colormap: args.colormap.to_gpu(),
+    let (bg_color, bg) = match &args.theme {
+        Some(id) => resolve_theme_backdrop(id, args.height)?,
+        None => backdrop_from_choice(args.backdrop),
+    };
+    let vis_settings = VisualSettingsState {
+        color_mode: args.color_mode,
+        colormap: args.colormap,
         show_bonds: args.bonds,
         show_box: true,
-        fog_strength: if is_3d { 0.14 } else { 0.0 },
-        background: args.backdrop.to_gpu(),
         ..Default::default()
     };
-    if let Some(id) = &args.theme {
-        let theme = crate::ui::themes::find_theme(id).ok_or_else(|| {
-            anyhow::anyhow!("unknown theme `{id}`; `particle-hive-rs themes` lists them")
-        })?;
-        let appearance = crate::ui::themes::AppearanceState {
-            theme_id: theme.id.to_string(),
-            ..Default::default()
-        };
-        // Patterns are sized for a ~1440p window; scale them with the render.
-        let style = appearance.backdrop_style((args.height as f32 / 1080.0).max(0.5));
-        vis.background_color = [style.stops[1][0], style.stops[1][1], style.stops[1][2], 1.0];
-        vis.background = hive_gpu::SceneBackground::Styled(style);
-    }
+    let vis = build_visual_options(&vis_settings, is_3d, bg_color, bg, None, None);
 
     let mut renderer = SceneRenderer::new(sim.device(), wgpu::TextureFormat::Rgba8Unorm);
     renderer.render_to_png(&mut sim, &cam, &vis, args.width, args.height, &args.out)?;
@@ -431,9 +491,49 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::cmd_run;
+    use hive_core::{builtin_presets, parse_yaml_config, serialize_yaml_config};
+
+    use super::*;
     use crate::cli::{BackendChoice, ColorModeChoice, ColormapChoice, RunArgs};
+    use crate::export_helpers::{EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP};
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "particle_hive_headless_{tag}_{}_{}",
+            std::process::id(),
+            id
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    fn tiny_yaml_config() -> &'static str {
+        r#"
+name: "Tiny Headless Test"
+simulation:
+  count: 8
+  minGridSize: 5.0
+  dT: 0.005
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: langevin
+  targetVelocity: 2.0
+  size:
+    width: 20
+    height: 20
+    depth: 20
+particles:
+  A:
+    color: "38bdf8"
+    radius: 0.5
+    distribution: 1
+"#
+    }
 
     const SMALL_TEST_CONFIG_YAML: &str = r#"
 name: "Headless MSD Test"
@@ -506,10 +606,46 @@ interactions:
             out_xyz: None,
             out_csv: None,
             out_json: Some(out_json),
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
             render_png: None,
             width: 640,
             height: 480,
             xyz_every: None,
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        }
+    }
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempTestDir(PathBuf);
+
+    impl TempTestDir {
+        fn new(label: &str) -> Self {
+            let id = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "particle_hive_rs_{label}_{}_{}",
+                std::process::id(),
+                id
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
@@ -523,6 +659,204 @@ interactions:
             let gpu_c = c.to_gpu();
             assert_eq!(gpu_c.label(), c.label());
         }
+    }
+
+    #[test]
+    fn thermo_stride_and_expected_samples_calculations() {
+        assert_eq!(resolve_thermo_stride(1000, None, false), None);
+        assert_eq!(resolve_thermo_stride(1000, Some(5), false), None);
+        assert_eq!(resolve_thermo_stride(1000, None, true), Some(2));
+        assert_eq!(resolve_thermo_stride(5000, None, true), Some(12));
+        assert_eq!(resolve_thermo_stride(100, None, true), Some(1));
+        assert_eq!(resolve_thermo_stride(0, None, true), Some(1));
+        assert_eq!(resolve_thermo_stride(1000, Some(0), true), Some(2));
+        assert_eq!(resolve_thermo_stride(1000, Some(7), true), Some(7));
+
+        assert_eq!(expected_thermo_samples(0, 1), 1);
+        assert_eq!(expected_thermo_samples(1000, 2), 501);
+        assert_eq!(expected_thermo_samples(5000, 12), 418);
+        assert_eq!(expected_thermo_samples(4500, 1), 4501);
+        assert_eq!(expected_thermo_samples(5, 10), 2);
+    }
+
+    #[test]
+    fn xyz_every_500_does_not_starve_thermo_statistics() {
+        let dir = temp_test_dir("xyz_every_500");
+        let cfg_path = dir.join("tiny.yml");
+        let json_path = dir.join("summary.json");
+        let xyz_path = dir.join("traj.xyz");
+        std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 1000,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: Some(xyz_path.clone()),
+            out_csv: None,
+            out_json: Some(json_path.clone()),
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: Some(500),
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with --xyz-every 500");
+
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary json"))
+                .expect("parse summary json");
+        assert_eq!(json["thermodynamics"]["samples_recorded"], 501);
+        assert!(
+            !json["statistics"]["thermo"].is_null(),
+            "statistics.thermo should be populated even with --xyz-every 500"
+        );
+        let n_used = json["statistics"]["thermo"]["temperature"]["n"]
+            .as_u64()
+            .expect("thermo temperature n");
+        assert_eq!(n_used, 401);
+
+        // XYZ should only contain 3 frames: step 0, step 500, step 1000 (each 4 particles -> 6 lines/frame).
+        let xyz_text = std::fs::read_to_string(&xyz_path).expect("read xyz");
+        let frame_headers: Vec<&str> = xyz_text
+            .lines()
+            .filter(|line| line.starts_with("Lattice="))
+            .collect();
+        assert_eq!(frame_headers.len(), 3, "expected 3 XYZ frames");
+        assert!(frame_headers[0].contains("Step=0"));
+        assert!(frame_headers[1].contains("Step=500"));
+        assert!(frame_headers[2].contains("Step=1000"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_retains_more_than_4096_samples_without_truncation() {
+        let dir = temp_test_dir("history_retention");
+        let cfg_path = dir.join("tiny.yml");
+        let csv_path = dir.join("thermo.csv");
+        let json_path = dir.join("summary.json");
+        std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 4500,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: Some(csv_path.clone()),
+            out_json: Some(json_path.clone()),
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: Some(1),
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with 4500 steps and --thermo-every 1");
+
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary json"))
+                .expect("parse summary json");
+        assert_eq!(json["thermodynamics"]["samples_recorded"], 4501);
+
+        let csv_text = std::fs::read_to_string(&csv_path).expect("read csv");
+        // 1 header line + 4501 data rows
+        assert_eq!(csv_text.lines().count(), 4502);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thermo_every_zero_and_zero_steps_edge_cases() {
+        let dir = temp_test_dir("edge_cases");
+        let cfg_path = dir.join("tiny.yml");
+        let json_zero_stride = dir.join("zero_stride.json");
+        let json_zero_steps = dir.join("zero_steps.json");
+        std::fs::write(&cfg_path, tiny_yaml_config()).expect("write tiny config");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path.clone()),
+            preset: None,
+            steps: 100,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(json_zero_stride.clone()),
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: Some(0),
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with --thermo-every 0 should not stall");
+
+        let json: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&json_zero_stride).expect("read zero_stride json"),
+        )
+        .expect("parse zero_stride json");
+        assert_eq!(json["thermodynamics"]["samples_recorded"], 101);
+        assert!(!json["statistics"]["thermo"].is_null());
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 0,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(json_zero_steps.clone()),
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run with 0 steps should succeed");
+
+        let json0: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&json_zero_steps).expect("read zero_steps json"),
+        )
+        .expect("parse zero_steps json");
+        assert_eq!(json0["thermodynamics"]["samples_recorded"], 1);
+        assert!(json0["statistics"]["thermo"].is_null());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -571,10 +905,137 @@ interactions:
 
         let raw = fs::read_to_string(&json_file.0).expect("read summary json");
         let val: serde_json::Value = serde_json::from_str(&raw).expect("parse summary json");
+        assert_eq!(val["statistics"]["equilibration_discard"], EXPORT_DISCARD);
+        assert_eq!(val["statistics"]["msd_fit_skip"], EXPORT_MSD_FIT_SKIP);
         assert!(
             val["statistics"]["diffusion"].is_null(),
             "expected statistics.diffusion to be null, got: {}",
             val["statistics"]["diffusion"]
         );
+    }
+
+    #[test]
+    fn cmd_run_exports_non_null_diffusion_and_custom_window_fractions() {
+        let cfg_file = temp_path("custom_windows_cfg.yml");
+        let json_file = temp_path("custom_windows_summary.json");
+        fs::write(&cfg_file.0, SMALL_TEST_CONFIG_YAML).expect("write test config");
+
+        let mut args = cpu_run_args(cfg_file.0.clone(), 60, json_file.0.clone());
+        args.equilibration_discard = 0.25;
+        args.msd_fit_skip = 0.4;
+        cmd_run(args).expect("headless cpu run");
+
+        let raw = fs::read_to_string(&json_file.0).expect("read summary json");
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("parse summary json");
+
+        assert_eq!(val["statistics"]["equilibration_discard"], 0.25);
+        assert_eq!(val["statistics"]["msd_fit_skip"], 0.4);
+        assert!(
+            val["statistics"]["diffusion"].is_object(),
+            "expected non-null statistics.diffusion, got: {}",
+            val["statistics"]["diffusion"]
+        );
+        assert!(val["statistics"]["diffusion"]["d"].is_number());
+        assert!(val["statistics"]["diffusion"]["n"].as_u64().unwrap_or(0) >= 3);
+    }
+
+    #[test]
+    fn cmd_run_requires_config_or_preset() {
+        let res = cmd_run(RunArgs {
+            config: None,
+            preset: None,
+            steps: 5,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        });
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn cmd_run_cpu_exports_diffusion_json_csv_and_xyz() {
+        let dir = TempTestDir::new("cmd_run_cpu");
+        let mut cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        cfg.simulation.count = 32;
+        let cfg_path = dir.path("small.yml");
+        std::fs::write(
+            &cfg_path,
+            serialize_yaml_config(&cfg).expect("serialize config"),
+        )
+        .expect("write config");
+
+        let json_path = dir.path("summary.json");
+        let csv_path = dir.path("thermo.csv");
+        let xyz_path = dir.path("traj.xyz");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 60,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: Some(xyz_path.clone()),
+            out_csv: Some(csv_path.clone()),
+            out_json: Some(json_path.clone()),
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: Some(5),
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        })
+        .expect("cmd_run cpu should succeed");
+
+        let json_text = std::fs::read_to_string(&json_path).expect("read summary json");
+        let summary: serde_json::Value =
+            serde_json::from_str(&json_text).expect("parse summary json");
+        assert_eq!(summary["backend"], "cpu");
+        assert_eq!(summary["step"], 60);
+        assert_eq!(summary["particle_count"], 32);
+        assert!(
+            !summary["statistics"]["diffusion"].is_null(),
+            "expected non-null statistics.diffusion, got: {}",
+            summary["statistics"]
+        );
+
+        let csv_text = std::fs::read_to_string(&csv_path).expect("read thermo csv");
+        assert!(csv_text.lines().count() > 2);
+
+        let xyz_text = std::fs::read_to_string(&xyz_path).expect("read xyz");
+        assert!(!xyz_text.is_empty());
+    }
+
+    #[test]
+    fn cmd_bench_cpu_runs_small_counts() {
+        cmd_bench(BenchArgs {
+            counts: vec![16, 32],
+            steps: 5,
+            backend: BackendChoice::Cpu,
+            seed: 7,
+            preset: Some("01_morse_liquids".to_string()),
+        })
+        .expect("cmd_bench cpu should succeed");
     }
 }
