@@ -43,65 +43,272 @@ fn box_muller_3d(seed_base: u64) -> Vec3 {
     Vec3::new(g0, g1, g2)
 }
 
-/// Spatial grid partitioning sorted particle buffers by grid cell.
+/// Minimum particle count to enable parallel spatial grid hashing, counting, and scatter.
+/// Below this threshold, serial counting sort avoids thread synchronization overhead.
+const PARALLEL_GRID_THRESHOLD: usize = 2048;
+
+/// Upper bound on histogram chunks so `chunk_offsets` stays bounded even at `MAX_GRID_CELLS` (262,144).
+const MAX_HISTOGRAM_CHUNKS: usize = 32;
+
+/// Wrapper for a raw mutable pointer into a pre-allocated slice that is written at
+/// strictly disjoint indices across Rayon worker threads.
+#[derive(Copy, Clone)]
+struct SendPtr<T> {
+    ptr: *mut T,
+    #[cfg(debug_assertions)]
+    len: usize,
+}
+
+// SAFETY: Callers guarantee each thread writes only to strictly disjoint indices within `0..len`.
+unsafe impl<T: Send> Send for SendPtr<T> {}
+// SAFETY: Callers guarantee each thread writes only to strictly disjoint indices within `0..len`.
+unsafe impl<T: Send> Sync for SendPtr<T> {}
+
+impl<T> SendPtr<T> {
+    #[inline]
+    fn from_mut_slice(slice: &mut [T]) -> Self {
+        Self {
+            ptr: slice.as_mut_ptr(),
+            #[cfg(debug_assertions)]
+            len: slice.len(),
+        }
+    }
+
+    /// # Safety
+    /// Caller must ensure `idx < len` and no other thread concurrently reads or writes `idx`.
+    #[inline]
+    unsafe fn write(&self, idx: usize, val: T) {
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            idx < self.len,
+            "SendPtr::write out of bounds: {idx} >= {}",
+            self.len
+        );
+        // SAFETY: Disjointness and bounds are guaranteed by caller.
+        unsafe {
+            self.ptr.add(idx).write(val);
+        }
+    }
+}
+
+const SW_INLINE_CAP: usize = 32;
+
+/// Stack-backed Stillinger-Weber neighbor list with lazy heap overflow so steady-state
+/// 3-body force evaluation performs zero heap allocations for typical coordination numbers.
+struct SwNeighborList {
+    inline: [(usize, Vec3, usize); SW_INLINE_CAP],
+    inline_len: usize,
+    overflow: Vec<(usize, Vec3, usize)>,
+}
+
+impl SwNeighborList {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            inline: [(0, Vec3::ZERO, 0); SW_INLINE_CAP],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, item: (usize, Vec3, usize)) {
+        if self.inline_len < SW_INLINE_CAP {
+            self.inline[self.inline_len] = item;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(item);
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.inline_len + self.overflow.len()
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.inline_len == 0
+    }
+
+    #[inline]
+    fn get(&self, idx: usize) -> (usize, Vec3, usize) {
+        if idx < SW_INLINE_CAP {
+            self.inline[idx]
+        } else {
+            self.overflow[idx - SW_INLINE_CAP]
+        }
+    }
+}
+
+/// Persistent spatial grid workspace partitioning sorted particle buffers by grid cell.
 struct SpatialGrid {
     grid_size: f32,
     cells: [u32; 3],
     cell_starts: Vec<u32>,
     cell_ends: Vec<u32>,
+    /// Compact per-particle cell key (`u32`, safe since `total_cells <= MAX_GRID_CELLS`).
+    keys: Vec<u32>,
+    /// Per-cell counts / write cursors reused on the serial path.
+    counts: Vec<u32>,
+    /// Flattened per-chunk histograms / disjoint write offsets (`actual_chunks * total_cells`).
+    chunk_offsets: Vec<u32>,
+    /// Reusable double buffer for sorted `ParticleGpu` records.
+    scratch_particles: Vec<ParticleGpu>,
+    /// Reusable double buffer for sorted `AuxParticleGpu` records.
+    scratch_aux: Vec<AuxParticleGpu>,
 }
 
 impl SpatialGrid {
-    fn build(
+    fn new() -> Self {
+        Self {
+            grid_size: 1.0,
+            cells: [1, 1, 1],
+            cell_starts: Vec::new(),
+            cell_ends: Vec::new(),
+            keys: Vec::new(),
+            counts: Vec::new(),
+            chunk_offsets: Vec::new(),
+            scratch_particles: Vec::new(),
+            scratch_aux: Vec::new(),
+        }
+    }
+
+    fn rebuild(
+        &mut self,
         particles: &mut Vec<ParticleGpu>,
         aux: &mut Vec<AuxParticleGpu>,
         cfg: &SimulationConfig,
-    ) -> Self {
+    ) {
+        self.rebuild_with_threshold(particles, aux, cfg, PARALLEL_GRID_THRESHOLD);
+    }
+
+    fn rebuild_with_threshold(
+        &mut self,
+        particles: &mut Vec<ParticleGpu>,
+        aux: &mut Vec<AuxParticleGpu>,
+        cfg: &SimulationConfig,
+        parallel_threshold: usize,
+    ) {
         let (grid_size, cells) = cfg.effective_grid();
         let total_cells = (cells[0] as usize) * (cells[1] as usize) * (cells[2] as usize);
         let n = particles.len();
         let is_3d = cfg.simulation.three_dimensions;
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
 
-        let mut keys = Vec::with_capacity(n);
-        let mut counts = vec![0u32; total_cells];
+        self.grid_size = grid_size;
+        self.cells = cells;
 
-        for p in particles.iter() {
-            let cid = pos_to_cell_id(p.pos_radius, grid_size, cells, is_3d, is_pbc);
-            keys.push(cid);
-            counts[cid] += 1;
+        if self.cell_starts.len() != total_cells {
+            self.cell_starts.resize(total_cells, 0);
+            self.cell_ends.resize(total_cells, 0);
+            self.counts.resize(total_cells, 0);
+        }
+        if self.keys.len() != n {
+            self.keys.resize(n, 0);
+        }
+        if self.scratch_particles.len() != n {
+            self.scratch_particles.resize(n, ParticleGpu::default());
+        }
+        if self.scratch_aux.len() != n {
+            self.scratch_aux.resize(n, AuxParticleGpu::default());
         }
 
-        let mut cell_starts = vec![0u32; total_cells];
-        let mut cell_ends = vec![0u32; total_cells];
-        let mut offset = 0u32;
-        for c in 0..total_cells {
-            cell_starts[c] = offset;
-            offset += counts[c];
-            cell_ends[c] = offset;
+        if n == 0 {
+            self.cell_starts.fill(0);
+            self.cell_ends.fill(0);
+            return;
         }
 
-        let mut cursors = cell_starts.clone();
-        let mut sorted_p = vec![ParticleGpu::default(); n];
-        let mut sorted_a = vec![AuxParticleGpu::default(); n];
+        let num_threads = rayon::current_num_threads();
+        if n < parallel_threshold || num_threads <= 1 {
+            // Serial counting sort reusing persistent buffers.
+            self.counts.fill(0);
+            for (p, key) in particles.iter().zip(self.keys.iter_mut()) {
+                let cid = pos_to_cell_id(p.pos_radius, grid_size, cells, is_3d, is_pbc);
+                *key = cid as u32;
+                self.counts[cid] += 1;
+            }
 
-        for i in 0..n {
-            let c = keys[i];
-            let dst = cursors[c] as usize;
-            cursors[c] += 1;
-            sorted_p[dst] = particles[i];
-            sorted_a[dst] = aux[i];
+            let mut offset = 0u32;
+            for c in 0..total_cells {
+                self.cell_starts[c] = offset;
+                offset += self.counts[c];
+                self.cell_ends[c] = offset;
+                // Reuse `self.counts` in place as write cursors.
+                self.counts[c] = self.cell_starts[c];
+            }
+
+            for i in 0..n {
+                let c = self.keys[i] as usize;
+                let dst = self.counts[c] as usize;
+                self.counts[c] += 1;
+                self.scratch_particles[dst] = particles[i];
+                self.scratch_aux[dst] = aux[i];
+            }
+        } else {
+            // Parallel deterministic counting sort across Rayon chunks.
+            let num_chunks = num_threads.clamp(2, MAX_HISTOGRAM_CHUNKS).min(n);
+            let chunk_size = n.div_ceil(num_chunks);
+            let actual_chunks = n.div_ceil(chunk_size);
+            let hist_len = actual_chunks * total_cells;
+            if self.chunk_offsets.len() != hist_len {
+                self.chunk_offsets.resize(hist_len, 0);
+            }
+
+            // Phase A: Hash particles to cell keys and build per-chunk histograms in parallel.
+            particles
+                .par_chunks(chunk_size)
+                .zip(self.keys.par_chunks_mut(chunk_size))
+                .zip(self.chunk_offsets.par_chunks_mut(total_cells))
+                .for_each(|((p_chunk, key_chunk), hist)| {
+                    hist.fill(0);
+                    for (p, key) in p_chunk.iter().zip(key_chunk.iter_mut()) {
+                        let cid = pos_to_cell_id(p.pos_radius, grid_size, cells, is_3d, is_pbc);
+                        *key = cid as u32;
+                        hist[cid] += 1;
+                    }
+                });
+
+            // Phase B: Prefix sum across cells and chunks in chunk-index order,
+            // preserving the exact deterministic particle order of serial counting sort.
+            let mut offset = 0u32;
+            for c in 0..total_cells {
+                self.cell_starts[c] = offset;
+                for chunk in 0..actual_chunks {
+                    let idx = chunk * total_cells + c;
+                    let cnt = self.chunk_offsets[idx];
+                    self.chunk_offsets[idx] = offset;
+                    offset += cnt;
+                }
+                self.cell_ends[c] = offset;
+            }
+
+            // Phase C: Scatter particles and aux records into disjoint destination slots in parallel.
+            let dst_particles = SendPtr::from_mut_slice(&mut self.scratch_particles);
+            let dst_aux = SendPtr::from_mut_slice(&mut self.scratch_aux);
+            particles
+                .par_chunks(chunk_size)
+                .zip(aux.par_chunks(chunk_size))
+                .zip(self.keys.par_chunks(chunk_size))
+                .zip(self.chunk_offsets.par_chunks_mut(total_cells))
+                .for_each(|(((p_chunk, a_chunk), key_chunk), offsets)| {
+                    for ((p, a), &key) in p_chunk.iter().zip(a_chunk.iter()).zip(key_chunk.iter()) {
+                        let c = key as usize;
+                        let dst = offsets[c] as usize;
+                        offsets[c] += 1;
+                        // SAFETY: Phase B assigns each (chunk, cell) a strictly disjoint range
+                        // in `0..n` whose length equals the exact count of `key == c` in this chunk.
+                        unsafe {
+                            dst_particles.write(dst, *p);
+                            dst_aux.write(dst, *a);
+                        }
+                    }
+                });
         }
 
-        *particles = sorted_p;
-        *aux = sorted_a;
-
-        Self {
-            grid_size,
-            cells,
-            cell_starts,
-            cell_ends,
-        }
+        std::mem::swap(particles, &mut self.scratch_particles);
+        std::mem::swap(aux, &mut self.scratch_aux);
     }
 
     #[inline]
@@ -250,6 +457,8 @@ pub struct CpuSimulation {
     overrides: RuntimeOverrides,
     particles: Vec<ParticleGpu>,
     aux: Vec<AuxParticleGpu>,
+    grid: SpatialGrid,
+    force_scratch: Vec<[f32; 4]>,
     species_gpu: Vec<SpeciesGpu>,
     pair_table: Vec<PairInteractionGpu>,
     reactions_gpu: Vec<ReactionRuleGpu>,
@@ -269,6 +478,8 @@ impl CpuSimulation {
             overrides: RuntimeOverrides::default(),
             particles: init.particles,
             aux: init.aux,
+            grid: SpatialGrid::new(),
+            force_scratch: Vec::new(),
             species_gpu: config.to_gpu_species(),
             pair_table: config.to_gpu_pair_table(),
             reactions_gpu: config.to_gpu_reactions(),
@@ -325,12 +536,14 @@ impl CpuSimulation {
 
     /// Computes initial `force` and `potential_energy` at t=0 so the very first Verlet half-step is exact.
     fn initialize_forces(&mut self) {
+        self.grid
+            .rebuild(&mut self.particles, &mut self.aux, &self.effective_config);
         if self.particles.is_empty() {
+            self.force_scratch.clear();
             return;
         }
-        let grid = SpatialGrid::build(&mut self.particles, &mut self.aux, &self.effective_config);
-        self.compute_local_counts(&grid);
-        self.last_virial = self.compute_all_forces(&grid);
+        self.compute_local_counts();
+        self.last_virial = self.compute_all_forces();
     }
 
     pub fn step(&mut self, passes: u32) {
@@ -481,9 +694,10 @@ impl CpuSimulation {
             });
 
         // Rebuild spatial hash grid after particle positions moved
-        let grid = SpatialGrid::build(&mut self.particles, &mut self.aux, &self.effective_config);
-        self.compute_local_counts(&grid);
-        self.last_virial = self.compute_all_forces(&grid);
+        self.grid
+            .rebuild(&mut self.particles, &mut self.aux, &self.effective_config);
+        self.compute_local_counts();
+        self.last_virial = self.compute_all_forces();
 
         // Stage 2: Second velocity half-step, thermostat, and velocity clamp
         let cfg = &self.effective_config;
@@ -606,11 +820,11 @@ impl CpuSimulation {
         // Spontaneous conversions and proximity pair reactions
         let conv_rate = cfg.simulation.conversion_rate;
         if conv_rate > 0 && self.step.is_multiple_of(conv_rate as u64) {
-            self.apply_reactions(&grid);
+            self.apply_reactions();
         }
     }
 
-    fn compute_local_counts(&mut self, grid: &SpatialGrid) {
+    fn compute_local_counts(&mut self) {
         let cfg = &self.effective_config;
         if !cfg.requires_local_count() {
             return;
@@ -621,62 +835,55 @@ impl CpuSimulation {
         let cutoff_r = cfg.simulation.cutoff_r;
         let cutoff_d = cfg.simulation.cutoff_d;
         let particles = &self.particles;
+        let grid = &self.grid;
 
-        let counts: Vec<f32> = (0..particles.len())
-            .into_par_iter()
-            .map(|i| {
-                let pos_i = Vec3::new(
-                    particles[i].pos_radius[0],
-                    particles[i].pos_radius[1],
-                    particles[i].pos_radius[2],
-                );
-                let c = grid.cell_coords(particles[i].pos_radius, is_3d, is_pbc);
-                let ox = grid.neighbor_offsets(0, is_pbc);
-                let oy = grid.neighbor_offsets(1, is_pbc);
-                let oz = if is_3d {
-                    grid.neighbor_offsets(2, is_pbc)
-                } else {
-                    0..=0
-                };
-                let mut lc = 0.0f32;
-                for dx in ox.clone() {
-                    for dy in oy.clone() {
-                        for dz in oz.clone() {
-                            if let Some(nc) =
-                                grid.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
-                            {
-                                let start = grid.cell_starts[nc] as usize;
-                                let end = grid.cell_ends[nc] as usize;
-                                for (j, p_j) in particles.iter().enumerate().take(end).skip(start) {
-                                    if j == i {
-                                        continue;
-                                    }
-                                    let pos_j = Vec3::new(
-                                        p_j.pos_radius[0],
-                                        p_j.pos_radius[1],
-                                        p_j.pos_radius[2],
-                                    );
-                                    let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
-                                    let r2 = dr.length_squared();
-                                    if r2 < 1e-10 {
-                                        continue;
-                                    }
-                                    lc += tersoff_cutoff(r2.sqrt(), cutoff_r, cutoff_d).0;
+        self.aux.par_iter_mut().enumerate().for_each(|(i, a)| {
+            let pos_i = Vec3::new(
+                particles[i].pos_radius[0],
+                particles[i].pos_radius[1],
+                particles[i].pos_radius[2],
+            );
+            let c = grid.cell_coords(particles[i].pos_radius, is_3d, is_pbc);
+            let ox = grid.neighbor_offsets(0, is_pbc);
+            let oy = grid.neighbor_offsets(1, is_pbc);
+            let oz = if is_3d {
+                grid.neighbor_offsets(2, is_pbc)
+            } else {
+                0..=0
+            };
+            let mut lc = 0.0f32;
+            for dx in ox.clone() {
+                for dy in oy.clone() {
+                    for dz in oz.clone() {
+                        if let Some(nc) = grid.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
+                        {
+                            let start = grid.cell_starts[nc] as usize;
+                            let end = grid.cell_ends[nc] as usize;
+                            for (j, p_j) in particles.iter().enumerate().take(end).skip(start) {
+                                if j == i {
+                                    continue;
                                 }
+                                let pos_j = Vec3::new(
+                                    p_j.pos_radius[0],
+                                    p_j.pos_radius[1],
+                                    p_j.pos_radius[2],
+                                );
+                                let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
+                                let r2 = dr.length_squared();
+                                if r2 < 1e-10 {
+                                    continue;
+                                }
+                                lc += tersoff_cutoff(r2.sqrt(), cutoff_r, cutoff_d).0;
                             }
                         }
                     }
                 }
-                lc
-            })
-            .collect();
-
-        for (a, lc) in self.aux.iter_mut().zip(counts) {
+            }
             a.unwrapped_local[3] = lc;
-        }
+        });
     }
 
-    fn compute_all_forces(&mut self, grid: &SpatialGrid) -> f32 {
+    fn compute_all_forces(&mut self) -> f32 {
         let cfg = &self.effective_config;
         let is_3d = cfg.simulation.three_dimensions;
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
@@ -687,15 +894,23 @@ impl CpuSimulation {
         let wall_epsilon = cfg.simulation.wall_epsilon;
         let has_sw = cfg.has_stillinger_weber();
         let n_species = self.species_gpu.len();
+        let n = self.particles.len();
+
+        if self.force_scratch.len() != n {
+            self.force_scratch.resize(n, [0.0; 4]);
+        }
 
         let particles = &self.particles;
         let aux = &self.aux;
         let species_gpu = &self.species_gpu;
         let pair_table = &self.pair_table;
+        let grid = &self.grid;
 
-        let results: Vec<(Vec3, f32, f32)> = (0..particles.len())
-            .into_par_iter()
-            .map(|i| {
+        let total_virial: f64 = self
+            .force_scratch
+            .par_iter_mut()
+            .enumerate()
+            .map(|(i, force_out)| {
                 let p_i = &particles[i];
                 let pos_i = Vec3::new(p_i.pos_radius[0], p_i.pos_radius[1], p_i.pos_radius[2]);
                 let vel_i = Vec3::new(
@@ -717,11 +932,11 @@ impl CpuSimulation {
                     net_force += f_ind;
                 }
 
-                // Collect SW neighbors when 3-body is active
-                let mut sw_neighbors: Vec<(usize, Vec3, &PairInteractionGpu)> = if has_sw {
-                    Vec::with_capacity(16)
+                // Collect SW neighbors when 3-body is active (inline stack storage, zero steady-state allocs)
+                let mut sw_neighbors = if has_sw {
+                    Some(SwNeighborList::new())
                 } else {
-                    Vec::new()
+                    None
                 };
 
                 // Pairwise forces over 3^d neighborhood
@@ -767,15 +982,16 @@ impl CpuSimulation {
                                             pe_i += 0.5 * v_pair;
                                             virial_i += 0.5 * r * f_scalar;
                                         }
-                                        if has_sw
-                                            && (entry.meta[0]
+                                        if let Some(ref mut sw_list) = sw_neighbors {
+                                            if (entry.meta[0]
                                                 & crate::gpu_types::PAIR_STILLINGER_WEBER)
                                                 != 0
-                                        {
-                                            let r_cut = entry.sw_two[2] * entry.sw_two[1];
-                                            if r < r_cut {
-                                                // u = pos_j - pos_i = -dr
-                                                sw_neighbors.push((j, -dr, entry));
+                                            {
+                                                let r_cut = entry.sw_two[2] * entry.sw_two[1];
+                                                if r < r_cut {
+                                                    // u = pos_j - pos_i = -dr
+                                                    sw_list.push((j, -dr, pair_idx));
+                                                }
                                             }
                                         }
                                     }
@@ -786,83 +1002,93 @@ impl CpuSimulation {
                 }
 
                 // True 3-body Stillinger-Weber (apex + arm contributions, zero atomics)
-                if has_sw && !sw_neighbors.is_empty() {
-                    // 1) Triplets where i is the apex
-                    for a in 0..sw_neighbors.len() {
-                        for b in (a + 1)..sw_neighbors.len() {
-                            let (_, u, e_a) = sw_neighbors[a];
-                            let (_, v, _) = sw_neighbors[b];
-                            let (v3, f_center, f_arm_a, f_arm_b) = stillinger_weber_three_body(
-                                u,
-                                v,
-                                e_a.sw_two[0],
-                                e_a.sw_two[1],
-                                e_a.sw_two[2],
-                                e_a.sw_three[3],
-                                e_a.sw_angle[0],
-                                e_a.sw_angle[1],
-                            );
-                            net_force += f_center;
-                            pe_i += v3 / 3.0;
-                            virial_i += u.dot(f_arm_a) + v.dot(f_arm_b);
+                if let Some(ref sw_list) = sw_neighbors {
+                    if !sw_list.is_empty() {
+                        let sw_len = sw_list.len();
+                        // 1) Triplets where i is the apex
+                        for a in 0..sw_len {
+                            let (_, u, pair_idx_a) = sw_list.get(a);
+                            let e_a = &pair_table[pair_idx_a];
+                            for b in (a + 1)..sw_len {
+                                let (_, v, _) = sw_list.get(b);
+                                let (v3, f_center, f_arm_a, f_arm_b) = stillinger_weber_three_body(
+                                    u,
+                                    v,
+                                    e_a.sw_two[0],
+                                    e_a.sw_two[1],
+                                    e_a.sw_two[2],
+                                    e_a.sw_three[3],
+                                    e_a.sw_angle[0],
+                                    e_a.sw_angle[1],
+                                );
+                                net_force += f_center;
+                                pe_i += v3 / 3.0;
+                                virial_i += u.dot(f_arm_a) + v.dot(f_arm_b);
+                            }
                         }
-                    }
-                    // 2) Triplets where neighbor j is the apex and i is an arm
-                    for &(j, u_ij, entry_ij) in &sw_neighbors {
-                        let p_j = &particles[j];
-                        let pos_j =
-                            Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
-                        let type_j = p_j.meta[0] as usize;
-                        let r_cut = entry_ij.sw_two[2] * entry_ij.sw_two[1];
-                        let r_cut2 = r_cut * r_cut;
-                        let u_ji = -u_ij; // pos_i - pos_j
+                        // 2) Triplets where neighbor j is the apex and i is an arm
+                        for a in 0..sw_len {
+                            let (j, u_ij, pair_idx_ij) = sw_list.get(a);
+                            let entry_ij = &pair_table[pair_idx_ij];
+                            let p_j = &particles[j];
+                            let pos_j =
+                                Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
+                            let type_j = p_j.meta[0] as usize;
+                            let r_cut = entry_ij.sw_two[2] * entry_ij.sw_two[1];
+                            let r_cut2 = r_cut * r_cut;
+                            let u_ji = -u_ij; // pos_i - pos_j
 
-                        let cj = grid.cell_coords(p_j.pos_radius, is_3d, is_pbc);
-                        for dx in ox.clone() {
-                            for dy in oy.clone() {
-                                for dz in oz.clone() {
-                                    if let Some(nc) =
-                                        grid.resolve_neighbor_cell(cj, [dx, dy, dz], is_3d, is_pbc)
-                                    {
-                                        let start = grid.cell_starts[nc] as usize;
-                                        let end = grid.cell_ends[nc] as usize;
-                                        for (k, p_k) in
-                                            particles.iter().enumerate().take(end).skip(start)
-                                        {
-                                            if k == j || k == i {
-                                                continue;
-                                            }
-                                            let pos_k = Vec3::new(
-                                                p_k.pos_radius[0],
-                                                p_k.pos_radius[1],
-                                                p_k.pos_radius[2],
-                                            );
-                                            let v_jk =
-                                                min_image_vec(pos_k, pos_j, box_arr, is_3d, is_pbc);
-                                            let r_jk2 = v_jk.length_squared();
-                                            if r_jk2 < 1e-10 || r_jk2 >= r_cut2 {
-                                                continue;
-                                            }
-                                            let type_k = p_k.meta[0] as usize;
-                                            let jk_idx = type_j * n_species + type_k;
-                                            if let Some(e_jk) = pair_table.get(jk_idx) {
-                                                if (e_jk.meta[0]
-                                                    & crate::gpu_types::PAIR_STILLINGER_WEBER)
-                                                    != 0
-                                                {
-                                                    let (v3, _fc, f_arm_i, _fk) =
-                                                        stillinger_weber_three_body(
-                                                            u_ji,
-                                                            v_jk,
-                                                            entry_ij.sw_two[0],
-                                                            entry_ij.sw_two[1],
-                                                            entry_ij.sw_two[2],
-                                                            entry_ij.sw_three[3],
-                                                            entry_ij.sw_angle[0],
-                                                            entry_ij.sw_angle[1],
-                                                        );
-                                                    net_force += f_arm_i;
-                                                    pe_i += v3 / 3.0;
+                            let cj = grid.cell_coords(p_j.pos_radius, is_3d, is_pbc);
+                            for dx in ox.clone() {
+                                for dy in oy.clone() {
+                                    for dz in oz.clone() {
+                                        if let Some(nc) = grid.resolve_neighbor_cell(
+                                            cj,
+                                            [dx, dy, dz],
+                                            is_3d,
+                                            is_pbc,
+                                        ) {
+                                            let start = grid.cell_starts[nc] as usize;
+                                            let end = grid.cell_ends[nc] as usize;
+                                            for (k, p_k) in
+                                                particles.iter().enumerate().take(end).skip(start)
+                                            {
+                                                if k == j || k == i {
+                                                    continue;
+                                                }
+                                                let pos_k = Vec3::new(
+                                                    p_k.pos_radius[0],
+                                                    p_k.pos_radius[1],
+                                                    p_k.pos_radius[2],
+                                                );
+                                                let v_jk = min_image_vec(
+                                                    pos_k, pos_j, box_arr, is_3d, is_pbc,
+                                                );
+                                                let r_jk2 = v_jk.length_squared();
+                                                if r_jk2 < 1e-10 || r_jk2 >= r_cut2 {
+                                                    continue;
+                                                }
+                                                let type_k = p_k.meta[0] as usize;
+                                                let jk_idx = type_j * n_species + type_k;
+                                                if let Some(e_jk) = pair_table.get(jk_idx) {
+                                                    if (e_jk.meta[0]
+                                                        & crate::gpu_types::PAIR_STILLINGER_WEBER)
+                                                        != 0
+                                                    {
+                                                        let (v3, _fc, f_arm_i, _fk) =
+                                                            stillinger_weber_three_body(
+                                                                u_ji,
+                                                                v_jk,
+                                                                entry_ij.sw_two[0],
+                                                                entry_ij.sw_two[1],
+                                                                entry_ij.sw_two[2],
+                                                                entry_ij.sw_three[3],
+                                                                entry_ij.sw_angle[0],
+                                                                entry_ij.sw_angle[1],
+                                                            );
+                                                        net_force += f_arm_i;
+                                                        pe_i += v3 / 3.0;
+                                                    }
                                                 }
                                             }
                                         }
@@ -902,24 +1128,30 @@ impl CpuSimulation {
                 if f_len2 > max_force * max_force {
                     net_force *= max_force / f_len2.sqrt();
                 }
-                (net_force, pe_i, virial_i)
-            })
-            .collect();
 
-        let mut total_virial = 0.0f64;
-        for (p, (f, pe, vir)) in self.particles.iter_mut().zip(results) {
-            p.force_pot = [f.x, f.y, f.z, pe];
-            total_virial += vir as f64;
-        }
+                *force_out = [net_force.x, net_force.y, net_force.z, pe_i];
+                virial_i as f64
+            })
+            .sum();
+
+        self.particles
+            .par_iter_mut()
+            .zip(self.force_scratch.par_iter())
+            .for_each(|(p, &force_pot)| {
+                p.force_pot = force_pot;
+            });
+
         total_virial as f32
     }
 
-    fn apply_reactions(&mut self, grid: &SpatialGrid) {
+    fn apply_reactions(&mut self) {
         let cfg = &self.effective_config;
         let n = self.particles.len();
         let is_3d = cfg.simulation.three_dimensions;
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
         let box_arr = cfg.simulation.size.as_array(is_3d);
+        let grid = &self.grid;
+        let species_gpu = &self.species_gpu;
 
         // 1. Pair proximity reactions (atomic claim semantics via `claimed`)
         if !self.reactions_gpu.is_empty() {
@@ -996,8 +1228,18 @@ impl CpuSimulation {
                                             };
                                             claimed[i] = true;
                                             claimed[j] = true;
-                                            self.set_particle_species(i, new_ti);
-                                            self.set_particle_species(j, new_tj);
+                                            set_particle_species(
+                                                &mut self.particles,
+                                                species_gpu,
+                                                i,
+                                                new_ti,
+                                            );
+                                            set_particle_species(
+                                                &mut self.particles,
+                                                species_gpu,
+                                                j,
+                                                new_tj,
+                                            );
                                             break 'rxn_search;
                                         }
                                     }
@@ -1014,7 +1256,7 @@ impl CpuSimulation {
         let seed_num = self.seed;
         for i in 0..n {
             let ti = self.particles[i].meta[0] as usize;
-            if let Some(sp) = self.species_gpu.get(ti) {
+            if let Some(sp) = species_gpu.get(ti) {
                 let target = sp.convert_meta[0];
                 let chance = sp.convert_params[0];
                 if target >= 0 && chance > 0.0 {
@@ -1025,18 +1267,10 @@ impl CpuSimulation {
                     );
                     let u = ((h >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
                     if (u as f32) < chance {
-                        self.set_particle_species(i, target as u32);
+                        set_particle_species(&mut self.particles, species_gpu, i, target as u32);
                     }
                 }
             }
-        }
-    }
-
-    fn set_particle_species(&mut self, idx: usize, new_type: u32) {
-        if let Some(sp) = self.species_gpu.get(new_type as usize) {
-            self.particles[idx].meta[0] = new_type;
-            self.particles[idx].pos_radius[3] = sp.phys[0];
-            self.particles[idx].vel_inv_mass[3] = sp.phys[2];
         }
     }
 
@@ -1115,6 +1349,81 @@ impl CpuSimulation {
             species_names: cfg.species_names(),
             species_masses: cfg.particles.iter().map(|s| s.def.mass).collect(),
             species_radii: cfg.particles.iter().map(|s| s.def.radius).collect(),
+        }
+    }
+}
+
+#[inline]
+fn set_particle_species(
+    particles: &mut [ParticleGpu],
+    species_gpu: &[SpeciesGpu],
+    idx: usize,
+    new_type: u32,
+) {
+    if let Some(sp) = species_gpu.get(new_type as usize) {
+        particles[idx].meta[0] = new_type;
+        particles[idx].pos_radius[3] = sp.phys[0];
+        particles[idx].vel_inv_mass[3] = sp.phys[2];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::yaml_compat::parse_yaml_config;
+
+    #[test]
+    fn parallel_spatial_grid_matches_serial_order_exactly() {
+        for (is_3d, boundary) in [
+            (false, "periodic"),
+            (false, "reflect"),
+            (false, "softWall"),
+            (true, "periodic"),
+            (true, "reflect"),
+            (true, "softWall"),
+        ] {
+            let yaml = format!(
+                r#"
+simulation:
+  count: 513
+  minGridSize: 8.0
+  dT: 0.005
+  threeDimensions: {is_3d}
+  boundary: {boundary}
+  size: {{ width: 64, height: 64, depth: 64 }}
+particles:
+  A: {{ color: "ff0000", radius: 1.0, distribution: 1 }}
+interactions: {{}}
+"#
+            );
+            let cfg = parse_yaml_config(&yaml).expect("valid config");
+            let init = init_particles(&cfg, 12345);
+
+            let mut p_serial = init.particles.clone();
+            let mut a_serial = init.aux.clone();
+            let mut grid_serial = SpatialGrid::new();
+            grid_serial.rebuild_with_threshold(&mut p_serial, &mut a_serial, &cfg, usize::MAX);
+
+            let mut p_par = init.particles.clone();
+            let mut a_par = init.aux.clone();
+            let mut grid_par = SpatialGrid::new();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .expect("rayon pool");
+            pool.install(|| {
+                grid_par.rebuild_with_threshold(&mut p_par, &mut a_par, &cfg, 0);
+            });
+
+            assert_eq!(grid_serial.cell_starts, grid_par.cell_starts);
+            assert_eq!(grid_serial.cell_ends, grid_par.cell_ends);
+            assert_eq!(p_serial.len(), p_par.len());
+            for (ps, pp) in p_serial.iter().zip(p_par.iter()) {
+                assert_eq!(bytemuck::bytes_of(ps), bytemuck::bytes_of(pp));
+            }
+            for (as_, ap) in a_serial.iter().zip(a_par.iter()) {
+                assert_eq!(bytemuck::bytes_of(as_), bytemuck::bytes_of(ap));
+            }
         }
     }
 }
