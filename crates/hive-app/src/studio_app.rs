@@ -15,7 +15,7 @@ use hive_core::{
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
-    GlassShape, GpuSimulation, GpuStatsOut, SceneRenderer, VisualOptions,
+    GlassShape, GpuSimulation, GpuStatsOut, OffscreenRenderContext, SceneRenderer, VisualOptions,
 };
 
 use crate::actions::{CameraAction, StudioAction};
@@ -93,16 +93,16 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
         let (w, h) = (w.max(1), h.max(1));
         if let Some(gpu) = callback_resources.get_mut::<StudioGpu>() {
             if let Ok(mut sim) = self.sim.lock() {
-                gpu.scene.render_to_offscreen(
+                gpu.scene.render_to_offscreen(OffscreenRenderContext {
                     device,
                     queue,
-                    egui_encoder,
-                    &mut sim,
-                    &self.camera,
-                    &self.visual,
-                    w,
-                    h,
-                );
+                    encoder: egui_encoder,
+                    sim: &mut sim,
+                    camera: &self.camera,
+                    visual: &self.visual,
+                    width: w,
+                    height: h,
+                });
             }
             let frame = GlassFrame {
                 target_px: [w, h],
@@ -313,8 +313,8 @@ impl StudioApp {
             &state.effective_config,
             state.seed,
         )?;
-        let snap = sim.readback_snapshot();
-        let stats = sim.readback_stats();
+        let snap = sim.readback_snapshot()?;
+        let stats = sim.readback_stats()?;
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);
         }
@@ -464,9 +464,15 @@ impl StudioApp {
                 } else {
                     None
                 };
-                if let Some((snap, stats)) = snap_stats {
-                    self.restart_analytics(&snap, stats);
-                    self.cached_snapshot = Some(snap);
+                match snap_stats {
+                    Some((Ok(snap), Ok(stats))) => {
+                        self.restart_analytics(&snap, stats);
+                        self.cached_snapshot = Some(snap);
+                    }
+                    Some((Err(err), _)) | Some((_, Err(err))) => {
+                        self.report_readback_error(&err);
+                    }
+                    None => {}
                 }
                 if reset_camera {
                     self.frame_camera(CameraPreset::AutoFit, false);
@@ -502,37 +508,76 @@ impl StudioApp {
         } else {
             None
         };
-        if let Some((snap, stats)) = snap_stats {
-            self.restart_analytics(&snap, stats);
-            if self.state.analytics.auto_order && snap.len() <= 12_000 {
-                let ord = compute_order_metrics(&snap, None);
-                self.analytics.set_order(ord, &snap);
+        let mut readback_failed = false;
+        match snap_stats {
+            Some((Ok(snap), Ok(stats))) => {
+                self.restart_analytics(&snap, stats);
+                if self.state.analytics.auto_order && snap.len() <= 12_000 {
+                    let ord = compute_order_metrics(&snap, None);
+                    self.analytics.set_order(ord, &snap);
+                }
+                self.cached_snapshot = Some(snap);
             }
-            self.cached_snapshot = Some(snap);
+            Some((Err(err), _)) | Some((_, Err(err))) => {
+                self.report_readback_error(&err);
+                readback_failed = true;
+            }
+            None => {}
         }
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
         self.state.follow_selected = false;
-        let msg = self
-            .state
-            .lang
-            .tr("模拟已重置", "Simulation reset")
-            .to_string();
-        self.state.set_status(msg, false);
+        if !readback_failed {
+            let msg = self
+                .state
+                .lang
+                .tr("模拟已重置", "Simulation reset")
+                .to_string();
+            self.state.set_status(msg, false);
+        }
+    }
+
+    fn report_readback_error(&mut self, err: &anyhow::Error) {
+        let prefix = self.state.lang.tr("GPU 回读失败", "GPU readback failed");
+        self.state.set_status(format!("{prefix}: {err:#}"), true);
+    }
+
+    fn readback_snapshot_or_report(&mut self) -> Option<ParticleSnapshot> {
+        let res = match self.gpu_sim.lock() {
+            Ok(sim) => sim.readback_snapshot(),
+            Err(_) => return None,
+        };
+        match res {
+            Ok(snap) => Some(snap),
+            Err(err) => {
+                self.report_readback_error(&err);
+                None
+            }
+        }
     }
 
     fn step_once(&mut self) {
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        let res = if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.step(1);
-            self.last_stats = sim.readback_stats();
-            let snap = sim.readback_snapshot();
-            self.analytics.thermo_history.push(compute_thermo(
-                &snap,
-                &self.state.effective_config,
-                self.last_stats.sum_virial,
-            ));
-            self.analytics.msd_tracker.sample(&snap);
-            self.cached_snapshot = Some(snap);
+            Some((sim.readback_stats(), sim.readback_snapshot()))
+        } else {
+            None
+        };
+        match res {
+            Some((Ok(stats), Ok(snap))) => {
+                self.last_stats = stats;
+                self.analytics.thermo_history.push(compute_thermo(
+                    &snap,
+                    &self.state.effective_config,
+                    self.last_stats.sum_virial,
+                ));
+                self.analytics.msd_tracker.sample(&snap);
+                self.cached_snapshot = Some(snap);
+            }
+            Some((Err(err), _)) | Some((_, Err(err))) => {
+                self.report_readback_error(&err);
+            }
+            None => {}
         }
     }
 
@@ -737,9 +782,7 @@ impl StudioApp {
             .set_file_name("particles.xyz")
             .save_file()
         {
-            let snap = if let Ok(sim) = self.gpu_sim.lock() {
-                sim.readback_snapshot()
-            } else {
+            let Some(snap) = self.readback_snapshot_or_report() else {
                 return;
             };
             match save_xyz(&path, &snap, &self.state.effective_config, false) {
@@ -782,9 +825,7 @@ impl StudioApp {
             .set_file_name("summary.json")
             .save_file()
         {
-            let snap = if let Ok(sim) = self.gpu_sim.lock() {
-                sim.readback_snapshot()
-            } else {
+            let Some(snap) = self.readback_snapshot_or_report() else {
                 return;
             };
             let summary = build_summary_json(&SummaryContext {
@@ -1674,22 +1715,19 @@ impl StudioApp {
                 self.analytics.energy_reference = None;
             }
             AnalyticsAction::RefreshDistributions => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
+                if let Some(snap) = self.readback_snapshot_or_report() {
                     self.refresh_analytics_from_snapshot(&snap, true);
                     self.cached_snapshot = Some(snap);
                 }
             }
             AnalyticsAction::ResetMsd => {
-                if let Ok(sim) = self.gpu_sim.lock() {
-                    let snap = sim.readback_snapshot();
+                if let Some(snap) = self.readback_snapshot_or_report() {
                     self.analytics.msd_tracker.reset(&snap);
                     self.cached_snapshot = Some(snap);
                 }
             }
             AnalyticsAction::ComputeOrder => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
+                if let Some(snap) = self.readback_snapshot_or_report() {
                     let ord = compute_order_metrics(&snap, None);
                     if let Ok(mut sim) = self.gpu_sim.lock() {
                         sim.upload_order_params(&ord.primary_by_orig_id(&snap));
@@ -1699,8 +1737,7 @@ impl StudioApp {
                 }
             }
             AnalyticsAction::ComputeClusters => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
+                if let Some(snap) = self.readback_snapshot_or_report() {
                     self.run_dbscan_on_snapshot(&snap);
                     self.cached_snapshot = Some(snap);
                 }
@@ -1900,8 +1937,7 @@ impl StudioApp {
                     ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                     ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
                 ];
-                let snap = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap {
+                if let Some(snap) = self.readback_snapshot_or_report() {
                     let picked = self.camera.pick_particle(
                         uv,
                         aspect,
@@ -2038,10 +2074,17 @@ impl eframe::App for StudioApp {
                 self.sync_overrides_to_gpu();
             }
             let passes = self.state.effective_config.simulation.passes_per_frame;
-            if let Ok(mut sim) = self.gpu_sim.lock() {
+            let stats_res = if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.step(passes);
                 passes_executed = passes;
-                self.last_stats = sim.readback_stats();
+                Some(sim.readback_stats())
+            } else {
+                None
+            };
+            match stats_res {
+                Some(Ok(stats)) => self.last_stats = stats,
+                Some(Err(err)) => self.report_readback_error(&err),
+                None => {}
             }
             ctx.request_repaint();
         }
@@ -2071,14 +2114,18 @@ impl eframe::App for StudioApp {
         let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
             && self.last_analytics_poll.elapsed() >= analytics_interval;
         if need_inspect_live || need_periodic_analytics {
-            let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-            if let Some(snap) = snap_opt {
+            if let Some(snap) = self.readback_snapshot_or_report() {
                 if need_periodic_analytics {
                     self.refresh_analytics_from_snapshot(&snap, false);
                     self.last_analytics_poll = Instant::now();
                 }
                 self.last_inspect_poll = Instant::now();
                 self.cached_snapshot = Some(snap);
+            } else {
+                if need_periodic_analytics {
+                    self.last_analytics_poll = Instant::now();
+                }
+                self.last_inspect_poll = Instant::now();
             }
         }
 

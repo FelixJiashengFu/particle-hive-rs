@@ -379,6 +379,40 @@ pub struct VisualUniformsGpu {
     pub bg_color: [f32; 4],
 }
 
+impl VisualUniformsGpu {
+    /// Packs `VisualOptions` and the active camera distance into the 80-byte GPU uniform layout.
+    pub fn from_options(visual: &VisualOptions, cam_distance: f32) -> Self {
+        let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
+        Self {
+            modes: [
+                visual.color_mode.as_u32(),
+                visual.colormap.as_u32(),
+                u32::from(visual.show_bonds),
+                u32::from(visual.show_hidden_sites),
+            ],
+            select_meta: [
+                visual.selected_orig_id.unwrap_or(u32::MAX),
+                u32::from(visual.selected_orig_id.is_some()),
+                MAX_GPU_BONDS,
+                0,
+            ],
+            range_params: [
+                visual.color_range_min.unwrap_or(0.0),
+                visual.color_range_max.unwrap_or(1.0),
+                if use_manual { 1.0 } else { 0.0 },
+                visual.bond_radius_scale.max(0.1),
+            ],
+            lighting: [
+                visual.ambient,
+                visual.fog_strength,
+                visual.sphere_scale.max(0.05),
+                cam_distance.max(1.0),
+            ],
+            bg_color: visual.background_color,
+        }
+    }
+}
+
 /// 336-byte GPU camera uniform struct shared across sphere, bond, and line render passes.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
@@ -457,4 +491,72 @@ pub struct BackgroundUniformsGpu {
     pub pattern: [f32; 4],
     /// `[r, g, b, 0]` pattern colour.
     pub pattern_color: [f32; 4],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ColorMode, Colormap, VisualOptions, VisualUniformsGpu, MAX_GPU_BONDS};
+
+    #[test]
+    fn visual_uniforms_from_options_packs_defaults_and_clamps() {
+        let vis = VisualOptions {
+            color_mode: ColorMode::Speed,
+            colormap: Colormap::Viridis,
+            sphere_scale: 0.01,
+            bond_radius_scale: 0.02,
+            show_bonds: false,
+            show_hidden_sites: true,
+            ambient: 0.3,
+            fog_strength: 0.45,
+            background_color: [0.1, 0.2, 0.3, 1.0],
+            selected_orig_id: None,
+            color_range_min: Some(-2.0),
+            color_range_max: None,
+            ..Default::default()
+        };
+
+        let u = VisualUniformsGpu::from_options(&vis, 0.25);
+        assert_eq!(
+            u.modes,
+            [ColorMode::Speed.as_u32(), Colormap::Viridis.as_u32(), 0, 1]
+        );
+        assert_eq!(u.select_meta, [u32::MAX, 0, MAX_GPU_BONDS, 0]);
+        assert_eq!(u.range_params, [-2.0, 1.0, 0.0, 0.1]);
+        assert_eq!(u.lighting, [0.3, 0.45, 0.05, 1.0]);
+        assert_eq!(u.bg_color, [0.1, 0.2, 0.3, 1.0]);
+    }
+
+    #[test]
+    fn visual_uniforms_from_options_packs_manual_range_and_selection() {
+        let vis = VisualOptions {
+            color_mode: ColorMode::PotentialEnergy,
+            colormap: Colormap::Plasma,
+            sphere_scale: 1.5,
+            bond_radius_scale: 0.8,
+            show_bonds: true,
+            show_hidden_sites: false,
+            ambient: 0.2,
+            fog_strength: 0.1,
+            background_color: [0.05, 0.06, 0.07, 1.0],
+            selected_orig_id: Some(42),
+            color_range_min: Some(-5.0),
+            color_range_max: Some(3.5),
+            ..Default::default()
+        };
+
+        let u = VisualUniformsGpu::from_options(&vis, 28.5);
+        assert_eq!(
+            u.modes,
+            [
+                ColorMode::PotentialEnergy.as_u32(),
+                Colormap::Plasma.as_u32(),
+                1,
+                0
+            ]
+        );
+        assert_eq!(u.select_meta, [42, 1, MAX_GPU_BONDS, 0]);
+        assert_eq!(u.range_params, [-5.0, 3.5, 1.0, 0.8]);
+        assert_eq!(u.lighting, [0.2, 0.1, 1.5, 28.5]);
+        assert_eq!(u.bg_color, [0.05, 0.06, 0.07, 1.0]);
+    }
 }

@@ -95,48 +95,139 @@ pub struct ComputePipelines {
     pub bgl_bonds: wgpu::BindGroupLayout,
 }
 
+fn make_shader_and_layout(
+    device: &wgpu::Device,
+    shader_label: &str,
+    source: &str,
+    bgl_label: &str,
+    entries: &[wgpu::BindGroupLayoutEntry],
+    pl_label: &str,
+) -> (
+    wgpu::ShaderModule,
+    wgpu::BindGroupLayout,
+    wgpu::PipelineLayout,
+) {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(shader_label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(bgl_label),
+        entries,
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(pl_label),
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    (module, bgl, pl)
+}
+
+struct SpatialHashStage {
+    bgl: wgpu::BindGroupLayout,
+    zero_cells: wgpu::ComputePipeline,
+    count_cells: wgpu::ComputePipeline,
+    scatter_particles: wgpu::ComputePipeline,
+}
+
+struct IntegrationStage {
+    bgl: wgpu::BindGroupLayout,
+    verlet_half: wgpu::ComputePipeline,
+    apply_clusters: wgpu::ComputePipeline,
+}
+
+struct ForcesStage {
+    bgl_local_count: wgpu::BindGroupLayout,
+    local_count: wgpu::ComputePipeline,
+    bgl_forces: wgpu::BindGroupLayout,
+    compute_forces_only: wgpu::ComputePipeline,
+    compute_forces_and_step: wgpu::ComputePipeline,
+}
+
+struct ReductionStage {
+    bgl: wgpu::BindGroupLayout,
+    reduce_particles: wgpu::ComputePipeline,
+    reduce_partials: wgpu::ComputePipeline,
+    thermostat_compute_scale: wgpu::ComputePipeline,
+    thermostat_apply: wgpu::ComputePipeline,
+}
+
+struct ReactionStage {
+    bgl: wgpu::BindGroupLayout,
+    zero_claims: wgpu::ComputePipeline,
+    apply_pair_reactions: wgpu::ComputePipeline,
+    apply_convert_to: wgpu::ComputePipeline,
+}
+
+struct ColorStage {
+    bgl: wgpu::BindGroupLayout,
+    reduce_metric_minmax: wgpu::ComputePipeline,
+    finalize_metric_minmax: wgpu::ComputePipeline,
+    write_colors: wgpu::ComputePipeline,
+}
+
+struct BondStage {
+    bgl: wgpu::BindGroupLayout,
+    reset_bond_indirect: wgpu::ComputePipeline,
+    extract_bonds: wgpu::ComputePipeline,
+    clamp_bond_indirect: wgpu::ComputePipeline,
+}
+
 impl ComputePipelines {
     pub fn new(device: &wgpu::Device) -> Self {
         let prefix_sum = PrefixSumPipeline::new(device, MAX_GRID_CELLS);
         let sim_sz = Some(std::mem::size_of::<SimUniformsGpu>() as u64);
         let vis_sz = Some(std::mem::size_of::<VisualUniformsGpu>() as u64);
 
-        let sh_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("spatial_hash_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/spatial_hash.wgsl").into()),
-        });
-        let vh_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("verlet_half_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/verlet_half.wgsl").into()),
-        });
-        let lc_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("local_count_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/local_count.wgsl").into()),
-        });
-        let fs_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("forces_and_step_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/forces_and_step.wgsl").into()),
-        });
-        let rd_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("reduce_stats_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/reduce_stats.wgsl").into()),
-        });
-        let rx_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("reactions_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/reactions.wgsl").into()),
-        });
-        let cb_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("color_and_bonds_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/color_and_bonds.wgsl").into()),
-        });
-        let eb_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("extract_bonds_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/extract_bonds.wgsl").into()),
-        });
+        let spatial_hash = Self::build_spatial_hash_stage(device, sim_sz);
+        let integration = Self::build_integration_stage(device, sim_sz);
+        let forces = Self::build_forces_stage(device, sim_sz);
+        let reduction = Self::build_reduction_stage(device, sim_sz);
+        let reactions = Self::build_reaction_stage(device, sim_sz);
+        let color = Self::build_color_stage(device, sim_sz, vis_sz);
+        let bonds = Self::build_bond_stage(device, sim_sz, vis_sz);
 
-        let bgl_spatial_hash = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_spatial_hash"),
-            entries: &[
+        Self {
+            prefix_sum,
+            zero_cells: spatial_hash.zero_cells,
+            count_cells: spatial_hash.count_cells,
+            scatter_particles: spatial_hash.scatter_particles,
+            verlet_half: integration.verlet_half,
+            apply_clusters: integration.apply_clusters,
+            local_count: forces.local_count,
+            compute_forces_only: forces.compute_forces_only,
+            compute_forces_and_step: forces.compute_forces_and_step,
+            reduce_particles: reduction.reduce_particles,
+            reduce_partials: reduction.reduce_partials,
+            thermostat_compute_scale: reduction.thermostat_compute_scale,
+            thermostat_apply: reduction.thermostat_apply,
+            zero_claims: reactions.zero_claims,
+            apply_pair_reactions: reactions.apply_pair_reactions,
+            apply_convert_to: reactions.apply_convert_to,
+            reduce_metric_minmax: color.reduce_metric_minmax,
+            finalize_metric_minmax: color.finalize_metric_minmax,
+            write_colors: color.write_colors,
+            reset_bond_indirect: bonds.reset_bond_indirect,
+            extract_bonds: bonds.extract_bonds,
+            clamp_bond_indirect: bonds.clamp_bond_indirect,
+            bgl_spatial_hash: spatial_hash.bgl,
+            bgl_verlet: integration.bgl,
+            bgl_local_count: forces.bgl_local_count,
+            bgl_forces: forces.bgl_forces,
+            bgl_reduce: reduction.bgl,
+            bgl_reactions: reactions.bgl,
+            bgl_color: color.bgl,
+            bgl_bonds: bonds.bgl,
+        }
+    }
+
+    fn build_spatial_hash_stage(device: &wgpu::Device, sim_sz: Option<u64>) -> SpatialHashStage {
+        let (module, bgl, pl) = make_shader_and_layout(
+            device,
+            "spatial_hash_wgsl",
+            include_str!("shaders/spatial_hash.wgsl"),
+            "bgl_spatial_hash",
+            &[
                 bgl_uniform(0, true, sim_sz),
                 bgl_storage(1, true),
                 bgl_storage(2, true),
@@ -146,47 +237,70 @@ impl ComputePipelines {
                 bgl_storage(6, false),
                 bgl_storage(7, false),
             ],
-        });
-        let pl_sh = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_spatial_hash"),
-            bind_group_layouts: &[Some(&bgl_spatial_hash)],
-            immediate_size: 0,
-        });
+            "pl_spatial_hash",
+        );
+        SpatialHashStage {
+            bgl,
+            zero_cells: make_compute_pipeline(device, "zero_cells", &pl, &module, "zero_cells"),
+            count_cells: make_compute_pipeline(device, "count_cells", &pl, &module, "count_cells"),
+            scatter_particles: make_compute_pipeline(
+                device,
+                "scatter_particles",
+                &pl,
+                &module,
+                "scatter_particles",
+            ),
+        }
+    }
 
-        let bgl_verlet = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_verlet"),
-            entries: &[
+    fn build_integration_stage(device: &wgpu::Device, sim_sz: Option<u64>) -> IntegrationStage {
+        let (module, bgl, pl) = make_shader_and_layout(
+            device,
+            "verlet_half_wgsl",
+            include_str!("shaders/verlet_half.wgsl"),
+            "bgl_verlet",
+            &[
                 bgl_uniform(0, true, sim_sz),
                 bgl_storage(1, false),
                 bgl_storage(2, false),
                 bgl_storage(3, true),
             ],
-        });
-        let pl_vh = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_verlet"),
-            bind_group_layouts: &[Some(&bgl_verlet)],
-            immediate_size: 0,
-        });
+            "pl_verlet",
+        );
+        IntegrationStage {
+            bgl,
+            verlet_half: make_compute_pipeline(device, "verlet_half", &pl, &module, "verlet_half"),
+            apply_clusters: make_compute_pipeline(
+                device,
+                "apply_clusters",
+                &pl,
+                &module,
+                "apply_clusters",
+            ),
+        }
+    }
 
-        let bgl_local_count = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_local_count"),
-            entries: &[
+    fn build_forces_stage(device: &wgpu::Device, sim_sz: Option<u64>) -> ForcesStage {
+        let (lc_mod, bgl_local_count, pl_lc) = make_shader_and_layout(
+            device,
+            "local_count_wgsl",
+            include_str!("shaders/local_count.wgsl"),
+            "bgl_local_count",
+            &[
                 bgl_uniform(0, true, sim_sz),
                 bgl_storage(1, true),
                 bgl_storage(2, false),
                 bgl_storage(3, true),
                 bgl_storage(4, true),
             ],
-        });
-        let pl_lc = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_local_count"),
-            bind_group_layouts: &[Some(&bgl_local_count)],
-            immediate_size: 0,
-        });
-
-        let bgl_forces = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_forces"),
-            entries: &[
+            "pl_local_count",
+        );
+        let (fs_mod, bgl_forces, pl_fs) = make_shader_and_layout(
+            device,
+            "forces_and_step_wgsl",
+            include_str!("shaders/forces_and_step.wgsl"),
+            "bgl_forces",
+            &[
                 bgl_uniform(0, true, sim_sz),
                 bgl_storage(1, true),
                 bgl_storage(2, true),
@@ -197,119 +311,10 @@ impl ComputePipelines {
                 bgl_storage(7, true),
                 bgl_storage(8, false),
             ],
-        });
-        let pl_fs = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_forces"),
-            bind_group_layouts: &[Some(&bgl_forces)],
-            immediate_size: 0,
-        });
-
-        let bgl_reduce = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_reduce"),
-            entries: &[
-                bgl_uniform(0, true, sim_sz),
-                bgl_storage(1, false),
-                bgl_storage(2, true),
-                bgl_storage(3, false),
-                bgl_storage(4, false),
-                bgl_storage(5, false),
-            ],
-        });
-        let pl_rd = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_reduce"),
-            bind_group_layouts: &[Some(&bgl_reduce)],
-            immediate_size: 0,
-        });
-
-        let bgl_reactions = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_reactions"),
-            entries: &[
-                bgl_uniform(0, true, sim_sz),
-                bgl_storage(1, true),
-                bgl_storage(2, false),
-                bgl_storage(3, true),
-                bgl_storage(4, true),
-                bgl_storage(5, true),
-                bgl_storage(6, true),
-                bgl_storage(7, false),
-            ],
-        });
-        let pl_rx = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_reactions"),
-            bind_group_layouts: &[Some(&bgl_reactions)],
-            immediate_size: 0,
-        });
-
-        let bgl_color = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_color"),
-            entries: &[
-                bgl_uniform(0, false, sim_sz),
-                bgl_uniform(1, false, vis_sz),
-                bgl_storage(2, true),
-                bgl_storage(3, true),
-                bgl_storage(4, true),
-                bgl_storage(5, true),
-                bgl_storage(6, false),
-                bgl_storage(7, false),
-                bgl_storage(8, false),
-            ],
-        });
-        let pl_cb = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_color"),
-            bind_group_layouts: &[Some(&bgl_color)],
-            immediate_size: 0,
-        });
-
-        let bgl_bonds = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_bonds"),
-            entries: &[
-                bgl_uniform(0, false, sim_sz),
-                bgl_uniform(1, false, vis_sz),
-                bgl_storage(2, true),
-                bgl_storage(3, true),
-                bgl_storage(4, true),
-                bgl_storage(5, true),
-                bgl_storage(6, false),
-                bgl_storage(7, false),
-            ],
-        });
-        let pl_eb = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_bonds"),
-            bind_group_layouts: &[Some(&bgl_bonds)],
-            immediate_size: 0,
-        });
-
-        Self {
-            prefix_sum,
-            zero_cells: make_compute_pipeline(device, "zero_cells", &pl_sh, &sh_mod, "zero_cells"),
-            count_cells: make_compute_pipeline(
-                device,
-                "count_cells",
-                &pl_sh,
-                &sh_mod,
-                "count_cells",
-            ),
-            scatter_particles: make_compute_pipeline(
-                device,
-                "scatter_particles",
-                &pl_sh,
-                &sh_mod,
-                "scatter_particles",
-            ),
-            verlet_half: make_compute_pipeline(
-                device,
-                "verlet_half",
-                &pl_vh,
-                &vh_mod,
-                "verlet_half",
-            ),
-            apply_clusters: make_compute_pipeline(
-                device,
-                "apply_clusters",
-                &pl_vh,
-                &vh_mod,
-                "apply_clusters",
-            ),
+            "pl_forces",
+        );
+        ForcesStage {
+            bgl_local_count,
             local_count: make_compute_pipeline(
                 device,
                 "compute_local_count",
@@ -317,6 +322,7 @@ impl ComputePipelines {
                 &lc_mod,
                 "compute_local_count",
             ),
+            bgl_forces,
             compute_forces_only: make_compute_pipeline(
                 device,
                 "compute_forces_only",
@@ -331,105 +337,190 @@ impl ComputePipelines {
                 &fs_mod,
                 "compute_forces_and_step",
             ),
+        }
+    }
+
+    fn build_reduction_stage(device: &wgpu::Device, sim_sz: Option<u64>) -> ReductionStage {
+        let (module, bgl, pl) = make_shader_and_layout(
+            device,
+            "reduce_stats_wgsl",
+            include_str!("shaders/reduce_stats.wgsl"),
+            "bgl_reduce",
+            &[
+                bgl_uniform(0, true, sim_sz),
+                bgl_storage(1, false),
+                bgl_storage(2, true),
+                bgl_storage(3, false),
+                bgl_storage(4, false),
+                bgl_storage(5, false),
+            ],
+            "pl_reduce",
+        );
+        ReductionStage {
+            bgl,
             reduce_particles: make_compute_pipeline(
                 device,
                 "reduce_particles",
-                &pl_rd,
-                &rd_mod,
+                &pl,
+                &module,
                 "reduce_particles",
             ),
             reduce_partials: make_compute_pipeline(
                 device,
                 "reduce_partials",
-                &pl_rd,
-                &rd_mod,
+                &pl,
+                &module,
                 "reduce_partials",
             ),
             thermostat_compute_scale: make_compute_pipeline(
                 device,
                 "thermostat_compute_scale",
-                &pl_rd,
-                &rd_mod,
+                &pl,
+                &module,
                 "thermostat_compute_scale",
             ),
             thermostat_apply: make_compute_pipeline(
                 device,
                 "thermostat_apply",
-                &pl_rd,
-                &rd_mod,
+                &pl,
+                &module,
                 "thermostat_apply",
             ),
-            zero_claims: make_compute_pipeline(
-                device,
-                "zero_claims",
-                &pl_rx,
-                &rx_mod,
-                "zero_claims",
-            ),
+        }
+    }
+
+    fn build_reaction_stage(device: &wgpu::Device, sim_sz: Option<u64>) -> ReactionStage {
+        let (module, bgl, pl) = make_shader_and_layout(
+            device,
+            "reactions_wgsl",
+            include_str!("shaders/reactions.wgsl"),
+            "bgl_reactions",
+            &[
+                bgl_uniform(0, true, sim_sz),
+                bgl_storage(1, true),
+                bgl_storage(2, false),
+                bgl_storage(3, true),
+                bgl_storage(4, true),
+                bgl_storage(5, true),
+                bgl_storage(6, true),
+                bgl_storage(7, false),
+            ],
+            "pl_reactions",
+        );
+        ReactionStage {
+            bgl,
+            zero_claims: make_compute_pipeline(device, "zero_claims", &pl, &module, "zero_claims"),
             apply_pair_reactions: make_compute_pipeline(
                 device,
                 "apply_pair_reactions",
-                &pl_rx,
-                &rx_mod,
+                &pl,
+                &module,
                 "apply_pair_reactions",
             ),
             apply_convert_to: make_compute_pipeline(
                 device,
                 "apply_convert_to",
-                &pl_rx,
-                &rx_mod,
+                &pl,
+                &module,
                 "apply_convert_to",
             ),
+        }
+    }
+
+    fn build_color_stage(
+        device: &wgpu::Device,
+        sim_sz: Option<u64>,
+        vis_sz: Option<u64>,
+    ) -> ColorStage {
+        let (module, bgl, pl) = make_shader_and_layout(
+            device,
+            "color_and_bonds_wgsl",
+            include_str!("shaders/color_and_bonds.wgsl"),
+            "bgl_color",
+            &[
+                bgl_uniform(0, false, sim_sz),
+                bgl_uniform(1, false, vis_sz),
+                bgl_storage(2, true),
+                bgl_storage(3, true),
+                bgl_storage(4, true),
+                bgl_storage(5, true),
+                bgl_storage(6, false),
+                bgl_storage(7, false),
+                bgl_storage(8, false),
+            ],
+            "pl_color",
+        );
+        ColorStage {
+            bgl,
             reduce_metric_minmax: make_compute_pipeline(
                 device,
                 "reduce_metric_minmax",
-                &pl_cb,
-                &cb_mod,
+                &pl,
+                &module,
                 "reduce_metric_minmax",
             ),
             finalize_metric_minmax: make_compute_pipeline(
                 device,
                 "finalize_metric_minmax",
-                &pl_cb,
-                &cb_mod,
+                &pl,
+                &module,
                 "finalize_metric_minmax",
             ),
             write_colors: make_compute_pipeline(
                 device,
                 "write_colors",
-                &pl_cb,
-                &cb_mod,
+                &pl,
+                &module,
                 "write_colors",
             ),
+        }
+    }
+
+    fn build_bond_stage(
+        device: &wgpu::Device,
+        sim_sz: Option<u64>,
+        vis_sz: Option<u64>,
+    ) -> BondStage {
+        let (module, bgl, pl) = make_shader_and_layout(
+            device,
+            "extract_bonds_wgsl",
+            include_str!("shaders/extract_bonds.wgsl"),
+            "bgl_bonds",
+            &[
+                bgl_uniform(0, false, sim_sz),
+                bgl_uniform(1, false, vis_sz),
+                bgl_storage(2, true),
+                bgl_storage(3, true),
+                bgl_storage(4, true),
+                bgl_storage(5, true),
+                bgl_storage(6, false),
+                bgl_storage(7, false),
+            ],
+            "pl_bonds",
+        );
+        BondStage {
+            bgl,
             reset_bond_indirect: make_compute_pipeline(
                 device,
                 "reset_bond_indirect",
-                &pl_eb,
-                &eb_mod,
+                &pl,
+                &module,
                 "reset_bond_indirect",
             ),
             extract_bonds: make_compute_pipeline(
                 device,
                 "extract_bonds",
-                &pl_eb,
-                &eb_mod,
+                &pl,
+                &module,
                 "extract_bonds",
             ),
             clamp_bond_indirect: make_compute_pipeline(
                 device,
                 "clamp_bond_indirect",
-                &pl_eb,
-                &eb_mod,
+                &pl,
+                &module,
                 "clamp_bond_indirect",
             ),
-            bgl_spatial_hash,
-            bgl_verlet,
-            bgl_local_count,
-            bgl_forces,
-            bgl_reduce,
-            bgl_reactions,
-            bgl_color,
-            bgl_bonds,
         }
     }
 }
@@ -483,6 +574,88 @@ pub struct GpuBuffers {
     pub prefix_sum_dispatch: PrefixSumDispatch,
 }
 
+fn create_rw_storage(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    copy_src: bool,
+) -> wgpu::Buffer {
+    let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    if copy_src {
+        usage |= wgpu::BufferUsages::COPY_SRC;
+    }
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(64),
+        usage,
+        mapped_at_creation: false,
+    })
+}
+
+struct UniformBuffers {
+    uniform_stride: u64,
+    uniform_ring: wgpu::Buffer,
+    uniform_static: wgpu::Buffer,
+    visual_uniforms: wgpu::Buffer,
+}
+
+struct ParticleBuffers {
+    particles_a: wgpu::Buffer,
+    particles_b: wgpu::Buffer,
+    aux_a: wgpu::Buffer,
+    aux_b: wgpu::Buffer,
+    particle_colors: wgpu::Buffer,
+    order_params: wgpu::Buffer,
+    cluster_upload: wgpu::Buffer,
+    virial: wgpu::Buffer,
+}
+
+struct GridBuffers {
+    cell_counts: wgpu::Buffer,
+    cell_offsets: wgpu::Buffer,
+    cell_cursor: wgpu::Buffer,
+}
+
+struct InteractionBuffers {
+    species: wgpu::Buffer,
+    pair_table: wgpu::Buffer,
+    reactions: wgpu::Buffer,
+    reaction_claims: wgpu::Buffer,
+}
+
+struct StatsBuffers {
+    partial_stats: wgpu::Buffer,
+    partial_minmax: wgpu::Buffer,
+    stats_out: wgpu::Buffer,
+    stats_readback: wgpu::Buffer,
+    thermo_state: wgpu::Buffer,
+}
+
+struct BondBuffers {
+    bond_instances: wgpu::Buffer,
+    bond_indirect: wgpu::Buffer,
+}
+
+struct AllocatedBuffers {
+    uniforms: UniformBuffers,
+    particles: ParticleBuffers,
+    grid: GridBuffers,
+    interactions: InteractionBuffers,
+    stats: StatsBuffers,
+    bonds: BondBuffers,
+}
+
+struct ComputeBindGroups {
+    bg_spatial_hash: wgpu::BindGroup,
+    bg_verlet: wgpu::BindGroup,
+    bg_local_count: wgpu::BindGroup,
+    bg_forces: wgpu::BindGroup,
+    bg_reduce: wgpu::BindGroup,
+    bg_reactions: wgpu::BindGroup,
+    bg_color: wgpu::BindGroup,
+    bg_bonds: wgpu::BindGroup,
+}
+
 impl GpuBuffers {
     pub fn allocate(
         device: &wgpu::Device,
@@ -498,6 +671,83 @@ impl GpuBuffers {
         let reaction_cap = reaction_count.max(1);
         let cell_cap = total_cells.clamp(1, MAX_GRID_CELLS);
 
+        let allocated = AllocatedBuffers {
+            uniforms: Self::allocate_uniform_buffers(device),
+            particles: Self::allocate_particle_buffers(device, particle_cap),
+            grid: Self::allocate_grid_buffers(device),
+            interactions: Self::allocate_interaction_buffers(
+                device,
+                particle_cap,
+                species_cap,
+                reaction_cap,
+            ),
+            stats: Self::allocate_stats_buffers(device, particle_cap),
+            bonds: Self::allocate_bond_buffers(device),
+        };
+
+        let bgs = Self::create_bind_groups(device, pipelines, &allocated);
+
+        let prefix_sum_dispatch = pipelines.prefix_sum.prepare_bind_groups(
+            device,
+            queue,
+            &allocated.grid.cell_counts,
+            &allocated.grid.cell_offsets,
+            cell_cap,
+        );
+
+        let AllocatedBuffers {
+            uniforms,
+            particles,
+            grid,
+            interactions,
+            stats,
+            bonds,
+        } = allocated;
+
+        Self {
+            particle_cap,
+            species_cap,
+            reaction_cap,
+            total_cells: cell_cap,
+            uniform_stride: uniforms.uniform_stride,
+            uniform_ring: uniforms.uniform_ring,
+            uniform_static: uniforms.uniform_static,
+            visual_uniforms: uniforms.visual_uniforms,
+            particles_a: particles.particles_a,
+            particles_b: particles.particles_b,
+            aux_a: particles.aux_a,
+            aux_b: particles.aux_b,
+            particle_colors: particles.particle_colors,
+            order_params: particles.order_params,
+            cluster_upload: particles.cluster_upload,
+            virial: particles.virial,
+            cell_counts: grid.cell_counts,
+            cell_offsets: grid.cell_offsets,
+            cell_cursor: grid.cell_cursor,
+            species: interactions.species,
+            pair_table: interactions.pair_table,
+            reactions: interactions.reactions,
+            reaction_claims: interactions.reaction_claims,
+            partial_stats: stats.partial_stats,
+            partial_minmax: stats.partial_minmax,
+            stats_out: stats.stats_out,
+            stats_readback: stats.stats_readback,
+            thermo_state: stats.thermo_state,
+            bond_instances: bonds.bond_instances,
+            bond_indirect: bonds.bond_indirect,
+            bg_spatial_hash: bgs.bg_spatial_hash,
+            bg_verlet: bgs.bg_verlet,
+            bg_local_count: bgs.bg_local_count,
+            bg_forces: bgs.bg_forces,
+            bg_reduce: bgs.bg_reduce,
+            bg_reactions: bgs.bg_reactions,
+            bg_color: bgs.bg_color,
+            bg_bonds: bgs.bg_bonds,
+            prefix_sum_dispatch,
+        }
+    }
+
+    fn allocate_uniform_buffers(device: &wgpu::Device) -> UniformBuffers {
         let align = (device.limits().min_uniform_buffer_offset_alignment as u64).max(256);
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
         let uniform_stride = align.max(sim_u_sz.div_ceil(align) * align);
@@ -523,59 +773,81 @@ impl GpuBuffers {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
-        let mk_rw = |label: &str, size: u64, copy_src: bool| {
-            let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-            if copy_src {
-                usage |= wgpu::BufferUsages::COPY_SRC;
-            }
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size.max(64),
-                usage,
-                mapped_at_creation: false,
-            })
-        };
+        UniformBuffers {
+            uniform_stride,
+            uniform_ring,
+            uniform_static,
+            visual_uniforms,
+        }
+    }
 
+    fn allocate_particle_buffers(device: &wgpu::Device, particle_cap: usize) -> ParticleBuffers {
         let p_bytes = (particle_cap * std::mem::size_of::<ParticleGpu>()) as u64;
         let a_bytes = (particle_cap * std::mem::size_of::<AuxParticleGpu>()) as u64;
         let c_bytes = (particle_cap * std::mem::size_of::<[f32; 4]>()) as u64;
         let f_bytes = (particle_cap * 4) as u64;
-        let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
 
-        let particles_a = mk_rw("particles_a", p_bytes, true);
-        let particles_b = mk_rw("particles_b", p_bytes, true);
-        let aux_a = mk_rw("aux_a", a_bytes, true);
-        let aux_b = mk_rw("aux_b", a_bytes, true);
-        let particle_colors = mk_rw("particle_colors", c_bytes, false);
-        let order_params = mk_rw("order_params", f_bytes, false);
-        let cluster_upload = mk_rw("cluster_upload", f_bytes, false);
-        let virial = mk_rw("virial", f_bytes, false);
+        ParticleBuffers {
+            particles_a: create_rw_storage(device, "particles_a", p_bytes, true),
+            particles_b: create_rw_storage(device, "particles_b", p_bytes, true),
+            aux_a: create_rw_storage(device, "aux_a", a_bytes, true),
+            aux_b: create_rw_storage(device, "aux_b", a_bytes, true),
+            particle_colors: create_rw_storage(device, "particle_colors", c_bytes, false),
+            order_params: create_rw_storage(device, "order_params", f_bytes, false),
+            cluster_upload: create_rw_storage(device, "cluster_upload", f_bytes, false),
+            virial: create_rw_storage(device, "virial", f_bytes, false),
+        }
+    }
 
+    fn allocate_grid_buffers(device: &wgpu::Device) -> GridBuffers {
         let grid_bytes = (MAX_GRID_CELLS as u64) * 4;
-        let cell_counts = mk_rw("cell_counts", grid_bytes, true);
-        let cell_offsets = mk_rw("cell_offsets", grid_bytes, true);
-        let cell_cursor = mk_rw("cell_cursor", grid_bytes, false);
+        GridBuffers {
+            cell_counts: create_rw_storage(device, "cell_counts", grid_bytes, true),
+            cell_offsets: create_rw_storage(device, "cell_offsets", grid_bytes, true),
+            cell_cursor: create_rw_storage(device, "cell_cursor", grid_bytes, false),
+        }
+    }
 
-        let species = mk_rw(
-            "species_buf",
-            (species_cap * std::mem::size_of::<SpeciesGpu>()) as u64,
-            false,
-        );
-        let pair_table = mk_rw(
-            "pair_table_buf",
-            (species_cap * species_cap * std::mem::size_of::<PairInteractionGpu>()) as u64,
-            false,
-        );
-        let reactions = mk_rw(
-            "reactions_buf",
-            (reaction_cap * std::mem::size_of::<ReactionRuleGpu>()) as u64,
-            false,
-        );
-        let reaction_claims = mk_rw("reaction_claims", f_bytes, false);
+    fn allocate_interaction_buffers(
+        device: &wgpu::Device,
+        particle_cap: usize,
+        species_cap: usize,
+        reaction_cap: usize,
+    ) -> InteractionBuffers {
+        let f_bytes = (particle_cap * 4) as u64;
+        InteractionBuffers {
+            species: create_rw_storage(
+                device,
+                "species_buf",
+                (species_cap * std::mem::size_of::<SpeciesGpu>()) as u64,
+                false,
+            ),
+            pair_table: create_rw_storage(
+                device,
+                "pair_table_buf",
+                (species_cap * species_cap * std::mem::size_of::<PairInteractionGpu>()) as u64,
+                false,
+            ),
+            reactions: create_rw_storage(
+                device,
+                "reactions_buf",
+                (reaction_cap * std::mem::size_of::<ReactionRuleGpu>()) as u64,
+                false,
+            ),
+            reaction_claims: create_rw_storage(device, "reaction_claims", f_bytes, false),
+        }
+    }
 
-        let partial_stats = mk_rw("partial_stats", num_wg_256 * 16, false);
-        let partial_minmax = mk_rw("partial_minmax", num_wg_256 * 8, false);
-        let stats_out = mk_rw("stats_out", std::mem::size_of::<GpuStatsOut>() as u64, true);
+    fn allocate_stats_buffers(device: &wgpu::Device, particle_cap: usize) -> StatsBuffers {
+        let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
+        let partial_stats = create_rw_storage(device, "partial_stats", num_wg_256 * 16, false);
+        let partial_minmax = create_rw_storage(device, "partial_minmax", num_wg_256 * 8, false);
+        let stats_out = create_rw_storage(
+            device,
+            "stats_out",
+            std::mem::size_of::<GpuStatsOut>() as u64,
+            true,
+        );
         let stats_readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("stats_readback"),
             size: std::mem::size_of::<GpuStatsOut>() as u64,
@@ -588,7 +860,18 @@ impl GpuBuffers {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
 
-        let bond_instances = mk_rw(
+        StatsBuffers {
+            partial_stats,
+            partial_minmax,
+            stats_out,
+            stats_readback,
+            thermo_state,
+        }
+    }
+
+    fn allocate_bond_buffers(device: &wgpu::Device) -> BondBuffers {
+        let bond_instances = create_rw_storage(
+            device,
             "bond_instances",
             (MAX_GPU_BONDS as u64) * (std::mem::size_of::<BondInstanceGpu>() as u64),
             false,
@@ -606,345 +889,441 @@ impl GpuBuffers {
                 | wgpu::BufferUsages::COPY_DST,
         });
 
-        let dyn_ring_binding = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-            buffer: &uniform_ring,
+        BondBuffers {
+            bond_instances,
+            bond_indirect,
+        }
+    }
+
+    fn create_bind_groups(
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        allocated: &AllocatedBuffers,
+    ) -> ComputeBindGroups {
+        let AllocatedBuffers {
+            uniforms,
+            particles,
+            grid,
+            interactions,
+            stats,
+            bonds,
+        } = allocated;
+        let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
+        let dyn_ring = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &uniforms.uniform_ring,
             offset: 0,
             size: NonZeroU64::new(sim_u_sz),
         });
 
-        let bg_spatial_hash = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_spatial_hash"),
-            layout: &pipelines.bgl_spatial_hash,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: dyn_ring_binding.clone(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: aux_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: cell_counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: cell_offsets.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: cell_cursor.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: particles_b.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: aux_b.as_entire_binding(),
-                },
-            ],
-        });
-
-        let bg_verlet = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_verlet"),
-            layout: &pipelines.bgl_verlet,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: dyn_ring_binding.clone(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: aux_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: cluster_upload.as_entire_binding(),
-                },
-            ],
-        });
-
-        let bg_local_count = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_local_count"),
-            layout: &pipelines.bgl_local_count,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: dyn_ring_binding.clone(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: particles_b.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: aux_b.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: cell_offsets.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: cell_counts.as_entire_binding(),
-                },
-            ],
-        });
-
-        let bg_forces = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_forces"),
-            layout: &pipelines.bgl_forces,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: dyn_ring_binding.clone(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: particles_b.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: aux_b.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: cell_offsets.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: cell_counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: species.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: pair_table.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: virial.as_entire_binding(),
-                },
-            ],
-        });
-
-        let bg_reduce = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_reduce"),
-            layout: &pipelines.bgl_reduce,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: dyn_ring_binding.clone(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: virial.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: partial_stats.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: stats_out.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: thermo_state.as_entire_binding(),
-                },
-            ],
-        });
-
-        let bg_reactions = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_reactions"),
-            layout: &pipelines.bgl_reactions,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: dyn_ring_binding,
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: particles_b.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: species.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: reactions.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: cell_offsets.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: cell_counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: reaction_claims.as_entire_binding(),
-                },
-            ],
-        });
-
-        let bg_color = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_color"),
-            layout: &pipelines.bgl_color,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_static.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: visual_uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: aux_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: species.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: order_params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: thermo_state.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: particle_colors.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: partial_minmax.as_entire_binding(),
-                },
-            ],
-        });
-
-        let bg_bonds = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_bonds"),
-            layout: &pipelines.bgl_bonds,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_static.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: visual_uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: particles_a.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: pair_table.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: cell_offsets.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: cell_counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: bond_instances.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: bond_indirect.as_entire_binding(),
-                },
-            ],
-        });
-
-        let prefix_sum_dispatch = pipelines.prefix_sum.prepare_bind_groups(
-            device,
-            queue,
-            &cell_counts,
-            &cell_offsets,
-            cell_cap,
-        );
-
-        Self {
-            particle_cap,
-            species_cap,
-            reaction_cap,
-            total_cells: cell_cap,
-            uniform_stride,
-            uniform_ring,
-            uniform_static,
-            visual_uniforms,
-            particles_a,
-            particles_b,
-            aux_a,
-            aux_b,
-            particle_colors,
-            order_params,
-            cluster_upload,
-            virial,
-            cell_counts,
-            cell_offsets,
-            cell_cursor,
-            species,
-            pair_table,
-            reactions,
-            reaction_claims,
-            partial_stats,
-            partial_minmax,
-            stats_out,
-            stats_readback,
-            thermo_state,
-            bond_instances,
-            bond_indirect,
-            bg_spatial_hash,
-            bg_verlet,
-            bg_local_count,
-            bg_forces,
-            bg_reduce,
-            bg_reactions,
-            bg_color,
-            bg_bonds,
-            prefix_sum_dispatch,
+        ComputeBindGroups {
+            bg_spatial_hash: Self::create_spatial_hash_bg(
+                device,
+                &pipelines.bgl_spatial_hash,
+                &dyn_ring,
+                particles,
+                grid,
+            ),
+            bg_verlet: Self::create_verlet_bg(device, &pipelines.bgl_verlet, &dyn_ring, particles),
+            bg_local_count: Self::create_local_count_bg(
+                device,
+                &pipelines.bgl_local_count,
+                &dyn_ring,
+                particles,
+                grid,
+            ),
+            bg_forces: Self::create_forces_bg(
+                device,
+                &pipelines.bgl_forces,
+                &dyn_ring,
+                particles,
+                grid,
+                interactions,
+            ),
+            bg_reduce: Self::create_reduce_bg(
+                device,
+                &pipelines.bgl_reduce,
+                &dyn_ring,
+                particles,
+                stats,
+            ),
+            bg_reactions: Self::create_reactions_bg(
+                device,
+                &pipelines.bgl_reactions,
+                dyn_ring,
+                particles,
+                grid,
+                interactions,
+            ),
+            bg_color: Self::create_color_bg(
+                device,
+                &pipelines.bgl_color,
+                uniforms,
+                particles,
+                interactions,
+                stats,
+            ),
+            bg_bonds: Self::create_bonds_bg(
+                device,
+                &pipelines.bgl_bonds,
+                uniforms,
+                particles,
+                grid,
+                interactions,
+                bonds,
+            ),
         }
+    }
+
+    fn create_spatial_hash_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dyn_ring: &wgpu::BindingResource<'_>,
+        particles: &ParticleBuffers,
+        grid: &GridBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_spatial_hash"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring.clone(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.aux_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: grid.cell_counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: grid.cell_offsets.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: grid.cell_cursor.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: particles.particles_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: particles.aux_b.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_verlet_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dyn_ring: &wgpu::BindingResource<'_>,
+        particles: &ParticleBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_verlet"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring.clone(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.aux_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: particles.cluster_upload.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_local_count_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dyn_ring: &wgpu::BindingResource<'_>,
+        particles: &ParticleBuffers,
+        grid: &GridBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_local_count"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring.clone(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.particles_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.aux_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: grid.cell_offsets.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: grid.cell_counts.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_forces_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dyn_ring: &wgpu::BindingResource<'_>,
+        particles: &ParticleBuffers,
+        grid: &GridBuffers,
+        interactions: &InteractionBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_forces"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring.clone(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.particles_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.aux_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: grid.cell_offsets.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: grid.cell_counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: interactions.species.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: interactions.pair_table.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: particles.virial.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_reduce_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dyn_ring: &wgpu::BindingResource<'_>,
+        particles: &ParticleBuffers,
+        stats: &StatsBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_reduce"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring.clone(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.virial.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: stats.partial_stats.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: stats.stats_out.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: stats.thermo_state.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_reactions_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        dyn_ring: wgpu::BindingResource<'_>,
+        particles: &ParticleBuffers,
+        grid: &GridBuffers,
+        interactions: &InteractionBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_reactions"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.particles_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: interactions.species.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: interactions.reactions.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: grid.cell_offsets.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: grid.cell_counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: interactions.reaction_claims.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_color_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &UniformBuffers,
+        particles: &ParticleBuffers,
+        interactions: &InteractionBuffers,
+        stats: &StatsBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_color"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.uniform_static.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: uniforms.visual_uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: particles.aux_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: interactions.species.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: particles.order_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: stats.thermo_state.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: particles.particle_colors.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: stats.partial_minmax.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
+    fn create_bonds_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &UniformBuffers,
+        particles: &ParticleBuffers,
+        grid: &GridBuffers,
+        interactions: &InteractionBuffers,
+        bonds: &BondBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_bonds"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.uniform_static.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: uniforms.visual_uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: interactions.pair_table.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: grid.cell_offsets.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: grid.cell_counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: bonds.bond_instances.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: bonds.bond_indirect.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     pub fn refresh_prefix_sum_count(

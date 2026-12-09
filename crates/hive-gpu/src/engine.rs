@@ -10,9 +10,8 @@ use hive_core::{
 use pollster::block_on;
 
 use crate::compute::{ComputePipelines, GpuBuffers, BATCH_UNIFORM_SLOTS};
-use crate::types::{
-    BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu, MAX_GPU_BONDS,
-};
+use crate::readback::map_buffer_read_sync;
+use crate::types::{BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu};
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -31,6 +30,7 @@ pub struct GpuSimulation {
 
     pipelines: ComputePipelines,
     pub(crate) buffers: GpuBuffers,
+    ring_staging: Vec<u8>,
 
     particle_count: u32,
     next_orig_id: u32,
@@ -77,6 +77,7 @@ impl GpuSimulation {
             .particles
             .iter()
             .any(|p| p.def.convert_to.is_some());
+        let ring_staging = vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)];
 
         let mut sim = Self {
             id: NEXT_SIM_ID.fetch_add(1, Ordering::Relaxed),
@@ -90,6 +91,7 @@ impl GpuSimulation {
             brush: BrushState::default(),
             pipelines,
             buffers,
+            ring_staging,
             particle_count,
             next_orig_id: particle_count,
             has_convert_to,
@@ -395,7 +397,10 @@ impl GpuSimulation {
 
         let stride = self.buffers.uniform_stride as usize;
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>();
-        let mut ring_staging = vec![0u8; BATCH_UNIFORM_SLOTS * stride];
+        let required_len = BATCH_UNIFORM_SLOTS * stride;
+        if self.ring_staging.len() != required_len {
+            self.ring_staging.resize(required_len, 0);
+        }
 
         let mut remaining = passes;
         while remaining > 0 {
@@ -403,12 +408,12 @@ impl GpuSimulation {
             for i in 0..chunk {
                 let u = self.build_step_uniforms(self.step_count + i as u64);
                 let off = (i as usize) * stride;
-                ring_staging[off..off + sim_u_sz].copy_from_slice(bytemuck::bytes_of(&u));
+                self.ring_staging[off..off + sim_u_sz].copy_from_slice(bytemuck::bytes_of(&u));
             }
             self.queue.write_buffer(
                 &self.buffers.uniform_ring,
                 0,
-                &ring_staging[..(chunk as usize) * stride],
+                &self.ring_staging[..(chunk as usize) * stride],
             );
 
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -666,13 +671,24 @@ impl GpuSimulation {
         let new_count = old_count + 1;
 
         if new_count > self.buffers.particle_cap {
-            let snap_particles = self.readback_raw_particles();
-            let snap_aux = self.readback_raw_aux();
-            if snap_particles.len() != old_count || snap_aux.len() != old_count {
-                // The readback failed: growing now would lose every particle.
-                self.next_orig_id = orig_id;
-                return 0;
-            }
+            let (snap_particles, snap_aux) = match (
+                self.readback_raw_particles(),
+                self.readback_raw_aux(),
+            ) {
+                (Ok(p), Ok(a)) if p.len() == old_count && a.len() == old_count => (p, a),
+                (Err(err), _) | (_, Err(err)) => {
+                    log::error!("Failed to read back particles before growing GPU buffer: {err:#}");
+                    self.next_orig_id = orig_id;
+                    return 0;
+                }
+                _ => {
+                    log::error!(
+                            "Particle readback length mismatch before growing GPU buffer (expected {old_count})"
+                        );
+                    self.next_orig_id = orig_id;
+                    return 0;
+                }
+            };
             let new_cap = (self.buffers.particle_cap * 2).max(new_count);
             self.buffers = GpuBuffers::allocate(
                 &self.device,
@@ -772,9 +788,9 @@ impl GpuSimulation {
     }
 
     /// Reads back current GPU reduction statistics `[sum_v2, sum_ke, sum_pe, sum_virial]`.
-    pub fn readback_stats(&self) -> GpuStatsOut {
+    pub fn readback_stats(&self) -> anyhow::Result<GpuStatsOut> {
         if self.particle_count == 0 {
-            return GpuStatsOut::default();
+            return Ok(GpuStatsOut::default());
         }
         let sz = std::mem::size_of::<GpuStatsOut>() as u64;
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -787,32 +803,30 @@ impl GpuSimulation {
         );
         self.queue.submit(Some(encoder.finish()));
 
-        let slice = self.buffers.stats_readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        if rx.recv().ok().and_then(Result::ok).is_none() {
-            return GpuStatsOut::default();
-        }
-        let Ok(data) = slice.get_mapped_range() else {
-            return GpuStatsOut::default();
-        };
-        let out: GpuStatsOut = *bytemuck::from_bytes(&data[..sz as usize]);
-        drop(data);
-        self.buffers.stats_readback.unmap();
-        out
+        map_buffer_read_sync(
+            &self.device,
+            &self.buffers.stats_readback,
+            "stats_readback",
+            |data| {
+                let bytes = data.get(..sz as usize).with_context(|| {
+                    format!(
+                        "GPU stats readback truncated: got {} bytes, expected {sz}",
+                        data.len()
+                    )
+                })?;
+                Ok(*bytemuck::from_bytes::<GpuStatsOut>(bytes))
+            },
+        )
+        .inspect_err(|err| log::error!("GPU readback `stats_readback` failed: {err:#}"))
     }
 
-    /// Copies the first `bytes` of `source` back to the CPU. `None` (logged) when mapping
-    /// fails, e.g. after the device was lost: callers degrade instead of panicking.
+    /// Copies the first `bytes` of `source` back to the CPU.
     fn read_buffer<T: bytemuck::Pod>(
         &self,
         source: &wgpu::Buffer,
         bytes: u64,
         label: &str,
-    ) -> Option<Vec<T>> {
+    ) -> anyhow::Result<Vec<T>> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes,
@@ -823,55 +837,40 @@ impl GpuSimulation {
         encoder.copy_buffer_to_buffer(source, 0, &staging, 0, bytes);
         self.queue.submit(Some(encoder.finish()));
 
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        match rx.recv() {
-            Ok(Ok(())) => {}
-            other => {
-                log::error!("GPU readback `{label}` failed: {other:?}");
-                return None;
-            }
-        }
-        let out = {
-            let data = slice.get_mapped_range().ok()?;
-            bytemuck::cast_slice::<u8, T>(&data).to_vec()
-        };
-        staging.unmap();
-        Some(out)
+        map_buffer_read_sync(&self.device, &staging, label, |data| {
+            let slice = bytemuck::try_cast_slice::<u8, T>(data)
+                .map_err(|err| anyhow::anyhow!("GPU readback `{label}` cast failed: {err}"))?;
+            Ok(slice.to_vec())
+        })
+        .inspect_err(|err| log::error!("GPU readback `{label}` failed: {err:#}"))
     }
 
-    fn readback_raw_particles(&self) -> Vec<ParticleGpu> {
+    fn readback_raw_particles(&self) -> anyhow::Result<Vec<ParticleGpu>> {
         let n = self.particle_count as usize;
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let bytes = (n * std::mem::size_of::<ParticleGpu>()) as u64;
         self.read_buffer(&self.buffers.particles_a, bytes, "particles_readback")
-            .unwrap_or_default()
     }
 
-    fn readback_raw_aux(&self) -> Vec<AuxParticleGpu> {
+    fn readback_raw_aux(&self) -> anyhow::Result<Vec<AuxParticleGpu>> {
         let n = self.particle_count as usize;
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let bytes = (n * std::mem::size_of::<AuxParticleGpu>()) as u64;
         self.read_buffer(&self.buffers.aux_a, bytes, "aux_readback")
-            .unwrap_or_default()
     }
 
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,
     /// ordered canonically by `orig_id` when contiguous.
-    pub fn readback_snapshot(&self) -> ParticleSnapshot {
+    pub fn readback_snapshot(&self) -> anyhow::Result<ParticleSnapshot> {
         let cfg = &self.effective_config;
         let is_3d = cfg.simulation.three_dimensions;
         let box_size = cfg.simulation.size.as_array(is_3d);
-        let raw_p = self.readback_raw_particles();
-        let raw_a = self.readback_raw_aux();
+        let raw_p = self.readback_raw_particles()?;
+        let raw_a = self.readback_raw_aux()?;
         let n = raw_p.len();
 
         let mut pairs: Vec<(ParticleGpu, AuxParticleGpu)> = raw_p.into_iter().zip(raw_a).collect();
@@ -907,7 +906,7 @@ impl GpuSimulation {
             cluster_ids.push(p.meta[2]);
         }
 
-        ParticleSnapshot {
+        Ok(ParticleSnapshot {
             positions,
             velocities,
             forces,
@@ -925,7 +924,7 @@ impl GpuSimulation {
             species_names: cfg.species_names(),
             species_masses: cfg.particles.iter().map(|s| s.def.mass).collect(),
             species_radii: cfg.particles.iter().map(|s| s.def.radius).collect(),
-        }
+        })
     }
 
     pub(crate) fn encode_color_and_bonds(
@@ -940,34 +939,7 @@ impl GpuSimulation {
         self.queue
             .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
 
-        let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
-        let vis_u = VisualUniformsGpu {
-            modes: [
-                visual.color_mode.as_u32(),
-                visual.colormap.as_u32(),
-                u32::from(visual.show_bonds),
-                u32::from(visual.show_hidden_sites),
-            ],
-            select_meta: [
-                visual.selected_orig_id.unwrap_or(u32::MAX),
-                u32::from(visual.selected_orig_id.is_some()),
-                MAX_GPU_BONDS,
-                0,
-            ],
-            range_params: [
-                visual.color_range_min.unwrap_or(0.0),
-                visual.color_range_max.unwrap_or(1.0),
-                if use_manual { 1.0 } else { 0.0 },
-                visual.bond_radius_scale.max(0.1),
-            ],
-            lighting: [
-                visual.ambient,
-                visual.fog_strength,
-                visual.sphere_scale.max(0.05),
-                cam_distance.max(1.0),
-            ],
-            bg_color: visual.background_color,
-        };
+        let vis_u = VisualUniformsGpu::from_options(visual, cam_distance);
         self.queue
             .write_buffer(&self.buffers.visual_uniforms, 0, bytemuck::bytes_of(&vis_u));
 
@@ -1029,7 +1001,7 @@ impl GpuSimulation {
                 | ColorMode::PotentialEnergy
                 | ColorMode::Neighbors
                 | ColorMode::OrderParam
-        ) && !use_manual;
+        ) && vis_u.range_params[2] == 0.0;
 
         {
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1067,5 +1039,94 @@ impl GpuSimulation {
                 cpass.dispatch_workgroups(1, 1, 1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hive_core::parse_yaml_config;
+
+    fn minimal_config(count: u32) -> SimulationConfig {
+        let yaml = format!(
+            r#"
+simulation:
+  count: {count}
+  minGridSize: 10.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: {{ width: 40, height: 40, depth: 40 }}
+particles:
+  A: {{ color: "ff5533", radius: 1.0, distribution: 1 }}
+interactions:
+  lennardJones:
+    A-A: {{ sigma: 2.0, epsilon: 1.0 }}
+"#
+        );
+        parse_yaml_config(&yaml).expect("valid yaml")
+    }
+
+    #[test]
+    fn ring_staging_is_reused_across_steps() {
+        let cfg = minimal_config(16);
+        let mut sim = GpuSimulation::new_headless(&cfg, 7).expect("GPU init");
+        let initial_ptr = sim.ring_staging.as_ptr();
+        let initial_cap = sim.ring_staging.capacity();
+        let initial_len = sim.ring_staging.len();
+        assert_eq!(
+            initial_len,
+            BATCH_UNIFORM_SLOTS * (sim.buffers.uniform_stride as usize)
+        );
+
+        sim.step(1);
+        assert_eq!(sim.ring_staging.as_ptr(), initial_ptr);
+        assert_eq!(sim.ring_staging.capacity(), initial_cap);
+        assert_eq!(sim.ring_staging.len(), initial_len);
+
+        sim.step(BATCH_UNIFORM_SLOTS as u32 + 3);
+        assert_eq!(sim.ring_staging.as_ptr(), initial_ptr);
+        assert_eq!(sim.ring_staging.capacity(), initial_cap);
+        assert_eq!(sim.ring_staging.len(), initial_len);
+    }
+
+    #[test]
+    fn zero_particle_readbacks_return_ok_empty() {
+        let cfg = minimal_config(0);
+        let sim = GpuSimulation::new_headless(&cfg, 1).expect("GPU init");
+        let stats = sim.readback_stats().expect("zero-particle stats");
+        assert_eq!(stats.sum_ke, 0.0);
+        assert_eq!(stats.sum_pe, 0.0);
+        assert_eq!(stats.sum_virial, 0.0);
+
+        let snap = sim.readback_snapshot().expect("zero-particle snapshot");
+        assert!(snap.is_empty());
+    }
+
+    #[test]
+    fn readbacks_propagate_errors_after_device_destroy() {
+        let cfg = minimal_config(8);
+        let sim = GpuSimulation::new_headless(&cfg, 2).expect("GPU init");
+        let scope = sim.device().push_error_scope(wgpu::ErrorFilter::Validation);
+        sim.device().destroy();
+
+        let stats_err = sim
+            .readback_stats()
+            .expect_err("stats readback after device destroy must fail");
+        assert!(
+            stats_err.to_string().contains("stats_readback"),
+            "unexpected stats error: {stats_err:#}"
+        );
+
+        let snap_err = sim
+            .readback_snapshot()
+            .expect_err("snapshot readback after device destroy must fail");
+        assert!(
+            snap_err.to_string().contains("particles_readback"),
+            "unexpected snapshot error: {snap_err:#}"
+        );
+        let _ = block_on(scope.pop());
     }
 }

@@ -6,7 +6,7 @@ use hive_core::{
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, ColorMode, Colormap,
-    GpuSimulation, SceneRenderer, VisualOptions,
+    GpuSimulation, OffscreenRenderContext, SceneRenderer, VisualOptions,
 };
 
 fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, energy_tol: f32) {
@@ -16,7 +16,7 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
 
     // Step 0 initial force & energy parity (match by orig_id since CpuSimulation keeps spatial-cell order)
     let cpu_s0 = cpu.snapshot();
-    let gpu_s0 = gpu.readback_snapshot();
+    let gpu_s0 = gpu.readback_snapshot().expect("t=0 GPU snapshot");
     assert_eq!(cpu_s0.len(), gpu_s0.len());
     let mut cpu0_by_orig = vec![0usize; cpu_s0.len()];
     for (idx, &oid) in cpu_s0.orig_ids.iter().enumerate() {
@@ -47,9 +47,9 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
     gpu.step(steps);
 
     let cpu_snap = cpu.snapshot();
-    let gpu_snap = gpu.readback_snapshot();
+    let gpu_snap = gpu.readback_snapshot().expect("GPU snapshot");
     let cpu_stats = cpu.stats();
-    let gpu_stats = gpu.readback_stats();
+    let gpu_stats = gpu.readback_stats().expect("GPU stats");
 
     let n = cpu_snap.len();
     // Map CPU snapshot by orig_id (CpuSimulation keeps cell-sorted order)
@@ -114,8 +114,8 @@ interactions:
         cfg.simulation.count = count;
         let mut gpu = GpuSimulation::new_headless(&cfg, 42).unwrap();
         gpu.step(25);
-        let snap = gpu.readback_snapshot();
-        let stats = gpu.readback_stats();
+        let snap = gpu.readback_snapshot().expect("snapshot");
+        let stats = gpu.readback_stats().expect("stats");
         assert_eq!(snap.len(), count as usize);
         assert!(
             stats.sum_ke.is_finite() && stats.sum_pe.is_finite() && stats.sum_virial.is_finite()
@@ -176,10 +176,10 @@ interactions:
 "#;
     let cfg = parse_yaml_config(nve_yaml).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 777).unwrap();
-    let s0 = gpu.readback_stats();
+    let s0 = gpu.readback_stats().expect("initial NVE stats");
     let e0 = s0.sum_ke + s0.sum_pe;
     gpu.step(300);
-    let s1 = gpu.readback_stats();
+    let s1 = gpu.readback_stats().expect("final NVE stats");
     let e1 = s1.sum_ke + s1.sum_pe;
     let drift = (e1 - e0).abs() / e0.abs().max(1.0);
     assert!(
@@ -242,16 +242,16 @@ interactions:
     reflect_cfg.simulation.thermostat = ThermostatMode::None;
     let mut cpu = CpuSimulation::new(&reflect_cfg, 271);
     let mut gpu = GpuSimulation::new_headless(&reflect_cfg, 271).unwrap();
-    let pe0 = gpu.readback_stats().sum_pe;
+    let pe0 = gpu.readback_stats().expect("initial minimize stats").sum_pe;
     cpu.step(20);
     gpu.step(20);
-    let pe1 = gpu.readback_stats().sum_pe;
+    let pe1 = gpu.readback_stats().expect("final minimize stats").sum_pe;
     assert!(
         pe1 <= pe0 + 1e-2,
         "Minimize should reduce PE: {pe0} -> {pe1}"
     );
     let cs = cpu.snapshot();
-    let gs = gpu.readback_snapshot();
+    let gs = gpu.readback_snapshot().expect("minimize snapshot");
     assert_eq!(cs.len(), gs.len());
 }
 
@@ -392,7 +392,7 @@ particles:
     let oid = gpu.spawn_particle(0, [19.0, 10.0, 0.0], [5.0, 0.0, 0.0]);
     assert_eq!(oid, 0);
     gpu.step(20); // Moves +5.0 total in X -> crosses x=20 boundary!
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("wrapped snapshot");
     assert_eq!(snap.len(), 1);
     assert!(
         snap.positions[0][0] >= 0.0 && snap.positions[0][0] < 20.0,
@@ -418,12 +418,13 @@ fn reactions_and_metadata_uploads_work() {
     let mut gpu = GpuSimulation::new_headless(&cfg, 17).unwrap();
     let initial_a = gpu
         .readback_snapshot()
+        .expect("initial reaction snapshot")
         .types
         .iter()
         .filter(|&&t| t == 0)
         .count();
     gpu.step(100);
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("post-reaction snapshot");
     let final_b = snap.types.iter().filter(|&&t| t == 1).count();
     assert!(
         initial_a > 0 && final_b > 0,
@@ -436,7 +437,7 @@ fn reactions_and_metadata_uploads_work() {
     let orders: Vec<f32> = (0..n).map(|i| i as f32 / n as f32).collect();
     gpu.upload_clusters(&clusters);
     gpu.upload_order_params(&orders);
-    let snap2 = gpu.readback_snapshot();
+    let snap2 = gpu.readback_snapshot().expect("cluster snapshot");
     let cids = snap2.cluster_ids.expect("cluster_ids populated");
     assert_eq!(cids[0], 3);
     assert_eq!(cids[1], u32::MAX);
@@ -526,7 +527,7 @@ fn headless_render_to_png_produces_valid_non_black_image() {
     );
 
     // Exercise all 7 color modes and all 6 colormaps in ortho + perspective
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("render snapshot");
     let order: Vec<f32> = vec![0.75; snap.len()];
     let clusters: Vec<i32> = (0..snap.len()).map(|i| (i % 5) as i32).collect();
     gpu.upload_order_params(&order);
@@ -544,7 +545,16 @@ fn headless_render_to_png_produces_valid_non_black_image() {
         };
         cam.orthographic = idx % 2 == 1;
         let mut enc = dev.create_command_encoder(&Default::default());
-        renderer.render_to_offscreen(&dev, &q, &mut enc, &mut gpu, &cam, &v, 320, 240);
+        renderer.render_to_offscreen(OffscreenRenderContext {
+            device: &dev,
+            queue: &q,
+            encoder: &mut enc,
+            sim: &mut gpu,
+            camera: &cam,
+            visual: &v,
+            width: 320,
+            height: 240,
+        });
         q.submit(Some(enc.finish()));
     }
     let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
