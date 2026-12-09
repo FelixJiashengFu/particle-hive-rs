@@ -11,7 +11,7 @@ use hive_analytics::{
 };
 use hive_core::{
     serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo, RuntimeOverrides,
-    ThermostatMode,
+    ThermostatMode, ValidationLevel, MAX_PASSES_PER_FRAME,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -279,6 +279,19 @@ impl StudioApp {
         ));
 
         let mut state = StudioState::from_yaml(yaml, preset_id, file_path, 42, lang)?;
+        if !state.yaml_can_apply() {
+            let errors: Vec<&str> = state
+                .yaml_validation
+                .iter()
+                .filter(|m| m.level == ValidationLevel::Error)
+                .map(|m| m.message.as_str())
+                .collect();
+            anyhow::bail!(
+                "Invalid simulation config ({} error(s)): {}",
+                errors.len(),
+                errors.join("; ")
+            );
+        }
         if let Some(prefs) = &saved {
             prefs.apply_to(&mut state);
         }
@@ -455,6 +468,24 @@ impl StudioApp {
         let lang = self.state.lang;
         match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed, lang) {
             Ok(mut new_state) => {
+                if !new_state.yaml_can_apply() {
+                    let errors: Vec<&str> = new_state
+                        .yaml_validation
+                        .iter()
+                        .filter(|m| m.level == ValidationLevel::Error)
+                        .map(|m| m.message.as_str())
+                        .collect();
+                    self.state.set_status(
+                        format!(
+                            "{}: Invalid simulation config ({} error(s)): {}",
+                            lang.tr("YAML 加载失败", "Failed to load YAML"),
+                            errors.len(),
+                            errors.join("; ")
+                        ),
+                        true,
+                    );
+                    return false;
+                }
                 self.state.carry_interface_to(&mut new_state);
                 self.state = new_state;
                 let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
@@ -1500,7 +1531,7 @@ impl StudioApp {
             egui::Margin {
                 left: 14,
                 right: 14,
-                top: 15,
+                top: 26,
                 bottom: 12,
             },
             |ui| {
@@ -2041,7 +2072,12 @@ impl eframe::App for StudioApp {
             if self.state.annealing_enabled && self.state.annealing_stages_dirty {
                 self.sync_overrides_to_gpu();
             }
-            let passes = self.state.effective_config.simulation.passes_per_frame;
+            let passes = self
+                .state
+                .effective_config
+                .simulation
+                .passes_per_frame
+                .clamp(1, MAX_PASSES_PER_FRAME);
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.step(passes);
                 passes_executed = passes;

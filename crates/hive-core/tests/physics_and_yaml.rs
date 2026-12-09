@@ -822,3 +822,84 @@ fn init_particles_defensively_handles_non_finite_configs_without_panicking() {
         }
     }
 }
+
+#[test]
+fn passes_per_frame_validation_and_clamping() {
+    use hive_core::{RuntimeOverrides, MAX_PASSES_PER_FRAME};
+
+    let make_yaml = |passes: u32| {
+        format!(
+            r#"
+simulation:
+  count: 10
+  passesPerFrame: {passes}
+particles:
+  A:
+    mass: 1.0
+"#
+        )
+    };
+
+    // Out-of-range values produce ValidationLevel::Error.
+    for bad in [0u32, MAX_PASSES_PER_FRAME + 1, u32::MAX] {
+        let cfg = parse_yaml_config(&make_yaml(bad)).unwrap();
+        let msgs = validate_config(&cfg);
+        assert!(
+            msgs.iter()
+                .any(|m| m.level == ValidationLevel::Error && m.message.contains("passesPerFrame")),
+            "expected passesPerFrame validation error for {bad}, got {msgs:?}"
+        );
+    }
+
+    // Boundary values 1 and MAX_PASSES_PER_FRAME are valid.
+    for good in [1u32, MAX_PASSES_PER_FRAME] {
+        let cfg = parse_yaml_config(&make_yaml(good)).unwrap();
+        let errs: Vec<_> = validate_config(&cfg)
+            .into_iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .collect();
+        assert!(
+            errs.is_empty(),
+            "expected no errors for passesPerFrame={good}, got {errs:?}"
+        );
+    }
+
+    // apply_overrides clamps both override values and out-of-range base values.
+    let base_huge = parse_yaml_config(&make_yaml(u32::MAX)).unwrap();
+    let eff_default = base_huge.apply_overrides(&RuntimeOverrides::default());
+    assert_eq!(
+        eff_default.simulation.passes_per_frame,
+        MAX_PASSES_PER_FRAME
+    );
+
+    let mut ov = RuntimeOverrides::default();
+    ov.sim.passes_per_frame = Some(0);
+    assert_eq!(
+        base_huge.apply_overrides(&ov).simulation.passes_per_frame,
+        1
+    );
+
+    ov.sim.passes_per_frame = Some(u32::MAX);
+    assert_eq!(
+        base_huge.apply_overrides(&ov).simulation.passes_per_frame,
+        MAX_PASSES_PER_FRAME
+    );
+
+    // set_param_by_path clamps finite, infinite, and NaN float values safely.
+    let mut cfg = parse_yaml_config(&make_yaml(25)).unwrap();
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 0.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", -12.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 4_294_967_295.0));
+    assert_eq!(cfg.simulation.passes_per_frame, MAX_PASSES_PER_FRAME);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::INFINITY));
+    assert_eq!(cfg.simulation.passes_per_frame, MAX_PASSES_PER_FRAME);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::NEG_INFINITY));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 42.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 42);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::NAN));
+    assert_eq!(cfg.simulation.passes_per_frame, 42);
+}
