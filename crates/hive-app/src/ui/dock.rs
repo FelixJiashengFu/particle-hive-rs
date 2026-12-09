@@ -3,7 +3,7 @@
 //! Everything floats over a full-window scene, so the glass always has particles to bend.
 
 use egui::{Align2, ComboBox, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
-use hive_core::builtin_presets;
+use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, StudioState};
@@ -27,9 +27,13 @@ pub type StudioLayout = DockLayout;
 fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
     let lang = state.lang;
     let zh = lang == crate::ui::i18n::UiLang::Zh;
-    let resp = glass::icon_button(ui, 32.0, false, |p, r, c| {
-        icons::paint(p, Icon::Layout, r, c)
-    })
+    let resp = glass::icon_button(
+        ui,
+        32.0,
+        false,
+        lang.tr("布局菜单", "Layout menu"),
+        |p, r, c| icons::paint(p, Icon::Layout, r, c),
+    )
     .on_hover_text(lang.tr(
         "布局：拖动面板顶部的把手可停靠到任意边缘",
         "Layout: drag a panel by its grip to dock it to any edge",
@@ -135,9 +139,11 @@ fn bar_pill<R>(
 }
 
 fn icon(ui: &mut Ui, which: Icon, active: bool, tip: &str) -> bool {
-    glass::icon_button(ui, 32.0, active, |p, r, c| icons::paint(p, which, r, c))
-        .on_hover_text(tip)
-        .clicked()
+    glass::icon_button(ui, 32.0, active, tip, |p, r, c| {
+        icons::paint(p, which, r, c)
+    })
+    .on_hover_text(tip)
+    .clicked()
 }
 
 fn text_button(ui: &mut Ui, text: &str, tip: &str) -> bool {
@@ -203,7 +209,7 @@ pub fn show_top_bar(
             } else {
                 lang.tr("录制 PNG 帧序列", "Record a PNG frame sequence")
             };
-            let rec = glass::icon_button(ui, 32.0, recording, |p, r, c| {
+            let rec = glass::icon_button(ui, 32.0, recording, rec_tip, |p, r, c| {
                 if recording {
                     icons::paint(p, Icon::Stop, r, rose());
                 } else {
@@ -223,7 +229,7 @@ pub fn show_top_bar(
             let mut passes = state.effective_config.simulation.passes_per_frame;
             ui.spacing_mut().slider_width = 96.0;
             if ui
-                .add(Slider::new(&mut passes, 1..=200).show_value(true))
+                .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
                 .on_hover_text(
                     lang.tr("每帧推进的模拟步数", "Simulation passes per rendered frame"),
                 )
@@ -633,9 +639,11 @@ pub fn show_camera_pill(
                 }
                 glass::hairline_v(ui, 26.0);
                 let small = |ui: &mut Ui, which: Icon, active: bool, tip: &str| {
-                    glass::icon_button(ui, 28.0, active, |p, r, c| icons::paint(p, which, r, c))
-                        .on_hover_text(tip)
-                        .clicked()
+                    glass::icon_button(ui, 28.0, active, tip, |p, r, c| {
+                        icons::paint(p, which, r, c)
+                    })
+                    .on_hover_text(tip)
+                    .clicked()
                 };
                 if small(
                     ui,

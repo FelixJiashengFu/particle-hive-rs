@@ -1,17 +1,20 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use egui::{Key, Modifiers, Pos2, Rect, ViewportCommand};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, ClusterOptions,
+    dbscan_clusters, density_profile, number_density, rdf_shells, structure_factor, ClusterOptions,
+    ClusterResult, DensityProfile, OrderMetrics, RdfResult, RdfShells, StructureFactor,
+    VelocityHistogram,
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
-    RuntimeOverrides, ThermostatMode,
+    RuntimeOverrides, SimulationConfig, ThermostatMode, MAX_PASSES_PER_FRAME,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -21,7 +24,7 @@ use hive_gpu::{
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs};
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
-use crate::config_io::LoadedConfig;
+use crate::config_io::{read_yaml_file_bounded, LoadedConfig};
 use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
@@ -33,7 +36,7 @@ use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{preset_text, studio_window_title, UiLang};
 use crate::ui::inspect_overlay::{show_inspector, InspectAction};
-use crate::ui::palette::{show_help, show_palette, PaletteState};
+use crate::ui::palette::{show_help, show_palette, ModalFocusState, PaletteState};
 use crate::ui::panels::{self, DockSide, PanelId};
 use crate::ui::params_tab::show_params_tab;
 use crate::ui::presets_tab::show_presets_tab;
@@ -48,8 +51,187 @@ static APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 /// The NVE energy-drift readout measures from the first sample at or after this step.
 const ENERGY_REFERENCE_STEP: u64 = 200;
 
+/// Particle count cap for automatic / distribution-refresh heavy analytics (RDF, order).
+const HEAVY_ANALYTICS_PARTICLE_CAP: usize = 12_000;
+
 /// How long a camera move (fit, view presets) glides.
 const CAMERA_GLIDE: Duration = Duration::from_millis(480);
+
+struct AnalyticsJob {
+    sim_generation: u64,
+    snapshot: Arc<ParticleSnapshot>,
+    config: SimulationConfig,
+    compute_distributions: bool,
+    compute_rdf: bool,
+    velocity_bins: usize,
+    rdf_r_max: f32,
+    rdf_bins: usize,
+    density_axis: usize,
+    density_bins: usize,
+    compute_order: bool,
+    compute_clusters: bool,
+    cluster_options: ClusterOptions,
+}
+
+struct OrderJobOutput {
+    order: OrderMetrics,
+    primary_by_orig_id: Vec<f32>,
+    orig_ids: Vec<u32>,
+    sim_time: f64,
+    is_3d: bool,
+}
+
+struct AnalyticsJobResult {
+    sim_generation: u64,
+    velocity_hist: Option<VelocityHistogram>,
+    rdf: Option<(RdfResult, Option<RdfShells>, Option<StructureFactor>)>,
+    density: Option<DensityProfile>,
+    order: Option<OrderJobOutput>,
+    clusters: Option<ClusterResult>,
+}
+
+struct AnalyticsWorker {
+    job_tx: mpsc::Sender<AnalyticsJob>,
+    result_rx: mpsc::Receiver<AnalyticsJobResult>,
+    generation: Arc<AtomicU64>,
+}
+
+impl AnalyticsWorker {
+    fn spawn(egui_ctx: Option<egui::Context>) -> Self {
+        let (job_tx, job_rx) = mpsc::channel::<AnalyticsJob>();
+        let (result_tx, result_rx) = mpsc::channel::<AnalyticsJobResult>();
+        let generation = Arc::new(AtomicU64::new(0));
+        let worker_gen = Arc::clone(&generation);
+
+        let _ = thread::Builder::new()
+            .name("hive-analytics-worker".into())
+            .spawn(move || Self::worker_loop(job_rx, result_tx, worker_gen, egui_ctx));
+
+        Self {
+            job_tx,
+            result_rx,
+            generation,
+        }
+    }
+
+    fn current_generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    fn bump_generation(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn submit(&self, job: AnalyticsJob) {
+        let _ = self.job_tx.send(job);
+    }
+
+    fn try_recv(&self) -> std::result::Result<AnalyticsJobResult, mpsc::TryRecvError> {
+        self.result_rx.try_recv()
+    }
+
+    fn worker_loop(
+        job_rx: mpsc::Receiver<AnalyticsJob>,
+        result_tx: mpsc::Sender<AnalyticsJobResult>,
+        generation: Arc<AtomicU64>,
+        egui_ctx: Option<egui::Context>,
+    ) {
+        while let Ok(first_job) = job_rx.recv() {
+            let cur_gen = generation.load(Ordering::Acquire);
+            let mut active: Option<AnalyticsJob> =
+                (first_job.sim_generation == cur_gen).then_some(first_job);
+
+            // Coalesce queued jobs so rapid polling/slider updates do not build a backlog,
+            // while preserving any requested work flags for the current simulation generation.
+            while let Ok(next_job) = job_rx.try_recv() {
+                let latest_gen = generation.load(Ordering::Acquire);
+                if next_job.sim_generation != latest_gen {
+                    continue;
+                }
+                active = match active {
+                    Some(prev) if prev.sim_generation == latest_gen => {
+                        let mut merged = next_job;
+                        merged.compute_distributions |= prev.compute_distributions;
+                        merged.compute_rdf |= prev.compute_rdf;
+                        merged.compute_order |= prev.compute_order;
+                        merged.compute_clusters |= prev.compute_clusters;
+                        Some(merged)
+                    }
+                    _ => Some(next_job),
+                };
+            }
+
+            let Some(job) = active else {
+                continue;
+            };
+            let is_stale = || generation.load(Ordering::Acquire) != job.sim_generation;
+            if is_stale() {
+                continue;
+            }
+
+            let mut out = AnalyticsJobResult {
+                sim_generation: job.sim_generation,
+                velocity_hist: None,
+                rdf: None,
+                density: None,
+                order: None,
+                clusters: None,
+            };
+
+            if job.compute_distributions {
+                out.velocity_hist =
+                    Some(compute_velocity_histogram(&job.snapshot, job.velocity_bins));
+                if is_stale() {
+                    continue;
+                }
+                if job.compute_rdf {
+                    let rdf = compute_rdf(&job.snapshot, &job.config, job.rdf_r_max, job.rdf_bins);
+                    let rho = number_density(&job.snapshot);
+                    let shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, job.snapshot.is_3d);
+                    let structure =
+                        structure_factor(&rdf.r_bins, &rdf.total_gr, rho, job.snapshot.is_3d, 140);
+                    out.rdf = Some((rdf, shells, structure));
+                    if is_stale() {
+                        continue;
+                    }
+                }
+                out.density = density_profile(&job.snapshot, job.density_axis, job.density_bins);
+                if is_stale() {
+                    continue;
+                }
+            }
+
+            if job.compute_order {
+                let order = compute_order_metrics(&job.snapshot, None);
+                let primary_by_orig_id = order.primary_by_orig_id(&job.snapshot);
+                out.order = Some(OrderJobOutput {
+                    order,
+                    primary_by_orig_id,
+                    orig_ids: job.snapshot.orig_ids.clone(),
+                    sim_time: job.snapshot.sim_time,
+                    is_3d: job.snapshot.is_3d,
+                });
+                if is_stale() {
+                    continue;
+                }
+            }
+
+            if job.compute_clusters {
+                out.clusters = Some(dbscan_clusters(&job.snapshot, &job.cluster_options));
+                if is_stale() {
+                    continue;
+                }
+            }
+
+            if result_tx.send(out).is_err() {
+                break;
+            }
+            if let Some(ctx) = &egui_ctx {
+                ctx.request_repaint();
+            }
+        }
+    }
+}
 
 fn load_app_icon() -> Result<egui::IconData> {
     let img = image::load_from_memory(APP_ICON_PNG)
@@ -188,7 +370,8 @@ pub struct StudioApp {
     /// the camera glides so the scene keeps its place in it.
     settled_free: Option<([f32; 2], [f32; 2])>,
     analytics: AnalyticsCache,
-    cached_snapshot: Option<ParticleSnapshot>,
+    analytics_worker: AnalyticsWorker,
+    cached_snapshot: Option<Arc<ParticleSnapshot>>,
     last_stats: GpuStatsOut,
     last_telemetry: (u64, f64, usize),
     pending_analytics_snapshot: bool,
@@ -196,6 +379,7 @@ pub struct StudioApp {
     last_analytics_poll: Instant,
     last_inspect_poll: Instant,
     palette: PaletteState,
+    help_focus: ModalFocusState,
     studio_shot: PendingResult,
 
     gui_args: GuiArgs,
@@ -301,9 +485,13 @@ impl StudioApp {
             state.panels.apply_preset(layout.to_preset());
         }
         let mut palette = PaletteState::default();
+        let mut help_focus = ModalFocusState::default();
         match gui_args.ui_demo {
-            Some(UiDemo::Palette) => palette.open(),
-            Some(UiDemo::Help) => state.help_open = true,
+            Some(UiDemo::Palette) => palette.open(&cc.egui_ctx),
+            Some(UiDemo::Help) => {
+                state.help_open = true;
+                help_focus.on_open(&cc.egui_ctx);
+            }
             Some(UiDemo::Analytics) => state.right_tab = RightTab::Analytics,
             Some(UiDemo::Brush) => state.active_tool = InteractiveTool::Vortex,
             Some(UiDemo::Appearance) => state.right_tab = RightTab::Appearance,
@@ -372,6 +560,8 @@ impl StudioApp {
         let mut cam = Camera3D::for_box(box_arr, is_3d);
         cam.apply_preset(CameraPreset::AutoFit, box_arr, is_3d);
 
+        let analytics_worker = AnalyticsWorker::spawn(Some(cc.egui_ctx.clone()));
+
         let mut app = Self {
             gpu_sim: Arc::new(Mutex::new(sim)),
             render_state: Some(rs),
@@ -386,7 +576,8 @@ impl StudioApp {
             pixels_per_point: cc.egui_ctx.pixels_per_point(),
             settled_free: None,
             analytics,
-            cached_snapshot: Some(snap),
+            analytics_worker,
+            cached_snapshot: Some(Arc::new(snap)),
             last_stats: stats,
             last_telemetry: initial_telemetry,
             pending_analytics_snapshot: false,
@@ -394,6 +585,7 @@ impl StudioApp {
             last_analytics_poll: Instant::now(),
             last_inspect_poll: Instant::now(),
             palette,
+            help_focus,
             studio_shot: Arc::new(Mutex::new(None)),
             gui_args,
             screenshot_requested: false,
@@ -469,6 +661,7 @@ impl StudioApp {
     /// Fresh analytics for a just-(re)initialised simulation: thermo, MSD origin and velocity
     /// histogram. (The drift readout takes its reference once the start-up has relaxed.)
     fn restart_analytics(&mut self, snap: &ParticleSnapshot, stats: GpuStatsOut) {
+        self.analytics_worker.bump_generation();
         self.analytics.clear_all();
         self.analytics.thermo_history.push(compute_thermo(
             snap,
@@ -560,7 +753,7 @@ impl StudioApp {
                             self.restart_analytics(&snap, GpuStatsOut::default());
                         }
                     }
-                    self.cached_snapshot = Some(snap);
+                    self.cached_snapshot = Some(Arc::new(snap));
                 }
                 if reset_camera {
                     self.frame_camera(CameraPreset::AutoFit, false);
@@ -651,9 +844,9 @@ impl StudioApp {
                 }
             };
             self.restart_analytics(&snap, stats);
-            if self.state.analytics.auto_order && snap.len() <= 12_000 {
-                let ord = compute_order_metrics(&snap, None);
-                self.analytics.set_order(ord, &snap);
+            let snap = Arc::new(snap);
+            if self.state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP {
+                self.enqueue_order_job(Arc::clone(&snap));
             }
             self.cached_snapshot = Some(snap);
         }
@@ -702,11 +895,11 @@ impl StudioApp {
                 self.last_stats.sum_virial,
             ));
             self.analytics.msd_tracker.sample(&snap);
-            self.cached_snapshot = Some(snap);
+            self.cached_snapshot = Some(Arc::new(snap));
         }
     }
 
-    fn refresh_analytics_from_snapshot(&mut self, snap: &ParticleSnapshot, force_heavy: bool) {
+    fn sample_time_series(&mut self, snap: &ParticleSnapshot) {
         let cfg = &self.state.effective_config;
         let point = compute_thermo(snap, cfg, self.last_stats.sum_virial);
         // Random starts overlap and relax violently (forces are clipped, so energy is not
@@ -718,42 +911,146 @@ impl StudioApp {
         self.analytics.msd_tracker.sample(snap);
         self.analytics.last_sample_step = snap.step;
         self.analytics.n_particles = snap.len();
+    }
 
+    fn build_cluster_options(&self) -> ClusterOptions {
+        let filter = self
+            .state
+            .analytics
+            .dbscan_species
+            .map(|idx| vec![idx as u32]);
+        ClusterOptions {
+            species_filter: filter,
+            radius: self.state.analytics.dbscan_radius,
+            min_points: self.state.analytics.dbscan_min_points,
+        }
+    }
+
+    fn enqueue_distribution_refresh(&self, snap: Arc<ParticleSnapshot>) {
+        let compute_rdf = snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP;
+        self.analytics_worker.submit(AnalyticsJob {
+            sim_generation: self.analytics_worker.current_generation(),
+            snapshot: snap,
+            config: self.state.effective_config.clone(),
+            compute_distributions: true,
+            compute_rdf,
+            velocity_bins: self.analytics_bins_vel(),
+            rdf_r_max: self.state.analytics.rdf_r_max,
+            rdf_bins: self.state.analytics.rdf_bins,
+            density_axis: self.state.analytics.density_axis,
+            density_bins: self.state.analytics.density_bins,
+            compute_order: false,
+            compute_clusters: false,
+            cluster_options: self.build_cluster_options(),
+        });
+    }
+
+    fn enqueue_periodic_analytics(&self, snap: Arc<ParticleSnapshot>) {
         let analytics_visible =
             self.state.panels.inspector.open && self.state.right_tab == RightTab::Analytics;
-        if analytics_visible || force_heavy {
-            self.analytics.velocity_hist =
-                Some(compute_velocity_histogram(snap, self.analytics_bins_vel()));
-            if snap.len() <= 12_000 || force_heavy {
-                let rdf = compute_rdf(
-                    snap,
-                    cfg,
-                    self.state.analytics.rdf_r_max,
-                    self.state.analytics.rdf_bins,
-                );
-                self.analytics.set_rdf(rdf, snap);
-            }
-            self.analytics.set_density(
-                snap,
-                self.state.analytics.density_axis,
-                self.state.analytics.density_bins,
-            );
-        }
-
+        let compute_distributions = analytics_visible;
+        let compute_rdf = analytics_visible && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP;
         let need_order = (self.state.analytics.auto_order && analytics_visible)
             || self.state.visuals.color_mode == ColorModeChoice::Order
             || self.state.selected_orig_id.is_some();
-        if need_order && (snap.len() <= 12_000 || force_heavy) {
-            let ord = compute_order_metrics(snap, None);
-            let order_vals = ord.primary_by_orig_id(snap);
-            self.with_gpu_sim("upload_order_params", |sim| {
-                sim.upload_order_params(&order_vals);
-            });
-            self.analytics.set_order(ord, snap);
-        }
+        let compute_order = need_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP;
+        let compute_clusters = self.state.analytics.dbscan_auto && analytics_visible;
 
-        if self.state.analytics.dbscan_auto && (analytics_visible || force_heavy) {
-            self.run_dbscan_on_snapshot(snap);
+        if !(compute_distributions || compute_order || compute_clusters) {
+            return;
+        }
+        self.analytics_worker.submit(AnalyticsJob {
+            sim_generation: self.analytics_worker.current_generation(),
+            snapshot: snap,
+            config: self.state.effective_config.clone(),
+            compute_distributions,
+            compute_rdf,
+            velocity_bins: self.analytics_bins_vel(),
+            rdf_r_max: self.state.analytics.rdf_r_max,
+            rdf_bins: self.state.analytics.rdf_bins,
+            density_axis: self.state.analytics.density_axis,
+            density_bins: self.state.analytics.density_bins,
+            compute_order,
+            compute_clusters,
+            cluster_options: self.build_cluster_options(),
+        });
+    }
+
+    fn enqueue_order_job(&self, snap: Arc<ParticleSnapshot>) {
+        self.analytics_worker.submit(AnalyticsJob {
+            sim_generation: self.analytics_worker.current_generation(),
+            snapshot: snap,
+            config: self.state.effective_config.clone(),
+            compute_distributions: false,
+            compute_rdf: false,
+            velocity_bins: self.analytics_bins_vel(),
+            rdf_r_max: self.state.analytics.rdf_r_max,
+            rdf_bins: self.state.analytics.rdf_bins,
+            density_axis: self.state.analytics.density_axis,
+            density_bins: self.state.analytics.density_bins,
+            compute_order: true,
+            compute_clusters: false,
+            cluster_options: self.build_cluster_options(),
+        });
+    }
+
+    fn enqueue_cluster_job(&self, snap: Arc<ParticleSnapshot>) {
+        self.analytics_worker.submit(AnalyticsJob {
+            sim_generation: self.analytics_worker.current_generation(),
+            snapshot: snap,
+            config: self.state.effective_config.clone(),
+            compute_distributions: false,
+            compute_rdf: false,
+            velocity_bins: self.analytics_bins_vel(),
+            rdf_r_max: self.state.analytics.rdf_r_max,
+            rdf_bins: self.state.analytics.rdf_bins,
+            density_axis: self.state.analytics.density_axis,
+            density_bins: self.state.analytics.density_bins,
+            compute_order: false,
+            compute_clusters: true,
+            cluster_options: self.build_cluster_options(),
+        });
+    }
+
+    fn poll_analytics_worker(&mut self, ctx: &egui::Context) {
+        let cur_gen = self.analytics_worker.current_generation();
+        let mut updated = false;
+        while let Ok(res) = self.analytics_worker.try_recv() {
+            if res.sim_generation != cur_gen {
+                continue;
+            }
+            if let Some(vh) = res.velocity_hist {
+                self.analytics.velocity_hist = Some(vh);
+                updated = true;
+            }
+            if let Some((rdf, shells, structure)) = res.rdf {
+                self.analytics.rdf = Some(rdf);
+                self.analytics.shells = shells;
+                self.analytics.structure = structure;
+                updated = true;
+            }
+            if let Some(density) = res.density {
+                self.analytics.density = Some(density);
+                updated = true;
+            }
+            if let Some(ord) = res.order {
+                self.with_gpu_sim("upload_order_params", |sim| {
+                    sim.upload_order_params(&ord.primary_by_orig_id);
+                });
+                self.analytics
+                    .set_order_values(ord.order, ord.orig_ids, ord.sim_time, ord.is_3d);
+                updated = true;
+            }
+            if let Some(clusters) = res.clusters {
+                self.with_gpu_sim("upload_clusters", |sim| {
+                    sim.upload_clusters(&clusters.assignments_by_orig_id);
+                });
+                self.analytics.clusters = Some(clusters);
+                updated = true;
+            }
+        }
+        if updated {
+            ctx.request_repaint();
         }
     }
 
@@ -762,19 +1059,7 @@ impl StudioApp {
     }
 
     fn run_dbscan_on_snapshot(&mut self, snap: &ParticleSnapshot) {
-        let filter = self
-            .state
-            .analytics
-            .dbscan_species
-            .map(|idx| vec![idx as u32]);
-        let res = dbscan_clusters(
-            snap,
-            &ClusterOptions {
-                species_filter: filter,
-                radius: self.state.analytics.dbscan_radius,
-                min_points: self.state.analytics.dbscan_min_points,
-            },
-        );
+        let res = dbscan_clusters(snap, &self.build_cluster_options());
         self.with_gpu_sim("upload_clusters", |sim| {
             sim.upload_clusters(&res.assignments_by_orig_id);
         });
@@ -787,7 +1072,7 @@ impl StudioApp {
             .add_filter("YAML Config", &["yml", "yaml"])
             .pick_file()
         {
-            match std::fs::read_to_string(&path) {
+            match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
                     self.state.notify(
@@ -968,6 +1253,8 @@ impl StudioApp {
                 msd: Some(self.analytics.msd_tracker.history()),
                 rdf: self.analytics.rdf.as_ref(),
                 annealing: self.state.annealing_enabled,
+                equilibration_discard: self.state.analytics.stats_discard as f64,
+                msd_fit_skip: self.state.analytics.msd_fit_skip as f64,
             });
             match save_summary_json(&path, &summary) {
                 Ok(()) => self.state.notify(
@@ -1280,7 +1567,7 @@ impl StudioApp {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
         }) {
-            match std::fs::read_to_string(&path) {
+            match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
                     self.state.notify(
@@ -1320,6 +1607,18 @@ impl StudioApp {
         }
         if ctx.egui_wants_keyboard_input() || self.palette.open {
             return StudioAction::None;
+        }
+        if self.state.help_open {
+            let close_help = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
+            });
+            return if close_help {
+                StudioAction::ToggleHelp
+            } else {
+                StudioAction::None
+            };
         }
         // A focused button takes Space itself (egui clicks it); don't toggle twice.
         let space_taken = ctx.memory(|m| m.focused().is_some());
@@ -1431,12 +1730,27 @@ impl StudioApp {
             StudioAction::ToggleRecording => self.toggle_recording(),
             StudioAction::OpenPalette => {
                 if self.palette.open {
-                    self.palette.close();
+                    self.palette.close(ctx);
                 } else {
-                    self.palette.open();
+                    if self.state.help_open {
+                        self.state.help_open = false;
+                        self.help_focus.on_close(ctx);
+                    }
+                    self.palette.open(ctx);
                 }
             }
-            StudioAction::ToggleHelp => self.state.help_open = !self.state.help_open,
+            StudioAction::ToggleHelp => {
+                if self.state.help_open {
+                    self.state.help_open = false;
+                    self.help_focus.on_close(ctx);
+                } else {
+                    if self.palette.open {
+                        self.palette.close(ctx);
+                    }
+                    self.state.help_open = true;
+                    self.help_focus.on_open(ctx);
+                }
+            }
             StudioAction::ToggleTransparency => {
                 self.state.glass.transparency = !self.state.glass.transparency;
             }
@@ -1672,7 +1986,7 @@ impl StudioApp {
             egui::Margin {
                 left: 14,
                 right: 14,
-                top: 15,
+                top: 26,
                 bottom: 12,
             },
             |ui| {
@@ -1850,35 +2164,36 @@ impl StudioApp {
                 self.analytics.energy_reference = None;
             }
             AnalyticsAction::RefreshDistributions => {
-                let snap_opt =
-                    self.with_gpu_sim("refresh_distributions", |sim| sim.readback_snapshot());
+                let snap_opt = self.cached_snapshot.clone().or_else(|| {
+                    let snap = self.with_gpu_sim("refresh_distributions", |sim| {
+                        Arc::new(sim.readback_snapshot())
+                    })?;
+                    self.cached_snapshot = Some(Arc::clone(&snap));
+                    Some(snap)
+                });
                 if let Some(snap) = snap_opt {
-                    self.refresh_analytics_from_snapshot(&snap, true);
-                    self.cached_snapshot = Some(snap);
+                    self.enqueue_distribution_refresh(snap);
                 }
             }
             AnalyticsAction::ResetMsd => {
                 if let Some(snap) = self.with_gpu_sim("reset_msd", |sim| sim.readback_snapshot()) {
                     self.analytics.msd_tracker.reset(&snap);
-                    self.cached_snapshot = Some(snap);
+                    self.cached_snapshot = Some(Arc::new(snap));
                 }
             }
             AnalyticsAction::ComputeOrder => {
-                let snap_opt = self.with_gpu_sim("compute_order", |sim| sim.readback_snapshot());
+                let snap_opt =
+                    self.with_gpu_sim("compute_order", |sim| Arc::new(sim.readback_snapshot()));
                 if let Some(snap) = snap_opt {
-                    let ord = compute_order_metrics(&snap, None);
-                    let vals = ord.primary_by_orig_id(&snap);
-                    self.with_gpu_sim("upload_order_params", |sim| {
-                        sim.upload_order_params(&vals);
-                    });
-                    self.analytics.set_order(ord, &snap);
+                    self.enqueue_order_job(Arc::clone(&snap));
                     self.cached_snapshot = Some(snap);
                 }
             }
             AnalyticsAction::ComputeClusters => {
-                let snap_opt = self.with_gpu_sim("compute_clusters", |sim| sim.readback_snapshot());
+                let snap_opt =
+                    self.with_gpu_sim("compute_clusters", |sim| Arc::new(sim.readback_snapshot()));
                 if let Some(snap) = snap_opt {
-                    self.run_dbscan_on_snapshot(&snap);
+                    self.enqueue_cluster_job(Arc::clone(&snap));
                     self.cached_snapshot = Some(snap);
                 }
             }
@@ -1901,8 +2216,9 @@ impl StudioApp {
         for id in [front.other(), front] {
             self.show_panel(ctx, id, layout, cur_step, snap);
         }
+        let zh = self.state.lang == UiLang::Zh;
         if let Some((side, r)) = layout.divider {
-            if let Some(d) = panels::divider(ctx, side, r) {
+            if let Some(d) = panels::divider(ctx, side, r, zh) {
                 let a = layout.frame(PanelId::Workbench).home;
                 let b = layout.frame(PanelId::Inspector).home;
                 let len = if side.is_vertical_edge() {
@@ -1921,7 +2237,6 @@ impl StudioApp {
                     (self.state.panels.split + sign * d / len.max(1.0)).clamp(0.2, 0.8);
             }
         }
-        let zh = self.state.lang == UiLang::Zh;
         for (id, r, side) in layout.peek_tabs(&self.state.panels) {
             if panels::peek_tab(ctx, id, r, side, zh) {
                 self.state.panels.get_mut(id).open = true;
@@ -2096,7 +2411,7 @@ impl StudioApp {
                         self.state.follow_selected = false;
                     }
                     self.state.selected_orig_id = picked;
-                    self.cached_snapshot = Some(snap);
+                    self.cached_snapshot = Some(Arc::new(snap));
                 }
             }
         }
@@ -2220,7 +2535,12 @@ impl eframe::App for StudioApp {
             if self.state.annealing_enabled && self.state.annealing_stages_dirty {
                 self.sync_overrides_to_gpu();
             }
-            let passes = self.state.effective_config.simulation.passes_per_frame;
+            let passes = self
+                .state
+                .effective_config
+                .simulation
+                .passes_per_frame
+                .clamp(1, MAX_PASSES_PER_FRAME);
             if let Some(stats_poll) = self.with_gpu_sim("simulation_step", |sim| {
                 sim.step(passes);
                 sim.submit_stats_readback();
@@ -2271,8 +2591,10 @@ impl eframe::App for StudioApp {
         {
             match poll_res {
                 Ok(Some(snap)) => {
+                    let snap = Arc::new(snap);
                     if self.pending_analytics_snapshot {
-                        self.refresh_analytics_from_snapshot(&snap, false);
+                        self.sample_time_series(&snap);
+                        self.enqueue_periodic_analytics(Arc::clone(&snap));
                         self.last_analytics_poll = Instant::now();
                         self.pending_analytics_snapshot = false;
                     }
@@ -2329,6 +2651,7 @@ impl eframe::App for StudioApp {
         {
             ctx.request_repaint();
         }
+        self.poll_analytics_worker(&ctx);
 
         // 3. Layout and the floating glass chrome.
         let screen = ui.max_rect();
@@ -2426,7 +2749,7 @@ impl eframe::App for StudioApp {
             &ctx,
             inspector_anchor,
             &self.state,
-            self.cached_snapshot.as_ref(),
+            self.cached_snapshot.as_deref(),
             self.analytics.order.as_ref(),
             &self.analytics.order_orig_ids,
             self.analytics.clusters.as_ref(),
@@ -2460,18 +2783,31 @@ impl eframe::App for StudioApp {
             &ctx,
             &mut self.state.toasts,
             Pos2::new(status_rect.center().x, status_rect.top() - 10.0),
+            dt,
+            self.state.lang,
+            self.state.toast_prefs,
         );
 
-        // Esc closes an open overlay first; with none open it clears the selection.
+        // Esc closes an open overlay first, then active toasts, then clears the selection.
         let overlay_open = self.palette.open || self.state.help_open;
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let palette_action = show_palette(&ctx, screen, &mut self.palette, &self.state);
         action = action.or(palette_action);
         let lang = self.state.lang;
-        show_help(&ctx, screen, &mut self.state.help_open, lang);
+        show_help(
+            &ctx,
+            screen,
+            &mut self.state.help_open,
+            &mut self.help_focus,
+            lang,
+        );
         if escape && !overlay_open {
-            self.state.selected_orig_id = None;
-            self.state.follow_selected = false;
+            if !self.state.toasts.is_empty() {
+                self.state.toasts.clear();
+            } else {
+                self.state.selected_orig_id = None;
+                self.state.follow_selected = false;
+            }
         }
 
         self.apply_action(&ctx, action);
@@ -2626,5 +2962,88 @@ mod tests {
             !state.toasts.is_empty(),
             "poisoned gpu_sim mutex must also surface an error toast"
         );
+    }
+
+    #[test]
+    fn analytics_worker_computes_distributions_and_drops_stale_generations() {
+        use hive_core::{BoundaryMode, ParticleSnapshot, SimulationConfig};
+
+        let snap = Arc::new(ParticleSnapshot {
+            step: 5,
+            sim_time: 0.25,
+            is_3d: false,
+            boundary: BoundaryMode::Periodic,
+            box_size: [20.0, 20.0, 0.0],
+            positions: vec![[2.0, 2.0, 0.0], [3.0, 2.0, 0.0], [10.0, 10.0, 0.0]],
+            unwrapped_positions: vec![[2.0, 2.0, 0.0], [3.0, 2.0, 0.0], [10.0, 10.0, 0.0]],
+            velocities: vec![[1.0, 0.0, 0.0], [0.0, 2.0, 0.0], [-1.0, 1.0, 0.0]],
+            forces: vec![[0.0; 3]; 3],
+            potential_energies: vec![0.0; 3],
+            local_counts: vec![1.0; 3],
+            types: vec![0, 0, 0],
+            orig_ids: vec![0, 1, 2],
+            cluster_ids: None,
+            species_names: vec!["A".into()],
+            species_masses: vec![1.0],
+            species_radii: vec![0.5],
+        });
+        let cfg = SimulationConfig::default();
+
+        let worker = AnalyticsWorker::spawn(None);
+        let stale_gen = worker.current_generation();
+        let active_gen = worker.bump_generation();
+
+        // Submit a stale job first, followed by a current-generation job.
+        worker.submit(AnalyticsJob {
+            sim_generation: stale_gen,
+            snapshot: Arc::clone(&snap),
+            config: cfg.clone(),
+            compute_distributions: true,
+            compute_rdf: true,
+            velocity_bins: 16,
+            rdf_r_max: 8.0,
+            rdf_bins: 24,
+            density_axis: 0,
+            density_bins: 10,
+            compute_order: false,
+            compute_clusters: false,
+            cluster_options: ClusterOptions {
+                species_filter: None,
+                radius: 2.0,
+                min_points: 2,
+            },
+        });
+        worker.submit(AnalyticsJob {
+            sim_generation: active_gen,
+            snapshot: Arc::clone(&snap),
+            config: cfg,
+            compute_distributions: true,
+            compute_rdf: true,
+            velocity_bins: 16,
+            rdf_r_max: 8.0,
+            rdf_bins: 24,
+            density_axis: 0,
+            density_bins: 10,
+            compute_order: true,
+            compute_clusters: true,
+            cluster_options: ClusterOptions {
+                species_filter: None,
+                radius: 2.0,
+                min_points: 2,
+            },
+        });
+
+        let res = worker
+            .result_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("worker must return active-generation result");
+        assert_eq!(res.sim_generation, active_gen);
+        assert!(res.velocity_hist.is_some());
+        assert!(res.rdf.is_some());
+        assert!(res.density.is_some());
+        assert!(res.order.is_some());
+        assert!(res.clusters.is_some());
+        // No stale result should have been produced.
+        assert!(worker.try_recv().is_err());
     }
 }

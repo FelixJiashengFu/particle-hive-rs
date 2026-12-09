@@ -6,8 +6,11 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::config::{
     split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
     PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
-    ThreeBodyForceRule, MAX_GRID_CELLS,
+    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PASSES_PER_FRAME,
 };
+
+/// Maximum allowed YAML input size (1 MiB) to prevent memory exhaustion on untrusted configs.
+pub const MAX_YAML_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidationLevel {
@@ -380,8 +383,339 @@ fn parse_interactions(
     (pairwise, three_body, individual)
 }
 
+fn is_yaml_anchor_char(ch: char) -> bool {
+    !ch.is_whitespace() && !matches!(ch, ',' | '[' | ']' | '{' | '}')
+}
+
+/// Parses the remainder of a line after `|` or `>` to determine whether it is a valid
+/// YAML block scalar header (optional chomp `-`/`+` and/or indent digit `1..=9`, followed
+/// only by optional spaces/tabs and an optional `# comment`).
+/// Returns `Some(explicit_indent_digit)` if valid, or `None` otherwise.
+fn parse_block_scalar_header(rest: &str) -> Option<Option<usize>> {
+    let mut chars = rest.chars().peekable();
+    let mut chomp_seen = false;
+    let mut indent_digit: Option<usize> = None;
+
+    for _ in 0..2 {
+        match chars.peek().copied() {
+            Some('-' | '+') if !chomp_seen => {
+                chomp_seen = true;
+                chars.next();
+            }
+            Some(d @ '1'..='9') if indent_digit.is_none() => {
+                indent_digit = Some((d as u8 - b'0') as usize);
+                chars.next();
+            }
+            _ => break,
+        }
+    }
+
+    let mut saw_ws = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            ' ' | '\t' => saw_ws = true,
+            '\r' => {
+                if chars.peek().is_none() {
+                    break;
+                }
+                return None;
+            }
+            '#' if saw_ws => break,
+            _ => return None,
+        }
+    }
+
+    Some(indent_digit)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BlockScalarState {
+    parent_indent: usize,
+    content_indent: Option<usize>,
+}
+
+/// Scans YAML input before deserialization and rejects any unquoted YAML anchor (`&name`)
+/// or alias (`*name`) tokens while ignoring `&` and `*` inside single/double-quoted strings,
+/// block scalars (`|` / `>`), and `#` comments.
+fn reject_yaml_anchors_and_aliases(input: &str) -> Result<()> {
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_double_escape = false;
+    let mut flow_depth: usize = 0;
+    let mut block_scalar: Option<BlockScalarState> = None;
+    let mut plain_scalar_indent: Option<usize> = None;
+
+    for (line_idx, raw_line) in input.split('\n').enumerate() {
+        let line_no = line_idx + 1;
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+
+        // Handle block scalar continuation lines before normal lexical scanning.
+        if let Some(ref mut bs) = block_scalar {
+            let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+            if leading_spaces == line.len() {
+                // Blank / whitespace-only line stays inside the block scalar.
+                continue;
+            }
+            let min_indent = bs.content_indent.unwrap_or(bs.parent_indent + 1);
+            if leading_spaces >= min_indent {
+                if bs.content_indent.is_none() {
+                    bs.content_indent = Some(leading_spaces);
+                }
+                continue;
+            }
+            block_scalar = None;
+        }
+
+        let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
+        if leading_spaces == line.len() {
+            // Blank line: does not terminate multiline quoted strings.
+            continue;
+        }
+
+        let mut can_start_quote = true;
+        let mut block_scalar_allowed = flow_depth == 0;
+        let mut can_start_anchor = true;
+        let mut prev_was_ws = true;
+        let mut just_closed_quote = false;
+        let mut struct_indent = leading_spaces;
+        let mut expecting_struct_token = true;
+
+        if !in_single && !in_double {
+            if let Some(parent) = plain_scalar_indent {
+                if leading_spaces > parent {
+                    can_start_quote = false;
+                    block_scalar_allowed = false;
+                    expecting_struct_token = false;
+                } else {
+                    plain_scalar_indent = None;
+                }
+            }
+        }
+
+        let mut i = 0;
+        let mut col = 0;
+        while let Some(ch) = line[i..].chars().next() {
+            let ch_len = ch.len_utf8();
+            let next_i = i + ch_len;
+            let next_ch = line[next_i..].chars().next();
+
+            if in_single {
+                if ch == '\'' {
+                    if next_ch == Some('\'') {
+                        // Escaped single quote `''` inside single-quoted scalar.
+                        i = next_i + 1;
+                        col += 2;
+                        continue;
+                    }
+                    in_single = false;
+                    can_start_quote = false;
+                    block_scalar_allowed = false;
+                    can_start_anchor = false;
+                    prev_was_ws = false;
+                    just_closed_quote = true;
+                }
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if in_double {
+                if in_double_escape {
+                    in_double_escape = false;
+                } else if ch == '\\' {
+                    in_double_escape = true;
+                } else if ch == '"' {
+                    in_double = false;
+                    can_start_quote = false;
+                    block_scalar_allowed = false;
+                    can_start_anchor = false;
+                    prev_was_ws = false;
+                    just_closed_quote = true;
+                }
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == ' ' || ch == '\t' {
+                prev_was_ws = true;
+                can_start_anchor = true;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == '#' && prev_was_ws {
+                // Comment consumes the rest of the line.
+                break;
+            }
+
+            if (ch == '&' || ch == '*')
+                && can_start_anchor
+                && next_ch.is_some_and(is_yaml_anchor_char)
+            {
+                if ch == '&' {
+                    anyhow::bail!("YAML anchors (`&...`) are not allowed (line {line_no})");
+                }
+                anyhow::bail!("YAML aliases (`*...`) are not allowed (line {line_no})");
+            }
+
+            if ch == '\'' && can_start_quote {
+                in_single = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == '"' && can_start_quote {
+                in_double = true;
+                in_double_escape = false;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if (ch == '|' || ch == '>') && block_scalar_allowed && flow_depth == 0 {
+                if let Some(explicit_indent) = parse_block_scalar_header(&line[next_i..]) {
+                    block_scalar = Some(BlockScalarState {
+                        parent_indent: struct_indent,
+                        content_indent: explicit_indent.map(|d| struct_indent + d),
+                    });
+                    plain_scalar_indent = None;
+                    break;
+                }
+            }
+
+            if ch == '!' && can_start_quote {
+                // YAML tag (e.g. `!param;min=0;max=10` or `!!str`): skip tag token while
+                // preserving node-start state for a following scalar, quote, or block scalar.
+                i = next_i;
+                col += 1;
+                while let Some(tc) = line[i..].chars().next() {
+                    if tc.is_whitespace() || matches!(tc, ',' | '[' | ']' | '{' | '}') {
+                        break;
+                    }
+                    i += tc.len_utf8();
+                    col += 1;
+                }
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                continue;
+            }
+
+            if matches!(ch, '[' | '{') {
+                flow_depth += 1;
+                can_start_quote = true;
+                block_scalar_allowed = false;
+                can_start_anchor = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                plain_scalar_indent = None;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if matches!(ch, ']' | '}') {
+                flow_depth = flow_depth.saturating_sub(1);
+                can_start_quote = false;
+                block_scalar_allowed = false;
+                can_start_anchor = false;
+                prev_was_ws = false;
+                just_closed_quote = true;
+                plain_scalar_indent = None;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == ',' && flow_depth > 0 {
+                can_start_quote = true;
+                block_scalar_allowed = false;
+                can_start_anchor = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                expecting_struct_token = false;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            if ch == ':' {
+                let next_is_ws_or_eol = matches!(next_ch, None | Some(' ' | '\t'));
+                if flow_depth > 0 || just_closed_quote || next_is_ws_or_eol {
+                    can_start_quote = true;
+                    block_scalar_allowed = flow_depth == 0;
+                    can_start_anchor = true;
+                    prev_was_ws = false;
+                    just_closed_quote = false;
+                    plain_scalar_indent = None;
+                    expecting_struct_token = false;
+                    i = next_i;
+                    col += 1;
+                    continue;
+                }
+            }
+
+            if matches!(ch, '-' | '?')
+                && flow_depth == 0
+                && block_scalar_allowed
+                && matches!(next_ch, None | Some(' ' | '\t'))
+            {
+                struct_indent = col;
+                can_start_quote = true;
+                block_scalar_allowed = true;
+                can_start_anchor = true;
+                prev_was_ws = false;
+                just_closed_quote = false;
+                plain_scalar_indent = None;
+                expecting_struct_token = true;
+                i = next_i;
+                col += 1;
+                continue;
+            }
+
+            // Plain scalar character.
+            if expecting_struct_token && flow_depth == 0 {
+                struct_indent = col;
+                expecting_struct_token = false;
+            }
+            if flow_depth == 0 && plain_scalar_indent.is_none() {
+                plain_scalar_indent = Some(struct_indent);
+            }
+            can_start_quote = false;
+            block_scalar_allowed = false;
+            can_start_anchor = false;
+            prev_was_ws = false;
+            just_closed_quote = false;
+            i = next_i;
+            col += 1;
+        }
+    }
+
+    Ok(())
+}
+
 /// Parses any `particle-hive` or `particle-hive-rs` YAML configuration string.
 pub fn parse_yaml_config(yaml_str: &str) -> Result<SimulationConfig> {
+    if yaml_str.len() > MAX_YAML_BYTES {
+        anyhow::bail!(
+            "YAML input exceeds maximum allowed size of {} bytes (got {} bytes)",
+            MAX_YAML_BYTES,
+            yaml_str.len()
+        );
+    }
+    reject_yaml_anchors_and_aliases(yaml_str)?;
     let cleaned = preprocess_param_tags(yaml_str);
     let mut root: Value =
         serde_yaml_ng::from_str(&cleaned).context("Failed to parse YAML document")?;
@@ -630,6 +964,18 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         });
     }
 
+    if cfg.simulation.passes_per_frame == 0
+        || cfg.simulation.passes_per_frame > MAX_PASSES_PER_FRAME
+    {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`simulation.passesPerFrame` must be in 1..={MAX_PASSES_PER_FRAME}, got {}.",
+                cfg.simulation.passes_per_frame
+            ),
+        });
+    }
+
     if cfg.simulation.min_grid_size <= 0.0 {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
@@ -740,14 +1086,15 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     } else {
         1.0
     };
-    let raw_nx = (bx / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
-    let raw_ny = (by / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
+    let min_grid = cfg.simulation.min_grid_size.max(1e-3);
+    let raw_nx = (bx / min_grid).ceil().max(1.0) as u64;
+    let raw_ny = (by / min_grid).ceil().max(1.0) as u64;
     let raw_nz = if is_3d {
-        (bz / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64
+        (bz / min_grid).ceil().max(1.0) as u64
     } else {
         1
     };
-    if raw_nx * raw_ny * raw_nz > MAX_GRID_CELLS as u64 {
+    if raw_nx.saturating_mul(raw_ny).saturating_mul(raw_nz) > MAX_GRID_CELLS as u64 {
         let eff = cfg.effective_grid_size();
         msgs.push(ValidationMessage {
             level: ValidationLevel::Info,
