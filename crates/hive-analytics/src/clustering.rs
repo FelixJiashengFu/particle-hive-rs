@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use hive_core::ParticleSnapshot;
 use serde::{Deserialize, Serialize};
 
-use crate::spatial::{is_finite_pos, SpatialGrid};
+use crate::spatial::{bounded_orig_id_len, is_finite_pos, SpatialGrid};
 
 /// Parameters controlling universal spatial-grid DBSCAN clustering.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,13 +42,7 @@ pub struct ClusterResult {
 /// Runs MIC-aware, spatial-grid accelerated DBSCAN over `snapshot`.
 pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) -> ClusterResult {
     let n = snapshot.len();
-    let max_oid = snapshot
-        .orig_ids
-        .iter()
-        .copied()
-        .max()
-        .map_or(0, |m| m as usize + 1);
-    let out_len = max_oid.max(n);
+    let out_len = bounded_orig_id_len(snapshot);
     let mut assignments_by_orig_id = vec![-1i32; out_len];
 
     if n == 0 || options.radius <= 0.0 || !options.radius.is_finite() {
@@ -212,7 +206,9 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
             .unwrap_or(snap_idx as u32) as usize;
         let lbl = labels[sel_idx];
         if lbl >= 0 {
-            assignments_by_orig_id[oid] = remap[lbl as usize];
+            if oid < assignments_by_orig_id.len() {
+                assignments_by_orig_id[oid] = remap[lbl as usize];
+            }
         } else {
             noise_count += 1;
         }

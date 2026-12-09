@@ -3,6 +3,7 @@ pub mod compute;
 pub mod engine;
 pub mod glass;
 pub mod prefix_sum;
+pub mod readback;
 pub mod renderer;
 pub mod types;
 
@@ -10,6 +11,9 @@ pub use camera::{Camera3D, CameraPreset, Ray};
 pub use engine::GpuSimulation;
 pub use glass::{
     GlassCompositor, GlassFrame, GlassMaterial, GlassPress, GlassShape, MAX_GLASS_SHAPES,
+};
+pub use readback::{
+    build_particle_snapshot, InspectedParticle, RawSnapshotReadback, READBACK_RING_SLOTS,
 };
 pub use renderer::SceneRenderer;
 pub use types::{
