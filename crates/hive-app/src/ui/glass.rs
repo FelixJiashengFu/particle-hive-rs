@@ -593,6 +593,19 @@ pub fn icon_button(
     resp
 }
 
+/// Like [`icon_button`], with a hover tooltip and AccessKit button role + accessible name.
+pub fn icon_button_labeled(
+    ui: &mut Ui,
+    size: f32,
+    active: bool,
+    label: &str,
+    paint: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> egui::Response {
+    let resp = icon_button(ui, size, active, paint);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    resp.on_hover_text(label)
+}
+
 /// A hairline separator for glass toolbars.
 pub fn hairline_v(ui: &mut Ui, height: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(9.0, height), Sense::hover());
