@@ -11,7 +11,9 @@ use hive_gpu::BackdropPattern;
 use crate::app_state::StudioState;
 use crate::ui::glass;
 use crate::ui::i18n::UiLang;
-use crate::ui::theme::{accent, section_header, strong, text_muted, text_secondary, wash};
+use crate::ui::theme::{
+    accent, compact_button, section_header, strong, text_muted, text_secondary, wash,
+};
 use crate::ui::themes::{
     color32, find_theme, Accent, AppearanceState, CustomBackdrop, ThemeGroup, ThemePreset, UiTone,
     CUSTOM_THEME_ID, THEMES,
@@ -73,8 +75,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                 );
             });
             ui.horizontal(|ui| {
-                if ui
-                    .small_button(lang.tr("🎲 随机主题", "🎲 Surprise me"))
+                if compact_button(ui, lang.tr("🎲 随机主题", "🎲 Surprise me"))
                     .on_hover_text(lang.tr("随机换一个内置主题", "Pick a random built-in theme"))
                     .clicked()
                 {
@@ -90,8 +91,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                     let next = (cur + 1 + now % (THEMES.len() - 1)) % THEMES.len();
                     state.appearance.theme_id = THEMES[next].id.to_string();
                 }
-                if ui
-                    .small_button(lang.tr("恢复默认", "Reset"))
+                if compact_button(ui, lang.tr("恢复默认", "Reset"))
                     .on_hover_text(lang.tr(
                         "回到深空主题、跟随主题的强调色",
                         "Back to Deep Space with the theme's accent",
@@ -630,8 +630,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
         row(ui, label, |ui| {
             changed |= srgb_edit(ui, &mut b.stops[i]);
             if i == 0
-                && ui
-                    .small_button(lang.tr("单色", "Flat"))
+                && compact_button(ui, lang.tr("单色", "Flat"))
                     .on_hover_text(lang.tr("三段都用中部颜色", "Use the middle colour everywhere"))
                     .clicked()
             {

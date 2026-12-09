@@ -51,7 +51,7 @@ impl Default for GlassPrefs {
         Self {
             transparency: true,
             frost: 1.0,
-            tint: 0.58,
+            tint: 0.86,
             refraction: 1.0,
             mirror: 0.55,
             frost_taps: 24,
@@ -95,11 +95,11 @@ impl GlassPrefs {
                 accent[2] + (1.0 - accent[2]) * w,
             ]
         };
-        // Light glass shows more of itself and wears a brighter rim, as on a light page.
+        // Light glass shows slightly more of itself and wears a brighter rim, as on a light page.
         let (cover_shift, line_alpha, shadow) = if p.dark {
             (0.0, 0.16, 0.16)
         } else {
-            (0.06, 0.62, 0.2)
+            (0.03, 0.62, 0.2)
         };
         let panel = |cover: f32| {
             let mut m = GlassMaterial::panel_dark();
@@ -112,13 +112,13 @@ impl GlassPrefs {
         let mut m = match kind {
             GlassKind::Panel => panel(self.tint),
             GlassKind::Dock => {
-                let mut m = panel((self.tint - 0.1).max(0.15));
+                let mut m = panel((self.tint - 0.03).max(0.15));
                 m.frost_px = GlassMaterial::dock_dark().frost_px;
                 m.refraction = GlassMaterial::dock_dark().refraction;
                 m.line[3] = (line_alpha + 0.04).min(1.0);
                 m
             }
-            GlassKind::Toast => panel((self.tint + 0.08).min(0.95)),
+            GlassKind::Toast => panel((self.tint + 0.06).min(0.95)),
             GlassKind::Lens => {
                 let mut m = GlassMaterial::lens();
                 m.tint = lean(if p.dark { 0.55 } else { 0.8 });
@@ -674,6 +674,17 @@ pub fn icon_button(
     resp
 }
 
+/// Like [`icon_button`], with a hover tooltip matching the accessible label.
+pub fn icon_button_labeled(
+    ui: &mut Ui,
+    size: f32,
+    active: bool,
+    label: &str,
+    paint: impl FnOnce(&egui::Painter, Rect, Color32),
+) -> egui::Response {
+    icon_button(ui, size, active, label, paint).on_hover_text(label)
+}
+
 /// A hairline separator for glass toolbars.
 pub fn hairline_v(ui: &mut Ui, height: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(9.0, height), Sense::hover());
@@ -747,7 +758,9 @@ mod tests {
             ..Default::default()
         };
         assert!(opaque.material(GlassKind::Panel).tint_cover >= 0.94);
-        assert!(GlassPrefs::default().material(GlassKind::Panel).tint_cover < 0.9);
+        let default_panel = GlassPrefs::default().material(GlassKind::Panel).tint_cover;
+        assert!((0.83..0.9).contains(&default_panel));
+        assert!(GlassPrefs::default().material(GlassKind::Dock).tint_cover >= 0.83);
     }
 
     #[test]

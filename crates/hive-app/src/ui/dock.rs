@@ -3,7 +3,7 @@
 //! Everything floats over a full-window scene, so the glass always has particles to bend.
 
 use egui::{Align2, ComboBox, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
-use hive_core::builtin_presets;
+use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, StudioState};
@@ -229,7 +229,7 @@ pub fn show_top_bar(
             let mut passes = state.effective_config.simulation.passes_per_frame;
             ui.spacing_mut().slider_width = 96.0;
             if ui
-                .add(Slider::new(&mut passes, 1..=200).show_value(true))
+                .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
                 .on_hover_text(
                     lang.tr("每帧推进的模拟步数", "Simulation passes per rendered frame"),
                 )

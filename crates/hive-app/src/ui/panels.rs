@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ui::dock::{BAR_HEIGHT, GAP, MARGIN};
 
+/// Minimum pointer target dimension in logical pixels (WCAG 2.2 SC 2.5.8).
+pub const MIN_TARGET_SIZE: f32 = 24.0;
+const CHROME_EDGE_HALF: f32 = MIN_TARGET_SIZE * 0.5;
+
 /// The two panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PanelId {
@@ -632,7 +636,7 @@ impl DockLayout {
             if p.open || f.side == DockSide::Float || f.shown > 0.02 {
                 continue;
             }
-            let (thick, long) = (12.0, 72.0);
+            let (thick, long) = (MIN_TARGET_SIZE, 72.0);
             let c = f.home.center();
             let s = self.screen;
             let r = match f.side {
@@ -808,6 +812,131 @@ pub struct ChromeEvents {
     pub resize: Option<(Edges, Vec2)>,
 }
 
+/// The top drag-grip rectangle for a panel card: 24 px tall (`rect.top() + 1..25`), sitting
+/// cleanly inside the 26 px top inner margin above the panel's tab bar.
+pub fn chrome_grip_rect(rect: Rect) -> Rect {
+    let inset = MIN_TARGET_SIZE.min(rect.width() * 0.25);
+    Rect::from_min_max(
+        Pos2::new(rect.left() + inset, rect.top() + 1.0),
+        Pos2::new(rect.right() - inset, rect.top() + 1.0 + MIN_TARGET_SIZE),
+    )
+}
+
+/// Resize handles for a panel card: 24×24 corner squares for floating cards and 24 px edge strips
+/// centered on each active panel border (12 px inside the panel margin, 12 px outward into the gap).
+pub fn chrome_resize_zones(rect: Rect, side: DockSide) -> Vec<(Rect, Edges, egui::CursorIcon)> {
+    use egui::CursorIcon;
+    let edges = Edges::for_side(side);
+    let half = CHROME_EDGE_HALF;
+    let c = MIN_TARGET_SIZE;
+    let mut zones: Vec<(Rect, Edges, CursorIcon)> = Vec::new();
+    if side == DockSide::Float {
+        let corner = |x: f32, y: f32| Rect::from_center_size(Pos2::new(x, y), Vec2::splat(c));
+        zones.push((
+            corner(rect.right() - c * 0.5, rect.bottom() - c * 0.5),
+            Edges {
+                right: true,
+                bottom: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNwSe,
+        ));
+        zones.push((
+            corner(rect.left() + c * 0.5, rect.bottom() - c * 0.5),
+            Edges {
+                left: true,
+                bottom: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNeSw,
+        ));
+        zones.push((
+            corner(rect.right() - c * 0.5, rect.top() + c * 0.5),
+            Edges {
+                right: true,
+                top: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNeSw,
+        ));
+        zones.push((
+            corner(rect.left() + c * 0.5, rect.top() + c * 0.5),
+            Edges {
+                left: true,
+                top: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeNwSe,
+        ));
+    }
+    if edges.right {
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.right() - half, rect.top() + c),
+                Pos2::new(rect.right() + half, rect.bottom() - c),
+            ),
+            Edges {
+                right: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeHorizontal,
+        ));
+    }
+    if edges.left {
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.left() - half, rect.top() + c),
+                Pos2::new(rect.left() + half, rect.bottom() - c),
+            ),
+            Edges {
+                left: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeHorizontal,
+        ));
+    }
+    if edges.bottom {
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.left() + c, rect.bottom() - half),
+                Pos2::new(rect.right() - c, rect.bottom() + half),
+            ),
+            Edges {
+                bottom: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeVertical,
+        ));
+    }
+    if edges.top {
+        zones.push((
+            Rect::from_min_max(
+                Pos2::new(rect.left() + c, rect.top() - half),
+                Pos2::new(rect.right() - c, rect.top() + half),
+            ),
+            Edges {
+                top: true,
+                ..Edges::default()
+            },
+            CursorIcon::ResizeVertical,
+        ));
+    }
+    zones
+}
+
+/// The 24 px thick hit rectangle for the divider between two panels sharing an edge, centered on
+/// `GAP`.
+pub fn divider_hit_rect(side: DockSide, rect: Rect) -> Rect {
+    let vertical_stack = side.is_vertical_edge();
+    if vertical_stack {
+        let pad = ((MIN_TARGET_SIZE - rect.height()) * 0.5).max(0.0);
+        rect.expand2(Vec2::new(0.0, pad))
+    } else {
+        let pad = ((MIN_TARGET_SIZE - rect.width()) * 0.5).max(0.0);
+        rect.expand2(Vec2::new(pad, 0.0))
+    }
+}
+
 /// The grip at the top of a panel (drag to move, double-click to float or dock, right-click
 /// for a menu) and the resize edges. Call inside the panel's card.
 pub fn chrome(
@@ -823,11 +952,8 @@ pub fn chrome(
     let mut ev = ChromeEvents::default();
     let base = egui::Id::unique(("panel_chrome", id.index()));
 
-    // Grip: the strip above the tabs.
-    let grip = Rect::from_min_max(
-        Pos2::new(rect.left() + 22.0, rect.top() + 1.0),
-        Pos2::new(rect.right() - 22.0, rect.top() + 13.0),
-    );
+    // Grip: the 24 px strip above the tabs.
+    let grip = chrome_grip_rect(rect);
     let grip_label = if zh {
         format!("{}面板拖动把手", id.label(true))
     } else {
@@ -844,7 +970,7 @@ pub fn chrome(
     glass::a11y_label(&resp, Role::Button, grip_label);
     let active = resp.hovered() || resp.dragged() || resp.has_focus();
     let bar = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.top() + 7.0),
+        Pos2::new(rect.center().x, grip.center().y),
         Vec2::new(if active { 46.0 } else { 34.0 }, 4.0),
     );
     ui.painter()
@@ -892,114 +1018,32 @@ pub fn chrome(
         }
     });
 
-    // Resize edges: thin strips inside the card, corners first so they win.
-    let edges = Edges::for_side(side);
-    let t = 6.0;
-    let c = 14.0;
-    let mut zones: Vec<(Rect, Edges, CursorIcon)> = Vec::new();
-    if side == DockSide::Float {
-        let corner = |x: f32, y: f32| Rect::from_center_size(Pos2::new(x, y), Vec2::splat(c));
-        zones.push((
-            corner(rect.right() - c * 0.5, rect.bottom() - c * 0.5),
-            Edges {
-                right: true,
-                bottom: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeNwSe,
-        ));
-        zones.push((
-            corner(rect.left() + c * 0.5, rect.bottom() - c * 0.5),
-            Edges {
-                left: true,
-                bottom: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeNeSw,
-        ));
-        zones.push((
-            corner(rect.right() - c * 0.5, rect.top() + c * 0.5),
-            Edges {
-                right: true,
-                top: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeNeSw,
-        ));
-        zones.push((
-            corner(rect.left() + c * 0.5, rect.top() + c * 0.5),
-            Edges {
-                left: true,
-                top: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeNwSe,
-        ));
-    }
-    if edges.right {
-        zones.push((
-            Rect::from_min_max(
-                Pos2::new(rect.right() - t, rect.top() + c),
-                Pos2::new(rect.right(), rect.bottom() - c),
-            ),
-            Edges {
-                right: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeHorizontal,
-        ));
-    }
-    if edges.left {
-        zones.push((
-            Rect::from_min_max(
-                Pos2::new(rect.left(), rect.top() + c),
-                Pos2::new(rect.left() + t, rect.bottom() - c),
-            ),
-            Edges {
-                left: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeHorizontal,
-        ));
-    }
-    if edges.bottom {
-        zones.push((
-            Rect::from_min_max(
-                Pos2::new(rect.left() + c, rect.bottom() - t),
-                Pos2::new(rect.right() - c, rect.bottom()),
-            ),
-            Edges {
-                bottom: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeVertical,
-        ));
-    }
-    if edges.top {
-        // Below the grip, so the two never fight.
-        let top = if side == DockSide::Float {
-            rect.top() + 13.0
-        } else {
-            rect.top()
-        };
-        zones.push((
-            Rect::from_min_max(
-                Pos2::new(rect.left() + c, top),
-                Pos2::new(rect.right() - c, top + t),
-            ),
-            Edges {
-                top: true,
-                ..Edges::default()
-            },
-            CursorIcon::ResizeVertical,
-        ));
-    }
+    // Resize edges: 24×24 corners and 24 px edge strips centered on the border. Each zone gets its
+    // own tightly-bounded Area so the 12 px outward half is interactive beyond the card's Area rect
+    // without expanding the card's own hit-test box into the free viewport.
+    let zones = chrome_resize_zones(rect, side);
+    let layer_order = ui.layer_id().order;
     for (k, (zone, e, cursor)) in zones.into_iter().enumerate() {
-        let r = ui
-            .interact(zone, base.with(("edge", k)), Sense::drag())
-            .on_hover_cursor(cursor);
-        glass::a11y_label(&r, Role::Splitter, resize_edge_label(id, e, zh));
-        if r.hovered() || r.dragged() || r.has_focus() {
+        let mut hovered_or_dragged = false;
+        let mut drag_delta = Vec2::ZERO;
+        egui::Area::new(base.with(("edge_area", k)))
+            .order(layer_order)
+            .fixed_pos(zone.min)
+            .constrain(false)
+            .show(ui.ctx(), |edge_ui| {
+                let r = edge_ui
+                    .allocate_rect(zone, Sense::drag())
+                    .on_hover_cursor(cursor);
+                glass::a11y_label(&r, Role::Splitter, resize_edge_label(id, e, zh));
+                hovered_or_dragged = r.hovered() || r.dragged() || r.has_focus();
+                let edge_painter = edge_ui.painter_at(zone.expand(4.0));
+                glass::paint_focus_ring_rect(&edge_painter, &r, zone, 3.0);
+                if r.dragged() {
+                    edge_ui.ctx().set_cursor_icon(cursor);
+                    drag_delta = r.drag_delta();
+                }
+            });
+        if hovered_or_dragged {
             let p = ui.painter();
             let line = |a: Pos2, b: Pos2| {
                 p.line_segment([a, b], Stroke::new(2.0, accent().gamma_multiply(0.7)))
@@ -1026,13 +1070,8 @@ pub fn chrome(
                 );
             }
         }
-        glass::paint_focus_ring_rect(ui.painter(), &r, zone, 3.0);
-        if r.dragged() {
-            ui.ctx().set_cursor_icon(cursor);
-            let d = r.drag_delta();
-            if d != Vec2::ZERO {
-                ev.resize = Some((e, d));
-            }
+        if drag_delta != Vec2::ZERO {
+            ev.resize = Some((e, drag_delta));
         }
     }
     ev
@@ -1072,11 +1111,7 @@ pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect, zh: bool) -> Opt
     use crate::ui::glass;
     use crate::ui::theme::{accent, wash};
     let vertical_stack = side.is_vertical_edge();
-    let hit = if vertical_stack {
-        rect.expand2(Vec2::new(0.0, 3.0))
-    } else {
-        rect.expand2(Vec2::new(3.0, 0.0))
-    };
+    let hit = divider_hit_rect(side, rect);
     let label = if zh {
         "调整面板分隔条大小"
     } else {
@@ -1480,7 +1515,7 @@ mod tests {
         ctx.enable_accesskit();
         let panel_rect = Rect::from_min_size(Pos2::new(12.0, 68.0), Vec2::new(340.0, 500.0));
         let div_rect = Rect::from_min_size(Pos2::new(12.0, 320.0), Vec2::new(340.0, 6.0));
-        let peek_rect = Rect::from_min_size(Pos2::new(0.0, 200.0), Vec2::new(18.0, 64.0));
+        let peek_rect = Rect::from_min_size(Pos2::new(0.0, 200.0), Vec2::new(24.0, 64.0));
 
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
         let input = || egui::RawInput {
@@ -1489,20 +1524,16 @@ mod tests {
         };
 
         for zh in [false, true] {
-            let mut warmup = ctx.run_pass(input(), |ctx| {
-                ctx.root_ui(|ui| {
-                    let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
-                });
-                let _ = divider(ctx, DockSide::Left, div_rect, zh);
-                let _ = peek_tab(ctx, PanelId::Workbench, peek_rect, DockSide::Left, zh);
+            let mut warmup = ctx.run_ui(input(), |ui| {
+                let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
+                let _ = divider(ui.ctx(), DockSide::Left, div_rect, zh);
+                let _ = peek_tab(ui.ctx(), PanelId::Workbench, peek_rect, DockSide::Left, zh);
             });
             warmup.textures_delta.clear();
-            let mut out = ctx.run_pass(input(), |ctx| {
-                ctx.root_ui(|ui| {
-                    let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
-                });
-                let _ = divider(ctx, DockSide::Left, div_rect, zh);
-                let _ = peek_tab(ctx, PanelId::Workbench, peek_rect, DockSide::Left, zh);
+            let mut out = ctx.run_ui(input(), |ui| {
+                let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
+                let _ = divider(ui.ctx(), DockSide::Left, div_rect, zh);
+                let _ = peek_tab(ui.ctx(), PanelId::Workbench, peek_rect, DockSide::Left, zh);
             });
             out.textures_delta.clear();
             let update = out
@@ -1558,5 +1589,201 @@ mod tests {
                 "missing peek_tab node `{peek_expected}`"
             );
         }
+    }
+
+    #[test]
+    fn peek_tabs_meet_24px_minimum_at_rest_on_all_edges() {
+        for side in DockSide::EDGES {
+            let mut p = PanelPrefs::default();
+            p.workbench.side = side;
+            p.workbench.open = false;
+            p.inspector.open = false;
+            let l = DockLayout::compute(screen(), &p, [0.0, 0.0], None);
+            let tabs = l.peek_tabs(&p);
+            let (_, r, _) = tabs
+                .into_iter()
+                .find(|(id, _, _)| *id == PanelId::Workbench)
+                .expect("hidden docked panel should have a peek tab");
+            assert!(
+                r.width() >= MIN_TARGET_SIZE && r.height() >= MIN_TARGET_SIZE,
+                "peek tab on {side:?} too small: {r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn chrome_grip_and_resize_zones_meet_24px_minimum_without_tab_bar_overlap() {
+        let p = PanelPrefs::default();
+        let layout = DockLayout::compute(screen(), &p, [1.0, 1.0], None);
+        let free_center = layout.free.center();
+
+        for side in [
+            DockSide::Left,
+            DockSide::Right,
+            DockSide::Top,
+            DockSide::Bottom,
+            DockSide::Float,
+        ] {
+            let rect = Rect::from_min_size(Pos2::new(12.0, 66.0), Vec2::new(340.0, 600.0));
+            let tab_bar_top = rect.top() + 26.0;
+            let tab_bar = Rect::from_min_max(
+                Pos2::new(rect.left() + 14.0, tab_bar_top),
+                Pos2::new(rect.right() - 14.0, tab_bar_top + 30.0),
+            );
+
+            let grip = chrome_grip_rect(rect);
+            assert!(
+                grip.width() >= MIN_TARGET_SIZE && grip.height() >= MIN_TARGET_SIZE,
+                "grip too small: {grip:?}"
+            );
+            assert!(
+                grip.bottom() <= tab_bar_top,
+                "grip {grip:?} overlaps tab_bar top {tab_bar_top}"
+            );
+            assert!(!grip.intersects(tab_bar));
+
+            let zones = chrome_resize_zones(rect, side);
+            assert!(!zones.is_empty());
+            let mut corner_count = 0;
+            for (zone, edges, _) in zones {
+                assert!(
+                    zone.width() >= MIN_TARGET_SIZE && zone.height() >= MIN_TARGET_SIZE,
+                    "resize zone on {side:?} ({edges:?}) too small: {zone:?}"
+                );
+                assert!(
+                    !zone.intersects(tab_bar),
+                    "resize zone {zone:?} on {side:?} overlaps tab bar {tab_bar:?}"
+                );
+                let is_corner = (edges.left || edges.right) && (edges.top || edges.bottom);
+                if is_corner {
+                    corner_count += 1;
+                    assert!(approx(zone.width(), MIN_TARGET_SIZE));
+                    assert!(approx(zone.height(), MIN_TARGET_SIZE));
+                }
+            }
+            if side == DockSide::Float {
+                assert_eq!(corner_count, 4);
+            } else {
+                assert_eq!(corner_count, 0);
+            }
+        }
+
+        // Docked panel resize strips must never reach the center of the free viewport.
+        for id in PanelId::ALL {
+            let f = layout.frame(id);
+            for (zone, _, _) in chrome_resize_zones(f.rect, f.side) {
+                assert!(
+                    !zone.contains(free_center),
+                    "panel {id:?} resize zone {zone:?} steals free viewport center {free_center:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn divider_hit_rect_is_24px_centered_on_gap() {
+        // Vertical stack (shared right edge)
+        let mut p = PanelPrefs::default();
+        p.apply_preset(LayoutPreset::StackedRight);
+        let l = DockLayout::compute(screen(), &p, [1.0, 1.0], None);
+        let (side, div) = l.divider.expect("stacked right divider");
+        let hit = divider_hit_rect(side, div);
+        assert!(approx(hit.height(), MIN_TARGET_SIZE));
+        assert!(approx(hit.center().y, div.center().y));
+        assert!(approx(hit.width(), div.width()));
+
+        // Horizontal stack (shared bottom edge)
+        let mut p = PanelPrefs::default();
+        p.workbench.side = DockSide::Bottom;
+        p.inspector.side = DockSide::Bottom;
+        let l = DockLayout::compute(screen(), &p, [1.0, 1.0], None);
+        let (side, div) = l.divider.expect("stacked bottom divider");
+        let hit = divider_hit_rect(side, div);
+        assert!(approx(hit.width(), MIN_TARGET_SIZE));
+        assert!(approx(hit.center().x, div.center().x));
+        assert!(approx(hit.height(), div.height()));
+    }
+
+    #[test]
+    fn chrome_outward_edge_strip_accepts_drag_without_stealing_free_viewport() {
+        use crate::ui::glass::{self, GlassKind, GlassPrefs};
+
+        let ctx = egui::Context::default();
+        let prefs = PanelPrefs::default();
+        let layout = DockLayout::compute(screen(), &prefs, [1.0, 1.0], None);
+        let wb = layout.frame(PanelId::Workbench);
+
+        let run_frame = |events: Vec<egui::Event>| -> ChromeEvents {
+            let mut ev = ChromeEvents::default();
+            let input = egui::RawInput {
+                screen_rect: Some(screen()),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                glass::begin_frame(ui.ctx(), GlassPrefs::default());
+                ev = glass::card(
+                    ui.ctx(),
+                    egui::Id::unique(("test_panel_card", 0usize)),
+                    egui::Order::Middle,
+                    wb.rect,
+                    24.0,
+                    GlassKind::Panel,
+                    1.0,
+                    egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 26,
+                        bottom: 12,
+                    },
+                    |ui| chrome(ui, PanelId::Workbench, wb.rect, wb.side, false),
+                )
+                .inner;
+            });
+            out.textures_delta.clear();
+            ev
+        };
+
+        // Prime layout/widgets in egui, then hover, press, and drag 6 px outside the right edge
+        // (inside the 12 px outward resize strip).
+        let _ = run_frame(vec![]);
+        let start = Pos2::new(wb.rect.right() + 6.0, wb.rect.center().y);
+        let moved = Pos2::new(start.x + 15.0, start.y);
+        let _ = run_frame(vec![egui::Event::PointerMoved(start)]);
+        let _ = run_frame(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let ev = run_frame(vec![egui::Event::PointerMoved(moved)]);
+        assert!(
+            ev.resize.is_some_and(|(e, d)| e.right && d.x > 0.0),
+            "expected outward right resize strip to capture drag, got {ev:?}"
+        );
+        let _ = run_frame(vec![egui::Event::PointerButton {
+            pos: moved,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+
+        // Drag in the center of the free viewport: panel chrome must not steal it.
+        let free_start = layout.free.center();
+        let free_moved = free_start + Vec2::new(30.0, 20.0);
+        let _ = run_frame(vec![
+            egui::Event::PointerMoved(free_start),
+            egui::Event::PointerButton {
+                pos: free_start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        let ev_free = run_frame(vec![egui::Event::PointerMoved(free_moved)]);
+        assert!(
+            ev_free.resize.is_none() && ev_free.dragging.is_none(),
+            "panel chrome must not steal central viewport drag, got {ev_free:?}"
+        );
     }
 }
