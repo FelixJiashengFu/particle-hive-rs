@@ -15,6 +15,7 @@ use crate::ui::themes::{
     color32, find_theme, Accent, AppearanceState, CustomBackdrop, ThemeGroup, ThemePreset, UiTone,
     CUSTOM_THEME_ID, THEMES,
 };
+use crate::ui::toasts::{ToastPrefs, MAX_TIMEOUT_SCALE, MIN_TIMEOUT_SCALE};
 use crate::ui::visuals_tab::{row, srgb_edit};
 
 /// The name of a pattern in the custom backdrop editor.
@@ -136,6 +137,9 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
 
             section_header(ui, lang.tr("液态玻璃", "Liquid glass"));
             glass_editor(ui, lang, state);
+
+            section_header(ui, lang.tr("通知", "Notifications"));
+            notifications_editor(ui, lang, &mut state.toast_prefs);
             ui.add_space(8.0);
         });
 }
@@ -732,6 +736,41 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
         .size(10.5)
         .color(text_muted()),
     );
+}
+
+fn notifications_editor(ui: &mut Ui, lang: UiLang, prefs: &mut ToastPrefs) {
+    ui.checkbox(
+        &mut prefs.auto_dismiss,
+        lang.tr("自动关闭通知", "Auto-dismiss notifications"),
+    )
+    .on_hover_text(lang.tr(
+        "关闭后，所有通知将保持显示直到手动关闭或按 Esc",
+        "When off, all notifications stay visible until dismissed or cleared with Esc",
+    ));
+    ui.checkbox(
+        &mut prefs.persist_errors,
+        lang.tr("错误通知保持显示", "Keep error notices until dismissed"),
+    )
+    .on_hover_text(lang.tr(
+        "错误提示不会自动消失，需点击关闭按钮或按 Esc",
+        "Error notifications stay on screen until closed or dismissed with Esc",
+    ));
+    ui.add_enabled_ui(prefs.auto_dismiss, |ui| {
+        row(ui, lang.tr("停留时长", "Duration"), |ui| {
+            ui.add(
+                Slider::new(
+                    &mut prefs.timeout_scale,
+                    MIN_TIMEOUT_SCALE..=MAX_TIMEOUT_SCALE,
+                )
+                .suffix("×")
+                .fixed_decimals(1),
+            )
+            .on_hover_text(lang.tr(
+                "通知自动消失时间的倍率（1×–10×）",
+                "Multiplier for notification auto-dismiss duration (1×–10×)",
+            ));
+        });
+    });
 }
 
 #[cfg(test)]

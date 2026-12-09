@@ -2178,9 +2178,12 @@ impl eframe::App for StudioApp {
             &ctx,
             &mut self.state.toasts,
             Pos2::new(status_rect.center().x, status_rect.top() - 10.0),
+            dt,
+            self.state.lang,
+            self.state.toast_prefs,
         );
 
-        // Esc closes an open overlay first; with none open it clears the selection.
+        // Esc closes an open overlay first, then active toasts, then clears the selection.
         let overlay_open = self.palette.open || self.state.help_open;
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let palette_action = show_palette(&ctx, screen, &mut self.palette, &self.state);
@@ -2188,8 +2191,12 @@ impl eframe::App for StudioApp {
         let lang = self.state.lang;
         show_help(&ctx, screen, &mut self.state.help_open, lang);
         if escape && !overlay_open {
-            self.state.selected_orig_id = None;
-            self.state.follow_selected = false;
+            if !self.state.toasts.is_empty() {
+                self.state.toasts.clear();
+            } else {
+                self.state.selected_orig_id = None;
+                self.state.follow_selected = false;
+            }
         }
 
         self.apply_action(&ctx, action);
