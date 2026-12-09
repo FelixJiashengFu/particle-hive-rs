@@ -781,3 +781,80 @@ particles:
     assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::NAN));
     assert_eq!(cfg.simulation.passes_per_frame, 42);
 }
+
+#[test]
+fn extreme_3d_boxes_auto_scale_without_overflow_or_panic() {
+    let overflow_yaml = r#"
+simulation:
+  count: 1
+  threeDimensions: true
+  minGridSize: 1.0
+  size:
+    width: 4194304.0
+    height: 4194304.0
+    depth: 1048576.0
+particles:
+  A:
+    mass: 1.0
+"#;
+    let cfg = parse_yaml_config(overflow_yaml).unwrap();
+    let msgs = validate_config(&cfg);
+    assert!(
+        msgs.iter().all(|m| m.level != ValidationLevel::Error),
+        "unexpected validation errors: {msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.level == ValidationLevel::Info && m.message.contains("auto-scaled")),
+        "expected auto-scale info message, got: {msgs:?}"
+    );
+
+    let (g, cells) = cfg.effective_grid();
+    let exact_cells = cells[0] as u128 * cells[1] as u128 * cells[2] as u128;
+    assert!(
+        g.is_finite() && g > 1.0,
+        "expected finite scaled grid_size, got {g}"
+    );
+    assert!(
+        exact_cells >= 1 && exact_cells <= hive_core::MAX_GRID_CELLS as u128,
+        "cells {cells:?} (product {exact_cells}) exceeded MAX_GRID_CELLS"
+    );
+
+    let mut sim = CpuSimulation::new(&cfg, 1);
+    sim.step(1);
+
+    // Also verify 1e20 and f32::MAX (isotropic and anisotropic) 3D boxes.
+    for dims in [
+        [1e20f32, 1e20, 1e20],
+        [f32::MAX, f32::MAX, f32::MAX],
+        [f32::MAX, 1.0, 1.0],
+        [f32::MAX, f32::MAX, 1.0],
+    ] {
+        let mut extreme = cfg.clone();
+        extreme.simulation.size.width = dims[0];
+        extreme.simulation.size.height = dims[1];
+        extreme.simulation.size.depth = dims[2];
+        extreme.simulation.min_grid_size = 1.0;
+
+        let msgs = validate_config(&extreme);
+        assert!(
+            msgs.iter()
+                .any(|m| m.level == ValidationLevel::Info && m.message.contains("auto-scaled")),
+            "expected auto-scale info message for dims {dims:?}, got: {msgs:?}"
+        );
+
+        let (eg, ecells) = extreme.effective_grid();
+        let prod = ecells[0] as u128 * ecells[1] as u128 * ecells[2] as u128;
+        assert!(
+            eg.is_finite() && eg > 0.0,
+            "expected finite positive grid_size for dims {dims:?}, got {eg}"
+        );
+        assert!(
+            prod >= 1 && prod <= hive_core::MAX_GRID_CELLS as u128,
+            "cells {ecells:?} (product {prod}) exceeded MAX_GRID_CELLS for dims {dims:?}"
+        );
+
+        let mut esim = CpuSimulation::new(&extreme, 1);
+        esim.step(1);
+    }
+}
