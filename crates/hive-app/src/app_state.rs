@@ -175,6 +175,8 @@ pub struct AnalyticsUiState {
     pub density_bins: usize,
     /// A section to scroll to (the quick-jump chips); consumed when reached.
     pub jump_to: Option<u8>,
+    /// Whether to draw the pinned baseline overlay curves and delta column.
+    pub show_baseline_overlay: bool,
 }
 
 impl Default for AnalyticsUiState {
@@ -201,6 +203,7 @@ impl Default for AnalyticsUiState {
             density_axis: 0,
             density_bins: 40,
             jump_to: None,
+            show_baseline_overlay: true,
         }
     }
 }
@@ -465,6 +468,7 @@ impl StudioState {
         next.analytics.stats_discard = self.analytics.stats_discard;
         next.analytics.msd_fit_skip = self.analytics.msd_fit_skip;
         next.analytics.density_bins = self.analytics.density_bins;
+        next.analytics.show_baseline_overlay = self.analytics.show_baseline_overlay;
     }
 
     /// Updates smoothed FPS, sims/sec, and optional FPS calibration on `passes_per_frame`.

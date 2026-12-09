@@ -15,6 +15,7 @@ use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::export_helpers::{
     build_summary_json, save_summary_json, save_thermo_csv, save_xyz, SummaryContext,
 };
+use crate::sweep::parse_and_validate_set_overrides;
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
     match p {
@@ -77,7 +78,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         args.preset.as_deref(),
         "01_morse_liquids",
     )?;
-    let cfg = loaded.config;
+    let overrides = parse_and_validate_set_overrides(&loaded.config, &args.set)?;
+    let cfg = loaded.config.apply_overrides(&overrides);
 
     let mut sim = match args.backend {
         BackendChoice::Gpu => {
@@ -201,7 +203,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             clusters: Some(&cl),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
-            msd: None,
+            msd: Some(msd.history()),
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
         });
@@ -262,6 +264,75 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         latest.total_energy
     );
     Ok(())
+}
+
+/// Runs a single headless simulation and returns its structured summary JSON and wall time.
+pub(crate) fn run_headless_summary(
+    cfg: &SimulationConfig,
+    backend: BackendChoice,
+    seed: u64,
+    steps: u64,
+) -> Result<(serde_json::Value, f64)> {
+    let mut sim = match backend {
+        BackendChoice::Gpu => SimBackend::Gpu(Box::new(GpuSimulation::new_headless(cfg, seed)?)),
+        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::new(cfg, seed))),
+    };
+
+    let mut history = ThermoHistory::new(4096);
+    let mut msd = MsdTracker::new();
+    let snap0 = sim.snapshot();
+    history.push(compute_thermo(&snap0, cfg, sim.virial()));
+    msd.sample(&snap0);
+
+    let t0 = Instant::now();
+    let sample_stride = (steps / 50).clamp(1, 100);
+    let mut done_steps = 0u64;
+    while done_steps < steps {
+        let chunk = (steps - done_steps).min(sample_stride).min(u32::MAX as u64) as u32;
+        sim.step(chunk);
+        done_steps += chunk as u64;
+
+        let snap = sim.snapshot();
+        history.push(compute_thermo(&snap, cfg, sim.virial()));
+        msd.sample(&snap);
+    }
+
+    let final_snap = sim.snapshot();
+    let final_virial = sim.virial();
+    let wall_secs = t0.elapsed().as_secs_f64();
+
+    let ord = compute_order_metrics(&final_snap, None);
+    let cl = dbscan_clusters(
+        &final_snap,
+        &ClusterOptions {
+            species_filter: None,
+            radius: default_cluster_radius(cfg),
+            min_points: 3,
+        },
+    );
+    let rdf = (final_snap.len() <= 20_000).then(|| {
+        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
+            .iter()
+            .cloned()
+            .fold(f32::INFINITY, f32::min);
+        hive_analytics::compute_rdf(&final_snap, cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
+    });
+
+    let summary = build_summary_json(&SummaryContext {
+        config: cfg,
+        snapshot: &final_snap,
+        history: &history,
+        virial: final_virial,
+        order: Some(&ord),
+        clusters: Some(&cl),
+        backend: sim.backend_label(),
+        wall_secs: Some(wall_secs),
+        msd: Some(msd.history()),
+        rdf: rdf.as_ref(),
+        annealing: !cfg.annealing.is_empty(),
+    });
+
+    Ok((summary, wall_secs))
 }
 
 /// Executes the `bench` subcommand across one or more particle counts.

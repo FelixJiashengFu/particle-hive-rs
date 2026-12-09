@@ -1,9 +1,9 @@
 use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
-use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, VLine};
+use egui_plot::{Bar, BarChart, Legend, Line, LineStyle, Plot, PlotPoints, Points, VLine};
 use hive_analytics::{
     density_profile, diffusion_fit, number_density, rdf_shells, structure_factor, thermo_summary,
-    ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult, RdfShells,
-    SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
+    ClusterResult, DensityProfile, Ensemble, MsdPoint, MsdTracker, OrderMetrics, RdfResult,
+    RdfShells, SeriesStats, StructureFactor, ThermoHistory, ThermoPoint, VelocityHistogram,
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
 
@@ -13,6 +13,23 @@ use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose,
     section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
+
+/// In-memory snapshot of a pinned baseline run for comparative overlays in Studio.
+#[derive(Debug, Clone)]
+pub struct BaselineSnapshot {
+    pub label: String,
+    pub step: u64,
+    pub is_3d: bool,
+    pub n_particles: usize,
+    pub ensemble: Ensemble,
+    pub thermo_points: Vec<ThermoPoint>,
+    pub rdf: Option<RdfResult>,
+    pub shells: Option<RdfShells>,
+    pub msd_history: Vec<MsdPoint>,
+    pub order_history: Vec<[f64; 2]>,
+    pub structure: Option<StructureFactor>,
+    pub density: Option<DensityProfile>,
+}
 
 /// Cached analytics results displayed in the right-hand Analytics panel.
 pub struct AnalyticsCache {
@@ -36,6 +53,8 @@ pub struct AnalyticsCache {
     pub order_history: Vec<[f64; 2]>,
     /// Particles in the last sampled snapshot (for per-particle quantities).
     pub n_particles: usize,
+    /// Optional pinned baseline snapshot preserved across resets and preset switches.
+    pub baseline: Option<BaselineSnapshot>,
 }
 
 impl Default for AnalyticsCache {
@@ -61,7 +80,37 @@ impl AnalyticsCache {
             density: None,
             order_history: Vec::new(),
             n_particles: 0,
+            baseline: None,
         }
+    }
+
+    /// Captures the current active analytics series as the in-memory baseline snapshot.
+    pub fn pin_baseline(
+        &mut self,
+        label: impl Into<String>,
+        step: u64,
+        is_3d: bool,
+        ensemble: Ensemble,
+    ) {
+        self.baseline = Some(BaselineSnapshot {
+            label: label.into(),
+            step,
+            is_3d,
+            n_particles: self.n_particles.max(1),
+            ensemble,
+            thermo_points: self.thermo_history.points().to_vec(),
+            rdf: self.rdf.clone(),
+            shells: self.shells,
+            msd_history: self.msd_tracker.history().to_vec(),
+            order_history: self.order_history.clone(),
+            structure: self.structure.clone(),
+            density: self.density.clone(),
+        });
+    }
+
+    /// Removes the pinned baseline snapshot.
+    pub fn clear_baseline(&mut self) {
+        self.baseline = None;
     }
 
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
@@ -172,6 +221,30 @@ fn format_short(v: f64) -> String {
     }
 }
 
+fn format_signed_short(v: f64) -> String {
+    if !v.is_finite() {
+        "—".into()
+    } else if v == 0.0 {
+        "0.000".into()
+    } else if v.abs() >= 1e5 || v.abs() < 1e-3 {
+        format!("{v:+.2e}")
+    } else if v.abs() >= 100.0 {
+        format!("{v:+.1}")
+    } else if v.abs() >= 10.0 {
+        format!("{v:+.2}")
+    } else {
+        format!("{v:+.3}")
+    }
+}
+
+fn baseline_color(c: Color32) -> Color32 {
+    c.gamma_multiply(0.55)
+}
+
+fn baseline_suffix(lang: UiLang) -> &'static str {
+    lang.tr(" (基线)", " (base)")
+}
+
 /// A y-range for plotted values that ignores rare huge spikes: the 2nd–98th percentile, padded
 /// by 8 %, used only when the full range is more than 20 times wider than that (otherwise
 /// `None`: the plot's own automatic bounds are fine).
@@ -246,6 +319,8 @@ pub enum AnalyticsAction {
     ComputeOrder,
     ComputeClusters,
     SaveClustersCsv,
+    PinBaseline,
+    ClearBaseline,
 }
 
 /// Series colours that stay apart whatever the accent (KE must not take the accent: on an
@@ -328,6 +403,15 @@ pub fn show_analytics_tab(
         }
     });
     ui.add_space(2.0);
+    baseline_pin_bar(ui, state, cache, &mut action);
+    ui.add_space(3.0);
+
+    let active_baseline = if state.analytics.show_baseline_overlay {
+        cache.baseline.as_ref()
+    } else {
+        None
+    };
+
     ScrollArea::vertical()
         .id_salt("analytics_scroll")
         .show(ui, |ui| {
@@ -370,14 +454,17 @@ pub fn show_analytics_tab(
                 "Overlapping particles in a random start can put the first samples orders of magnitude off; the y-axis then spans the 1st–99th percentile of the samples after the first quarter",
             ));
             let pts = cache.thermo_history.points();
+            let base_pts: &[ThermoPoint] = active_baseline
+                .map(|b| b.thermo_points.as_slice())
+                .unwrap_or(&[]);
             let robust = if state.analytics.robust_y {
                 let a = &state.analytics;
-                let col = |f: fn(&hive_analytics::ThermoPoint) -> f32| -> Vec<f64> {
-                    pts.iter().map(|p| f(p) as f64).collect()
+                let col = |src: &[ThermoPoint], f: fn(&ThermoPoint) -> f32| -> Vec<f64> {
+                    src.iter().map(|p| f(p) as f64).collect()
                 };
                 let mut series = Vec::new();
                 for (on, f) in [
-                    (a.show_ke, (|p| p.kinetic_energy) as fn(&hive_analytics::ThermoPoint) -> f32),
+                    (a.show_ke, (|p| p.kinetic_energy) as fn(&ThermoPoint) -> f32),
                     (a.show_pe, |p| p.potential_energy),
                     (a.show_tot, |p| p.total_energy),
                     (a.show_temp, |p| p.temperature),
@@ -385,19 +472,115 @@ pub fn show_analytics_tab(
                     (a.show_pressure, |p| p.pressure),
                 ] {
                     if on {
-                        series.push(col(f));
+                        series.push(col(pts, f));
+                        if !base_pts.is_empty() {
+                            series.push(col(base_pts, f));
+                        }
                     }
                 }
                 robust_range_series(&series)
             } else {
                 None
             };
+            let base_sfx = baseline_suffix(lang);
             Plot::new("thermo_plot")
                 .height(150.0)
                 .legend(Legend::default())
                 .show(ui, |plot_ui| {
                     if let Some((lo, hi)) = robust {
                         plot_ui.set_plot_bounds_y(lo..=hi);
+                    }
+                    if !base_pts.is_empty() {
+                        if state.analytics.show_ke {
+                            let series: Vec<[f64; 2]> = base_pts
+                                .iter()
+                                .map(|p| [p.time, p.kinetic_energy as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    format!("{}{base_sfx}", lang.tr("动能 KE", "KE")),
+                                    PlotPoints::new(series),
+                                )
+                                .color(baseline_color(series_blue()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
+                        if state.analytics.show_pe {
+                            let series: Vec<[f64; 2]> = base_pts
+                                .iter()
+                                .map(|p| [p.time, p.potential_energy as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    format!("{}{base_sfx}", lang.tr("势能 PE", "PE")),
+                                    PlotPoints::new(series),
+                                )
+                                .color(baseline_color(amber()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
+                        if state.analytics.show_tot {
+                            let series: Vec<[f64; 2]> = base_pts
+                                .iter()
+                                .map(|p| [p.time, p.total_energy as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    format!("{}{base_sfx}", lang.tr("总能 Etot", "Etot")),
+                                    PlotPoints::new(series),
+                                )
+                                .color(baseline_color(emerald()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
+                        if state.analytics.show_temp {
+                            let series: Vec<[f64; 2]> = base_pts
+                                .iter()
+                                .map(|p| [p.time, p.temperature as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    format!("{}{base_sfx}", lang.tr("温度 T", "T")),
+                                    PlotPoints::new(series),
+                                )
+                                .color(baseline_color(rose()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
+                        if state.analytics.show_msqv {
+                            let series: Vec<[f64; 2]> = base_pts
+                                .iter()
+                                .map(|p| [p.time, p.msqv as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    format!("{}{base_sfx}", lang.tr("均方速度", "<v^2>")),
+                                    PlotPoints::new(series),
+                                )
+                                .color(baseline_color(series_violet()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
+                        if state.analytics.show_pressure {
+                            let series: Vec<[f64; 2]> = base_pts
+                                .iter()
+                                .map(|p| [p.time, p.pressure as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    format!("{}{base_sfx}", lang.tr("压强 P", "P")),
+                                    PlotPoints::new(series),
+                                )
+                                .color(baseline_color(series_orange()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
                     }
                     if state.analytics.show_ke {
                         let series: Vec<[f64; 2]> = pts
@@ -583,12 +766,41 @@ pub fn show_analytics_tab(
                         "Coordination = mean neighbours inside the first minimum: 4πρ∫g r² dr in 3D, 2πρ∫g r dr in 2D",
                     ));
             }
-            if let Some(rdf) = &cache.rdf {
+            let base_rdf = active_baseline.and_then(|b| b.rdf.as_ref());
+            if cache.rdf.is_some() || base_rdf.is_some() {
                 let shells = cache.shells;
+                let base_shells = active_baseline.and_then(|b| b.shells);
                 Plot::new("rdf_plot")
                     .height(145.0)
                     .legend(Legend::default())
                     .show(ui, |plot_ui| {
+                        if let Some(bsh) = base_shells {
+                            plot_ui.vline(
+                                VLine::new(
+                                    format!("{}{base_sfx}", lang.tr("第一峰", "1st peak")),
+                                    bsh.first_peak_r,
+                                )
+                                .color(baseline_color(text_muted()))
+                                .style(LineStyle::dashed_dense()),
+                            );
+                        }
+                        if let Some(brdf) = base_rdf {
+                            let btotal: Vec<[f64; 2]> = brdf
+                                .r_bins
+                                .iter()
+                                .zip(brdf.total_gr.iter())
+                                .map(|(&r, &g)| [r as f64, g as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    lang.tr("基线 g(r)", "Baseline g(r)"),
+                                    PlotPoints::new(btotal),
+                                )
+                                .color(baseline_color(strong()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
                         if let Some(sh) = shells {
                             plot_ui.vline(
                                 VLine::new(lang.tr("第一峰", "1st peak"), sh.first_peak_r)
@@ -601,30 +813,33 @@ pub fn show_analytics_tab(
                                 );
                             }
                         }
-                        let total: Vec<[f64; 2]> = rdf
-                            .r_bins
-                            .iter()
-                            .zip(rdf.total_gr.iter())
-                            .map(|(&r, &g)| [r as f64, g as f64])
-                            .collect();
-                        plot_ui.line(
-                            Line::new(
-                                lang.tr("总径向分布 g(r)", "Total g(r)"),
-                                PlotPoints::new(total),
-                            )
-                            .color(strong())
-                            .width(2.0),
-                        );
-                        if state.analytics.rdf_show_pairs {
-                            for (idx, (pair_name, vals)) in rdf.pair_gr.iter().enumerate() {
-                                let pts: Vec<[f64; 2]> = rdf
-                                    .r_bins
-                                    .iter()
-                                    .zip(vals.iter())
-                                    .map(|(&r, &g)| [r as f64, g as f64])
-                                    .collect();
-                                let col = PAIR_PALETTE[idx % PAIR_PALETTE.len()];
-                                plot_ui.line(Line::new(pair_name, PlotPoints::new(pts)).color(col));
+                        if let Some(rdf) = &cache.rdf {
+                            let total: Vec<[f64; 2]> = rdf
+                                .r_bins
+                                .iter()
+                                .zip(rdf.total_gr.iter())
+                                .map(|(&r, &g)| [r as f64, g as f64])
+                                .collect();
+                            plot_ui.line(
+                                Line::new(
+                                    lang.tr("总径向分布 g(r)", "Total g(r)"),
+                                    PlotPoints::new(total),
+                                )
+                                .color(strong())
+                                .width(2.0),
+                            );
+                            if state.analytics.rdf_show_pairs {
+                                for (idx, (pair_name, vals)) in rdf.pair_gr.iter().enumerate() {
+                                    let pts: Vec<[f64; 2]> = rdf
+                                        .r_bins
+                                        .iter()
+                                        .zip(vals.iter())
+                                        .map(|(&r, &g)| [r as f64, g as f64])
+                                        .collect();
+                                    let col = PAIR_PALETTE[idx % PAIR_PALETTE.len()];
+                                    plot_ui
+                                        .line(Line::new(pair_name, PlotPoints::new(pts)).color(col));
+                                }
                             }
                         }
                     });
@@ -782,10 +997,29 @@ pub fn show_analytics_tab(
                 .iter()
                 .map(|m| [m.time, m.msd as f64])
                 .collect();
+            let base_msd_pts: Vec<[f64; 2]> = active_baseline
+                .map(|b| {
+                    b.msd_history
+                        .iter()
+                        .map(|m| [m.time, m.msd as f64])
+                        .collect()
+                })
+                .unwrap_or_default();
             Plot::new("msd_plot")
                 .height(125.0)
                 .legend(Legend::default())
                 .show(ui, |plot_ui| {
+                    if !base_msd_pts.is_empty() {
+                        plot_ui.line(
+                            Line::new(
+                                format!("MSD(t){base_sfx}"),
+                                PlotPoints::new(base_msd_pts),
+                            )
+                            .color(baseline_color(emerald()))
+                            .style(LineStyle::dashed_dense())
+                            .width(1.3),
+                        );
+                    }
                     plot_ui.line(
                         Line::new("MSD(t)", PlotPoints::new(msd_pts))
                             .color(emerald())
@@ -799,12 +1033,15 @@ pub fn show_analytics_tab(
                         plot_ui.line(
                             Line::new(lang.tr("线性拟合", "Linear fit"), PlotPoints::new(line))
                                 .color(amber())
-                                .style(egui_plot::LineStyle::dashed_dense())
+                                .style(LineStyle::dashed_dense())
                                 .width(1.5),
                         );
                     }
                 });
-            if cache.order_history.len() >= 2 {
+            let base_order = active_baseline
+                .filter(|b| b.order_history.len() >= 2)
+                .map(|b| (b.is_3d, b.order_history.as_slice()));
+            if cache.order_history.len() >= 2 || base_order.is_some() {
                 let name = if is_3d { "q₆(t)" } else { "ψ₆(t)" };
                 let pts = cache.order_history.clone();
                 Plot::new("order_history_plot")
@@ -813,11 +1050,25 @@ pub fn show_analytics_tab(
                     .include_y(0.0)
                     .include_y(1.0)
                     .show(ui, |plot_ui| {
-                        plot_ui.line(
-                            Line::new(name, PlotPoints::new(pts))
-                                .color(accent())
-                                .width(1.8),
-                        );
+                        if let Some((base_is_3d, bpts)) = base_order {
+                            let bname = if base_is_3d { "q₆(t)" } else { "ψ₆(t)" };
+                            plot_ui.line(
+                                Line::new(
+                                    format!("{bname}{base_sfx}"),
+                                    PlotPoints::new(bpts.to_vec()),
+                                )
+                                .color(baseline_color(accent()))
+                                .style(LineStyle::dashed_dense())
+                                .width(1.3),
+                            );
+                        }
+                        if pts.len() >= 2 {
+                            plot_ui.line(
+                                Line::new(name, PlotPoints::new(pts))
+                                    .color(accent())
+                                    .width(1.8),
+                            );
+                        }
                     });
             }
 
@@ -947,6 +1198,123 @@ pub fn show_analytics_tab(
     action
 }
 
+/// Single-row baseline pin bar displayed beneath the Analytics quick-jump chips.
+fn baseline_pin_bar(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.lang;
+    let has_baseline = cache.baseline.is_some();
+
+    card_frame(has_baseline).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            // Rightmost: Clear button
+            if ui
+                .add_enabled(
+                    has_baseline,
+                    egui::Button::new(
+                        RichText::new(lang.tr("清除", "Clear"))
+                            .size(11.0)
+                            .color(if has_baseline {
+                                text_secondary()
+                            } else {
+                                text_muted()
+                            }),
+                    )
+                    .small(),
+                )
+                .on_hover_text(lang.tr(
+                    "移除已固定的基线快照并隐藏对比叠加",
+                    "Remove the pinned baseline snapshot and hide overlay comparisons",
+                ))
+                .clicked()
+            {
+                *action = AnalyticsAction::ClearBaseline;
+            }
+
+            // Middle: Overlay toggle button
+            let overlay_on = has_baseline && state.analytics.show_baseline_overlay;
+            let overlay_btn = egui::Button::new(
+                RichText::new(lang.tr("叠加", "Overlay"))
+                    .size(11.0)
+                    .color(if overlay_on {
+                        accent()
+                    } else if has_baseline {
+                        text_secondary()
+                    } else {
+                        text_muted()
+                    }),
+            )
+            .fill(if overlay_on { accent_dim() } else { wash(8) })
+            .small();
+            if ui
+                .add_enabled(has_baseline, overlay_btn)
+                .on_hover_text(lang.tr(
+                    "切换在所有图表和统计表中显示/隐藏基线虚线叠加",
+                    "Toggle dashed baseline curve overlays and delta readouts",
+                ))
+                .clicked()
+            {
+                state.analytics.show_baseline_overlay = !state.analytics.show_baseline_overlay;
+            }
+
+            // Leftmost button: Pin current
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(lang.tr("固定当前", "Pin current"))
+                            .size(11.0)
+                            .color(text_primary()),
+                    )
+                    .fill(wash(10))
+                    .small(),
+                )
+                .on_hover_text(lang.tr(
+                    "将当前运行的分析曲线固定为内存基线，切换预设或重置后仍保留用于对比",
+                    "Pin the current analytics curves in memory as a baseline across resets and preset switches",
+                ))
+                .clicked()
+            {
+                *action = AnalyticsAction::PinBaseline;
+            }
+
+            // Remaining space on the left: pinned baseline label (truncated cleanly)
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                if let Some(base) = &cache.baseline {
+                    let full = match lang {
+                        UiLang::Zh => format!("基线: {} · 步 {}", base.label, base.step),
+                        UiLang::En => format!("Baseline: {} · step {}", base.label, base.step),
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&full)
+                                .size(11.0)
+                                .monospace()
+                                .color(accent()),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(full);
+                } else {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(lang.tr("基线：未固定", "Baseline: none"))
+                                .size(11.0)
+                                .color(text_muted()),
+                        )
+                        .truncate(),
+                    );
+                }
+            });
+        });
+    });
+}
+
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
 /// spreads and drifts, the heat capacity and the number of independent samples.
 fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache) {
@@ -986,62 +1354,123 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
         );
         return;
     };
-    let rows: [(&str, &SeriesStats); 5] = [
-        (lang.tr("温度 T", "T"), &sum.temperature),
-        (lang.tr("动能 KE", "KE"), &sum.kinetic),
-        (lang.tr("势能 PE", "PE"), &sum.potential),
-        (lang.tr("总能 E", "Etot"), &sum.total),
-        (lang.tr("压强 P", "P"), &sum.pressure),
+    let base_sum = if state.analytics.show_baseline_overlay {
+        cache.baseline.as_ref().and_then(|b| {
+            thermo_summary(
+                &b.thermo_points,
+                b.n_particles.max(1),
+                b.is_3d,
+                b.ensemble,
+                state.analytics.stats_discard as f64,
+            )
+        })
+    } else {
+        None
+    };
+    let show_delta = base_sum.is_some();
+    let rows: [(&str, &SeriesStats, Option<&SeriesStats>); 5] = [
+        (
+            lang.tr("温度 T", "T"),
+            &sum.temperature,
+            base_sum.as_ref().map(|b| &b.temperature),
+        ),
+        (
+            lang.tr("动能 KE", "KE"),
+            &sum.kinetic,
+            base_sum.as_ref().map(|b| &b.kinetic),
+        ),
+        (
+            lang.tr("势能 PE", "PE"),
+            &sum.potential,
+            base_sum.as_ref().map(|b| &b.potential),
+        ),
+        (
+            lang.tr("总能 E", "Etot"),
+            &sum.total,
+            base_sum.as_ref().map(|b| &b.total),
+        ),
+        (
+            lang.tr("压强 P", "P"),
+            &sum.pressure,
+            base_sum.as_ref().map(|b| &b.pressure),
+        ),
     ];
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        egui::Grid::new("stats_grid")
-            .num_columns(4)
-            .striped(true)
-            .spacing([10.0, 3.0])
-            .show(ui, |ui| {
-                let head = |ui: &mut Ui, t: &str| {
-                    ui.label(RichText::new(t).size(10.5).color(text_muted()));
-                };
-                head(ui, "");
-                head(ui, lang.tr("均值 ± SEM", "mean ± SEM"));
-                head(ui, "σ");
-                head(ui, lang.tr("漂移 /t", "drift /t"));
-                ui.end_row();
-                for (name, st) in rows {
-                    ui.label(RichText::new(name).size(11.5).color(text_primary()));
+        egui::Grid::new(if show_delta {
+            "stats_grid_delta"
+        } else {
+            "stats_grid"
+        })
+        .num_columns(if show_delta { 5 } else { 4 })
+        .striped(true)
+        .spacing([8.0, 3.0])
+        .show(ui, |ui| {
+            let head = |ui: &mut Ui, t: &str| {
+                ui.label(RichText::new(t).size(10.5).color(text_muted()));
+            };
+            head(ui, "");
+            head(ui, lang.tr("均值 ± SEM", "mean ± SEM"));
+            if show_delta {
+                head(ui, lang.tr("Δ 基线", "Δ base"));
+            }
+            head(ui, "σ");
+            head(ui, lang.tr("漂移 /t", "drift /t"));
+            ui.end_row();
+            for (name, st, base_st) in rows {
+                ui.label(RichText::new(name).size(11.5).color(text_primary()));
+                ui.label(
+                    RichText::new(format_pm(st.mean, st.sem))
+                        .size(11.0)
+                        .monospace()
+                        .color(accent()),
+                );
+                if let Some(bst) = base_st {
+                    let delta = st.mean - bst.mean;
+                    let delta_col = if !delta.is_finite() || delta.abs() < 1e-9 {
+                        text_muted()
+                    } else if delta > 0.0 {
+                        amber()
+                    } else {
+                        accent()
+                    };
                     ui.label(
-                        RichText::new(format_pm(st.mean, st.sem))
+                        RichText::new(format_signed_short(delta))
                             .size(11.0)
                             .monospace()
-                            .color(accent()),
-                    );
-                    ui.label(RichText::new(format_short(st.std)).size(11.0).monospace());
-                    // Three standard errors of the slope: a trend, not noise.
-                    let significant = st.drift.abs() > 3.0 * st.drift_err;
-                    ui.label(
-                        RichText::new(format_short(st.drift))
-                            .size(11.0)
-                            .monospace()
-                            .color(if significant { amber() } else { text_secondary() }),
+                            .color(delta_col),
                     )
                     .on_hover_text(match lang {
-                        UiLang::Zh => format!(
-                            "斜率 {:.3e} ± {:.1e}{}",
-                            st.drift,
-                            st.drift_err,
-                            if significant { "：显著趋势，可能尚未平衡" } else { "：与噪声相当" }
-                        ),
-                        UiLang::En => format!(
-                            "slope {:.3e} ± {:.1e}{}",
-                            st.drift,
-                            st.drift_err,
-                            if significant { ": a real trend, maybe not equilibrated" } else { ": within noise" }
-                        ),
+                        UiLang::Zh => format!("基线均值: {}", format_pm(bst.mean, bst.sem)),
+                        UiLang::En => format!("Baseline mean: {}", format_pm(bst.mean, bst.sem)),
                     });
-                    ui.end_row();
                 }
-            });
+                ui.label(RichText::new(format_short(st.std)).size(11.0).monospace());
+                // Three standard errors of the slope: a trend, not noise.
+                let significant = st.drift.abs() > 3.0 * st.drift_err;
+                ui.label(
+                    RichText::new(format_short(st.drift))
+                        .size(11.0)
+                        .monospace()
+                        .color(if significant { amber() } else { text_secondary() }),
+                )
+                .on_hover_text(match lang {
+                    UiLang::Zh => format!(
+                        "斜率 {:.3e} ± {:.1e}{}",
+                        st.drift,
+                        st.drift_err,
+                        if significant { "：显著趋势，可能尚未平衡" } else { "：与噪声相当" }
+                    ),
+                    UiLang::En => format!(
+                        "slope {:.3e} ± {:.1e}{}",
+                        st.drift,
+                        st.drift_err,
+                        if significant { ": a real trend, maybe not equilibrated" } else { ": within noise" }
+                    ),
+                });
+                ui.end_row();
+            }
+        });
         ui.add_space(3.0);
         let ens = match (ensemble, lang) {
             (Ensemble::Nve, UiLang::Zh) => "NVE · 动能涨落 (Lebowitz)",
@@ -1121,42 +1550,60 @@ fn structure_section(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
         ui,
         lang.tr("6. 静态结构因子 S(q)", "6. Static structure factor S(q)"),
     );
-    let Some(sq) = &cache.structure else {
+    let base_sq = if state.analytics.show_baseline_overlay {
+        cache.baseline.as_ref().and_then(|b| b.structure.as_ref())
+    } else {
+        None
+    };
+    if cache.structure.is_none() && base_sq.is_none() {
         ui.label(
             RichText::new(lang.tr("等待 g(r) 计算…", "Waiting for g(r)…"))
                 .size(11.0)
                 .color(text_muted()),
         );
         return;
-    };
-    if let Some((q, s)) = sq.peak {
-        ui.label(
-            RichText::new(format!(
-                "q* = {q:.3}   S(q*) = {s:.2}   2π/q* = {:.3}",
-                2.0 * std::f64::consts::PI / q
-            ))
-            .size(11.0)
-            .monospace()
-            .color(text_secondary()),
-        )
-        .on_hover_text(lang.tr(
-            "由 g(r) 经傅里叶变换（Lorch 窗）得到；S(q*) 超过约 2.8（3D）是 Hansen–Verlet 结晶判据",
-            "Fourier transform of g(r) with a Lorch window; S(q*) above ~2.8 in 3D is the Hansen–Verlet freezing criterion",
-        ));
     }
-    let pts: Vec<[f64; 2]> = sq.q.iter().zip(&sq.s).map(|(&q, &s)| [q, s]).collect();
-    let peak = sq.peak;
+    if let Some(sq) = &cache.structure {
+        if let Some((q, s)) = sq.peak {
+            ui.label(
+                RichText::new(format!(
+                    "q* = {q:.3}   S(q*) = {s:.2}   2π/q* = {:.3}",
+                    2.0 * std::f64::consts::PI / q
+                ))
+                .size(11.0)
+                .monospace()
+                .color(text_secondary()),
+            )
+            .on_hover_text(lang.tr(
+                "由 g(r) 经傅里叶变换（Lorch 窗）得到；S(q*) 超过约 2.8（3D）是 Hansen–Verlet 结晶判据",
+                "Fourier transform of g(r) with a Lorch window; S(q*) above ~2.8 in 3D is the Hansen–Verlet freezing criterion",
+            ));
+        }
+    }
+    let base_sfx = baseline_suffix(lang);
     Plot::new("sq_plot")
         .height(120.0)
         .legend(Legend::default())
         .show(ui, |plot_ui| {
-            plot_ui.line(
-                Line::new("S(q)", PlotPoints::new(pts))
-                    .color(accent())
-                    .width(1.8),
-            );
-            if let Some((q, s)) = peak {
-                plot_ui.points(Points::new("q*", vec![[q, s]]).radius(4.0).color(amber()));
+            if let Some(bsq) = base_sq {
+                let bpts: Vec<[f64; 2]> = bsq.q.iter().zip(&bsq.s).map(|(&q, &s)| [q, s]).collect();
+                plot_ui.line(
+                    Line::new(format!("S(q){base_sfx}"), PlotPoints::new(bpts))
+                        .color(baseline_color(accent()))
+                        .style(LineStyle::dashed_dense())
+                        .width(1.3),
+                );
+            }
+            if let Some(sq) = &cache.structure {
+                let pts: Vec<[f64; 2]> = sq.q.iter().zip(&sq.s).map(|(&q, &s)| [q, s]).collect();
+                plot_ui.line(
+                    Line::new("S(q)", PlotPoints::new(pts))
+                        .color(accent())
+                        .width(1.8),
+                );
+                if let Some((q, s)) = sq.peak {
+                    plot_ui.points(Points::new("q*", vec![[q, s]]).radius(4.0).color(amber()));
+                }
             }
         });
 }
@@ -1197,68 +1644,95 @@ fn density_section(
             *action = AnalyticsAction::RefreshDistributions;
         }
     });
-    let Some(d) = &cache.density else {
-        return;
+    let base_density = if state.analytics.show_baseline_overlay {
+        cache.baseline.as_ref().and_then(|b| b.density.as_ref())
+    } else {
+        None
     };
-    if d.per_species.len() > 1 {
-        let seg = d.segregation;
-        let (fg, bg) = if seg > 0.5 {
-            (amber(), amber_dim())
-        } else {
-            (emerald(), emerald_dim())
-        };
-        ui.horizontal(|ui| {
-            pill_badge(
-                ui,
-                &match lang {
-                    UiLang::Zh => format!("分离度 {seg:.2}"),
-                    UiLang::En => format!("segregation {seg:.2}"),
-                },
-                fg,
-                bg,
-            );
-            ui.label(
-                RichText::new(lang.tr(
-                    "0 = 均匀混合，1 = 完全分相",
-                    "0 = mixed, 1 = fully separated",
-                ))
-                .size(10.5)
-                .color(text_muted()),
-            );
-        });
+    if cache.density.is_none() && base_density.is_none() {
+        return;
     }
-    let total: Vec<[f64; 2]> = d
-        .centers
-        .iter()
-        .zip(&d.total)
-        .map(|(&x, &y)| [x, y])
-        .collect();
-    let species: Vec<(String, Vec<[f64; 2]>)> = d
-        .per_species
-        .iter()
-        .map(|(name, v)| {
-            (
-                name.clone(),
-                d.centers.iter().zip(v).map(|(&x, &y)| [x, y]).collect(),
-            )
-        })
-        .collect();
+    if let Some(d) = &cache.density {
+        if d.per_species.len() > 1 {
+            let seg = d.segregation;
+            let (fg, bg) = if seg > 0.5 {
+                (amber(), amber_dim())
+            } else {
+                (emerald(), emerald_dim())
+            };
+            ui.horizontal(|ui| {
+                pill_badge(
+                    ui,
+                    &match lang {
+                        UiLang::Zh => format!("分离度 {seg:.2}"),
+                        UiLang::En => format!("segregation {seg:.2}"),
+                    },
+                    fg,
+                    bg,
+                );
+                ui.label(
+                    RichText::new(lang.tr(
+                        "0 = 均匀混合，1 = 完全分相",
+                        "0 = mixed, 1 = fully separated",
+                    ))
+                    .size(10.5)
+                    .color(text_muted()),
+                );
+            });
+        }
+    }
+    let base_sfx = baseline_suffix(lang);
     Plot::new("density_plot")
         .height(125.0)
         .legend(Legend::default())
         .include_y(0.0)
         .show(ui, |plot_ui| {
-            plot_ui.line(
-                Line::new(lang.tr("总密度", "Total"), PlotPoints::new(total))
-                    .color(strong())
-                    .width(1.8),
-            );
-            if species.len() > 1 {
-                for (i, (name, pts)) in species.into_iter().enumerate() {
-                    plot_ui.line(
-                        Line::new(name, PlotPoints::new(pts))
-                            .color(PAIR_PALETTE[i % PAIR_PALETTE.len()]),
-                    );
+            if let Some(bd) = base_density {
+                let btotal: Vec<[f64; 2]> = bd
+                    .centers
+                    .iter()
+                    .zip(&bd.total)
+                    .map(|(&x, &y)| [x, y])
+                    .collect();
+                plot_ui.line(
+                    Line::new(
+                        format!("{}{base_sfx}", lang.tr("总密度", "Total")),
+                        PlotPoints::new(btotal),
+                    )
+                    .color(baseline_color(strong()))
+                    .style(LineStyle::dashed_dense())
+                    .width(1.3),
+                );
+            }
+            if let Some(d) = &cache.density {
+                let total: Vec<[f64; 2]> = d
+                    .centers
+                    .iter()
+                    .zip(&d.total)
+                    .map(|(&x, &y)| [x, y])
+                    .collect();
+                let species: Vec<(String, Vec<[f64; 2]>)> = d
+                    .per_species
+                    .iter()
+                    .map(|(name, v)| {
+                        (
+                            name.clone(),
+                            d.centers.iter().zip(v).map(|(&x, &y)| [x, y]).collect(),
+                        )
+                    })
+                    .collect();
+                plot_ui.line(
+                    Line::new(lang.tr("总密度", "Total"), PlotPoints::new(total))
+                        .color(strong())
+                        .width(1.8),
+                );
+                if species.len() > 1 {
+                    for (i, (name, pts)) in species.into_iter().enumerate() {
+                        plot_ui.line(
+                            Line::new(name, PlotPoints::new(pts))
+                                .color(PAIR_PALETTE[i % PAIR_PALETTE.len()]),
+                        );
+                    }
                 }
             }
         });
@@ -1310,5 +1784,52 @@ mod tests {
         assert_eq!(format_pm(-18000.0, 30.0), "-18000 ± 30");
         assert!(format_pm(3.0e7, 1.0e4).contains('e'));
         assert_eq!(format_pm(f64::NAN, 1.0), "—");
+    }
+
+    #[test]
+    fn baseline_survives_clear_all_and_clears_explicitly() {
+        let mut cache = AnalyticsCache::new();
+        cache.n_particles = 512;
+        cache.thermo_history.push(ThermoPoint {
+            step: 100,
+            time: 1.0,
+            kinetic_energy: 50.0,
+            potential_energy: -80.0,
+            total_energy: -30.0,
+            temperature: 1.43,
+            msqv: 2.0,
+            pressure: 0.5,
+            per_species_msqv: vec![2.0],
+        });
+        cache.order_history.push([0.0, 0.2]);
+        cache.order_history.push([1.0, 0.5]);
+
+        cache.pin_baseline("Morse Liquids", 100, false, Ensemble::Nvt);
+        assert!(cache.baseline.is_some());
+
+        cache.clear_all();
+        assert!(cache.thermo_history.is_empty());
+        assert!(cache.order_history.is_empty());
+        let base = cache
+            .baseline
+            .as_ref()
+            .expect("baseline preserved on clear_all");
+        assert_eq!(base.label, "Morse Liquids");
+        assert_eq!(base.step, 100);
+        assert_eq!(base.thermo_points.len(), 1);
+        assert_eq!(base.order_history.len(), 2);
+
+        cache.clear_baseline();
+        assert!(cache.baseline.is_none());
+    }
+
+    #[test]
+    fn signed_delta_formatting_handles_scales_and_non_finite() {
+        assert_eq!(format_signed_short(0.39), "+0.390");
+        assert_eq!(format_signed_short(-142.4), "-142.4");
+        assert_eq!(format_signed_short(0.0), "0.000");
+        assert_eq!(format_signed_short(f64::NAN), "—");
+        assert!(format_signed_short(2.5e5).starts_with('+'));
+        assert!(format_signed_short(-2.5e-5).starts_with('-'));
     }
 }

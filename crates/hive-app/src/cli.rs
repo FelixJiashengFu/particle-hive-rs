@@ -149,6 +149,8 @@ pub enum Command {
     Gui(GuiArgs),
     /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
     Run(RunArgs),
+    /// Run a 1D or 2D headless parameter sweep and aggregate summary metrics
+    Sweep(SweepArgs),
     /// Benchmark GPU or CPU simulation throughput across particle counts
     Bench(BenchArgs),
     /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline
@@ -286,6 +288,49 @@ pub struct RunArgs {
     /// Write an Extended XYZ frame every K steps (default: final frame only)
     #[arg(long, value_name = "K")]
     pub xyz_every: Option<u64>,
+
+    /// Override a configuration parameter before running (repeatable: `PATH=VALUE`)
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    pub set: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SweepArgs {
+    /// Path to YAML simulation configuration file
+    #[arg(value_name = "CONFIG_YML")]
+    pub config: Option<PathBuf>,
+
+    /// Built-in preset ID (alternative to positional CONFIG_YML)
+    #[arg(long)]
+    pub preset: Option<String>,
+
+    /// Parameter sweep specification (1 or 2 flags): `PATH=v1,v2,v3` or `PATH=START:END:COUNT`
+    #[arg(long = "param", value_name = "PATH=VALUES_OR_RANGE", required = true)]
+    pub param: Vec<String>,
+
+    /// Fixed parameter override applied to every sweep run (repeatable: `PATH=VALUE`)
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    pub set: Vec<String>,
+
+    /// Comma-separated deterministic PRNG seeds to execute per parameter point
+    #[arg(long, value_delimiter = ',', default_values_t = [42_u64])]
+    pub seeds: Vec<u64>,
+
+    /// Number of simulation steps per run
+    #[arg(long, default_value_t = 1000)]
+    pub steps: u64,
+
+    /// Simulation execution backend
+    #[arg(long, value_enum, default_value_t = BackendChoice::Gpu)]
+    pub backend: BackendChoice,
+
+    /// Output directory for `sweep_summary.csv`, `sweep_manifest.json`, and optional per-run outputs
+    #[arg(long, value_name = "DIR", default_value = "sweep_out")]
+    pub out_dir: PathBuf,
+
+    /// Also write per-run summary JSON files (`runs/run_XXXX.json`) inside `--out-dir`
+    #[arg(long, default_value_t = false)]
+    pub save_runs: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -614,5 +659,72 @@ mod tests {
 
         let cli2 = Cli::try_parse_from(["particle-hive-rs", "presets"]).expect("parse presets");
         assert!(matches!(cli2.command, Some(Command::Presets)));
+    }
+
+    #[test]
+    fn parse_run_with_repeatable_set_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "01_morse_liquids",
+            "--set",
+            "simulation.target_velocity=2.0",
+            "--set",
+            "simulation.dt=0.005",
+            "--steps",
+            "200",
+        ])
+        .expect("parse run --set");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.preset.as_deref(), Some("01_morse_liquids"));
+                assert_eq!(
+                    r.set,
+                    vec![
+                        "simulation.target_velocity=2.0".to_string(),
+                        "simulation.dt=0.005".to_string()
+                    ]
+                );
+                assert_eq!(r.steps, 200);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_sweep_single_and_two_param_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "01_morse_liquids",
+            "--param",
+            "simulation.target_velocity=0.5:2.0:4",
+            "--param",
+            "simulation.dt=0.004,0.008",
+            "--seeds",
+            "42,99",
+            "--steps",
+            "200",
+            "--backend",
+            "cpu",
+            "--out-dir",
+            "./sweep_out",
+            "--save-runs",
+        ])
+        .expect("parse sweep");
+        match cli.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.preset.as_deref(), Some("01_morse_liquids"));
+                assert_eq!(s.param.len(), 2);
+                assert_eq!(s.seeds, vec![42, 99]);
+                assert_eq!(s.steps, 200);
+                assert_eq!(s.backend, BackendChoice::Cpu);
+                assert_eq!(s.out_dir, PathBuf::from("./sweep_out"));
+                assert!(s.save_runs);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

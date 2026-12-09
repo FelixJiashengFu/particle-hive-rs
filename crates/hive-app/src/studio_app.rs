@@ -26,7 +26,7 @@ use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
 };
-use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
+use crate::ui::analytics_tab::{ensemble_of, show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
 use crate::ui::appearance_tab::show_appearance_tab;
 use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
@@ -1706,6 +1706,41 @@ impl StudioApp {
                 }
             }
             AnalyticsAction::SaveClustersCsv => self.handle_export_clusters_csv(),
+            AnalyticsAction::PinBaseline => {
+                let label = if !self.state.effective_config.name.trim().is_empty() {
+                    self.state.effective_config.name.clone()
+                } else {
+                    self.state
+                        .active_preset_id
+                        .clone()
+                        .unwrap_or_else(|| "Run".to_string())
+                };
+                let step = self
+                    .cached_snapshot
+                    .as_ref()
+                    .map(|s| s.step)
+                    .unwrap_or(self.analytics.last_sample_step);
+                let is_3d = self.state.effective_config.simulation.three_dimensions;
+                let (ensemble, _) =
+                    ensemble_of(&self.state.effective_config, self.state.annealing_enabled);
+                self.analytics
+                    .pin_baseline(label.clone(), step, is_3d, ensemble);
+                self.state.analytics.show_baseline_overlay = true;
+                let msg = match self.state.lang {
+                    UiLang::Zh => format!("已固定基线: {label} (步 {step})"),
+                    UiLang::En => format!("Pinned baseline: {label} (step {step})"),
+                };
+                self.state.set_status(msg, false);
+            }
+            AnalyticsAction::ClearBaseline => {
+                self.analytics.clear_baseline();
+                let msg = self
+                    .state
+                    .lang
+                    .tr("已清除基线快照", "Cleared baseline snapshot")
+                    .to_string();
+                self.state.set_status(msg, false);
+            }
         }
     }
 
