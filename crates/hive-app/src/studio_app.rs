@@ -797,6 +797,7 @@ impl StudioApp {
                 backend: "gpu",
                 wall_secs: None,
                 msd: Some(self.analytics.msd_tracker.history()),
+                msd_origin_time: Some(self.analytics.msd_tracker.origin_time()),
                 rdf: self.analytics.rdf.as_ref(),
                 annealing: self.state.annealing_enabled,
             });

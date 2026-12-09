@@ -124,7 +124,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let t0 = Instant::now();
     let sample_stride = match (xyz_stride, need_thermo_series) {
         (Some(k), _) => k,
-        (None, true) => (args.steps / 50).clamp(1, 100),
+        (None, true) => (args.steps / 100).clamp(1, 100),
         (None, false) => args.steps.max(1),
     };
 
@@ -202,6 +202,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
             msd: None,
+            msd_origin_time: None,
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
         });

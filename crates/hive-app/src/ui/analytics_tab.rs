@@ -1,9 +1,9 @@
 use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, VLine};
 use hive_analytics::{
-    density_profile, diffusion_fit, number_density, rdf_shells, structure_factor, thermo_summary,
-    ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult, RdfShells,
-    SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
+    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
+    thermo_summary, ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult,
+    RdfShells, SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
 
@@ -727,10 +727,11 @@ pub fn show_analytics_tab(
             });
 
             let is_3d = state.effective_config.simulation.three_dimensions;
-            let fit = diffusion_fit(
+            let fit = diffusion_fit_with_origin(
                 cache.msd_tracker.history(),
                 is_3d,
                 state.analytics.msd_fit_skip as f64,
+                Some(cache.msd_tracker.origin_time()),
             );
             ui.horizontal(|ui| {
                 ui.label(
