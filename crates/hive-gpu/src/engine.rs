@@ -19,7 +19,7 @@ static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
 /// Requests a headless wgpu adapter, preferring a high-performance hardware GPU
 /// and falling back to a software adapter (such as Mesa Lavapipe or Windows WARP)
 /// when no hardware adapter is available.
-pub(crate) fn request_headless_adapter(
+pub fn request_headless_adapter(
     instance: &wgpu::Instance,
 ) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
     block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -1085,21 +1085,5 @@ impl GpuSimulation {
                 cpass.dispatch_workgroups(1, 1, 1);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn headless_adapter_request_succeeds_with_fallback() {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = request_headless_adapter(&instance)
-            .expect("GPU or software fallback adapter should be available");
-        assert!(
-            !adapter.get_info().name.is_empty(),
-            "adapter name should be non-empty"
-        );
     }
 }

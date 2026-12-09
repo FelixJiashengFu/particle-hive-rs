@@ -115,18 +115,20 @@ pub fn show_inspector(
                 };
                 ui.label(RichText::new(title).strong().size(13.5).color(strong()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if glass::icon_button(ui, 24.0, false, |p, r, c| {
+                    let close_tip = lang.tr("取消选中 (Esc)", "Deselect (Esc)");
+                    if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
                         icons::paint(p, Icon::Close, r, c)
                     })
-                    .on_hover_text(lang.tr("取消选中 (Esc)", "Deselect (Esc)"))
+                    .on_hover_text(close_tip)
                     .clicked()
                     {
                         action = InspectAction::Close;
                     }
-                    if glass::icon_button(ui, 24.0, state.follow_selected, |p, r, c| {
+                    let follow_tip = lang.tr("相机跟随 (G)", "Camera follows (G)");
+                    if glass::icon_button(ui, 24.0, state.follow_selected, follow_tip, |p, r, c| {
                         icons::paint(p, Icon::Follow, r, c)
                     })
-                    .on_hover_text(lang.tr("相机跟随 (G)", "Camera follows (G)"))
+                    .on_hover_text(follow_tip)
                     .clicked()
                     {
                         action = InspectAction::ToggleFollow;
