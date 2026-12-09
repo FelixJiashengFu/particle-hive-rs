@@ -136,7 +136,7 @@ fn entry(
 
 /// Everything the palette offers, in the order shown for an empty query.
 pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let other = lang.toggle();
     let both = |zh: &str, en: &str| (lang.tr(zh, en).to_string(), other.tr(zh, en).to_string());
     let group_action = lang.tr("操作", "Action");
@@ -149,7 +149,7 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     let group_theme = lang.tr("主题", "Theme");
     let mut out = Vec::new();
 
-    let play = if state.paused {
+    let play = if state.sim.paused {
         both("运行模拟", "Play simulation")
     } else {
         both("暂停模拟", "Pause simulation")
@@ -165,7 +165,7 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     out.push(entry(StudioAction::StepOnce, e.0, group_action, ".", e.1));
     let e = both("重置模拟", "Reset simulation");
     out.push(entry(StudioAction::ResetSim, e.0, group_action, "R", e.1));
-    let e = if state.recording.is_some() {
+    let e = if state.chrome.recording.is_some() {
         both("停止录制帧序列", "Stop recording frames")
     } else {
         both("录制 PNG 帧序列", "Record PNG frame sequence")
@@ -477,7 +477,7 @@ pub fn show_palette(
     if !palette.open && shown < 0.01 {
         return StudioAction::None;
     }
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let all = entries(state);
     let found = search(&all, &palette.query);
     if palette.open {
