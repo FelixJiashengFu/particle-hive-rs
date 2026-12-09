@@ -11,7 +11,7 @@ use hive_analytics::{
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
-    RuntimeOverrides, ThermostatMode,
+    RuntimeOverrides, ThermostatMode, MAX_PASSES_PER_FRAME,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -1623,7 +1623,7 @@ impl StudioApp {
             egui::Margin {
                 left: 14,
                 right: 14,
-                top: 15,
+                top: 26,
                 bottom: 12,
             },
             |ui| {
@@ -2244,7 +2244,12 @@ impl eframe::App for StudioApp {
             if self.state.annealing_enabled && self.state.annealing_stages_dirty {
                 self.sync_overrides_to_gpu();
             }
-            let passes = self.state.effective_config.simulation.passes_per_frame;
+            let passes = self
+                .state
+                .effective_config
+                .simulation
+                .passes_per_frame
+                .clamp(1, MAX_PASSES_PER_FRAME);
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.step(passes);
                 passes_executed = passes;
