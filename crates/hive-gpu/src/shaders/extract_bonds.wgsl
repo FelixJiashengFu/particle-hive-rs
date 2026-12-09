@@ -72,11 +72,6 @@ struct DrawIndirectArgsAtomic {
 @group(0) @binding(6) var<storage, read_write> bond_instances: array<BondInstanceGpu>;
 @group(0) @binding(7) var<storage, read_write> bond_indirect: DrawIndirectArgsAtomic;
 
-fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
-}
-
 @compute @workgroup_size(1, 1, 1)
 fn reset_bond_indirect() {
     bond_indirect.vertex_count = 72u; // 12-sided cylinder (12 * 6 vertices)

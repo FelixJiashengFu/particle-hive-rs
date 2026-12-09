@@ -95,7 +95,7 @@ impl GpuSimulation {
             has_convert_to,
             step_count: 0,
             sim_time: 0.0,
-            rng_seed: (seed as u32) ^ ((seed >> 32) as u32) ^ 0x9e3779b9,
+            rng_seed: hive_core::potentials::derive_rng_seed(seed),
             grid_dirty: true,
             local_count_fresh: false,
         };
@@ -590,7 +590,7 @@ impl GpuSimulation {
             .any(|p| p.def.convert_to.is_some());
         self.step_count = 0;
         self.sim_time = 0.0;
-        self.rng_seed = (seed as u32) ^ ((seed >> 32) as u32) ^ 0x9e3779b9;
+        self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
 
         let species_data = self.effective_config.to_gpu_species();
         let pair_data = self.effective_config.to_gpu_pair_table();

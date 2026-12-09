@@ -59,6 +59,7 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
     }
 
     let mut max_pos_err = 0.0f32;
+    let mut max_unwrapped_err = 0.0f32;
     for g_idx in 0..n {
         let oid = gpu_snap.orig_ids[g_idx] as usize;
         let c_idx = cpu_by_orig[oid];
@@ -69,10 +70,26 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
             "Non-finite position delta at orig_id {oid}"
         );
         max_pos_err = max_pos_err.max(err);
+
+        let cu = cpu_snap.unwrapped_positions[c_idx];
+        let gu = gpu_snap.unwrapped_positions[g_idx];
+        let udx = cu[0] - gu[0];
+        let udy = cu[1] - gu[1];
+        let udz = cu[2] - gu[2];
+        let uerr = (udx * udx + udy * udy + udz * udz).sqrt();
+        assert!(
+            uerr.is_finite(),
+            "Non-finite unwrapped position delta at orig_id {oid}"
+        );
+        max_unwrapped_err = max_unwrapped_err.max(uerr);
     }
     assert!(
         max_pos_err < pos_tol,
         "Max position error {max_pos_err} exceeded tol {pos_tol} after {steps} steps"
+    );
+    assert!(
+        max_unwrapped_err < pos_tol,
+        "Max unwrapped position error {max_unwrapped_err} exceeded tol {pos_tol} after {steps} steps"
     );
 
     let ke_err = (cpu_stats.sum_ke - gpu_stats.sum_ke).abs();
@@ -235,6 +252,52 @@ interactions:
 "#;
     compare_gpu_vs_cpu_parity(all_pair_yaml, 25, 314, 5e-3, 5e-3);
 
+    // Reflect boundary parity with active wall reflections (checks unwrapped_positions reset)
+    let reflect_wall_yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 6.0
+  dT: 0.01
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: reflect
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 8.0
+  size: { width: 10, height: 10, depth: 10 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.0, epsilon: 0.2 }
+"#;
+    compare_gpu_vs_cpu_parity(reflect_wall_yaml, 40, 271, 5e-3, 5e-3);
+
+    // SoftWall boundary parity with active wall contact (checks clamp epsilon & unwrapped reset)
+    let soft_wall_yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 6.0
+  dT: 0.01
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: softWall
+  wallSigma: 1.2
+  wallEpsilon: 0.5
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 8.0
+  size: { width: 10, height: 10, depth: 10 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.0, epsilon: 0.2 }
+"#;
+    compare_gpu_vs_cpu_parity(soft_wall_yaml, 40, 272, 5e-3, 5e-3);
+
     // Reflect boundary + Minimize integrator parity
     let mut reflect_cfg = parse_yaml_config(all_pair_yaml).unwrap();
     reflect_cfg.simulation.boundary = BoundaryMode::Reflect;
@@ -253,6 +316,376 @@ interactions:
     let cs = cpu.snapshot();
     let gs = gpu.readback_snapshot();
     assert_eq!(cs.len(), gs.len());
+}
+
+#[test]
+fn gpu_vs_cpu_parity_close_encounter_potential_clamps() {
+    let cases = [
+        (
+            "lennard_jones_close",
+            r#"
+simulation:
+  count: 16
+  minGridSize: 4.0
+  dT: 0.0005
+  maxVelocity: 10.0
+  maxForce: 100000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.0
+  size: { width: 0.8, height: 0.8, depth: 0.8 }
+particles:
+  A: { color: "38bdf8", radius: 0.01, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 6.0, epsilon: 1.0 }
+"#,
+        ),
+        (
+            "mie_close",
+            r#"
+simulation:
+  count: 16
+  minGridSize: 4.0
+  dT: 0.0005
+  maxVelocity: 10.0
+  maxForce: 100000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.0
+  size: { width: 0.8, height: 0.8, depth: 0.8 }
+particles:
+  A: { color: "38bdf8", radius: 0.01, distribution: 1 }
+interactions:
+  mie:
+    A-A: { sigma: 6.0, epsilon: 1.0, n: 14.0, m: 6.0 }
+"#,
+        ),
+        (
+            "tersoff_high_coord",
+            r#"
+simulation:
+  count: 48
+  minGridSize: 4.0
+  dT: 0.0005
+  maxVelocity: 10.0
+  maxForce: 100000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  cutoffR: 3.5
+  cutoffD: 0.2
+  initTemperature: 0.0
+  size: { width: 4.0, height: 4.0, depth: 4.0 }
+particles:
+  Si: { color: "38bdf8", radius: 0.05, distribution: 1 }
+interactions:
+  tersoff_simple:
+    Si-Si: { beta: 0.5, n: 25.0, A: 3264.7, B: 95.373, lambda1: 3.2394, lambda2: 1.3258 }
+"#,
+        ),
+        (
+            "stillinger_weber_close",
+            r#"
+simulation:
+  count: 16
+  minGridSize: 4.0
+  dT: 0.0005
+  maxVelocity: 10.0
+  maxForce: 100000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.0
+  size: { width: 0.2, height: 0.2, depth: 0.2 }
+particles:
+  Si: { color: "f59e0b", radius: 0.001, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.0
+      sigma: 10.0
+      a: 1.8
+      A: 7.0
+      B: 0.6
+      p: 12.0
+      q: 4.0
+      lambda: 0.0
+      gamma: 1.2
+      cosTheta0: -0.3333333
+"#,
+        ),
+    ];
+
+    for (name, yaml) in cases {
+        let cfg = parse_yaml_config(yaml).expect("valid close-encounter yaml");
+        let cpu = CpuSimulation::new(&cfg, 901);
+        let gpu = GpuSimulation::new_headless(&cfg, 901).expect("GPU headless init");
+
+        let cpu_s0 = cpu.snapshot();
+        let gpu_s0 = gpu.readback_snapshot();
+        assert_eq!(cpu_s0.len(), gpu_s0.len(), "{name}: particle count");
+
+        let mut cpu_by_orig = vec![0usize; cpu_s0.len()];
+        for (idx, &oid) in cpu_s0.orig_ids.iter().enumerate() {
+            cpu_by_orig[oid as usize] = idx;
+        }
+        for g_idx in 0..gpu_s0.len() {
+            let oid = gpu_s0.orig_ids[g_idx] as usize;
+            let c_idx = cpu_by_orig[oid];
+            for d in 0..3 {
+                let cf = cpu_s0.forces[c_idx][d];
+                let gf = gpu_s0.forces[g_idx][d];
+                assert!(cf.is_finite() && gf.is_finite(), "{name}: non-finite force");
+                let df = (cf - gf).abs();
+                assert!(
+                    df <= 1e-2 + 2e-3 * cf.abs(),
+                    "{name}: force mismatch at orig_id {oid} axis {d}: cpu={cf} gpu={gf}"
+                );
+            }
+            let cpe = cpu_s0.potential_energies[c_idx];
+            let gpe = gpu_s0.potential_energies[g_idx];
+            assert!(cpe.is_finite() && gpe.is_finite(), "{name}: non-finite PE");
+            let dpe = (cpe - gpe).abs();
+            assert!(
+                dpe <= 1e-2 + 2e-3 * cpe.abs(),
+                "{name}: PE mismatch at orig_id {oid}: cpu={cpe} gpu={gpe}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gpu_vs_cpu_parity_dense_stillinger_weber_over_32_neighbors() {
+    let dense_sw_yaml = r#"
+simulation:
+  count: 48
+  minGridSize: 4.5
+  dT: 0.001
+  maxVelocity: 10.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.2
+  size: { width: 5.2, height: 5.2, depth: 5.2 }
+particles:
+  Si: { color: "f59e0b", radius: 0.05, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    // Confirm the test geometry genuinely exceeds the 32-neighbor fast-path cache
+    let cfg = parse_yaml_config(dense_sw_yaml).unwrap();
+    let cpu_check = CpuSimulation::new(&cfg, 4242);
+    let snap = cpu_check.snapshot();
+    let r_cut = 1.80 * 2.0951f32;
+    let mut max_neighbors = 0usize;
+    for i in 0..snap.len() {
+        let mut count_i = 0usize;
+        for j in 0..snap.len() {
+            if i == j {
+                continue;
+            }
+            let d = snap.min_image_delta(snap.positions[i], snap.positions[j]);
+            let r = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if r > 1e-5 && r < r_cut {
+                count_i += 1;
+            }
+        }
+        max_neighbors = max_neighbors.max(count_i);
+    }
+    assert!(
+        max_neighbors > 32,
+        "Expected > 32 in-cutoff SW neighbors to exercise GPU fallback, got {max_neighbors}"
+    );
+
+    compare_gpu_vs_cpu_parity(dense_sw_yaml, 8, 4242, 5e-3, 5e-3);
+}
+
+#[test]
+fn gpu_vs_cpu_parity_reactions_and_convert_to_mutual_exclusion() {
+    let yaml = r#"
+simulation:
+  count: 8
+  minGridSize: 8.0
+  dT: 0.001
+  maxVelocity: 5.0
+  maxForce: 100.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  conversionRate: 1
+  initTemperature: 0.0
+  size: { width: 8, height: 8, depth: 8 }
+particles:
+  A: { color: "ff5533", radius: 0.5, distribution: 1 }
+  B:
+    color: "38bdf8"
+    radius: 0.5
+    distribution: 0
+    convertTo: { type: C, chance: 1.0 }
+  C: { color: "22c55e", radius: 0.5, distribution: 0 }
+reactions:
+  - { reactants: [A, A], products: [B, B], cutoff: 12.0, probability: 1.0 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut cpu = CpuSimulation::new(&cfg, 101);
+    let mut gpu = GpuSimulation::new_headless(&cfg, 101).unwrap();
+
+    // Step 1: A + A -> B + B claims all 8 particles; convertTo (B -> C, chance=1.0) must NOT fire in the same step
+    cpu.step(1);
+    gpu.step(1);
+    let cpu_s1 = cpu.snapshot();
+    let gpu_s1 = gpu.readback_snapshot();
+    let count_type = |types: &[u32], tid: u32| types.iter().filter(|&&t| t == tid).count();
+    assert_eq!(count_type(&cpu_s1.types, 0), 0, "CPU step 1: A count");
+    assert_eq!(count_type(&cpu_s1.types, 1), 8, "CPU step 1: B count");
+    assert_eq!(count_type(&cpu_s1.types, 2), 0, "CPU step 1: C count");
+    assert_eq!(count_type(&gpu_s1.types, 0), 0, "GPU step 1: A count");
+    assert_eq!(count_type(&gpu_s1.types, 1), 8, "GPU step 1: B count");
+    assert_eq!(count_type(&gpu_s1.types, 2), 0, "GPU step 1: C count");
+
+    // Step 2: Now all 8 particles are unclaimed B, so convertTo turns them all into C on both backends
+    cpu.step(1);
+    gpu.step(1);
+    let cpu_s2 = cpu.snapshot();
+    let gpu_s2 = gpu.readback_snapshot();
+    assert_eq!(count_type(&cpu_s2.types, 2), 8, "CPU step 2: C count");
+    assert_eq!(count_type(&gpu_s2.types, 2), 8, "GPU step 2: C count");
+}
+
+#[test]
+fn gpu_vs_cpu_parity_seeded_langevin_integrator_and_thermostat() {
+    let cases = [
+        (
+            "langevin_baoab_integrator",
+            r#"
+simulation:
+  count: 48
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.5
+  targetVelocity: 3.0
+  initTemperature: 0.5
+  size: { width: 24, height: 24, depth: 24 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1, mass: 1.2 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.8, epsilon: 0.8 }
+"#,
+        ),
+        (
+            "verlet_with_langevin_thermostat",
+            r#"
+simulation:
+  count: 48
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: langevin
+  langevinGamma: 1.5
+  targetVelocity: 3.0
+  initTemperature: 0.5
+  size: { width: 24, height: 24, depth: 24 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1, mass: 1.2 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.8, epsilon: 0.8 }
+"#,
+        ),
+    ];
+
+    for (name, yaml) in cases {
+        let cfg = parse_yaml_config(yaml).unwrap();
+        let mut cpu = CpuSimulation::new(&cfg, 2026);
+        let mut gpu = GpuSimulation::new_headless(&cfg, 2026).unwrap();
+
+        cpu.step(30);
+        gpu.step(30);
+
+        let cpu_snap = cpu.snapshot();
+        let gpu_snap = gpu.readback_snapshot();
+        let n = cpu_snap.len();
+        let mut cpu_by_orig = vec![0usize; n];
+        for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+            cpu_by_orig[oid as usize] = idx;
+        }
+
+        let mut max_pos_err = 0.0f32;
+        let mut max_vel_err = 0.0f32;
+        let mut max_unwrapped_err = 0.0f32;
+        for g_idx in 0..n {
+            let oid = gpu_snap.orig_ids[g_idx] as usize;
+            let c_idx = cpu_by_orig[oid];
+
+            let dp = cpu_snap.min_image_delta(cpu_snap.positions[c_idx], gpu_snap.positions[g_idx]);
+            let perr = (dp[0] * dp[0] + dp[1] * dp[1] + dp[2] * dp[2]).sqrt();
+            max_pos_err = max_pos_err.max(perr);
+
+            let dvx = cpu_snap.velocities[c_idx][0] - gpu_snap.velocities[g_idx][0];
+            let dvy = cpu_snap.velocities[c_idx][1] - gpu_snap.velocities[g_idx][1];
+            let dvz = cpu_snap.velocities[c_idx][2] - gpu_snap.velocities[g_idx][2];
+            let verr = (dvx * dvx + dvy * dvy + dvz * dvz).sqrt();
+            max_vel_err = max_vel_err.max(verr);
+
+            let dux =
+                cpu_snap.unwrapped_positions[c_idx][0] - gpu_snap.unwrapped_positions[g_idx][0];
+            let duy =
+                cpu_snap.unwrapped_positions[c_idx][1] - gpu_snap.unwrapped_positions[g_idx][1];
+            let duz =
+                cpu_snap.unwrapped_positions[c_idx][2] - gpu_snap.unwrapped_positions[g_idx][2];
+            let uerr = (dux * dux + duy * duy + duz * duz).sqrt();
+            max_unwrapped_err = max_unwrapped_err.max(uerr);
+        }
+
+        assert!(
+            max_pos_err < 5e-3,
+            "{name}: max position error {max_pos_err} exceeded 5e-3"
+        );
+        assert!(
+            max_vel_err < 5e-3,
+            "{name}: max velocity error {max_vel_err} exceeded 5e-3"
+        );
+        assert!(
+            max_unwrapped_err < 5e-3,
+            "{name}: max unwrapped position error {max_unwrapped_err} exceeded 5e-3"
+        );
+        assert!(
+            gpu.readback_stats().sum_ke > 1.0,
+            "{name}: expected non-trivial kinetic energy under Langevin noise"
+        );
+    }
 }
 
 #[test]

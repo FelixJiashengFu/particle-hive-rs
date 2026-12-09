@@ -50,11 +50,6 @@ fn tersoff_fc(r: f32, cutoff_r: f32, cutoff_d: f32) -> f32 {
     }
 }
 
-fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
-}
-
 @compute @workgroup_size(64, 1, 1)
 fn compute_local_count(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
