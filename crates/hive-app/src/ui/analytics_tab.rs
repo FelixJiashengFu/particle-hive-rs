@@ -10,8 +10,8 @@ use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMo
 use crate::app_state::StudioState;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
-    accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose,
-    section_header, strong, text_muted, text_primary, text_secondary, wash,
+    accent, accent_dim, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim,
+    pill_badge, rose, section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
 
 /// Cached analytics results displayed in the right-hand Analytics panel.
@@ -67,12 +67,28 @@ impl AnalyticsCache {
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
     /// global order (ψ₆ in 2D, q₆ in 3D) over time.
     pub fn set_order(&mut self, order: OrderMetrics, snapshot: &ParticleSnapshot) {
-        let value = if snapshot.is_3d {
+        self.set_order_values(
+            order,
+            snapshot.orig_ids.clone(),
+            snapshot.sim_time,
+            snapshot.is_3d,
+        );
+    }
+
+    /// Stores precomputed order metrics and snapshot metadata from a background worker.
+    pub fn set_order_values(
+        &mut self,
+        order: OrderMetrics,
+        orig_ids: Vec<u32>,
+        sim_time: f64,
+        is_3d: bool,
+    ) {
+        let value = if is_3d {
             order.q6_global
         } else {
             order.psi6_global
         } as f64;
-        let t = snapshot.sim_time;
+        let t = sim_time;
         if self.order_history.last().is_some_and(|p| t < p[0]) {
             // Time went back: a reset or a new preset.
             self.order_history.clear();
@@ -84,7 +100,7 @@ impl AnalyticsCache {
             }
         }
         self.order = Some(order);
-        self.order_orig_ids = snapshot.orig_ids.clone();
+        self.order_orig_ids = orig_ids;
     }
 
     /// Stores a fresh `g(r)` and what follows from it: the first shell and `S(q)`.
@@ -344,7 +360,7 @@ pub fn show_analytics_tab(
                 ui.checkbox(&mut state.analytics.show_temp, lang.tr("温度 T", "T"));
                 ui.checkbox(&mut state.analytics.show_msqv, lang.tr("均方速度", "<v^2>"));
                 ui.checkbox(&mut state.analytics.show_pressure, lang.tr("压强 P", "P"));
-                if ui.small_button(lang.tr("清空", "Clear")).clicked() {
+                if compact_button(ui, lang.tr("清空", "Clear")).clicked() {
                     action = AnalyticsAction::ClearThermo;
                 }
             });
@@ -470,11 +486,14 @@ pub fn show_analytics_tab(
             ui.horizontal(|ui| {
                 let mut bins = state.analytics.velocity_bins as u32;
                 ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 12..=64)).changed() {
+                let resp = ui.add(Slider::new(&mut bins, 12..=64));
+                if resp.changed() {
                     state.analytics.velocity_bins = bins as usize;
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
                     action = AnalyticsAction::RefreshDistributions;
                 }
-                if ui.small_button(lang.tr("刷新", "Refresh")).clicked() {
+                if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
                     action = AnalyticsAction::RefreshDistributions;
                 }
             });
@@ -540,18 +559,19 @@ pub fn show_analytics_tab(
             );
             ui.horizontal(|ui| {
                 ui.label(lang.tr("截断半径 r_max", "r_max"));
-                if ui
-                    .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
-                    .changed()
-                {
+                let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
+                if resp.drag_stopped() || resp.lost_focus() {
                     action = AnalyticsAction::RefreshDistributions;
                 }
             });
             ui.horizontal(|ui| {
                 let mut bins = state.analytics.rdf_bins as u32;
                 ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 24..=160)).changed() {
+                let resp = ui.add(Slider::new(&mut bins, 24..=160));
+                if resp.changed() {
                     state.analytics.rdf_bins = bins as usize;
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
                     action = AnalyticsAction::RefreshDistributions;
                 }
                 ui.checkbox(
@@ -644,16 +664,10 @@ pub fn show_analytics_tab(
                     &mut state.analytics.auto_order,
                     lang.tr("自动计算序参量", "Auto Order"),
                 );
-                if ui
-                    .small_button(lang.tr("计算序参量", "Compute Order"))
-                    .clicked()
-                {
+                if compact_button(ui, lang.tr("计算序参量", "Compute Order")).clicked() {
                     action = AnalyticsAction::ComputeOrder;
                 }
-                if ui
-                    .small_button(lang.tr("重置 MSD 起点", "Reset MSD t0"))
-                    .clicked()
-                {
+                if compact_button(ui, lang.tr("重置 MSD 起点", "Reset MSD t0")).clicked() {
                     action = AnalyticsAction::ResetMsd;
                 }
             });
@@ -1090,8 +1104,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
             "相邻样本相关：SEM 用 Flyvbjerg–Petersen 块平均估计，而不是 σ/√n",
             "Neighbouring samples are correlated: the SEM comes from Flyvbjerg–Petersen blocking, not σ/√n",
         ));
-        if ui
-            .small_button(lang.tr("复制为表格", "Copy as table"))
+        if compact_button(ui, lang.tr("复制为表格", "Copy as table"))
             .on_hover_text(lang.tr("Markdown 表格，可直接粘贴到笔记或论文草稿", "A Markdown table for notes or drafts"))
             .clicked()
         {
@@ -1189,11 +1202,11 @@ fn density_section(
             }
         }
         let mut bins = state.analytics.density_bins as u32;
-        if ui
-            .add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")))
-            .changed()
-        {
+        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")));
+        if resp.changed() {
             state.analytics.density_bins = bins as usize;
+        }
+        if resp.drag_stopped() || resp.lost_focus() {
             *action = AnalyticsAction::RefreshDistributions;
         }
     });
