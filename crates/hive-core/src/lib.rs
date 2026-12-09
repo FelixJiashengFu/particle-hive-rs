@@ -12,6 +12,7 @@ pub use config::{
     ForceKind, IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
     ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings, SimSettingsOverrides,
     SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule, MAX_GRID_CELLS,
+    MAX_PASSES_PER_FRAME,
 };
 pub use cpu_sim::CpuSimulation;
 pub use gpu_types::{
