@@ -99,12 +99,12 @@ impl Accent {
     /// The accent on a dark and on a light theme (`Auto` falls back to blue).
     pub fn color(self, dark: bool) -> Color32 {
         let (d, l) = match self {
-            Self::Auto | Self::Blue => ((110, 200, 255), (0, 113, 227)),
-            Self::Vermilion => ((240, 112, 92), (204, 70, 52)),
-            Self::Jade => ((84, 214, 168), (14, 138, 104)),
-            Self::Amber => ((246, 188, 92), (178, 104, 18)),
+            Self::Auto | Self::Blue => ((110, 200, 255), (0, 102, 210)),
+            Self::Vermilion => ((240, 112, 92), (188, 56, 40)),
+            Self::Jade => ((84, 214, 168), (8, 120, 88)),
+            Self::Amber => ((246, 188, 92), (154, 86, 10)),
             Self::Violet => ((176, 150, 255), (112, 72, 214)),
-            Self::Rose => ((255, 126, 168), (204, 52, 112)),
+            Self::Rose => ((255, 126, 168), (190, 40, 102)),
             Self::Graphite => ((226, 230, 238), (52, 56, 64)),
         };
         let (r, g, b) = if dark { d } else { l };
@@ -874,6 +874,10 @@ pub struct Palette {
     pub emerald_dim: Color32,
     pub rose: Color32,
     pub rose_dim: Color32,
+    /// Calibrated resting interactive control and card border (>= 3.0:1 against `panel_tint`).
+    pub border: Color32,
+    /// Calibrated hovered/open interactive control border (>= 3.0:1 against `panel_tint`).
+    pub border_strong: Color32,
     /// sRGB tint of panel glass, harmonised with the backdrop.
     pub panel_tint: [f32; 3],
     /// Popups and menus.
@@ -900,6 +904,8 @@ impl Palette {
                 emerald_dim: Color32::from_rgba_unmultiplied(72, 222, 160, 40),
                 rose: Color32::from_rgb(255, 112, 132),
                 rose_dim: Color32::from_rgba_unmultiplied(255, 112, 132, 40),
+                border: Color32::from_rgba_premultiplied(104, 104, 104, 104),
+                border_strong: Color32::from_rgba_premultiplied(140, 140, 140, 140),
                 panel_tint: tint,
                 window_fill: Color32::from_rgba_unmultiplied(
                     ((tint[0] * 255.0) as u8).saturating_add(6),
@@ -915,15 +921,17 @@ impl Palette {
                 dark,
                 text: Color32::from_rgb(29, 29, 31),
                 text2: Color32::from_rgb(84, 84, 92),
-                muted: Color32::from_rgb(118, 118, 126),
+                muted: Color32::from_rgb(106, 106, 114),
                 accent,
                 accent_dim: dim(accent, 38),
-                amber: Color32::from_rgb(178, 104, 18),
-                amber_dim: Color32::from_rgba_unmultiplied(178, 104, 18, 34),
-                emerald: Color32::from_rgb(22, 140, 88),
-                emerald_dim: Color32::from_rgba_unmultiplied(22, 140, 88, 34),
-                rose: Color32::from_rgb(210, 52, 64),
-                rose_dim: Color32::from_rgba_unmultiplied(210, 52, 64, 34),
+                amber: Color32::from_rgb(154, 86, 10),
+                amber_dim: Color32::from_rgba_unmultiplied(154, 86, 10, 34),
+                emerald: Color32::from_rgb(12, 122, 74),
+                emerald_dim: Color32::from_rgba_unmultiplied(12, 122, 74, 34),
+                rose: Color32::from_rgb(196, 42, 56),
+                rose_dim: Color32::from_rgba_unmultiplied(196, 42, 56, 34),
+                border: Color32::from_rgba_premultiplied(0, 0, 0, 118),
+                border_strong: Color32::from_rgba_premultiplied(0, 0, 0, 148),
                 panel_tint: tint,
                 window_fill: Color32::from_rgba_unmultiplied(
                     (tint[0] * 255.0).min(250.0) as u8,
@@ -941,9 +949,7 @@ impl Palette {
         if self.dark {
             Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
         } else {
-            // Ink washes need a little more alpha to read as much on a light panel.
-            let a = (alpha as f32 * 0.8) as u8;
-            Color32::from_rgba_premultiplied(0, 0, 0, a)
+            Color32::from_rgba_premultiplied(0, 0, 0, alpha)
         }
     }
 
@@ -1010,6 +1016,9 @@ mod tests {
 
     #[test]
     fn text_keeps_contrast_on_its_panels() {
+        use crate::ui::glass::{GlassKind, GlassPrefs};
+        use crate::ui::theme::{apply_palette, card_frame};
+
         let ratio = |a: f32, b: f32| (a.max(b) + 0.05) / (a.min(b) + 0.05);
         let lum = |c: Color32| {
             luminance([
@@ -1018,6 +1027,28 @@ mod tests {
                 c.b() as f32 / 255.0,
             ])
         };
+        let composite_over = |fg: Color32, bg: [f32; 3]| -> [f32; 3] {
+            let a = fg.a() as f32 / 255.0;
+            let inv = 1.0 - a;
+            [
+                (fg.r() as f32 / 255.0 + bg[0] * inv).clamp(0.0, 1.0),
+                (fg.g() as f32 / 255.0 + bg[1] * inv).clamp(0.0, 1.0),
+                (fg.b() as f32 / 255.0 + bg[2] * inv).clamp(0.0, 1.0),
+            ]
+        };
+
+        let explicit_accents = [
+            ("accent_blue", Accent::Blue),
+            ("accent_vermilion", Accent::Vermilion),
+            ("accent_jade", Accent::Jade),
+            ("accent_amber", Accent::Amber),
+            ("accent_violet", Accent::Violet),
+            ("accent_rose", Accent::Rose),
+            ("accent_graphite", Accent::Graphite),
+        ];
+        let glass_prefs = GlassPrefs::default();
+        let ctx = egui::Context::default();
+
         for t in THEMES {
             let a = AppearanceState {
                 theme_id: t.id.into(),
@@ -1025,18 +1056,83 @@ mod tests {
             };
             let p = a.palette();
             let panel = luminance(p.panel_tint);
+
+            // 1. All 13 foreground tokens (6 palette + 7 accents) >= 4.5:1 (and text >= 7.0:1).
             assert!(
                 ratio(lum(p.text), panel) >= 7.0,
                 "{}: text {:.2}",
                 t.id,
                 ratio(lum(p.text), panel)
             );
-            assert!(
-                ratio(lum(p.text2), panel) >= 4.5,
-                "{}: secondary {:.2}",
-                t.id,
-                ratio(lum(p.text2), panel)
-            );
+            for (name, color) in [
+                ("text2", p.text2),
+                ("muted", p.muted),
+                ("amber", p.amber),
+                ("emerald", p.emerald),
+                ("rose", p.rose),
+            ] {
+                let cr = ratio(lum(color), panel);
+                assert!(cr >= 4.5, "{}: {name} {:.2} < 4.5", t.id, cr);
+            }
+            for (name, acc) in explicit_accents {
+                let cr = ratio(lum(acc.color(p.dark)), panel);
+                assert!(cr >= 4.5, "{}: {name} {:.2} < 4.5", t.id, cr);
+            }
+
+            // 2. Interactive widget strokes in apply_palette and card_frame >= 3.0:1 against panel_tint.
+            apply_palette(&ctx, &p);
+            let egui_theme = if p.dark {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            };
+            let style = ctx.style_of(egui_theme);
+            let widgets = &style.visuals.widgets;
+            for (name, stroke_color) in [
+                (
+                    "widgets.inactive.bg_stroke",
+                    widgets.inactive.bg_stroke.color,
+                ),
+                ("widgets.hovered.bg_stroke", widgets.hovered.bg_stroke.color),
+                ("widgets.open.bg_stroke", widgets.open.bg_stroke.color),
+                ("widgets.active.bg_stroke", widgets.active.bg_stroke.color),
+                ("card_frame(false).stroke", card_frame(false).stroke.color),
+                ("card_frame(true).stroke", card_frame(true).stroke.color),
+            ] {
+                let composited = composite_over(stroke_color, p.panel_tint);
+                let cr = ratio(luminance(composited), panel);
+                assert!(cr >= 3.0, "{}: {name} {:.2} < 3.0", t.id, cr);
+            }
+
+            // 3. Default translucent glass composited over pure white and pure black scenes >= 4.5:1.
+            for (kind_name, kind) in [
+                ("panel", GlassKind::Panel),
+                ("dock", GlassKind::Dock),
+                ("toast", GlassKind::Toast),
+            ] {
+                let mat = glass_prefs.material_in(kind, &p);
+                for (scene_name, scene) in [("white", [1.0, 1.0, 1.0]), ("black", [0.0, 0.0, 0.0])]
+                {
+                    let surface = mix3(scene, mat.tint, mat.tint_cover.clamp(0.0, 1.0));
+                    let surface_lum = luminance(surface);
+                    let text_cr = ratio(lum(p.text), surface_lum);
+                    let text2_cr = ratio(lum(p.text2), surface_lum);
+                    assert!(
+                        text_cr >= 4.5,
+                        "{}: {kind_name} over {scene_name} text {:.2} < 4.5 (cover={:.2})",
+                        t.id,
+                        text_cr,
+                        mat.tint_cover
+                    );
+                    assert!(
+                        text2_cr >= 4.5,
+                        "{}: {kind_name} over {scene_name} text2 {:.2} < 4.5 (cover={:.2})",
+                        t.id,
+                        text2_cr,
+                        mat.tint_cover
+                    );
+                }
+            }
         }
     }
 
