@@ -7,7 +7,8 @@ use hive_core::{BoundaryMode, ParticleSnapshot};
 use wgpu::util::DeviceExt;
 
 use crate::camera::Camera3D;
-use crate::engine::GpuSimulation;
+use crate::engine::{GpuSimulation, MappedBufferGuard};
+use crate::limits::GpuLimitsValidator;
 use crate::types::{
     BackgroundUniformsGpu, BrushMode, CameraUniformsGpu, LineVertexGpu, SceneBackground,
     VisualOptions, VisualUniformsGpu,
@@ -458,8 +459,14 @@ impl SceneRenderer {
     }
 
     fn ensure_offscreen_size(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        let validator = GpuLimitsValidator::from_device(device);
+        let (w, h) = validator.clamp_offscreen_dimensions(width, height);
+        if w != width.max(1) || h != height.max(1) {
+            log::warn!(
+                "Clamped interactive offscreen render target from {width}x{height} to {w}x{h} (device max_texture_dimension_2d={})",
+                validator.limits().max_texture_dimension_2d
+            );
+        }
         if self.width == w && self.height == h {
             return;
         }
@@ -797,16 +804,14 @@ impl SceneRenderer {
     ) -> anyhow::Result<()> {
         let device = sim.device().clone();
         let queue = sim.queue().clone();
-        let w = width.max(1);
-        let h = height.max(1);
+        let validator = GpuLimitsValidator::from_device(&device);
+        let (padded_bpr, readback_size) = validator.validate_texture_export(width, height)?;
+        let w = width;
+        let h = height;
+        let unpadded_bpr = w * 4;
 
         let mut encoder = device.create_command_encoder(&Default::default());
         self.render_to_offscreen(&device, &queue, &mut encoder, sim, camera, visual, w, h);
-
-        let unpadded_bpr = w * 4;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
-        let readback_size = (padded_bpr as u64) * (h as u64);
 
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("png_readback_buffer"),
@@ -848,16 +853,16 @@ impl SceneRenderer {
             .context("PNG readback channel closed")?
             .context("Failed to map PNG readback buffer")?;
 
-        let mapped = slice
-            .get_mapped_range()
-            .context("Failed to map PNG staging buffer range")?;
-        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-        for row in 0..h as usize {
-            let start = row * (padded_bpr as usize);
-            pixels.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
-        }
-        drop(mapped);
-        staging.unmap();
+        let guard = MappedBufferGuard::new(&staging);
+        let pixels = guard.read(|mapped| {
+            let mut pixels = Vec::with_capacity((w as usize) * (h as usize) * 4);
+            for row in 0..h as usize {
+                let start = row * (padded_bpr as usize);
+                pixels.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
+            }
+            Ok(pixels)
+        })?;
+        drop(guard);
 
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {

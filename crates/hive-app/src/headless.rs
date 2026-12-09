@@ -52,10 +52,10 @@ impl SimBackend {
         }
     }
 
-    fn virial(&self) -> f32 {
+    fn virial(&self) -> Result<f32> {
         match self {
-            Self::Gpu(s) => s.readback_stats().sum_virial,
-            Self::Cpu(s) => s.stats().sum_virial,
+            Self::Gpu(s) => Ok(s.readback_stats()?.sum_virial),
+            Self::Cpu(s) => Ok(s.stats().sum_virial),
         }
     }
 
@@ -110,7 +110,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     if need_thermo_series || xyz_stride.is_some() {
         let snap0 = sim.snapshot();
         if need_thermo_series {
-            history.push(compute_thermo(&snap0, &cfg, sim.virial()));
+            history.push(compute_thermo(&snap0, &cfg, sim.virial()?));
             msd.sample(&snap0);
         }
         if xyz_stride.is_some() {
@@ -141,7 +141,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if need_snap {
             let snap = sim.snapshot();
             if need_thermo_series {
-                history.push(compute_thermo(&snap, &cfg, sim.virial()));
+                history.push(compute_thermo(&snap, &cfg, sim.virial()?));
                 msd.sample(&snap);
             }
             if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
@@ -154,7 +154,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     let final_snap = sim.snapshot();
-    let final_virial = sim.virial();
+    let final_virial = sim.virial()?;
     let wall_secs = t0.elapsed().as_secs_f64();
 
     if let Some(xyz_path) = &args.out_xyz {
@@ -288,7 +288,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
                 let dev_name = sim.adapter_name().to_string();
                 sim.step(5);
-                let _ = sim.readback_stats();
+                let _ = sim.readback_stats()?;
 
                 let t0 = Instant::now();
                 let mut rem = args.steps;
@@ -298,7 +298,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                     rem -= c as u64;
                 }
                 // Force full GPU completion before reading wall time
-                let _ = sim.readback_stats();
+                let _ = sim.readback_stats()?;
                 let secs = t0.elapsed().as_secs_f64();
 
                 let ms = secs * 1000.0;

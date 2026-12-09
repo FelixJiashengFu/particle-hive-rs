@@ -7,12 +7,14 @@ use hive_core::{
 };
 use wgpu::util::DeviceExt;
 
+use crate::limits::{GpuLimitError, GpuLimitsValidator};
 use crate::prefix_sum::{PrefixSumDispatch, PrefixSumPipeline};
 use crate::types::{
     BondInstanceGpu, DrawIndirectArgsGpu, ThermoStateGpu, VisualUniformsGpu, MAX_GPU_BONDS,
 };
 
 pub const BATCH_UNIFORM_SLOTS: usize = 64;
+pub const STATS_READBACK_SLOTS: usize = 2;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
@@ -96,8 +98,8 @@ pub struct ComputePipelines {
 }
 
 impl ComputePipelines {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let prefix_sum = PrefixSumPipeline::new(device, MAX_GRID_CELLS);
+    pub fn new(device: &wgpu::Device) -> anyhow::Result<Self> {
+        let prefix_sum = PrefixSumPipeline::new(device, MAX_GRID_CELLS)?;
         let sim_sz = Some(std::mem::size_of::<SimUniformsGpu>() as u64);
         let vis_sz = Some(std::mem::size_of::<VisualUniformsGpu>() as u64);
 
@@ -279,7 +281,7 @@ impl ComputePipelines {
             immediate_size: 0,
         });
 
-        Self {
+        Ok(Self {
             prefix_sum,
             zero_cells: make_compute_pipeline(device, "zero_cells", &pl_sh, &sh_mod, "zero_cells"),
             count_cells: make_compute_pipeline(
@@ -430,7 +432,7 @@ impl ComputePipelines {
             bgl_reactions,
             bgl_color,
             bgl_bonds,
-        }
+        })
     }
 }
 
@@ -466,7 +468,8 @@ pub struct GpuBuffers {
     pub partial_stats: wgpu::Buffer,
     pub partial_minmax: wgpu::Buffer,
     pub stats_out: wgpu::Buffer,
-    pub stats_readback: wgpu::Buffer,
+    pub stats_readback_sync: wgpu::Buffer,
+    pub stats_readback_ring: [wgpu::Buffer; STATS_READBACK_SLOTS],
     pub thermo_state: wgpu::Buffer,
 
     pub bond_instances: wgpu::Buffer,
@@ -492,7 +495,15 @@ impl GpuBuffers {
         species_count: usize,
         reaction_count: usize,
         total_cells: u32,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
+        let validator = GpuLimitsValidator::from_device(device);
+        validator.validate_simulation_workload(
+            particle_count,
+            species_count,
+            reaction_count,
+            total_cells,
+        )?;
+
         let particle_cap = particle_count.max(64);
         let species_cap = species_count.max(1);
         let reaction_cap = reaction_count.max(1);
@@ -500,11 +511,20 @@ impl GpuBuffers {
 
         let align = (device.limits().min_uniform_buffer_offset_alignment as u64).max(256);
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
-        let uniform_stride = align.max(sim_u_sz.div_ceil(align) * align);
+        let uniform_stride = align.max(sim_u_sz.div_ceil(align).checked_mul(align).ok_or(
+            GpuLimitError::Overflow {
+                context: "uniform_stride",
+            },
+        )?);
+        let uniform_ring_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            uniform_stride,
+            BATCH_UNIFORM_SLOTS as u64,
+            "sim_uniform_ring",
+        )?;
 
         let uniform_ring = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sim_uniform_ring"),
-            size: uniform_stride * (BATCH_UNIFORM_SLOTS as u64),
+            size: uniform_ring_bytes,
             usage: wgpu::BufferUsages::UNIFORM
                 | wgpu::BufferUsages::COPY_DST
                 | wgpu::BufferUsages::COPY_SRC,
@@ -536,10 +556,24 @@ impl GpuBuffers {
             })
         };
 
-        let p_bytes = (particle_cap * std::mem::size_of::<ParticleGpu>()) as u64;
-        let a_bytes = (particle_cap * std::mem::size_of::<AuxParticleGpu>()) as u64;
-        let c_bytes = (particle_cap * std::mem::size_of::<[f32; 4]>()) as u64;
-        let f_bytes = (particle_cap * 4) as u64;
+        let particle_cap_u64 = particle_cap as u64;
+        let p_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            particle_cap_u64,
+            std::mem::size_of::<ParticleGpu>() as u64,
+            "particles",
+        )?;
+        let a_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            particle_cap_u64,
+            std::mem::size_of::<AuxParticleGpu>() as u64,
+            "aux",
+        )?;
+        let c_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            particle_cap_u64,
+            std::mem::size_of::<[f32; 4]>() as u64,
+            "particle_colors",
+        )?;
+        let f_bytes =
+            GpuLimitsValidator::checked_buffer_bytes(particle_cap_u64, 4, "particle_scalars")?;
         let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
 
         let particles_a = mk_rw("particles_a", p_bytes, true);
@@ -551,37 +585,62 @@ impl GpuBuffers {
         let cluster_upload = mk_rw("cluster_upload", f_bytes, false);
         let virial = mk_rw("virial", f_bytes, false);
 
-        let grid_bytes = (MAX_GRID_CELLS as u64) * 4;
+        let grid_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            MAX_GRID_CELLS as u64,
+            4,
+            "spatial_grid_cells",
+        )?;
         let cell_counts = mk_rw("cell_counts", grid_bytes, true);
         let cell_offsets = mk_rw("cell_offsets", grid_bytes, true);
         let cell_cursor = mk_rw("cell_cursor", grid_bytes, false);
 
-        let species = mk_rw(
+        let species_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            species_cap as u64,
+            std::mem::size_of::<SpeciesGpu>() as u64,
             "species_buf",
-            (species_cap * std::mem::size_of::<SpeciesGpu>()) as u64,
-            false,
-        );
-        let pair_table = mk_rw(
+        )?;
+        let species = mk_rw("species_buf", species_bytes, false);
+
+        let pair_entries = (species_cap as u64).checked_mul(species_cap as u64).ok_or(
+            GpuLimitError::Overflow {
+                context: "pair_table_entries",
+            },
+        )?;
+        let pair_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            pair_entries,
+            std::mem::size_of::<PairInteractionGpu>() as u64,
             "pair_table_buf",
-            (species_cap * species_cap * std::mem::size_of::<PairInteractionGpu>()) as u64,
-            false,
-        );
-        let reactions = mk_rw(
+        )?;
+        let pair_table = mk_rw("pair_table_buf", pair_bytes, false);
+
+        let reaction_bytes = GpuLimitsValidator::checked_buffer_bytes(
+            reaction_cap as u64,
+            std::mem::size_of::<ReactionRuleGpu>() as u64,
             "reactions_buf",
-            (reaction_cap * std::mem::size_of::<ReactionRuleGpu>()) as u64,
-            false,
-        );
+        )?;
+        let reactions = mk_rw("reactions_buf", reaction_bytes, false);
         let reaction_claims = mk_rw("reaction_claims", f_bytes, false);
 
-        let partial_stats = mk_rw("partial_stats", num_wg_256 * 16, false);
-        let partial_minmax = mk_rw("partial_minmax", num_wg_256 * 8, false);
+        let partial_stats_bytes =
+            GpuLimitsValidator::checked_buffer_bytes(num_wg_256, 16, "partial_stats")?;
+        let partial_minmax_bytes =
+            GpuLimitsValidator::checked_buffer_bytes(num_wg_256, 8, "partial_minmax")?;
+        let partial_stats = mk_rw("partial_stats", partial_stats_bytes, false);
+        let partial_minmax = mk_rw("partial_minmax", partial_minmax_bytes, false);
         let stats_out = mk_rw("stats_out", std::mem::size_of::<GpuStatsOut>() as u64, true);
-        let stats_readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stats_readback"),
-            size: std::mem::size_of::<GpuStatsOut>() as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let mk_stats_readback = |label: &str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: std::mem::size_of::<GpuStatsOut>() as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let stats_readback_sync = mk_stats_readback("stats_readback_sync");
+        let stats_readback_ring = [
+            mk_stats_readback("stats_readback_ring_0"),
+            mk_stats_readback("stats_readback_ring_1"),
+        ];
         let thermo_state = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("thermo_state"),
             contents: bytemuck::bytes_of(&ThermoStateGpu::default()),
@@ -902,9 +961,9 @@ impl GpuBuffers {
             &cell_counts,
             &cell_offsets,
             cell_cap,
-        );
+        )?;
 
-        Self {
+        Ok(Self {
             particle_cap,
             species_cap,
             reaction_cap,
@@ -931,7 +990,8 @@ impl GpuBuffers {
             partial_stats,
             partial_minmax,
             stats_out,
-            stats_readback,
+            stats_readback_sync,
+            stats_readback_ring,
             thermo_state,
             bond_instances,
             bond_indirect,
@@ -944,7 +1004,7 @@ impl GpuBuffers {
             bg_color,
             bg_bonds,
             prefix_sum_dispatch,
-        }
+        })
     }
 
     pub fn refresh_prefix_sum_count(
@@ -953,14 +1013,26 @@ impl GpuBuffers {
         queue: &wgpu::Queue,
         pipelines: &mut ComputePipelines,
         total_cells: u32,
-    ) {
-        self.total_cells = total_cells.clamp(1, MAX_GRID_CELLS);
-        self.prefix_sum_dispatch = pipelines.prefix_sum.prepare_bind_groups(
+    ) -> anyhow::Result<()> {
+        if total_cells > MAX_GRID_CELLS {
+            return Err(GpuLimitError::GridCellsExceeded {
+                requested: total_cells,
+                max_supported: MAX_GRID_CELLS,
+            }
+            .into());
+        }
+        let cell_cap = total_cells.max(1);
+        let validator = GpuLimitsValidator::from_device(device);
+        validator.validate_dispatch_1d("spatial_hash_cells", cell_cap, 64)?;
+        let dispatch = pipelines.prefix_sum.prepare_bind_groups(
             device,
             queue,
             &self.cell_counts,
             &self.cell_offsets,
-            self.total_cells,
-        );
+            cell_cap,
+        )?;
+        self.total_cells = cell_cap;
+        self.prefix_sum_dispatch = dispatch;
+        Ok(())
     }
 }

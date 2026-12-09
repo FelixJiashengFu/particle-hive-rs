@@ -706,7 +706,9 @@ pub fn show_status_bar(
             ui.horizontal(|ui| {
                 ui.set_height(22.0);
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let (dot, label) = if let Some(rec) = &state.recording {
+                let (dot, label) = if state.gpu_fault.is_some() {
+                    (rose(), lang.tr("GPU 故障", "GPU Fault").to_string())
+                } else if let Some(rec) = &state.recording {
                     (rose(), format!("REC {}", rec.frames_written))
                 } else if state.paused {
                     (amber(), lang.tr("已暂停", "Paused").to_string())

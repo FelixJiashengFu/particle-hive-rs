@@ -92,17 +92,24 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
         let [w, h] = screen.size_in_pixels;
         let (w, h) = (w.max(1), h.max(1));
         if let Some(gpu) = callback_resources.get_mut::<StudioGpu>() {
-            if let Ok(mut sim) = self.sim.lock() {
-                gpu.scene.render_to_offscreen(
-                    device,
-                    queue,
-                    egui_encoder,
-                    &mut sim,
-                    &self.camera,
-                    &self.visual,
-                    w,
-                    h,
-                );
+            match self.sim.lock() {
+                Ok(mut sim) => {
+                    gpu.scene.render_to_offscreen(
+                        device,
+                        queue,
+                        egui_encoder,
+                        &mut sim,
+                        &self.camera,
+                        &self.visual,
+                        w,
+                        h,
+                    );
+                }
+                Err(poisoned) => {
+                    log::error!(
+                        "GPU simulation mutex poisoned during ScenePaintCallback::prepare: {poisoned}"
+                    );
+                }
             }
             let frame = GlassFrame {
                 target_px: [w, h],
@@ -183,6 +190,8 @@ pub struct StudioApp {
     analytics: AnalyticsCache,
     cached_snapshot: Option<ParticleSnapshot>,
     last_stats: GpuStatsOut,
+    last_telemetry: (u64, f64, usize),
+    pending_analytics_snapshot: bool,
     last_spawn_time: Instant,
     last_analytics_poll: Instant,
     last_inspect_poll: Instant,
@@ -314,7 +323,12 @@ impl StudioApp {
             state.seed,
         )?;
         let snap = sim.readback_snapshot();
-        let stats = sim.readback_stats();
+        let stats = sim.readback_stats()?;
+        let initial_telemetry = (
+            sim.step_count(),
+            sim.sim_time(),
+            sim.particle_count() as usize,
+        );
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);
         }
@@ -374,6 +388,8 @@ impl StudioApp {
             analytics,
             cached_snapshot: Some(snap),
             last_stats: stats,
+            last_telemetry: initial_telemetry,
+            pending_analytics_snapshot: false,
             last_spawn_time: Instant::now(),
             last_analytics_poll: Instant::now(),
             last_inspect_poll: Instant::now(),
@@ -414,12 +430,40 @@ impl StudioApp {
         ov
     }
 
+    fn with_gpu_sim<R>(
+        &mut self,
+        context: &str,
+        f: impl FnOnce(&mut GpuSimulation) -> R,
+    ) -> Option<R> {
+        let mut guard = lock_gpu_sim_with_state(&self.gpu_sim, &mut self.state, context)?;
+        Some(f(&mut guard))
+    }
+
+    fn recover_poisoned_sim(&mut self, cfg: &hive_core::SimulationConfig) -> Result<()> {
+        let rs = self
+            .render_state
+            .as_ref()
+            .context("Cannot recover GPU simulation: render_state unavailable")?;
+        let new_sim = GpuSimulation::new_with_device(
+            Arc::new(rs.device.clone()),
+            Arc::new(rs.queue.clone()),
+            cfg,
+            self.state.seed,
+        )?;
+        self.gpu_sim = Arc::new(Mutex::new(new_sim));
+        self.state.gpu_fault = None;
+        self.pending_analytics_snapshot = false;
+        Ok(())
+    }
+
     fn sync_overrides_to_gpu(&mut self) {
-        let step = self.gpu_sim.lock().map(|s| s.step_count()).unwrap_or(0);
+        let Some(step) = self.with_gpu_sim("sync_overrides_step", |s| s.step_count()) else {
+            return;
+        };
         let ov = self.effective_overrides_for_gpu(step);
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        self.with_gpu_sim("sync_overrides", |sim| {
             sim.update_overrides(&ov);
-        }
+        });
     }
 
     /// Fresh analytics for a just-(re)initialised simulation: thermo, MSD origin and velocity
@@ -451,58 +495,161 @@ impl StudioApp {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         reset_camera: bool,
-    ) {
+    ) -> bool {
         let lang = self.state.lang;
         match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed, lang) {
             Ok(mut new_state) => {
                 self.state.carry_interface_to(&mut new_state);
-                self.state = new_state;
-                let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
-                    sim.update_overrides(&RuntimeOverrides::default());
-                    sim.reload_config(&self.state.effective_config, self.state.seed);
-                    Some((sim.readback_snapshot(), sim.readback_stats()))
+                if self.gpu_sim.is_poisoned() {
+                    if let Err(err) = self.recover_poisoned_sim(&new_state.effective_config) {
+                        self.state.set_status(
+                            format!(
+                                "{}: {err}",
+                                lang.tr("GPU 重新加载失败", "Failed to reload GPU simulation")
+                            ),
+                            true,
+                        );
+                        return false;
+                    }
                 } else {
-                    None
-                };
-                if let Some((snap, stats)) = snap_stats {
-                    self.restart_analytics(&snap, stats);
+                    let cfg = new_state.effective_config.clone();
+                    let seed = new_state.seed;
+                    let reload_res = self.with_gpu_sim("reload_config", |sim| {
+                        sim.update_overrides(&RuntimeOverrides::default());
+                        sim.reload_config(&cfg, seed)
+                    });
+                    match reload_res {
+                        Some(Ok(())) => {}
+                        Some(Err(err)) => {
+                            self.state.set_status(
+                                format!(
+                                    "{}: {err}",
+                                    lang.tr("GPU 配置超出限制", "Simulation exceeds GPU limits")
+                                ),
+                                true,
+                            );
+                            return false;
+                        }
+                        None => return false,
+                    }
+                }
+
+                self.state = new_state;
+                self.pending_analytics_snapshot = false;
+                let snap_stats = self.with_gpu_sim("reload_initial_readback", |sim| {
+                    let telem = (
+                        sim.step_count(),
+                        sim.sim_time(),
+                        sim.particle_count() as usize,
+                    );
+                    (sim.readback_snapshot(), sim.readback_stats(), telem)
+                });
+                if let Some((snap, stats_res, telem)) = snap_stats {
+                    self.last_telemetry = telem;
+                    match stats_res {
+                        Ok(stats) => self.restart_analytics(&snap, stats),
+                        Err(err) => {
+                            log::error!("Initial stats readback failed after reload: {err}");
+                            self.state.set_status(
+                                format!(
+                                    "{}: {err}",
+                                    lang.tr("统计回读失败", "Stats readback failed")
+                                ),
+                                true,
+                            );
+                            self.restart_analytics(&snap, GpuStatsOut::default());
+                        }
+                    }
                     self.cached_snapshot = Some(snap);
                 }
                 if reset_camera {
                     self.frame_camera(CameraPreset::AutoFit, false);
                     self.pending_fit = true;
                 }
+                true
             }
             Err(err) => {
                 self.state.set_status(
                     format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
                     true,
                 );
+                false
             }
         }
     }
 
     fn load_preset(&mut self, preset: &'static PresetInfo) {
-        self.reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true);
-        let lang = self.state.lang;
-        let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
-        self.state.notify(
-            format!("{}: {title}", lang.tr("已载入", "Loaded")),
-            ToastKind::Success,
-        );
+        if self.reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true) {
+            let lang = self.state.lang;
+            let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
+            self.state.notify(
+                format!("{}: {title}", lang.tr("已载入", "Loaded")),
+                ToastKind::Success,
+            );
+        }
     }
 
     fn reset_simulation(&mut self) {
         let cfg = self.state.base_config.clone();
         let ov = self.effective_overrides_for_gpu(0);
-        let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
-            sim.update_overrides(&ov);
-            sim.reload_config(&cfg, self.state.seed);
-            Some((sim.readback_snapshot(), sim.readback_stats()))
+        let lang = self.state.lang;
+
+        if self.gpu_sim.is_poisoned() {
+            let effective = cfg.apply_overrides(&ov);
+            if let Err(err) = self.recover_poisoned_sim(&effective) {
+                self.state.set_status(
+                    format!("{}: {err}", lang.tr("GPU 重置失败", "GPU reset failed")),
+                    true,
+                );
+                return;
+            }
         } else {
-            None
-        };
-        if let Some((snap, stats)) = snap_stats {
+            let seed = self.state.seed;
+            let reload_res = self.with_gpu_sim("reset_simulation", |sim| {
+                sim.update_overrides(&ov);
+                sim.reload_config(&cfg, seed)
+            });
+            match reload_res {
+                Some(Ok(())) => {}
+                Some(Err(err)) => {
+                    self.state.set_status(
+                        format!(
+                            "{}: {err}",
+                            lang.tr("模拟重置失败", "Simulation reset failed")
+                        ),
+                        true,
+                    );
+                    return;
+                }
+                None => return,
+            }
+        }
+
+        self.pending_analytics_snapshot = false;
+        let snap_stats = self.with_gpu_sim("reset_initial_readback", |sim| {
+            let telem = (
+                sim.step_count(),
+                sim.sim_time(),
+                sim.particle_count() as usize,
+            );
+            (sim.readback_snapshot(), sim.readback_stats(), telem)
+        });
+        if let Some((snap, stats_res, telem)) = snap_stats {
+            self.last_telemetry = telem;
+            let stats = match stats_res {
+                Ok(s) => s,
+                Err(err) => {
+                    log::error!("Stats readback failed after reset: {err}");
+                    self.state.set_status(
+                        format!(
+                            "{}: {err}",
+                            lang.tr("统计回读失败", "Stats readback failed")
+                        ),
+                        true,
+                    );
+                    GpuStatsOut::default()
+                }
+            };
             self.restart_analytics(&snap, stats);
             if self.state.analytics.auto_order && snap.len() <= 12_000 {
                 let ord = compute_order_metrics(&snap, None);
@@ -522,10 +669,33 @@ impl StudioApp {
     }
 
     fn step_once(&mut self) {
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        let lang = self.state.lang;
+        let stepped = self.with_gpu_sim("step_once", |sim| {
             sim.step(1);
-            self.last_stats = sim.readback_stats();
+            let stats_res = sim.readback_stats();
             let snap = sim.readback_snapshot();
+            let telem = (
+                sim.step_count(),
+                sim.sim_time(),
+                sim.particle_count() as usize,
+            );
+            (stats_res, snap, telem)
+        });
+        if let Some((stats_res, snap, telem)) = stepped {
+            self.last_telemetry = telem;
+            match stats_res {
+                Ok(stats) => self.last_stats = stats,
+                Err(err) => {
+                    log::error!("GPU stats readback failed during step_once: {err}");
+                    self.state.set_status(
+                        format!(
+                            "{}: {err}",
+                            lang.tr("统计回读失败", "Stats readback failed")
+                        ),
+                        true,
+                    );
+                }
+            }
             self.analytics.thermo_history.push(compute_thermo(
                 &snap,
                 &self.state.effective_config,
@@ -575,9 +745,10 @@ impl StudioApp {
             || self.state.selected_orig_id.is_some();
         if need_order && (snap.len() <= 12_000 || force_heavy) {
             let ord = compute_order_metrics(snap, None);
-            if let Ok(mut sim) = self.gpu_sim.lock() {
-                sim.upload_order_params(&ord.primary_by_orig_id(snap));
-            }
+            let order_vals = ord.primary_by_orig_id(snap);
+            self.with_gpu_sim("upload_order_params", |sim| {
+                sim.upload_order_params(&order_vals);
+            });
             self.analytics.set_order(ord, snap);
         }
 
@@ -604,9 +775,9 @@ impl StudioApp {
                 min_points: self.state.analytics.dbscan_min_points,
             },
         );
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        self.with_gpu_sim("upload_clusters", |sim| {
             sim.upload_clusters(&res.assignments_by_orig_id);
-        }
+        });
         self.analytics.clusters = Some(res);
     }
 
@@ -671,19 +842,21 @@ impl StudioApp {
         cam
     }
 
-    fn render_scene_png(&self, path: &Path, size: [u32; 2]) -> Result<()> {
+    fn render_scene_png(&mut self, path: &Path, size: [u32; 2]) -> Result<()> {
         let vis = self.build_visual_options(None);
         let camera = self.export_camera();
-        let rs = self.render_state.as_ref().context("No render_state")?;
+        let rs = self
+            .render_state
+            .as_ref()
+            .context("No render_state")?
+            .clone();
         let mut guard = rs.renderer.write();
         let gpu = guard
             .callback_resources
             .get_mut::<StudioGpu>()
             .context("Studio GPU resources missing")?;
-        let mut sim = self
-            .gpu_sim
-            .lock()
-            .map_err(|_| anyhow::anyhow!("GPU simulation locked"))?;
+        let mut sim = lock_gpu_sim_with_state(&self.gpu_sim, &mut self.state, "render_scene_png")
+            .context("GPU simulation mutex is poisoned")?;
         gpu.scene
             .render_to_png(&mut sim, &camera, &vis, size[0], size[1], path)
     }
@@ -737,9 +910,7 @@ impl StudioApp {
             .set_file_name("particles.xyz")
             .save_file()
         {
-            let snap = if let Ok(sim) = self.gpu_sim.lock() {
-                sim.readback_snapshot()
-            } else {
+            let Some(snap) = self.with_gpu_sim("export_xyz", |sim| sim.readback_snapshot()) else {
                 return;
             };
             match save_xyz(&path, &snap, &self.state.effective_config, false) {
@@ -782,9 +953,7 @@ impl StudioApp {
             .set_file_name("summary.json")
             .save_file()
         {
-            let snap = if let Ok(sim) = self.gpu_sim.lock() {
-                sim.readback_snapshot()
-            } else {
+            let Some(snap) = self.with_gpu_sim("export_json", |sim| sim.readback_snapshot()) else {
                 return;
             };
             let summary = build_summary_json(&SummaryContext {
@@ -1206,7 +1375,13 @@ impl StudioApp {
         let lang = self.state.lang;
         match action {
             StudioAction::None => {}
-            StudioAction::TogglePlay => self.state.paused = !self.state.paused,
+            StudioAction::TogglePlay => {
+                if self.state.gpu_fault.is_some() {
+                    self.state.paused = true;
+                } else {
+                    self.state.paused = !self.state.paused;
+                }
+            }
             StudioAction::StepOnce => self.step_once(),
             StudioAction::ResetSim => self.reset_simulation(),
             StudioAction::PassesChanged => self.sync_overrides_to_gpu(),
@@ -1321,9 +1496,10 @@ impl StudioApp {
         match self.state.visuals.color_mode {
             ColorModeChoice::Order => {
                 let ord = compute_order_metrics(&snap, None);
-                if let Ok(mut sim) = self.gpu_sim.lock() {
-                    sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-                }
+                let vals = ord.primary_by_orig_id(&snap);
+                self.with_gpu_sim("color_mode_order", |sim| {
+                    sim.upload_order_params(&vals);
+                });
                 self.analytics.set_order(ord, &snap);
             }
             ColorModeChoice::Cluster => self.run_dbscan_on_snapshot(&snap),
@@ -1674,32 +1850,33 @@ impl StudioApp {
                 self.analytics.energy_reference = None;
             }
             AnalyticsAction::RefreshDistributions => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                let snap_opt =
+                    self.with_gpu_sim("refresh_distributions", |sim| sim.readback_snapshot());
                 if let Some(snap) = snap_opt {
                     self.refresh_analytics_from_snapshot(&snap, true);
                     self.cached_snapshot = Some(snap);
                 }
             }
             AnalyticsAction::ResetMsd => {
-                if let Ok(sim) = self.gpu_sim.lock() {
-                    let snap = sim.readback_snapshot();
+                if let Some(snap) = self.with_gpu_sim("reset_msd", |sim| sim.readback_snapshot()) {
                     self.analytics.msd_tracker.reset(&snap);
                     self.cached_snapshot = Some(snap);
                 }
             }
             AnalyticsAction::ComputeOrder => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                let snap_opt = self.with_gpu_sim("compute_order", |sim| sim.readback_snapshot());
                 if let Some(snap) = snap_opt {
                     let ord = compute_order_metrics(&snap, None);
-                    if let Ok(mut sim) = self.gpu_sim.lock() {
-                        sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-                    }
+                    let vals = ord.primary_by_orig_id(&snap);
+                    self.with_gpu_sim("upload_order_params", |sim| {
+                        sim.upload_order_params(&vals);
+                    });
                     self.analytics.set_order(ord, &snap);
                     self.cached_snapshot = Some(snap);
                 }
             }
             AnalyticsAction::ComputeClusters => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                let snap_opt = self.with_gpu_sim("compute_clusters", |sim| sim.readback_snapshot());
                 if let Some(snap) = snap_opt {
                     self.run_dbscan_on_snapshot(&snap);
                     self.cached_snapshot = Some(snap);
@@ -1827,11 +2004,17 @@ impl StudioApp {
                             if resp.clicked()
                                 || self.last_spawn_time.elapsed() >= Duration::from_millis(45)
                             {
-                                if let Ok(mut sim) = self.gpu_sim.lock() {
-                                    sim.spawn_particle(
-                                        self.state.spawn_species_idx,
-                                        hit,
-                                        [0.0, 0.0, 0.0],
+                                let species_idx = self.state.spawn_species_idx;
+                                if let Some(Err(err)) = self.with_gpu_sim("spawn_particle", |sim| {
+                                    sim.spawn_particle(species_idx, hit, [0.0, 0.0, 0.0])
+                                }) {
+                                    let lang = self.state.lang;
+                                    self.state.set_status(
+                                        format!(
+                                            "{}: {err}",
+                                            lang.tr("粒子生成失败", "Failed to spawn particle")
+                                        ),
+                                        true,
                                     );
                                 }
                                 self.last_spawn_time = Instant::now();
@@ -1851,9 +2034,9 @@ impl StudioApp {
             }
         }
 
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        self.with_gpu_sim("set_brush", |sim| {
             sim.set_brush(active_brush);
-        }
+        });
 
         let drag = resp.drag_delta();
         if resp.dragged_by(egui::PointerButton::Secondary)
@@ -1900,7 +2083,7 @@ impl StudioApp {
                     ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                     ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
                 ];
-                let snap = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                let snap = self.with_gpu_sim("pick_particle", |sim| sim.readback_snapshot());
                 if let Some(snap) = snap {
                     let picked = self.camera.pick_particle(
                         uv,
@@ -2031,35 +2214,87 @@ impl eframe::App for StudioApp {
         let mut action = self.process_global_inputs(&ctx);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
-        // 1. Advance the simulation.
+        // 1. Advance the simulation and drive the non-blocking stats readback ring.
         let mut passes_executed = 0u32;
-        if !self.state.paused {
+        if !self.state.paused && self.state.gpu_fault.is_none() {
             if self.state.annealing_enabled && self.state.annealing_stages_dirty {
                 self.sync_overrides_to_gpu();
             }
             let passes = self.state.effective_config.simulation.passes_per_frame;
-            if let Ok(mut sim) = self.gpu_sim.lock() {
+            if let Some(stats_poll) = self.with_gpu_sim("simulation_step", |sim| {
                 sim.step(passes);
+                sim.submit_stats_readback();
+                sim.poll_stats_readback()
+            }) {
                 passes_executed = passes;
-                self.last_stats = sim.readback_stats();
+                match stats_poll {
+                    Ok(Some(stats)) => self.last_stats = stats,
+                    Ok(None) => {}
+                    Err(err) => {
+                        log::error!("Non-blocking GPU stats readback failed: {err}");
+                        let lang = self.state.lang;
+                        self.state.set_status(
+                            format!(
+                                "{}: {err}",
+                                lang.tr("GPU 统计回读失败", "GPU stats readback failed")
+                            ),
+                            true,
+                        );
+                    }
+                }
             }
-            ctx.request_repaint();
+            if !self.state.paused {
+                ctx.request_repaint();
+            }
         }
         if self.state.record_frame_timing(passes_executed) {
             self.sync_overrides_to_gpu();
         }
 
-        let (cur_step, cur_time, cur_count) = if let Ok(sim) = self.gpu_sim.lock() {
-            (
-                sim.step_count(),
-                sim.sim_time(),
-                sim.particle_count() as usize,
-            )
+        let (cur_step, cur_time, cur_count) = if let Some(telem) =
+            self.with_gpu_sim("read_telemetry", |sim| {
+                (
+                    sim.step_count(),
+                    sim.sim_time(),
+                    sim.particle_count() as usize,
+                )
+            }) {
+            self.last_telemetry = telem;
+            telem
         } else {
-            (0, 0.0, 0)
+            self.last_telemetry
         };
 
-        // 2. Throttled snapshot readback for the inspector, follow-cam and analytics.
+        // 2. Non-blocking throttled snapshot readback for the inspector, follow-cam and analytics.
+        if let Some(poll_res) =
+            self.with_gpu_sim("poll_snapshot", |sim| sim.poll_snapshot_readback())
+        {
+            match poll_res {
+                Ok(Some(snap)) => {
+                    if self.pending_analytics_snapshot {
+                        self.refresh_analytics_from_snapshot(&snap, false);
+                        self.last_analytics_poll = Instant::now();
+                        self.pending_analytics_snapshot = false;
+                    }
+                    self.last_inspect_poll = Instant::now();
+                    self.cached_snapshot = Some(snap);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    log::error!("Non-blocking GPU snapshot readback failed: {err}");
+                    self.pending_analytics_snapshot = false;
+                    let lang = self.state.lang;
+                    self.state.set_status(
+                        format!(
+                            "{}: {err}",
+                            lang.tr("GPU 快照回读失败", "GPU snapshot readback failed")
+                        ),
+                        true,
+                    );
+                }
+            }
+        }
+
         let analytics_interval = if cur_count > 20_000 {
             Duration::from_millis(450)
         } else {
@@ -2070,16 +2305,29 @@ impl eframe::App for StudioApp {
             && self.last_inspect_poll.elapsed() >= Duration::from_millis(50);
         let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
             && self.last_analytics_poll.elapsed() >= analytics_interval;
-        if need_inspect_live || need_periodic_analytics {
-            let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-            if let Some(snap) = snap_opt {
-                if need_periodic_analytics {
-                    self.refresh_analytics_from_snapshot(&snap, false);
-                    self.last_analytics_poll = Instant::now();
+        if (need_inspect_live || need_periodic_analytics) && self.state.gpu_fault.is_none() {
+            if let Some(req_res) =
+                self.with_gpu_sim("request_snapshot", |sim| sim.request_snapshot_readback())
+            {
+                match req_res {
+                    Ok(true) => {
+                        if need_periodic_analytics {
+                            self.pending_analytics_snapshot = true;
+                        }
+                        ctx.request_repaint();
+                    }
+                    Ok(false) => {}
+                    Err(err) => {
+                        log::error!("Failed to initiate non-blocking snapshot readback: {err}");
+                    }
                 }
-                self.last_inspect_poll = Instant::now();
-                self.cached_snapshot = Some(snap);
             }
+        }
+        if self
+            .with_gpu_sim("check_pending_snapshot", |sim| sim.has_pending_snapshot())
+            .unwrap_or(false)
+        {
+            ctx.request_repaint();
         }
 
         // 3. Layout and the floating glass chrome.
@@ -2104,6 +2352,40 @@ impl eframe::App for StudioApp {
 
         self.show_panels(&ctx, &layout, cur_step);
         action = action.or(dock::show_top_bar(&ctx, &mut self.state, &layout));
+        if let Some(fault_msg) = self.state.gpu_fault.clone() {
+            let lang = self.state.lang;
+            let banner_pos = Pos2::new(
+                layout.screen.center().x,
+                layout.screen.top() + dock::MARGIN + dock::BAR_HEIGHT + 10.0,
+            );
+            let reset_clicked = glass::floating(
+                &ctx,
+                egui::Id::unique("gpu_fault_banner"),
+                egui::Align2::CENTER_TOP,
+                banner_pos,
+                GlassKind::Dock,
+                None,
+                egui::Margin::symmetric(14, 8),
+                1.0,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.label(
+                            egui::RichText::new(fault_msg)
+                                .size(12.5)
+                                .strong()
+                                .color(crate::ui::theme::rose()),
+                        );
+                        ui.button(lang.tr("重置模拟", "Reset Simulation")).clicked()
+                    })
+                    .inner
+                },
+            )
+            .inner;
+            if reset_clicked {
+                action = action.or(StudioAction::ResetSim);
+            }
+        }
         let (rail_action, rail_rect) = dock::show_tool_rail(&ctx, &mut self.state, &layout);
         action = action.or(rail_action);
         let has_selection = self.state.selected_orig_id.is_some();
@@ -2213,6 +2495,29 @@ impl eframe::App for StudioApp {
     }
 }
 
+fn lock_gpu_sim_with_state<'a, T>(
+    gpu_sim: &'a Mutex<T>,
+    state: &mut StudioState,
+    context: &str,
+) -> Option<std::sync::MutexGuard<'a, T>> {
+    match gpu_sim.lock() {
+        Ok(guard) => Some(guard),
+        Err(poisoned) => {
+            log::error!("GPU simulation mutex poisoned during `{context}`: {poisoned}");
+            state.paused = true;
+            if state.gpu_fault.is_none() {
+                let notice = state.lang.tr(
+                    "GPU 模拟发生异常（状态锁已损坏），已自动暂停。请点击重置或重新加载配置。",
+                    "GPU simulation fault (mutex poisoned); playback paused. Reset or reload the simulation to recover.",
+                );
+                state.gpu_fault = Some(notice.to_string());
+                state.set_status(notice.to_string(), true);
+            }
+            None
+        }
+    }
+}
+
 fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     let w = img.width() as u32;
     let h = img.height() as u32;
@@ -2278,5 +2583,48 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    #[test]
+    fn poisoned_gpu_sim_mutex_pauses_playback_and_sets_visible_error_state() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::En,
+        )
+        .expect("valid preset");
+        assert!(!state.paused);
+        assert!(state.gpu_fault.is_none());
+
+        let mutex = Arc::new(Mutex::new(123u32));
+        let mutex_clone = Arc::clone(&mutex);
+        let _ = std::thread::spawn(move || {
+            let _guard = mutex_clone.lock().unwrap();
+            panic!("simulated GPU panic holding mutex");
+        })
+        .join();
+        assert!(mutex.is_poisoned());
+
+        let guard = lock_gpu_sim_with_state(&mutex, &mut state, "simulation_step");
+        assert!(guard.is_none(), "poisoned mutex must not return a guard");
+        assert!(
+            state.paused,
+            "poisoned gpu_sim mutex must pause simulation playback"
+        );
+        let fault = state
+            .gpu_fault
+            .as_deref()
+            .expect("poisoned gpu_sim mutex must set a persistent error state");
+        assert!(
+            fault.contains("poisoned") || fault.contains("fault"),
+            "unexpected fault notice: {fault}"
+        );
+        assert!(
+            !state.toasts.is_empty(),
+            "poisoned gpu_sim mutex must also surface an error toast"
+        );
     }
 }

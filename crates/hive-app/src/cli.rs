@@ -4,6 +4,25 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 
 use crate::ui::i18n::UiLang;
 
+/// Minimum allowed image width/height in pixels for CLI `run` and `render`.
+pub const MIN_RENDER_DIMENSION: u32 = 1;
+/// Maximum allowed image width/height in pixels for CLI `run` and `render`.
+pub const MAX_RENDER_DIMENSION: u32 = 16_384;
+
+fn parse_render_dimension(s: &str) -> Result<u32, String> {
+    let value: u32 = s.parse().map_err(|_| {
+        format!(
+            "invalid dimension `{s}` (allowed range: {MIN_RENDER_DIMENSION}..={MAX_RENDER_DIMENSION})"
+        )
+    })?;
+    if !(MIN_RENDER_DIMENSION..=MAX_RENDER_DIMENSION).contains(&value) {
+        return Err(format!(
+            "dimension {value} is out of bounds (allowed range: {MIN_RENDER_DIMENSION}..={MAX_RENDER_DIMENSION})"
+        ));
+    }
+    Ok(value)
+}
+
 /// GUI interface language override.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LangChoice {
@@ -276,11 +295,11 @@ pub struct RunArgs {
     pub render_png: Option<PathBuf>,
 
     /// Output image width when `--render-png` is specified
-    #[arg(long, default_value_t = 1280)]
+    #[arg(long, default_value_t = 1280, value_parser = parse_render_dimension)]
     pub width: u32,
 
     /// Output image height when `--render-png` is specified
-    #[arg(long, default_value_t = 720)]
+    #[arg(long, default_value_t = 720, value_parser = parse_render_dimension)]
     pub height: u32,
 
     /// Write an Extended XYZ frame every K steps (default: final frame only)
@@ -334,11 +353,11 @@ pub struct RenderArgs {
     pub out: PathBuf,
 
     /// Output image width in pixels
-    #[arg(long, default_value_t = 1440)]
+    #[arg(long, default_value_t = 1440, value_parser = parse_render_dimension)]
     pub width: u32,
 
     /// Output image height in pixels
-    #[arg(long, default_value_t = 900)]
+    #[arg(long, default_value_t = 900, value_parser = parse_render_dimension)]
     pub height: u32,
 
     /// Particle coloring mode
@@ -614,5 +633,38 @@ mod tests {
 
         let cli2 = Cli::try_parse_from(["particle-hive-rs", "presets"]).expect("parse presets");
         assert!(matches!(cli2.command, Some(Command::Presets)));
+    }
+
+    #[test]
+    fn run_and_render_reject_zero_or_oversized_dimensions_with_limit_message() {
+        let oversized = (MAX_RENDER_DIMENSION + 1).to_string();
+        let max_str = MAX_RENDER_DIMENSION.to_string();
+
+        for (subcmd, extra) in [
+            ("run", vec!["--preset", "01_morse_liquids"]),
+            (
+                "render",
+                vec!["--preset", "01_morse_liquids", "--out", "x.png"],
+            ),
+        ] {
+            for (flag, bad_val) in [
+                ("--width", "0"),
+                ("--height", "0"),
+                ("--width", oversized.as_str()),
+                ("--height", oversized.as_str()),
+            ] {
+                let mut argv = vec!["particle-hive-rs", subcmd];
+                argv.extend_from_slice(&extra);
+                argv.push(flag);
+                argv.push(bad_val);
+                let err = Cli::try_parse_from(argv)
+                    .expect_err(&format!("{subcmd} {flag} {bad_val} must be rejected"));
+                let msg = err.to_string();
+                assert!(
+                    msg.contains(&max_str),
+                    "expected error message to include allowed limit {max_str}, got: {msg}"
+                );
+            }
+        }
     }
 }

@@ -49,7 +49,7 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
     let cpu_snap = cpu.snapshot();
     let gpu_snap = gpu.readback_snapshot();
     let cpu_stats = cpu.stats();
-    let gpu_stats = gpu.readback_stats();
+    let gpu_stats = gpu.readback_stats().unwrap();
 
     let n = cpu_snap.len();
     // Map CPU snapshot by orig_id (CpuSimulation keeps cell-sorted order)
@@ -115,7 +115,7 @@ interactions:
         let mut gpu = GpuSimulation::new_headless(&cfg, 42).unwrap();
         gpu.step(25);
         let snap = gpu.readback_snapshot();
-        let stats = gpu.readback_stats();
+        let stats = gpu.readback_stats().unwrap();
         assert_eq!(snap.len(), count as usize);
         assert!(
             stats.sum_ke.is_finite() && stats.sum_pe.is_finite() && stats.sum_virial.is_finite()
@@ -176,10 +176,10 @@ interactions:
 "#;
     let cfg = parse_yaml_config(nve_yaml).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 777).unwrap();
-    let s0 = gpu.readback_stats();
+    let s0 = gpu.readback_stats().unwrap();
     let e0 = s0.sum_ke + s0.sum_pe;
     gpu.step(300);
-    let s1 = gpu.readback_stats();
+    let s1 = gpu.readback_stats().unwrap();
     let e1 = s1.sum_ke + s1.sum_pe;
     let drift = (e1 - e0).abs() / e0.abs().max(1.0);
     assert!(
@@ -242,10 +242,10 @@ interactions:
     reflect_cfg.simulation.thermostat = ThermostatMode::None;
     let mut cpu = CpuSimulation::new(&reflect_cfg, 271);
     let mut gpu = GpuSimulation::new_headless(&reflect_cfg, 271).unwrap();
-    let pe0 = gpu.readback_stats().sum_pe;
+    let pe0 = gpu.readback_stats().unwrap().sum_pe;
     cpu.step(20);
     gpu.step(20);
-    let pe1 = gpu.readback_stats().sum_pe;
+    let pe1 = gpu.readback_stats().unwrap().sum_pe;
     assert!(
         pe1 <= pe0 + 1e-2,
         "Minimize should reduce PE: {pe0} -> {pe1}"
@@ -389,7 +389,9 @@ particles:
 "#;
     let cfg = parse_yaml_config(yaml).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
-    let oid = gpu.spawn_particle(0, [19.0, 10.0, 0.0], [5.0, 0.0, 0.0]);
+    let oid = gpu
+        .spawn_particle(0, [19.0, 10.0, 0.0], [5.0, 0.0, 0.0])
+        .unwrap();
     assert_eq!(oid, 0);
     gpu.step(20); // Moves +5.0 total in X -> crosses x=20 boundary!
     let snap = gpu.readback_snapshot();
@@ -550,4 +552,88 @@ fn headless_render_to_png_produces_valid_non_black_image() {
     let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
 
     let _ = std::fs::remove_file(&out_path);
+}
+
+#[test]
+fn non_blocking_ring_readbacks_and_reload_drain_work() {
+    let yaml = find_preset("01_morse_liquids").unwrap().yaml;
+    let mut cfg = parse_yaml_config(yaml).unwrap();
+    cfg.simulation.count = 64;
+    let mut gpu = GpuSimulation::new_headless(&cfg, 99).unwrap();
+
+    // Exercise double-buffered non-blocking stats ring across multiple frames.
+    let mut got_stats = None;
+    for _ in 0..40 {
+        gpu.step(2);
+        gpu.submit_stats_readback();
+        if let Some(stats) = gpu.poll_stats_readback().expect("ring stats poll") {
+            assert!(stats.sum_ke.is_finite() && stats.sum_pe.is_finite());
+            got_stats = Some(stats);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        got_stats.is_some(),
+        "non-blocking stats ring should yield completed stats within a few frames"
+    );
+
+    // Exercise non-blocking snapshot readback.
+    assert!(gpu.request_snapshot_readback().expect("request snapshot"));
+    assert!(gpu.has_pending_snapshot());
+    let mut got_snap = None;
+    for _ in 0..100 {
+        if let Some(snap) = gpu.poll_snapshot_readback().expect("poll snapshot") {
+            got_snap = Some(snap);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let snap = got_snap.expect("non-blocking snapshot readback should complete");
+    assert_eq!(snap.len(), 64);
+    assert!(!gpu.has_pending_snapshot());
+
+    // Queue in-flight readbacks then reload_config (must drain cleanly without panic).
+    gpu.submit_stats_readback();
+    assert!(gpu.request_snapshot_readback().expect("request snapshot 2"));
+    let mut cfg2 = cfg.clone();
+    cfg2.simulation.count = 96;
+    gpu.reload_config(&cfg2, 123)
+        .expect("reload_config should drain in-flight readbacks cleanly");
+    assert!(!gpu.has_pending_snapshot());
+    assert_eq!(gpu.particle_count(), 96);
+
+    // Oversized reload_config must fail with an error and preserve previous valid state.
+    let mut huge_cfg = cfg.clone();
+    huge_cfg.simulation.count = u32::MAX;
+    let err = gpu
+        .reload_config(&huge_cfg, 123)
+        .expect_err("oversized reload_config must return Err");
+    assert!(
+        err.to_string().contains("exceeding") || err.to_string().contains("overflow"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        gpu.particle_count(),
+        96,
+        "failed reload_config must preserve previous valid simulation state"
+    );
+
+    // Oversized render_to_png must reject before allocating textures or staging buffers.
+    let mut renderer = SceneRenderer::new(gpu.device(), wgpu::TextureFormat::Rgba8Unorm);
+    let box_arr = cfg2
+        .simulation
+        .size
+        .as_array(cfg2.simulation.three_dimensions);
+    let cam = Camera3D::for_box(box_arr, cfg2.simulation.three_dimensions);
+    let vis = VisualOptions::default();
+    let max_dim = gpu.device().limits().max_texture_dimension_2d;
+    let out_path = std::env::temp_dir().join("hive_gpu_oversized_should_not_exist.png");
+    let png_err = renderer
+        .render_to_png(&mut gpu, &cam, &vis, max_dim + 1, 64, &out_path)
+        .expect_err("oversized PNG export must fail");
+    assert!(
+        png_err.to_string().contains(&max_dim.to_string()),
+        "PNG error should report device max_texture_dimension_2d ({max_dim}), got: {png_err}"
+    );
+    assert!(!out_path.exists());
 }

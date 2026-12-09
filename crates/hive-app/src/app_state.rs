@@ -259,6 +259,8 @@ pub struct StudioState {
 
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
+    /// Persistent fault banner text when the GPU simulation mutex is poisoned or unrecoverable.
+    pub gpu_fault: Option<String>,
 }
 
 impl StudioState {
@@ -341,6 +343,7 @@ impl StudioState {
 
             toasts: Vec::new(),
             next_toast_id: 0,
+            gpu_fault: None,
         })
     }
 
