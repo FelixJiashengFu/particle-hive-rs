@@ -4,7 +4,7 @@ use std::time::Instant;
 use clap::ValueEnum;
 use hive_core::{
     parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
-    ValidationMessage,
+    ValidationMessage, MAX_PASSES_PER_FRAME,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +13,7 @@ use crate::ui::glass::GlassPrefs;
 use crate::ui::i18n::UiLang;
 use crate::ui::panels::PanelPrefs;
 use crate::ui::themes::{AppearanceState, ThemeGroup};
-use crate::ui::toasts::{push_toast, Toast, ToastKind};
+use crate::ui::toasts::{push_toast, Toast, ToastKind, ToastPrefs};
 
 /// Active tab in the left studio sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +262,7 @@ pub struct StudioState {
 
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
+    pub toast_prefs: ToastPrefs,
 }
 
 impl StudioState {
@@ -296,6 +297,12 @@ impl StudioState {
             ..Default::default()
         };
 
+        let mut effective_config = cfg.clone();
+        effective_config.simulation.passes_per_frame = effective_config
+            .simulation
+            .passes_per_frame
+            .clamp(1, MAX_PASSES_PER_FRAME);
+
         Ok(Self {
             lang,
             panels: PanelPrefs::default(),
@@ -305,7 +312,7 @@ impl StudioState {
             paused: false,
             active_preset_id: preset_id,
             active_file_path: file_path,
-            effective_config: cfg.clone(),
+            effective_config,
             base_config: cfg,
             overrides: RuntimeOverrides::default(),
             seed,
@@ -344,6 +351,7 @@ impl StudioState {
 
             toasts: Vec::new(),
             next_toast_id: 0,
+            toast_prefs: ToastPrefs::default(),
         })
     }
 
@@ -447,6 +455,7 @@ impl StudioState {
         next.recording = self.recording.clone();
         next.toasts = self.toasts.clone();
         next.next_toast_id = self.next_toast_id;
+        next.toast_prefs = self.toast_prefs;
         next.frame_count = self.frame_count;
         next.last_frame_time = self.last_frame_time;
         next.fps_smoothed = self.fps_smoothed;
@@ -496,8 +505,10 @@ impl StudioState {
                         self.recompute_effective();
                         passes_changed = true;
                     }
-                } else if self.fps_smoothed > self.target_fps * 1.12 && current < 200 {
-                    let next = (current + 1).min(200);
+                } else if self.fps_smoothed > self.target_fps * 1.12
+                    && current < MAX_PASSES_PER_FRAME
+                {
+                    let next = (current + 1).min(MAX_PASSES_PER_FRAME);
                     if next != current {
                         self.overrides.sim.passes_per_frame = Some(next);
                         self.recompute_effective();
@@ -522,6 +533,7 @@ pub struct UiPrefs {
     pub left_tab: u8,
     pub right_tab: u8,
     pub glass: GlassPrefs,
+    pub toast_prefs: ToastPrefs,
     pub color_mode: String,
     pub colormap: String,
     pub sphere_scale: f32,
@@ -542,6 +554,7 @@ impl Default for UiPrefs {
             left_tab: 0,
             right_tab: 0,
             glass: GlassPrefs::default(),
+            toast_prefs: ToastPrefs::default(),
             color_mode: "type".into(),
             colormap: "inferno".into(),
             sphere_scale: v.sphere_scale,
@@ -583,6 +596,7 @@ impl UiPrefs {
                 RightTab::Appearance => 2,
             },
             glass: state.glass,
+            toast_prefs: state.toast_prefs,
             color_mode: value_name(&state.visuals.color_mode),
             colormap: value_name(&state.visuals.colormap),
             sphere_scale: state.visuals.sphere_scale,
@@ -621,6 +635,7 @@ impl UiPrefs {
             _ => RightTab::Visuals,
         };
         state.glass = self.glass.sanitized();
+        state.toast_prefs = self.toast_prefs.sanitized();
         if let Ok(mode) = ColorModeChoice::from_str(&self.color_mode, true) {
             state.visuals.color_mode = mode;
         }
@@ -708,6 +723,11 @@ mod tests {
         state.right_tab = RightTab::Appearance;
         state.visuals.colormap = ColormapChoice::Turbo;
         state.glass.frost = 0.5;
+        state.toast_prefs = ToastPrefs {
+            auto_dismiss: false,
+            persist_errors: false,
+            timeout_scale: 4.5,
+        };
         let prefs = UiPrefs::from_state(&state);
         let json = serde_json::to_string(&prefs).unwrap();
         let back: UiPrefs = serde_json::from_str(&json).unwrap();
@@ -725,6 +745,7 @@ mod tests {
         assert!(!fresh.appearance.is_dark());
         assert_eq!(fresh.right_tab, RightTab::Appearance);
         assert_eq!(fresh.visuals.colormap, ColormapChoice::Turbo);
+        assert_eq!(fresh.toast_prefs, state.toast_prefs);
 
         // Missing fields fall back to defaults; nonsense is clamped.
         let partial: UiPrefs =
@@ -738,7 +759,20 @@ mod tests {
         );
         assert_eq!(fresh.appearance.theme_id, "studio_navy");
         assert_eq!(fresh.visuals.sphere_scale, 0.2);
+        assert_eq!(fresh.toast_prefs, ToastPrefs::default());
         assert_eq!(UiPrefs::default().saved_lang(), None);
+
+        // Out-of-range and NaN toast_prefs values are sanitized.
+        let mut garbage = UiPrefs::default();
+        garbage.toast_prefs.timeout_scale = f32::NAN;
+        garbage.apply_to(&mut fresh);
+        assert_eq!(fresh.toast_prefs.timeout_scale, 1.0);
+        garbage.toast_prefs.timeout_scale = 999.0;
+        garbage.apply_to(&mut fresh);
+        assert_eq!(fresh.toast_prefs.timeout_scale, 10.0);
+        garbage.toast_prefs.timeout_scale = 0.1;
+        garbage.apply_to(&mut fresh);
+        assert_eq!(fresh.toast_prefs.timeout_scale, 1.0);
     }
 
     #[test]
@@ -749,11 +783,13 @@ mod tests {
         old.panels.workbench.width = 300.0;
         old.appearance.theme_id = "linen".into();
         old.set_status("hello", false);
+        old.toast_prefs.timeout_scale = 5.0;
         let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
         old.carry_interface_to(&mut next);
         assert_eq!(next.panels.workbench.width, 300.0);
         assert_eq!(next.appearance.theme_id, "linen");
         assert_eq!(next.toasts.len(), 1);
+        assert_eq!(next.toast_prefs.timeout_scale, 5.0);
         assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
     }
 
@@ -768,5 +804,55 @@ mod tests {
             let diff = (c0[0] - c1[0]).abs() + (c0[1] - c1[1]).abs() + (c0[2] - c1[2]).abs();
             assert!(diff > 0.1, "colormap {map:?} endpoints too similar");
         }
+    }
+
+    #[test]
+    fn from_yaml_and_overrides_clamp_out_of_range_passes_per_frame() {
+        let huge_yaml = r#"
+simulation:
+  count: 10
+  passesPerFrame: 4294967295
+particles:
+  A:
+    mass: 1.0
+"#;
+        let mut huge_state =
+            StudioState::from_yaml(huge_yaml, None, None, 1, UiLang::En).expect("parse huge yaml");
+        assert!(!huge_state.yaml_can_apply());
+        assert_eq!(
+            huge_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+        huge_state.recompute_effective();
+        assert_eq!(
+            huge_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+        huge_state.reset_all_overrides();
+        assert_eq!(
+            huge_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+
+        let zero_yaml = r#"
+simulation:
+  count: 10
+  passesPerFrame: 0
+particles:
+  A:
+    mass: 1.0
+"#;
+        let mut zero_state =
+            StudioState::from_yaml(zero_yaml, None, None, 1, UiLang::En).expect("parse zero yaml");
+        assert!(!zero_state.yaml_can_apply());
+        assert_eq!(zero_state.effective_config.simulation.passes_per_frame, 1);
+
+        zero_state.set_param_override("simulation.passesPerFrame", 1e9);
+        assert_eq!(
+            zero_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+        zero_state.set_param_override("simulation.passesPerFrame", 0.0);
+        assert_eq!(zero_state.effective_config.simulation.passes_per_frame, 1);
     }
 }
