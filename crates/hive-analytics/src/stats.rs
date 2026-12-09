@@ -11,6 +11,50 @@ use serde::{Deserialize, Serialize};
 use crate::msd::MsdPoint;
 use crate::thermo::ThermoPoint;
 
+/// Summary statistics across an ensemble of independent runs (e.g. multiple random seeds).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EnsembleStats {
+    pub n: usize,
+    pub mean: f64,
+    /// Sample standard deviation (`0.0` when `n == 1`).
+    pub std: f64,
+    /// Standard error of the mean `std / sqrt(n)` (`0.0` when `n == 1`).
+    pub sem: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Computes mean, sample standard deviation, standard error of the mean, min, and max
+/// over finite values from independent ensemble runs. Returns `None` if no finite values exist.
+pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
+    let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    let n = finite.len();
+    if n == 0 {
+        return None;
+    }
+    let mean = finite.iter().sum::<f64>() / n as f64;
+    let (std, sem) = if n >= 2 {
+        let var = finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        let s = var.sqrt();
+        (s, s / (n as f64).sqrt())
+    } else {
+        (0.0, 0.0)
+    };
+    let (min, max) = finite
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    Some(EnsembleStats {
+        n,
+        mean,
+        std,
+        sem,
+        min,
+        max,
+    })
+}
+
 /// Summary of one time series.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SeriesStats {
@@ -786,5 +830,26 @@ mod tests {
         }
         let p = density_profile(&snap, 0, 10).unwrap();
         assert!(p.segregation < 0.1, "{}", p.segregation);
+    }
+
+    #[test]
+    fn ensemble_stats_handles_empty_single_and_multi_seed() {
+        assert!(ensemble_stats(&[]).is_none());
+        assert!(ensemble_stats(&[f64::NAN, f64::INFINITY]).is_none());
+
+        let s1 = ensemble_stats(&[4.2]).unwrap();
+        assert_eq!(s1.n, 1);
+        assert!((s1.mean - 4.2).abs() < 1e-12);
+        assert_eq!(s1.std, 0.0);
+        assert_eq!(s1.sem, 0.0);
+
+        let s4 = ensemble_stats(&[2.0, 4.0, 4.0, 6.0, f64::NAN]).unwrap();
+        assert_eq!(s4.n, 4);
+        assert!((s4.mean - 4.0).abs() < 1e-12);
+        let expected_std = (8.0f64 / 3.0).sqrt();
+        assert!((s4.std - expected_std).abs() < 1e-12);
+        assert!((s4.sem - expected_std / 2.0).abs() < 1e-12);
+        assert!((s4.min - 2.0).abs() < 1e-12);
+        assert!((s4.max - 6.0).abs() < 1e-12);
     }
 }

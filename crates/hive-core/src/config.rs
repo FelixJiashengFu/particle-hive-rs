@@ -871,11 +871,13 @@ impl SimulationConfig {
         if parts[0] == "simulation" && parts.len() == 2 {
             let key = normalize_ident(parts[1]);
             match key.as_str() {
+                "count" => self.simulation.count = value.max(0.0).round() as u32,
                 "dt" => self.simulation.dt = value,
                 "maxvelocity" => self.simulation.max_velocity = value,
                 "maxforce" => self.simulation.max_force = value,
                 "targetvelocity" => self.simulation.target_velocity = value,
                 "targetvelocitystrength" => self.simulation.target_velocity_strength = value,
+                "inittemperature" => self.simulation.init_temperature = Some(value.max(0.0)),
                 "langevingamma" => self.simulation.langevin_gamma = value,
                 "wallsigma" => self.simulation.wall_sigma = value,
                 "wallepsilon" => self.simulation.wall_epsilon = value,
@@ -884,6 +886,15 @@ impl SimulationConfig {
                 "mingridsize" => self.simulation.min_grid_size = value,
                 "passesperframe" => self.simulation.passes_per_frame = value.max(1.0) as u32,
                 "conversionrate" => self.simulation.conversion_rate = value.max(1.0) as u32,
+                _ => return false,
+            }
+            return true;
+        }
+        if parts[0] == "simulation" && parts.len() == 3 && normalize_ident(parts[1]) == "size" {
+            match normalize_ident(parts[2]).as_str() {
+                "x" | "width" => self.simulation.size.width = value,
+                "y" | "height" => self.simulation.size.height = value,
+                "z" | "depth" => self.simulation.size.depth = value,
                 _ => return false,
             }
             return true;
@@ -898,6 +909,20 @@ impl SimulationConfig {
                     _ => return false,
                 }
                 return true;
+            }
+            return false;
+        }
+        if parts[0] == "interactions" && parts.len() == 3 {
+            if let Some(kind) = ForceKind::from_yaml_name(parts[1]) {
+                if kind.is_individual() {
+                    let param_key = parts[2];
+                    for rule in &mut self.individual {
+                        if rule.kind == kind && rule.target.is_none() {
+                            set_param_case_insensitive(&mut rule.params, param_key, value);
+                            return true;
+                        }
+                    }
+                }
             }
             return false;
         }
@@ -927,17 +952,18 @@ impl SimulationConfig {
                     }
                 }
             } else if kind.is_three_body() {
-                for rule in &mut self.three_body {
-                    let rule_scope = match &rule.triplet {
-                        Some([a, b, c]) => format!("{a}-{b}-{c}"),
-                        None => "global".to_string(),
-                    };
-                    if rule.kind == kind
-                        && (rule_scope == scope_str
-                            || (scope_str == "all" && rule.triplet.is_none()))
-                    {
-                        set_param_case_insensitive(&mut rule.params, param_key, value);
-                        return true;
+                let names = self.species_names();
+                if let Some(want) = parse_three_body_scope(scope_str, &names) {
+                    for rule in &mut self.three_body {
+                        let matches_scope = match (&want, &rule.triplet) {
+                            (ThreeBodyScopeMatch::Global, None) => true,
+                            (ThreeBodyScopeMatch::Triplet(t), Some(r)) => t == r,
+                            _ => false,
+                        };
+                        if rule.kind == kind && matches_scope {
+                            set_param_case_insensitive(&mut rule.params, param_key, value);
+                            return true;
+                        }
                     }
                 }
             } else if kind.is_individual() {
@@ -964,11 +990,13 @@ impl SimulationConfig {
         }
         if parts[0] == "simulation" && parts.len() == 2 {
             return match normalize_ident(parts[1]).as_str() {
+                "count" => Some(self.simulation.count as f32),
                 "dt" => Some(self.simulation.dt),
                 "maxvelocity" => Some(self.simulation.max_velocity),
                 "maxforce" => Some(self.simulation.max_force),
                 "targetvelocity" => Some(self.simulation.target_velocity),
                 "targetvelocitystrength" => Some(self.simulation.target_velocity_strength),
+                "inittemperature" => self.simulation.init_temperature,
                 "langevingamma" => Some(self.simulation.langevin_gamma),
                 "wallsigma" => Some(self.simulation.wall_sigma),
                 "wallepsilon" => Some(self.simulation.wall_epsilon),
@@ -977,6 +1005,14 @@ impl SimulationConfig {
                 "mingridsize" => Some(self.simulation.min_grid_size),
                 "passesperframe" => Some(self.simulation.passes_per_frame as f32),
                 "conversionrate" => Some(self.simulation.conversion_rate as f32),
+                _ => None,
+            };
+        }
+        if parts[0] == "simulation" && parts.len() == 3 && normalize_ident(parts[1]) == "size" {
+            return match normalize_ident(parts[2]).as_str() {
+                "x" | "width" => Some(self.simulation.size.width),
+                "y" | "height" => Some(self.simulation.size.height),
+                "z" | "depth" => Some(self.simulation.size.depth),
                 _ => None,
             };
         }
@@ -989,6 +1025,18 @@ impl SimulationConfig {
                 "distribution" => Some(sp.def.distribution),
                 _ => None,
             };
+        }
+        if parts[0] == "interactions" && parts.len() == 3 {
+            let kind = ForceKind::from_yaml_name(parts[1])?;
+            if kind.is_individual() {
+                let param_key = parts[2];
+                for rule in &self.individual {
+                    if rule.kind == kind && rule.target.is_none() {
+                        return get_param_case_insensitive(&rule.params, param_key);
+                    }
+                }
+            }
+            return None;
         }
         if parts[0] == "interactions" && parts.len() == 4 {
             let (kind, scope_str) = if let Some(k) = ForceKind::from_yaml_name(parts[1]) {
@@ -1010,8 +1058,15 @@ impl SimulationConfig {
                     }
                 }
             } else if kind.is_three_body() {
+                let names = self.species_names();
+                let want = parse_three_body_scope(scope_str, &names)?;
                 for rule in &self.three_body {
-                    if rule.kind == kind {
+                    let matches_scope = match (&want, &rule.triplet) {
+                        (ThreeBodyScopeMatch::Global, None) => true,
+                        (ThreeBodyScopeMatch::Triplet(t), Some(r)) => t == r,
+                        _ => false,
+                    };
+                    if rule.kind == kind && matches_scope {
                         return get_param_case_insensitive(&rule.params, param_key);
                     }
                 }
@@ -1542,6 +1597,45 @@ pub fn normalize_ident(s: &str) -> String {
         .filter(|c| *c != '_' && *c != '-')
         .flat_map(|c| c.to_lowercase())
         .collect()
+}
+
+/// Parsed three-body scope matching `parse_interactions` semantics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ThreeBodyScopeMatch {
+    Global,
+    Triplet([String; 3]),
+}
+
+/// Parses a three-body scope string (`"global"`, `"all"`, `"*"`, `"A-B-C"`, `"A-B"`, or `"A"`).
+pub(crate) fn parse_three_body_scope(
+    scope: &str,
+    species_names: &[String],
+) -> Option<ThreeBodyScopeMatch> {
+    if matches!(scope, "global" | "all" | "*") {
+        return Some(ThreeBodyScopeMatch::Global);
+    }
+    let parts: Vec<&str> = scope.split('-').map(str::trim).collect();
+    if parts.len() == 3 && parts.iter().all(|p| !p.is_empty()) {
+        Some(ThreeBodyScopeMatch::Triplet([
+            parts[0].to_string(),
+            parts[1].to_string(),
+            parts[2].to_string(),
+        ]))
+    } else if parts.len() == 2 && parts.iter().all(|p| !p.is_empty()) {
+        Some(ThreeBodyScopeMatch::Triplet([
+            parts[0].to_string(),
+            parts[1].to_string(),
+            parts[1].to_string(),
+        ]))
+    } else if parts.len() == 1 && species_names.iter().any(|s| s == scope) {
+        Some(ThreeBodyScopeMatch::Triplet([
+            scope.to_string(),
+            scope.to_string(),
+            scope.to_string(),
+        ]))
+    } else {
+        None
+    }
 }
 
 /// Splits `"A-B"` into two known species names, handling species names that may themselves contain `-`.

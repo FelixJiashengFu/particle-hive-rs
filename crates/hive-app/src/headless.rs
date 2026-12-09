@@ -12,6 +12,7 @@ use crate::cli::{
     BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs, RunArgs,
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
+use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
     build_summary_json, save_summary_json, save_thermo_csv, save_xyz, SummaryContext,
 };
@@ -77,7 +78,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         args.preset.as_deref(),
         "01_morse_liquids",
     )?;
-    let cfg = loaded.config;
+    let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
+    let cfg = loaded.config.apply_overrides(&overrides);
 
     let mut sim = match args.backend {
         BackendChoice::Gpu => {
@@ -204,6 +206,10 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             msd: None,
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
+            seed: Some(args.seed),
+            preset: loaded.preset_id.as_deref(),
+            config_path: loaded.file_path.as_deref().and_then(|p| p.to_str()),
+            overrides: Some(&overrides.params),
         });
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
@@ -346,7 +352,8 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         args.preset.as_deref(),
         "03_water_hexagonal_ice",
     )?;
-    let cfg = loaded.config;
+    let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
+    let cfg = loaded.config.apply_overrides(&overrides);
     let is_3d = cfg.simulation.three_dimensions;
     let box_arr = cfg.simulation.size.as_array(is_3d);
 

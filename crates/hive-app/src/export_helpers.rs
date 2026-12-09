@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::Result;
@@ -25,6 +26,14 @@ pub struct SummaryContext<'a> {
     pub rdf: Option<&'a RdfResult>,
     /// An annealing schedule ran (fluctuations are then not canonical).
     pub annealing: bool,
+    /// Deterministic PRNG seed used for this run, if known.
+    pub seed: Option<u64>,
+    /// Built-in preset ID used as the source, if any.
+    pub preset: Option<&'a str>,
+    /// Config YAML file path used as the source, if any.
+    pub config_path: Option<&'a str>,
+    /// Applied parameter overrides (`PATH -> VALUE`), if any.
+    pub overrides: Option<&'a BTreeMap<String, f32>>,
 }
 
 /// Share of the history treated as equilibration in exported statistics.
@@ -62,9 +71,16 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .and_then(|r| structure_factor(&r.r_bins, &r.total_gr, rho, is_3d, 140))
         .and_then(|sq| sq.peak);
 
+    let empty_overrides = BTreeMap::new();
+    let overrides_map = ctx.overrides.unwrap_or(&empty_overrides);
+
     json!({
         "name": ctx.config.name,
         "backend": ctx.backend,
+        "seed": ctx.seed,
+        "preset": ctx.preset,
+        "config": ctx.config_path,
+        "overrides": overrides_map,
         "step": ctx.snapshot.step,
         "sim_time": ctx.snapshot.sim_time,
         "particle_count": ctx.snapshot.len(),
@@ -154,8 +170,15 @@ mod tests {
             msd: None,
             rdf: None,
             annealing: false,
+            seed: Some(42),
+            preset: Some("01_morse_liquids"),
+            config_path: None,
+            overrides: None,
         });
         assert_eq!(val["backend"], "cpu");
+        assert_eq!(val["seed"], 42);
+        assert_eq!(val["preset"], "01_morse_liquids");
+        assert!(val["overrides"].is_object());
         assert_eq!(val["particle_count"], cfg.simulation.count);
         assert!(val["thermodynamics"]["temperature"].is_number());
         assert!(val["order_parameters"]["psi6_global"].is_number());

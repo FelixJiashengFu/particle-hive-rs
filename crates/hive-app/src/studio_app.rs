@@ -799,6 +799,14 @@ impl StudioApp {
                 msd: Some(self.analytics.msd_tracker.history()),
                 rdf: self.analytics.rdf.as_ref(),
                 annealing: self.state.annealing_enabled,
+                seed: Some(self.state.seed),
+                preset: self.state.active_preset_id.as_deref(),
+                config_path: self
+                    .state
+                    .active_file_path
+                    .as_deref()
+                    .and_then(|p| p.to_str()),
+                overrides: Some(&self.state.overrides.params),
             });
             match save_summary_json(&path, &summary) {
                 Ok(()) => self.state.notify(

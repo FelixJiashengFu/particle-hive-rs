@@ -149,6 +149,10 @@ pub enum Command {
     Gui(GuiArgs),
     /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
     Run(RunArgs),
+    /// Run a deterministic multi-seed parameter sweep and export aggregated statistics
+    Sweep(SweepArgs),
+    /// Compare two ensembles of summary JSON runs and report observable deltas
+    Compare(CompareArgs),
     /// Benchmark GPU or CPU simulation throughput across particle counts
     Bench(BenchArgs),
     /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline
@@ -286,6 +290,81 @@ pub struct RunArgs {
     /// Write an Extended XYZ frame every K steps (default: final frame only)
     #[arg(long, value_name = "K")]
     pub xyz_every: Option<u64>,
+
+    /// Override a simulation, species, or interaction parameter (repeatable: `PATH=VALUE`)
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    pub set: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SweepArgs {
+    /// Path to YAML simulation configuration file
+    #[arg(value_name = "CONFIG_YML")]
+    pub config: Option<PathBuf>,
+
+    /// Built-in preset ID (alternative to positional CONFIG_YML)
+    #[arg(long)]
+    pub preset: Option<String>,
+
+    /// Repeatable parameter sweep axis with explicit comma-separated values: `PATH=V1,V2,...`
+    #[arg(long = "param", value_name = "PATH=V1,V2,...")]
+    pub params: Vec<String>,
+
+    /// Repeatable linearly-spaced parameter sweep axis: `PATH=START:END:N`
+    #[arg(long = "linspace", value_name = "PATH=START:END:N")]
+    pub linspace: Vec<String>,
+
+    /// Fixed parameter override applied to every run (repeatable: `PATH=VALUE`)
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    pub set: Vec<String>,
+
+    /// Comma-separated deterministic PRNG seeds (e.g. `1,2,3`)
+    #[arg(long, value_delimiter = ',', value_name = "S1,S2,...")]
+    pub seeds: Option<Vec<u64>>,
+
+    /// Number of sequential seeds starting from `--seed-start` (conflicts with `--seeds`)
+    #[arg(long, value_name = "N", conflicts_with = "seeds")]
+    pub seed_count: Option<usize>,
+
+    /// Starting seed when `--seed-count` is used
+    #[arg(long, default_value_t = 1)]
+    pub seed_start: u64,
+
+    /// Number of simulation steps per run
+    #[arg(long, default_value_t = 1000)]
+    pub steps: u64,
+
+    /// Simulation execution backend (CPU runs in parallel with Rayon; GPU runs sequentially)
+    #[arg(long, value_enum, default_value_t = BackendChoice::Cpu)]
+    pub backend: BackendChoice,
+
+    /// Output directory for per-run summary JSONs, `sweep_summary.json`, and `sweep_table.csv`
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct CompareArgs {
+    /// Baseline summary JSON files or a sweep/run output directory
+    #[arg(value_name = "BASELINE_PATH", required = true)]
+    pub baseline: Vec<PathBuf>,
+
+    /// Candidate summary JSON files or a sweep/run output directory
+    #[arg(
+        long = "against",
+        value_name = "CANDIDATE_PATH",
+        required = true,
+        num_args = 1..
+    )]
+    pub against: Vec<PathBuf>,
+
+    /// Optional output path for JSON comparison report
+    #[arg(long, value_name = "PATH")]
+    pub out_json: Option<PathBuf>,
+
+    /// Optional output path for CSV comparison table
+    #[arg(long, value_name = "PATH")]
+    pub out_csv: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -368,6 +447,10 @@ pub struct RenderArgs {
     /// Draw the scene on a studio theme's backdrop instead (see `particle-hive-rs themes`)
     #[arg(long, value_name = "ID")]
     pub theme: Option<String>,
+
+    /// Override a simulation, species, or interaction parameter (repeatable: `PATH=VALUE`)
+    #[arg(long = "set", value_name = "PATH=VALUE")]
+    pub set: Vec<String>,
 }
 
 /// Backdrop of headless renders.
@@ -614,5 +697,118 @@ mod tests {
 
         let cli2 = Cli::try_parse_from(["particle-hive-rs", "presets"]).expect("parse presets");
         assert!(matches!(cli2.command, Some(Command::Presets)));
+    }
+
+    #[test]
+    fn parse_run_and_render_set_overrides() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "06_stillinger_weber_3d",
+            "--set",
+            "interactions.stillinger_weber.Si-Si-Si.lambda=30",
+            "--set",
+            "simulation.targetVelocity=2.0",
+        ])
+        .expect("parse run --set");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(
+                    r.set,
+                    vec![
+                        "interactions.stillinger_weber.Si-Si-Si.lambda=30",
+                        "simulation.targetVelocity=2.0"
+                    ]
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_r = Cli::try_parse_from([
+            "particle-hive-rs",
+            "render",
+            "--preset",
+            "01_morse_liquids",
+            "--out",
+            "frame.png",
+            "--set",
+            "simulation.cutoffR=3.5",
+        ])
+        .expect("parse render --set");
+        match cli_r.command {
+            Some(Command::Render(r)) => {
+                assert_eq!(r.set, vec!["simulation.cutoffR=3.5"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_sweep_and_compare_subcommands() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "06_stillinger_weber_3d",
+            "--linspace",
+            "interactions.stillinger_weber.Si-Si-Si.lambda=10:30:5",
+            "--param",
+            "simulation.targetVelocity=0.5,1.0",
+            "--set",
+            "simulation.count=64",
+            "--seeds",
+            "1,2,3",
+            "--steps",
+            "200",
+            "--out-dir",
+            "results/sw_sweep",
+        ])
+        .expect("parse sweep");
+        match cli.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.preset.as_deref(), Some("06_stillinger_weber_3d"));
+                assert_eq!(
+                    s.linspace,
+                    vec!["interactions.stillinger_weber.Si-Si-Si.lambda=10:30:5"]
+                );
+                assert_eq!(s.params, vec!["simulation.targetVelocity=0.5,1.0"]);
+                assert_eq!(s.set, vec!["simulation.count=64"]);
+                assert_eq!(s.seeds, Some(vec![1, 2, 3]));
+                assert_eq!(s.steps, 200);
+                assert_eq!(s.out_dir, PathBuf::from("results/sw_sweep"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_cmp = Cli::try_parse_from([
+            "particle-hive-rs",
+            "compare",
+            "base1.json",
+            "base2.json",
+            "--against",
+            "cand1.json",
+            "cand2.json",
+            "--out-json",
+            "diff.json",
+            "--out-csv",
+            "diff.csv",
+        ])
+        .expect("parse compare");
+        match cli_cmp.command {
+            Some(Command::Compare(c)) => {
+                assert_eq!(
+                    c.baseline,
+                    vec![PathBuf::from("base1.json"), PathBuf::from("base2.json")]
+                );
+                assert_eq!(
+                    c.against,
+                    vec![PathBuf::from("cand1.json"), PathBuf::from("cand2.json")]
+                );
+                assert_eq!(c.out_json, Some(PathBuf::from("diff.json")));
+                assert_eq!(c.out_csv, Some(PathBuf::from("diff.csv")));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

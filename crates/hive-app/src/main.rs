@@ -2,6 +2,7 @@ mod actions;
 mod app_state;
 mod cli;
 mod config_io;
+mod experiment;
 mod export_helpers;
 mod headless;
 mod studio_app;
@@ -37,6 +38,8 @@ fn main() -> anyhow::Result<()> {
             StudioApp::launch(loaded, gui_args, lang)
         }
         Some(Command::Run(args)) => headless::cmd_run(args),
+        Some(Command::Sweep(args)) => experiment::cmd_sweep(args),
+        Some(Command::Compare(args)) => experiment::cmd_compare(args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
