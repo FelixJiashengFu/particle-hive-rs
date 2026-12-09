@@ -300,6 +300,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "K")]
     pub xyz_every: Option<u64>,
 
+    /// Sample thermodynamics every K steps for CSV/JSON statistics (default: ~400 samples)
+    #[arg(long, value_name = "K")]
+    pub thermo_every: Option<u64>,
+
     /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
     #[arg(
         long,
@@ -526,8 +530,35 @@ mod tests {
                 assert_eq!(r.width, 1600);
                 assert_eq!(r.height, 900);
                 assert_eq!(r.xyz_every, Some(50));
+                assert_eq!(r.thermo_every, None);
                 assert_eq!(r.equilibration_discard, EXPORT_DISCARD);
                 assert_eq!(r.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_thermo_every_flag() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "02_ab_dimers",
+            "--steps",
+            "1000",
+            "--xyz-every",
+            "500",
+            "--thermo-every",
+            "5",
+        ])
+        .expect("parse run with thermo-every");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.preset.as_deref(), Some("02_ab_dimers"));
+                assert_eq!(r.steps, 1000);
+                assert_eq!(r.xyz_every, Some(500));
+                assert_eq!(r.thermo_every, Some(5));
             }
             other => panic!("unexpected command: {other:?}"),
         }

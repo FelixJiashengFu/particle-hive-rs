@@ -1,10 +1,10 @@
 use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, VLine};
 use hive_analytics::{
-    density_profile, diffusion_fit, number_density, rdf_shells, structure_factor, thermo_summary,
-    ClusterResult, DensityProfile, DiffusionFit, Ensemble, MsdPoint, MsdTracker, OrderMetrics,
-    RdfResult, RdfShells, SeriesStats, StructureFactor, ThermoHistory, ThermoPoint, ThermoSummary,
-    VelocityHistogram,
+    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
+    thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, MsdPoint, MsdTracker,
+    OrderMetrics, RdfResult, RdfShells, SeriesStats, StructureFactor, ThermoHistory, ThermoPoint,
+    ThermoSummary, VelocityHistogram,
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
 
@@ -193,7 +193,12 @@ impl AnalyticsCache {
                 return cached_val;
             }
         }
-        let val = diffusion_fit(self.msd_tracker.history(), is_3d, msd_fit_skip);
+        let val = diffusion_fit_with_origin(
+            self.msd_tracker.history(),
+            is_3d,
+            msd_fit_skip,
+            Some(self.msd_tracker.origin_time()),
+        );
         self.cached_diffusion_fit = Some((key, val));
         val
     }
@@ -488,7 +493,7 @@ pub fn show_analytics_tab(
     cache: &mut AnalyticsCache,
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     // Quick jumps: the tab is long.
     ui.horizontal_wrapped(|ui| {
@@ -548,7 +553,7 @@ fn thermo_section(
     cache: &mut AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     section_header(
         ui,
         lang.tr("1. 热力学曲线", "1. Thermodynamics Time-Series"),
@@ -659,7 +664,7 @@ fn velocity_section(
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     section_header(
         ui,
         lang.tr(
@@ -743,7 +748,7 @@ fn rdf_section(
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     section_header(
         ui,
         lang.tr("3. 径向分布函数 g(r)", "3. Radial Distribution g(r)"),
@@ -896,8 +901,8 @@ fn order_msd_section(
     cache: &mut AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     section_header(
         ui,
         lang.tr(
@@ -1022,7 +1027,7 @@ fn clusters_section(
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     section_header(
         ui,
         lang.tr("5. DBSCAN 聚类分析", "5. Universal DBSCAN Clustering"),
@@ -1030,6 +1035,7 @@ fn clusters_section(
     let selected_label = match state.analytics.dbscan_species {
         None => lang.tr("全部物种", "ALL Species").to_string(),
         Some(idx) => state
+            .sim
             .effective_config
             .particles
             .get(idx)
@@ -1047,7 +1053,7 @@ fn clusters_section(
                     None,
                     lang.tr("全部物种", "ALL Species"),
                 );
-                for (idx, sp) in state.effective_config.particles.iter().enumerate() {
+                for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
                     ui.selectable_value(&mut state.analytics.dbscan_species, Some(idx), &sp.name);
                 }
             });
@@ -1141,8 +1147,8 @@ fn cluster_summary_and_plot(ui: &mut Ui, lang: UiLang, cl: &ClusterResult) {
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
 /// spreads and drifts, the heat capacity and the number of independent samples.
 fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCache) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(lang.tr("统计摘要 · 舍弃前", "Statistics · discard first"))
@@ -1159,7 +1165,8 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
             "The first part is treated as equilibration and left out",
         ));
     });
-    let (ensemble, canonical) = ensemble_of(&state.effective_config, state.annealing_enabled);
+    let (ensemble, canonical) =
+        ensemble_of(&state.sim.effective_config, state.sim.annealing_enabled);
     let n_particles = cache.n_particles.max(1);
     let Some(sum) = cache.thermo_summary(
         n_particles,
@@ -1331,7 +1338,7 @@ fn statistics_markdown(sum: &ThermoSummary, cv: &str, ens: &str) -> String {
 
 /// `S(q)` from `g(r)`, with its main peak.
 fn structure_section(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     section_header(
         ui,
         lang.tr("6. 静态结构因子 S(q)", "6. Static structure factor S(q)"),
@@ -1383,8 +1390,8 @@ fn density_section(
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     section_header(ui, lang.tr("7. 密度剖面 ρ(x)", "7. Density profile ρ(x)"));
     ui.horizontal(|ui| {
         ui.label(

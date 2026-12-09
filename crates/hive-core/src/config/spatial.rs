@@ -81,6 +81,25 @@ impl SimulationConfig {
     /// so that `nx * ny * nz <= MAX_GRID_CELLS` (262,144).
     pub fn effective_grid(&self) -> (f32, [u32; 3]) {
         let is_3d = self.simulation.three_dimensions;
+        let valid_inputs = self.simulation.min_grid_size.is_finite()
+            && self.simulation.min_grid_size > 0.0
+            && self.simulation.size.width.is_finite()
+            && self.simulation.size.width > 0.0
+            && self.simulation.size.height.is_finite()
+            && self.simulation.size.height > 0.0
+            && (!is_3d
+                || (self.simulation.size.depth.is_finite() && self.simulation.size.depth > 0.0));
+        if !valid_inputs {
+            let fallback_g = if self.simulation.min_grid_size.is_finite()
+                && self.simulation.min_grid_size > 0.0
+            {
+                self.simulation.min_grid_size.max(1e-3)
+            } else {
+                1.0
+            };
+            return (fallback_g, [1, 1, 1]);
+        }
+
         let bx = self.simulation.size.width.max(1e-3);
         let by = self.simulation.size.height.max(1e-3);
         let bz = if is_3d {
