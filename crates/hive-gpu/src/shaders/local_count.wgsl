@@ -51,8 +51,11 @@ fn tersoff_fc(r: f32, cutoff_r: f32, cutoff_d: f32) -> f32 {
 }
 
 fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
+    let nu = u32(n);
+    if (v < 0) {
+        return n - 1 - i32(u32(-(v + 1)) % nu);
+    }
+    return i32(u32(v) % nu);
 }
 
 fn wrap_coord(x: f32, size: f32) -> f32 {

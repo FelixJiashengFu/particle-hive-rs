@@ -1,10 +1,31 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use hive_core::{
     builtin_presets, find_preset, parse_yaml_config, validate_config, SimulationConfig,
-    ValidationLevel,
+    ValidationLevel, MAX_YAML_BYTES,
 };
+
+/// Reads a YAML file from disk while enforcing `MAX_YAML_BYTES`, safely handling non-regular files.
+pub fn read_yaml_file_bounded(path: &Path) -> Result<String> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("Failed to open YAML config `{}`", path.display()))?;
+    let mut buf = Vec::new();
+    let limit = (MAX_YAML_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("Failed to read YAML config `{}`", path.display()))?;
+    if buf.len() > MAX_YAML_BYTES {
+        bail!(
+            "YAML config `{}` exceeds maximum allowed size of {} bytes",
+            path.display(),
+            MAX_YAML_BYTES
+        );
+    }
+    String::from_utf8(buf)
+        .with_context(|| format!("YAML config `{}` is not valid UTF-8", path.display()))
+}
 
 /// Loaded simulation configuration along with its source metadata and raw YAML text.
 pub struct LoadedConfig {
@@ -21,8 +42,7 @@ pub fn load_config_source(
     default_preset: &str,
 ) -> Result<LoadedConfig> {
     if let Some(path) = file {
-        let yaml_text = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read YAML config `{}`", path.display()))?;
+        let yaml_text = read_yaml_file_bounded(path)?;
         let config = parse_yaml_config(&yaml_text)
             .with_context(|| format!("Failed to parse YAML config `{}`", path.display()))?;
         return Ok(LoadedConfig {
@@ -136,10 +156,10 @@ pub fn cmd_validate(configs: &[PathBuf]) -> Result<()> {
     let mut total_errors = 0usize;
 
     for path in configs {
-        let yaml = match std::fs::read_to_string(path) {
+        let yaml = match read_yaml_file_bounded(path) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("[ERROR] {}: failed to read file: {e}", path.display());
+                eprintln!("[ERROR] {}: failed to read file: {e:#}", path.display());
                 total_errors += 1;
                 continue;
             }
@@ -256,6 +276,28 @@ mod tests {
             "simulation:\n  count: 10\n  dT: -1.0\nparticles: {}\n",
         )
         .expect("write invalid yaml");
+        assert!(cmd_validate(std::slice::from_ref(&tmp)).is_err());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn bounded_yaml_reader_rejects_oversized_file() {
+        let tmp = std::env::temp_dir().join("hive_app_oversized_test.yml");
+        let oversized = vec![b' '; MAX_YAML_BYTES + 1];
+        std::fs::write(&tmp, &oversized).expect("write oversized temp yaml");
+
+        let read_err = read_yaml_file_bounded(&tmp).expect_err("oversized file should be rejected");
+        assert!(read_err
+            .to_string()
+            .contains("exceeds maximum allowed size"));
+
+        let load_err = load_config_source(Some(&tmp), None, "01_morse_liquids")
+            .err()
+            .expect("load_config_source should reject oversized file");
+        assert!(load_err
+            .to_string()
+            .contains("exceeds maximum allowed size"));
+
         assert!(cmd_validate(std::slice::from_ref(&tmp)).is_err());
         let _ = std::fs::remove_file(&tmp);
     }

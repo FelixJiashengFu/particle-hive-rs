@@ -19,11 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -52,6 +52,12 @@ jobs:
       - name: Check workspace targets
         run: cargo check --workspace --all-targets
 
+      - name: Check macOS x86_64 target
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo check --workspace --all-targets --target x86_64-apple-darwin
+
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
@@ -64,10 +70,42 @@ jobs:
       - name: Validate WGSL shaders and run GPU-free hive-gpu unit tests
         run: |
           cargo test -p hive-gpu --test wgsl_validation
-          cargo test -p hive-gpu --lib -- glass camera
+          cargo test -p hive-gpu --lib
 
       - name: Run hive-app unit tests
         run: cargo test -p hive-app
 
       - name: Release build check
         run: cargo build --release -p hive-app
+
+  gpu-tests:
+    name: GPU tests (Linux lavapipe)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: gpu-tests
+
+      - name: Install Linux system dependencies and Mesa lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            mesa-vulkan-drivers
+
+      - name: Run hive-gpu software-GPU integration tests
+        run: cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --test prefix_sum
