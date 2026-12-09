@@ -12,7 +12,7 @@ pub const PAIR_MIE: u32 = 1 << 7;
 pub const PAIR_GAUSSIAN: u32 = 1 << 8;
 pub const PAIR_STILLINGER_WEBER: u32 = 1 << 9;
 
-// Bitflags for `SpeciesGpu::convert_meta[1]` and `SimUniformsGpu` global individual flags
+// Bitflags for `SpeciesGpu::convert_meta[1]`
 pub const INDIV_GRAVITY: u32 = 1 << 0;
 pub const INDIV_ELECTRIC: u32 = 1 << 1;
 pub const INDIV_MAGNETIC: u32 = 1 << 2;
@@ -83,7 +83,7 @@ pub struct SpeciesGpu {
     pub trap_params: [f32; 4],
 }
 
-/// 224-byte pairwise + Stillinger-Weber + bond visualization entry for `(type_a * N + type_b)`.
+/// 240-byte pairwise + Stillinger-Weber + bond visualization entry for `(type_a * N + type_b)`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct PairInteractionGpu {
@@ -99,17 +99,19 @@ pub struct PairInteractionGpu {
     pub tersoff_b: [f32; 4],
     /// `[yukawa_strength, yukawa_kappa, yukawa_cutoff, harmonic_k]`
     pub yukawa_harm: [f32; 4],
-    /// `[harmonic_r0, harmonic_cutoff, gauss_a, gauss_sigma]`
+    /// `[harmonic_r0, harmonic_cutoff, 0.0, 0.0]`
     pub harm_gauss: [f32; 4],
     /// `[mie_sigma, mie_epsilon, mie_n, mie_m]`
     pub mie_gauss: [f32; 4],
-    /// `[buck_a, buck_b, buck_c, gauss_r0]`
+    /// `[buck_a, buck_b, buck_c, buck_r_min]`
     pub buckingham: [f32; 4],
+    /// `[gauss_a, gauss_sigma, gauss_r0, 0.0]`
+    pub gaussian: [f32; 4],
     /// `[sw_epsilon, sw_sigma, sw_a_cut, sw_big_a]`
     pub sw_two: [f32; 4],
     /// `[sw_big_b, sw_p, sw_q, sw_lambda]`
     pub sw_three: [f32; 4],
-    /// `[sw_gamma, sw_cos_theta0, buck_r_min, 0.0]`
+    /// `[sw_gamma, sw_cos_theta0, 0.0, 0.0]`
     pub sw_angle: [f32; 4],
     /// `[bond_cutoff, bond_radius, 0.0, 0.0]`
     pub bond_params: [f32; 4],
@@ -117,7 +119,7 @@ pub struct PairInteractionGpu {
     pub bond_color: [f32; 4],
 }
 
-/// 240-byte simulation uniform struct (every member is a 16-byte `[u32; 4]` or `[f32; 4]`).
+/// 160-byte simulation uniform struct (every member is a 16-byte `[u32; 4]` or `[f32; 4]`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct SimUniformsGpu {
@@ -141,16 +143,6 @@ pub struct SimUniformsGpu {
     pub brush_pos: [f32; 4],
     /// `[brush_dx, brush_dy, brush_dz, brush_strength]`
     pub brush_dir: [f32; 4],
-    /// `[gx, gy, gz, f32::from_bits(global_indiv_flags)]`
-    pub global_gravity: [f32; 4],
-    /// `[ex, ey, ez, global_vortex_inward]`
-    pub global_efield: [f32; 4],
-    /// `[bx, by, bz, 0.0]`
-    pub global_bfield: [f32; 4],
-    /// `[vx, vy, vz, global_vortex_strength]`
-    pub global_vortex: [f32; 4],
-    /// `[tx, ty, tz, global_trap_k]`
-    pub global_trap: [f32; 4],
 }
 
 /// 16-byte GPU reduction output: `[sum_v2, sum_ke, sum_pe, sum_virial]`.

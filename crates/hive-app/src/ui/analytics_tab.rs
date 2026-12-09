@@ -108,6 +108,14 @@ impl AnalyticsCache {
         pt
     }
 
+    /// Appends a precomputed MSD sample from the background worker and invalidates the cached
+    /// diffusion fit.
+    pub fn push_msd_sample(&mut self, point: MsdPoint) {
+        self.msd_tracker.push_sample(point);
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.cached_diffusion_fit = None;
+    }
+
     /// Resets the MSD reference frame to `snapshot` and invalidates the cached diffusion fit.
     pub fn reset_msd(&mut self, snapshot: &ParticleSnapshot) {
         self.msd_tracker.reset(snapshot);
@@ -193,32 +201,59 @@ impl AnalyticsCache {
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
     /// global order (ψ₆ in 2D, q₆ in 3D) over time.
     pub fn set_order(&mut self, order: OrderMetrics, snapshot: &ParticleSnapshot) {
-        let value = if snapshot.is_3d {
+        self.set_order_precomputed(
+            order,
+            snapshot.orig_ids.clone(),
+            snapshot.sim_time,
+            snapshot.is_3d,
+        );
+    }
+
+    /// Stores precomputed order metrics from the background analytics worker.
+    pub fn set_order_precomputed(
+        &mut self,
+        order: OrderMetrics,
+        orig_ids: Vec<u32>,
+        sim_time: f64,
+        is_3d: bool,
+    ) {
+        let value = if is_3d {
             order.q6_global
         } else {
             order.psi6_global
         } as f64;
-        let t = snapshot.sim_time;
-        if self.order_history.last().is_some_and(|p| t < p[0]) {
+        if self.order_history.last().is_some_and(|p| sim_time < p[0]) {
             // Time went back: a reset or a new preset.
             self.order_history.clear();
         }
-        if value.is_finite() && self.order_history.last().is_none_or(|p| t > p[0]) {
-            self.order_history.push([t, value]);
+        if value.is_finite() && self.order_history.last().is_none_or(|p| sim_time > p[0]) {
+            self.order_history.push([sim_time, value]);
             if self.order_history.len() > 1024 {
                 self.order_history.drain(0..self.order_history.len() - 1024);
             }
         }
         self.order = Some(order);
-        self.order_orig_ids = snapshot.orig_ids.clone();
+        self.order_orig_ids = orig_ids;
         self.order_gen = self.order_gen.wrapping_add(1);
     }
 
     /// Stores a fresh `g(r)` and what follows from it: the first shell and `S(q)`.
     pub fn set_rdf(&mut self, rdf: RdfResult, snapshot: &ParticleSnapshot) {
         let rho = number_density(snapshot);
-        self.shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d);
-        self.structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d, 140);
+        let shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d);
+        let structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d, 140);
+        self.set_rdf_precomputed(rdf, shells, structure);
+    }
+
+    /// Stores precomputed `g(r)`, coordination shells, and `S(q)` from the background worker.
+    pub fn set_rdf_precomputed(
+        &mut self,
+        rdf: RdfResult,
+        shells: Option<RdfShells>,
+        structure: Option<StructureFactor>,
+    ) {
+        self.shells = shells;
+        self.structure = structure;
         self.rdf = Some(rdf);
     }
 
@@ -370,11 +405,23 @@ fn robust_range_sorted(v: &mut [f64]) -> Option<(f64, f64)> {
     Some((lo - pad, hi + pad))
 }
 
+/// Which distribution(s) should be recomputed on the background analytics worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributionTarget {
+    Velocity,
+    Rdf,
+    Density,
+    All,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalyticsAction {
     None,
     ClearThermo,
-    RefreshDistributions,
+    RefreshDistribution {
+        target: DistributionTarget,
+        debounced: bool,
+    },
     ResetMsd,
     ComputeOrder,
     ComputeClusters,
@@ -588,6 +635,24 @@ fn thermo_section(
         });
 }
 
+fn apply_distribution_slider_response(
+    resp: &egui::Response,
+    target: DistributionTarget,
+    action: &mut AnalyticsAction,
+) {
+    if resp.changed() {
+        *action = AnalyticsAction::RefreshDistribution {
+            target,
+            debounced: resp.dragged(),
+        };
+    } else if resp.drag_stopped() || resp.lost_focus() {
+        *action = AnalyticsAction::RefreshDistribution {
+            target,
+            debounced: false,
+        };
+    }
+}
+
 fn velocity_section(
     ui: &mut Ui,
     state: &mut StudioState,
@@ -605,12 +670,16 @@ fn velocity_section(
     ui.horizontal(|ui| {
         let mut bins = state.analytics.velocity_bins as u32;
         ui.label(lang.tr("分箱数", "Bins"));
-        if ui.add(Slider::new(&mut bins, 12..=64)).changed() {
+        let resp = ui.add(Slider::new(&mut bins, 12..=64));
+        if resp.changed() {
             state.analytics.velocity_bins = bins as usize;
-            *action = AnalyticsAction::RefreshDistributions;
         }
+        apply_distribution_slider_response(&resp, DistributionTarget::Velocity, action);
         if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
-            *action = AnalyticsAction::RefreshDistributions;
+            *action = AnalyticsAction::RefreshDistribution {
+                target: DistributionTarget::All,
+                debounced: false,
+            };
         }
     });
 
@@ -681,20 +750,17 @@ fn rdf_section(
     );
     ui.horizontal(|ui| {
         ui.label(lang.tr("截断半径 r_max", "r_max"));
-        if ui
-            .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
-            .changed()
-        {
-            *action = AnalyticsAction::RefreshDistributions;
-        }
+        let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
+        apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
     });
     ui.horizontal(|ui| {
         let mut bins = state.analytics.rdf_bins as u32;
         ui.label(lang.tr("分箱数", "Bins"));
-        if ui.add(Slider::new(&mut bins, 24..=160)).changed() {
+        let resp = ui.add(Slider::new(&mut bins, 24..=160));
+        if resp.changed() {
             state.analytics.rdf_bins = bins as usize;
-            *action = AnalyticsAction::RefreshDistributions;
         }
+        apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
         ui.checkbox(
             &mut state.analytics.rdf_show_pairs,
             lang.tr("显示分对曲线", "Per-pair"),
@@ -1334,17 +1400,18 @@ fn density_section(
                 && state.analytics.density_axis != k
             {
                 state.analytics.density_axis = k;
-                *action = AnalyticsAction::RefreshDistributions;
+                *action = AnalyticsAction::RefreshDistribution {
+                    target: DistributionTarget::Density,
+                    debounced: false,
+                };
             }
         }
         let mut bins = state.analytics.density_bins as u32;
-        if ui
-            .add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")))
-            .changed()
-        {
+        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")));
+        if resp.changed() {
             state.analytics.density_bins = bins as usize;
-            *action = AnalyticsAction::RefreshDistributions;
         }
+        apply_distribution_slider_response(&resp, DistributionTarget::Density, action);
     });
     let Some(d) = &cache.density else {
         return;
@@ -1584,20 +1651,37 @@ mod tests {
         let fit_3d = cache.diffusion_fit(true, 0.5).expect("3d fit");
         assert!((fit_3d.d * 3.0 - fit_50.d * 2.0).abs() < 1e-12);
 
+        // Pushing a worker MSD sample bumps msd_gen and invalidates cached diffusion_fit.
+        cache.push_msd_sample(MsdPoint {
+            time: 6.5,
+            msd: 6.5,
+            diffusion_coeff: 0.25,
+        });
+        assert_eq!(cache.msd_gen, gen1 + 1);
+        assert!(cache.cached_diffusion_fit.is_none());
+        assert!(cache.diffusion_fit(false, 0.2).is_some());
+
         // Resetting MSD bumps msd_gen and invalidates cached diffusion_fit.
         cache.reset_msd(&snap0);
-        assert_eq!(cache.msd_gen, gen1 + 1);
+        assert_eq!(cache.msd_gen, gen1 + 2);
         assert!(cache.cached_diffusion_fit.is_none());
         assert!(cache.diffusion_fit(false, 0.2).is_none());
 
-        // set_order and clear_all bump order_gen and clear derived caches.
+        // set_order, set_order_precomputed, and clear_all bump order_gen and clear derived caches.
         let ord_gen0 = cache.order_gen;
         let ord = hive_analytics::compute_order_metrics(&snap0, None);
-        cache.set_order(ord, &snap0);
+        cache.set_order(ord.clone(), &snap0);
         assert_eq!(cache.order_gen, ord_gen0 + 1);
+        cache.set_order_precomputed(
+            ord,
+            snap0.orig_ids.clone(),
+            snap0.sim_time + 1.0,
+            snap0.is_3d,
+        );
+        assert_eq!(cache.order_gen, ord_gen0 + 2);
 
         cache.clear_all();
-        assert_eq!(cache.order_gen, ord_gen0 + 2);
+        assert_eq!(cache.order_gen, ord_gen0 + 3);
         assert!(cache.cached_robust_range.is_none());
         assert!(cache.cached_thermo_summary.is_none());
         assert!(cache.cached_diffusion_fit.is_none());
