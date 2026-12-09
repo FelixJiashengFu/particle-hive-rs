@@ -412,6 +412,209 @@ particles:
 }
 
 #[test]
+fn reflect_boundary_unwrapped_positions_match_positions_and_cpu() {
+    let single_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 10.0
+  dT: 0.05
+  maxVelocity: 20.0
+  threeDimensions: false
+  boundary: reflect
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "ffffff", radius: 1.0, distribution: 1 }
+"#;
+    let cfg = parse_yaml_config(single_yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
+    let oid = gpu.spawn_particle(0, [19.1, 10.0, 0.0], [5.0, 0.0, 0.0]);
+    assert_eq!(oid, 0);
+    gpu.step(20); // Travels +5.0 -> overshoots and reflects off x=20 wall to x=15.9
+    let snap = gpu.readback_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(
+        (snap.positions[0][0] - 15.9).abs() < 1e-3,
+        "expected reflected x~15.9, got {}",
+        snap.positions[0][0]
+    );
+    assert!(
+        snap.velocities[0][0] < 0.0,
+        "expected reflected vx < 0, got {}",
+        snap.velocities[0][0]
+    );
+    for d in 0..3 {
+        assert!(
+            (snap.unwrapped_positions[0][d] - snap.positions[0][d]).abs() < 1e-5,
+            "Reflect unwrapped[{d}]={} != pos[{d}]={}",
+            snap.unwrapped_positions[0][d],
+            snap.positions[0][d]
+        );
+    }
+    assert_eq!(snap.unwrapped_positions[0][2], 0.0);
+
+    // Multi-particle Reflect CPU-GPU parity with wall collisions
+    let parity_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 10.0
+  dT: 0.02
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: reflect
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 6.0
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 0.8, distribution: 1 }
+interactions:
+  gravity:
+    A: { fx: 15.0, fy: -10.0, fz: 0.0 }
+"#;
+    let pcfg = parse_yaml_config(parity_yaml).unwrap();
+    let mut cpu = CpuSimulation::new(&pcfg, 42);
+    let mut gpu = GpuSimulation::new_headless(&pcfg, 42).unwrap();
+    cpu.step(60);
+    gpu.step(60);
+
+    let cpu_snap = cpu.snapshot();
+    let gpu_snap = gpu.readback_snapshot();
+    assert_eq!(cpu_snap.len(), gpu_snap.len());
+
+    let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
+    for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+        cpu_by_orig[oid as usize] = idx;
+    }
+
+    for g_idx in 0..gpu_snap.len() {
+        let oid = gpu_snap.orig_ids[g_idx] as usize;
+        let c_idx = cpu_by_orig[oid];
+        for d in 0..3 {
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - gpu_snap.positions[g_idx][d]).abs()
+                    < 1e-5,
+                "GPU Reflect unwrapped != pos at orig_id {oid} axis {d}: unwrapped={} pos={}",
+                gpu_snap.unwrapped_positions[g_idx][d],
+                gpu_snap.positions[g_idx][d]
+            );
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - cpu_snap.unwrapped_positions[c_idx][d])
+                    .abs()
+                    < 5e-3,
+                "Reflect unwrapped CPU-GPU mismatch at orig_id {oid} axis {d}: cpu={} gpu={}",
+                cpu_snap.unwrapped_positions[c_idx][d],
+                gpu_snap.unwrapped_positions[g_idx][d]
+            );
+        }
+        assert_eq!(gpu_snap.unwrapped_positions[g_idx][2], 0.0);
+    }
+}
+
+#[test]
+fn soft_wall_boundary_unwrapped_positions_match_positions_and_cpu() {
+    let single_yaml = r#"
+simulation:
+  count: 0
+  minGridSize: 10.0
+  dT: 0.05
+  maxVelocity: 25.0
+  threeDimensions: false
+  boundary: softWall
+  wallSigma: 0.5
+  wallEpsilon: 0.0
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "ffffff", radius: 1.0, distribution: 1 }
+"#;
+    let cfg = parse_yaml_config(single_yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
+    let oid = gpu.spawn_particle(0, [19.0, 10.0, 0.0], [10.0, 0.0, 0.0]);
+    assert_eq!(oid, 0);
+    gpu.step(20); // High velocity drives particle past x=20 -> clamped at box bound
+    let snap = gpu.readback_snapshot();
+    assert_eq!(snap.len(), 1);
+    assert!(
+        snap.positions[0][0] >= 19.99 && snap.positions[0][0] < 20.0,
+        "expected clamped x near 20.0, got {}",
+        snap.positions[0][0]
+    );
+    for d in 0..3 {
+        assert!(
+            (snap.unwrapped_positions[0][d] - snap.positions[0][d]).abs() < 1e-5,
+            "SoftWall unwrapped[{d}]={} != pos[{d}]={}",
+            snap.unwrapped_positions[0][d],
+            snap.positions[0][d]
+        );
+    }
+    assert_eq!(snap.unwrapped_positions[0][2], 0.0);
+
+    // Multi-particle SoftWall CPU-GPU parity with high velocity pushing into clamping bounds
+    let parity_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 10.0
+  dT: 0.02
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: softWall
+  wallSigma: 0.5
+  wallEpsilon: 0.0
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 4.0
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "38bdf8", radius: 0.8, distribution: 1 }
+interactions:
+  gravity:
+    A: { fx: 30.0, fy: 0.0, fz: 0.0 }
+"#;
+    let pcfg = parse_yaml_config(parity_yaml).unwrap();
+    let mut cpu = CpuSimulation::new(&pcfg, 99);
+    let mut gpu = GpuSimulation::new_headless(&pcfg, 99).unwrap();
+    cpu.step(50);
+    gpu.step(50);
+
+    let cpu_snap = cpu.snapshot();
+    let gpu_snap = gpu.readback_snapshot();
+    assert_eq!(cpu_snap.len(), gpu_snap.len());
+
+    let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
+    for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+        cpu_by_orig[oid as usize] = idx;
+    }
+
+    for g_idx in 0..gpu_snap.len() {
+        let oid = gpu_snap.orig_ids[g_idx] as usize;
+        let c_idx = cpu_by_orig[oid];
+        for d in 0..3 {
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - gpu_snap.positions[g_idx][d]).abs()
+                    < 1e-5,
+                "GPU SoftWall unwrapped != pos at orig_id {oid} axis {d}: unwrapped={} pos={}",
+                gpu_snap.unwrapped_positions[g_idx][d],
+                gpu_snap.positions[g_idx][d]
+            );
+            assert!(
+                (gpu_snap.unwrapped_positions[g_idx][d] - cpu_snap.unwrapped_positions[c_idx][d])
+                    .abs()
+                    < 5e-3,
+                "SoftWall unwrapped CPU-GPU mismatch at orig_id {oid} axis {d}: cpu={} gpu={}",
+                cpu_snap.unwrapped_positions[c_idx][d],
+                gpu_snap.unwrapped_positions[g_idx][d]
+            );
+        }
+        assert_eq!(gpu_snap.unwrapped_positions[g_idx][2], 0.0);
+    }
+}
+
+#[test]
 fn reactions_and_metadata_uploads_work() {
     let yaml = find_preset("09_catalytic_reaction").unwrap().yaml;
     let cfg = parse_yaml_config(yaml).unwrap();
