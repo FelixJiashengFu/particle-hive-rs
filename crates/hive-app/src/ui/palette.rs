@@ -605,6 +605,12 @@ pub fn show_palette(
                 }
                 let p = ui.painter();
                 let active = row == palette.cursor;
+                let row_label = if e.keys.is_empty() {
+                    format!("{} — {}", e.title, e.group)
+                } else {
+                    format!("{} ({}) — {}", e.title, e.keys, e.group)
+                };
+                glass::a11y_selected(&resp, egui::Role::ListBoxOption, active, row_label);
                 p.text(
                     r.left_center() + Vec2::new(12.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -638,6 +644,7 @@ pub fn show_palette(
                     egui::FontId::proportional(11.5),
                     if active { accent() } else { text_muted() },
                 );
+                glass::paint_focus_ring_rect(p, &resp, r.shrink2(Vec2::new(1.0, 2.0)), 12.0);
             }
         },
     );
@@ -829,6 +836,72 @@ mod tests {
         assert!(search(&all, "vortex")
             .iter()
             .any(|e| matches!(e.action, StudioAction::SetTool(InteractiveTool::Vortex))));
+    }
+
+    #[test]
+    fn palette_rows_and_help_close_emit_accesskit_metadata() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let state = test_state(UiLang::En);
+        let mut pal = PaletteState::default();
+        pal.open(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+
+        // Frame 1 completes Area's initial sizing pass; frame 2 emits full AccessKit nodes.
+        let _ = run_ui_frame(&ctx, screen, vec![], |ui| {
+            let _ = show_palette(ui.ctx(), screen, &mut pal, &state);
+        });
+        let out = run_ui_frame(&ctx, screen, vec![], |ui| {
+            let _ = show_palette(ui.ctx(), screen, &mut pal, &state);
+        });
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let rows: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ListBoxOption)
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "command palette should emit ListBoxOption rows"
+        );
+        assert!(rows
+            .iter()
+            .all(|(_, n)| n.label().is_some_and(|l| !l.is_empty())));
+        assert!(rows
+            .iter()
+            .any(|(_, n)| n.toggled() == Some(egui::accesskit::Toggled::True)));
+
+        let mut help_open = true;
+        let mut help_focus = ModalFocusState::default();
+        help_focus.on_open(&ctx);
+        let _ = run_ui_frame(&ctx, screen, vec![], |ui| {
+            show_help(
+                ui.ctx(),
+                screen,
+                &mut help_open,
+                &mut help_focus,
+                UiLang::Zh,
+            );
+        });
+        let help_out = run_ui_frame(&ctx, screen, vec![], |ui| {
+            show_help(
+                ui.ctx(),
+                screen,
+                &mut help_open,
+                &mut help_focus,
+                UiLang::Zh,
+            );
+        });
+        let help_update = help_out
+            .platform_output
+            .accesskit_update
+            .expect("help accesskit update");
+        assert!(help_update.nodes.iter().any(|(_, n)| {
+            n.role() == egui::Role::Button && n.label() == Some("关闭快捷键一览")
+        }));
     }
 
     fn test_state(lang: UiLang) -> StudioState {
