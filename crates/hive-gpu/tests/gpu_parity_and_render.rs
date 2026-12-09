@@ -756,6 +756,207 @@ fn headless_render_to_png_produces_valid_non_black_image() {
 }
 
 #[test]
+fn async_snapshot_ring_reuse_generation_tagging_and_parity() {
+    use std::time::{Duration, Instant};
+
+    let yaml = r#"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 123).unwrap();
+    gpu.step(15);
+
+    // 1. Request async snapshot and poll non-blockingly until ready.
+    assert!(gpu.request_snapshot_readback());
+    let (cap_initial, slots_initial) = gpu.snapshot_ring_metrics();
+    assert_eq!(slots_initial, hive_gpu::READBACK_RING_SLOTS);
+    assert!(cap_initial >= 64);
+
+    // Double-buffered ring allows 2 in-flight requests, then rejects a 3rd without blocking.
+    assert!(gpu.request_snapshot_readback());
+    assert!(
+        !gpu.request_snapshot_readback(),
+        "ring should refuse 3rd concurrent request when both slots are in-flight"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let raw = loop {
+        if let Some(r) = gpu.poll_snapshot_readback() {
+            break r;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out polling async snapshot"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    };
+
+    // Drain any remaining slot so both slots return to Idle and are reused.
+    while gpu.has_inflight_snapshot_readback() {
+        let _ = gpu.poll_snapshot_readback();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // Compare async raw snapshot -> build_particle_snapshot against sync readback_snapshot.
+    let async_snap = hive_gpu::build_particle_snapshot(
+        raw.particles,
+        raw.aux,
+        gpu.config(),
+        raw.step,
+        raw.sim_time,
+    );
+    let sync_snap = gpu.readback_snapshot();
+    let sync_stats = gpu.readback_stats();
+
+    assert_eq!(raw.buffer_generation, gpu.buffer_generation());
+    assert_eq!(async_snap.orig_ids, sync_snap.orig_ids);
+    assert_eq!(async_snap.positions, sync_snap.positions);
+    assert_eq!(async_snap.velocities, sync_snap.velocities);
+    assert_eq!(async_snap.forces, sync_snap.forces);
+    assert_eq!(async_snap.potential_energies, sync_snap.potential_energies);
+    assert_eq!(
+        async_snap.unwrapped_positions,
+        sync_snap.unwrapped_positions
+    );
+    assert_eq!(raw.stats.sum_virial, sync_stats.sum_virial);
+    assert_eq!(gpu.snapshot_ring_metrics(), (cap_initial, slots_initial));
+
+    // 2. Generation tagging on reload_config: in-flight readback is dropped safely.
+    let gen_before = gpu.buffer_generation();
+    assert!(gpu.request_snapshot_readback());
+    gpu.reload_config(&cfg, 456);
+    assert_ne!(gpu.buffer_generation(), gen_before);
+    assert!(
+        !gpu.has_inflight_snapshot_readback(),
+        "reload_config must clear in-flight staging ring slots"
+    );
+    assert!(gpu.poll_snapshot_readback().is_none());
+
+    // 3. Buffer growth on spawn_particle safely drops and resizes the staging ring.
+    let gen_before_grow = gpu.buffer_generation();
+    let spawned_oid = gpu.spawn_particle(0, [5.0, 5.0, 5.0], [0.1, 0.0, 0.0]);
+    assert_eq!(spawned_oid, 64);
+    assert_ne!(gpu.buffer_generation(), gen_before_grow);
+    assert!(gpu.request_snapshot_readback());
+    let (cap_grown, slots_grown) = gpu.snapshot_ring_metrics();
+    assert!(cap_grown >= 65);
+    assert_eq!(slots_grown, hive_gpu::READBACK_RING_SLOTS);
+    let raw_grown = loop {
+        if let Some(r) = gpu.poll_snapshot_readback() {
+            break r;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(raw_grown.particles.len(), 65);
+    assert_eq!(raw_grown.buffer_generation, gpu.buffer_generation());
+}
+
+#[test]
+fn targeted_single_particle_readback_matches_full_snapshot() {
+    use std::time::{Duration, Instant};
+
+    let yaml = r#"
+simulation:
+  count: 128
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.0
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 99).unwrap();
+    // Advance enough steps so spatial hashing scatters particles out of orig_id order.
+    gpu.step(25);
+    let sync_snap = gpu.readback_snapshot();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    for &target_oid in &[0u32, 42, 127] {
+        assert!(gpu.request_particle_readback(target_oid));
+        let inspected = loop {
+            if let Some(p) = gpu.poll_particle_readback() {
+                break p;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out polling single particle {target_oid}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let idx = sync_snap
+            .orig_ids
+            .iter()
+            .position(|&oid| oid == target_oid)
+            .expect("orig_id in sync snapshot");
+        assert_eq!(inspected.orig_id, target_oid);
+        assert_eq!(inspected.buffer_generation, gpu.buffer_generation());
+        assert_eq!(
+            [
+                inspected.particle.pos_radius[0],
+                inspected.particle.pos_radius[1],
+                inspected.particle.pos_radius[2]
+            ],
+            sync_snap.positions[idx]
+        );
+        assert_eq!(
+            [
+                inspected.particle.vel_inv_mass[0],
+                inspected.particle.vel_inv_mass[1],
+                inspected.particle.vel_inv_mass[2]
+            ],
+            sync_snap.velocities[idx]
+        );
+        assert_eq!(
+            [
+                inspected.particle.force_pot[0],
+                inspected.particle.force_pot[1],
+                inspected.particle.force_pot[2]
+            ],
+            sync_snap.forces[idx]
+        );
+        assert_eq!(
+            inspected.particle.force_pot[3],
+            sync_snap.potential_energies[idx]
+        );
+        assert_eq!(
+            inspected.aux.unwrapped_local[3],
+            sync_snap.local_counts[idx]
+        );
+    }
+
+    // Requesting a nonexistent orig_id completes cleanly and returns None.
+    assert!(gpu.request_particle_readback(999_999));
+    while gpu.has_inflight_particle_readback() {
+        assert!(gpu.poll_particle_readback().is_none());
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
 fn periodic_boundary_cell_forces_and_tersoff_local_counts() {
     // 1) Pairwise LJ across cell (0,0,0) and cell (n-1,n-1,n-1) in 3D
     let lj_yaml = r#"

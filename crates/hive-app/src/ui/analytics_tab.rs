@@ -67,7 +67,7 @@ impl AnalyticsCache {
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
     /// global order (ψ₆ in 2D, q₆ in 3D) over time.
     pub fn set_order(&mut self, order: OrderMetrics, snapshot: &ParticleSnapshot) {
-        self.set_order_values(
+        self.set_order_precomputed(
             order,
             snapshot.orig_ids.clone(),
             snapshot.sim_time,
@@ -75,8 +75,8 @@ impl AnalyticsCache {
         );
     }
 
-    /// Stores precomputed order metrics and snapshot metadata from a background worker.
-    pub fn set_order_values(
+    /// Stores precomputed order metrics from the background analytics worker.
+    pub fn set_order_precomputed(
         &mut self,
         order: OrderMetrics,
         orig_ids: Vec<u32>,
@@ -88,13 +88,12 @@ impl AnalyticsCache {
         } else {
             order.psi6_global
         } as f64;
-        let t = sim_time;
-        if self.order_history.last().is_some_and(|p| t < p[0]) {
+        if self.order_history.last().is_some_and(|p| sim_time < p[0]) {
             // Time went back: a reset or a new preset.
             self.order_history.clear();
         }
-        if value.is_finite() && self.order_history.last().is_none_or(|p| t > p[0]) {
-            self.order_history.push([t, value]);
+        if value.is_finite() && self.order_history.last().is_none_or(|p| sim_time > p[0]) {
+            self.order_history.push([sim_time, value]);
             if self.order_history.len() > 1024 {
                 self.order_history.drain(0..self.order_history.len() - 1024);
             }
@@ -106,8 +105,20 @@ impl AnalyticsCache {
     /// Stores a fresh `g(r)` and what follows from it: the first shell and `S(q)`.
     pub fn set_rdf(&mut self, rdf: RdfResult, snapshot: &ParticleSnapshot) {
         let rho = number_density(snapshot);
-        self.shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d);
-        self.structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d, 140);
+        let shells = rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d);
+        let structure = structure_factor(&rdf.r_bins, &rdf.total_gr, rho, snapshot.is_3d, 140);
+        self.set_rdf_precomputed(rdf, shells, structure);
+    }
+
+    /// Stores precomputed `g(r)`, coordination shells, and `S(q)` from the background worker.
+    pub fn set_rdf_precomputed(
+        &mut self,
+        rdf: RdfResult,
+        shells: Option<RdfShells>,
+        structure: Option<StructureFactor>,
+    ) {
+        self.shells = shells;
+        self.structure = structure;
         self.rdf = Some(rdf);
     }
 
@@ -253,11 +264,23 @@ fn robust_range_sorted(v: &mut [f64]) -> Option<(f64, f64)> {
     Some((lo - pad, hi + pad))
 }
 
+/// Which distribution(s) should be recomputed on the background analytics worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributionTarget {
+    Velocity,
+    Rdf,
+    Density,
+    All,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalyticsAction {
     None,
     ClearThermo,
-    RefreshDistributions,
+    RefreshDistribution {
+        target: DistributionTarget,
+        debounced: bool,
+    },
     ResetMsd,
     ComputeOrder,
     ComputeClusters,
@@ -489,12 +512,21 @@ pub fn show_analytics_tab(
                 let resp = ui.add(Slider::new(&mut bins, 12..=64));
                 if resp.changed() {
                     state.analytics.velocity_bins = bins as usize;
-                }
-                if resp.drag_stopped() || resp.lost_focus() {
-                    action = AnalyticsAction::RefreshDistributions;
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Velocity,
+                        debounced: resp.dragged(),
+                    };
+                } else if resp.drag_stopped() || resp.lost_focus() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Velocity,
+                        debounced: false,
+                    };
                 }
                 if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
-                    action = AnalyticsAction::RefreshDistributions;
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::All,
+                        debounced: false,
+                    };
                 }
             });
 
@@ -560,8 +592,16 @@ pub fn show_analytics_tab(
             ui.horizontal(|ui| {
                 ui.label(lang.tr("截断半径 r_max", "r_max"));
                 let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
-                if resp.drag_stopped() || resp.lost_focus() {
-                    action = AnalyticsAction::RefreshDistributions;
+                if resp.changed() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: resp.dragged(),
+                    };
+                } else if resp.drag_stopped() || resp.lost_focus() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: false,
+                    };
                 }
             });
             ui.horizontal(|ui| {
@@ -570,9 +610,15 @@ pub fn show_analytics_tab(
                 let resp = ui.add(Slider::new(&mut bins, 24..=160));
                 if resp.changed() {
                     state.analytics.rdf_bins = bins as usize;
-                }
-                if resp.drag_stopped() || resp.lost_focus() {
-                    action = AnalyticsAction::RefreshDistributions;
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: resp.dragged(),
+                    };
+                } else if resp.drag_stopped() || resp.lost_focus() {
+                    action = AnalyticsAction::RefreshDistribution {
+                        target: DistributionTarget::Rdf,
+                        debounced: false,
+                    };
                 }
                 ui.checkbox(
                     &mut state.analytics.rdf_show_pairs,
@@ -1198,16 +1244,25 @@ fn density_section(
                 && state.analytics.density_axis != k
             {
                 state.analytics.density_axis = k;
-                *action = AnalyticsAction::RefreshDistributions;
+                *action = AnalyticsAction::RefreshDistribution {
+                    target: DistributionTarget::Density,
+                    debounced: false,
+                };
             }
         }
         let mut bins = state.analytics.density_bins as u32;
         let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")));
         if resp.changed() {
             state.analytics.density_bins = bins as usize;
-        }
-        if resp.drag_stopped() || resp.lost_focus() {
-            *action = AnalyticsAction::RefreshDistributions;
+            *action = AnalyticsAction::RefreshDistribution {
+                target: DistributionTarget::Density,
+                debounced: resp.dragged(),
+            };
+        } else if resp.drag_stopped() || resp.lost_focus() {
+            *action = AnalyticsAction::RefreshDistribution {
+                target: DistributionTarget::Density,
+                debounced: false,
+            };
         }
     });
     let Some(d) = &cache.density else {
