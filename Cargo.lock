@@ -1665,20 +1665,18 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hive-analytics"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
- "glam",
  "hive-core",
  "rayon",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "hive-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1702,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "hive-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1713,14 +1711,12 @@ dependencies = [
  "rand_distr",
  "rayon",
  "serde",
- "serde_json",
  "serde_yaml_ng",
- "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "hive-gpu"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "bytemuck",

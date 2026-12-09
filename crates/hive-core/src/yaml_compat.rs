@@ -8,7 +8,7 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::config::{
     split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
     PairwiseForceRule, ParticleDef, ReactionDef, RuntimeOverrides, SimSettings, SimulationConfig,
-    SpeciesSpec, ThreeBodyForceRule, MAX_GRID_CELLS,
+    SpeciesSpec, ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PASSES_PER_FRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,10 +25,12 @@ pub struct ValidationMessage {
 }
 
 /// Error returned when a `SimulationConfig` fails `validate_config` with one or more `Error` diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
     messages: Vec<ValidationMessage>,
 }
+
+impl std::error::Error for ValidationError {}
 
 impl ValidationError {
     pub fn messages(&self) -> &[ValidationMessage] {
@@ -756,6 +758,18 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
             message: format!(
                 "`simulation.dT = {}` is large; steep potentials may become unstable.",
                 cfg.simulation.dt
+            ),
+        });
+    }
+
+    if cfg.simulation.passes_per_frame == 0
+        || cfg.simulation.passes_per_frame > MAX_PASSES_PER_FRAME
+    {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`simulation.passesPerFrame` must be in 1..={MAX_PASSES_PER_FRAME}, got {}.",
+                cfg.simulation.passes_per_frame
             ),
         });
     }
