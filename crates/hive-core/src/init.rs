@@ -131,7 +131,11 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
                 'check: for dx in -1..=1 {
                     for dy in -1..=1 {
                         for dz in dz_range.clone() {
-                            if let Some(pts) = occupied.get(&(cx + dx, cy + dy, cz + dz)) {
+                            if let Some(pts) = occupied.get(&(
+                                cx.saturating_add(dx),
+                                cy.saturating_add(dy),
+                                cz.saturating_add(dz),
+                            )) {
                                 for (p, other_radius) in pts {
                                     // The larger of the two radii sets the separation: a small
                                     // particle must not land inside a large one placed before it.

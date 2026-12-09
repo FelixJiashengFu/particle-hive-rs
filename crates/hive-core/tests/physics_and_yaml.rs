@@ -700,3 +700,161 @@ bond_rules:
     assert_eq!(cfg_rt.individual[0].kind, ForceKind::Gravity);
     assert!((cfg_rt.individual[0].params.get("force").copied().unwrap() - (-0.25)).abs() < 1e-6);
 }
+
+#[test]
+fn passes_per_frame_validation_and_clamping() {
+    use hive_core::{RuntimeOverrides, MAX_PASSES_PER_FRAME};
+
+    let make_yaml = |passes: u32| {
+        format!(
+            r#"
+simulation:
+  count: 10
+  passesPerFrame: {passes}
+particles:
+  A:
+    mass: 1.0
+"#
+        )
+    };
+
+    // Out-of-range values produce ValidationLevel::Error.
+    for bad in [0u32, MAX_PASSES_PER_FRAME + 1, u32::MAX] {
+        let cfg = parse_yaml_config(&make_yaml(bad)).unwrap();
+        let msgs = validate_config(&cfg);
+        assert!(
+            msgs.iter()
+                .any(|m| m.level == ValidationLevel::Error && m.message.contains("passesPerFrame")),
+            "expected passesPerFrame validation error for {bad}, got {msgs:?}"
+        );
+    }
+
+    // Boundary values 1 and MAX_PASSES_PER_FRAME are valid.
+    for good in [1u32, MAX_PASSES_PER_FRAME] {
+        let cfg = parse_yaml_config(&make_yaml(good)).unwrap();
+        let errs: Vec<_> = validate_config(&cfg)
+            .into_iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .collect();
+        assert!(
+            errs.is_empty(),
+            "expected no errors for passesPerFrame={good}, got {errs:?}"
+        );
+    }
+
+    // apply_overrides clamps both override values and out-of-range base values.
+    let base_huge = parse_yaml_config(&make_yaml(u32::MAX)).unwrap();
+    let eff_default = base_huge.apply_overrides(&RuntimeOverrides::default());
+    assert_eq!(
+        eff_default.simulation.passes_per_frame,
+        MAX_PASSES_PER_FRAME
+    );
+
+    let mut ov = RuntimeOverrides::default();
+    ov.sim.passes_per_frame = Some(0);
+    assert_eq!(
+        base_huge.apply_overrides(&ov).simulation.passes_per_frame,
+        1
+    );
+
+    ov.sim.passes_per_frame = Some(u32::MAX);
+    assert_eq!(
+        base_huge.apply_overrides(&ov).simulation.passes_per_frame,
+        MAX_PASSES_PER_FRAME
+    );
+
+    // set_param_by_path clamps finite, infinite, and NaN float values safely.
+    let mut cfg = parse_yaml_config(&make_yaml(25)).unwrap();
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 0.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", -12.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 4_294_967_295.0));
+    assert_eq!(cfg.simulation.passes_per_frame, MAX_PASSES_PER_FRAME);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::INFINITY));
+    assert_eq!(cfg.simulation.passes_per_frame, MAX_PASSES_PER_FRAME);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::NEG_INFINITY));
+    assert_eq!(cfg.simulation.passes_per_frame, 1);
+
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", 42.0));
+    assert_eq!(cfg.simulation.passes_per_frame, 42);
+    assert!(cfg.set_param_by_path("simulation.passesPerFrame", f32::NAN));
+    assert_eq!(cfg.simulation.passes_per_frame, 42);
+}
+
+#[test]
+fn extreme_3d_boxes_auto_scale_without_overflow_or_panic() {
+    let overflow_yaml = r#"
+simulation:
+  count: 1
+  threeDimensions: true
+  minGridSize: 1.0
+  size:
+    width: 4194304.0
+    height: 4194304.0
+    depth: 1048576.0
+particles:
+  A:
+    mass: 1.0
+"#;
+    let cfg = parse_yaml_config(overflow_yaml).unwrap();
+    let msgs = validate_config(&cfg);
+    assert!(
+        msgs.iter().all(|m| m.level != ValidationLevel::Error),
+        "unexpected validation errors: {msgs:?}"
+    );
+    assert!(
+        msgs.iter()
+            .any(|m| m.level == ValidationLevel::Info && m.message.contains("auto-scaled")),
+        "expected auto-scale info message, got: {msgs:?}"
+    );
+
+    let (g, cells) = cfg.effective_grid();
+    let exact_cells = cells[0] as u128 * cells[1] as u128 * cells[2] as u128;
+    assert!(
+        g.is_finite() && g > 1.0,
+        "expected finite scaled grid_size, got {g}"
+    );
+    assert!(
+        exact_cells >= 1 && exact_cells <= hive_core::MAX_GRID_CELLS as u128,
+        "cells {cells:?} (product {exact_cells}) exceeded MAX_GRID_CELLS"
+    );
+
+    let mut sim = CpuSimulation::new(&cfg, 1);
+    sim.step(1);
+
+    // Also verify 1e20 and f32::MAX (isotropic and anisotropic) 3D boxes.
+    for dims in [
+        [1e20f32, 1e20, 1e20],
+        [f32::MAX, f32::MAX, f32::MAX],
+        [f32::MAX, 1.0, 1.0],
+        [f32::MAX, f32::MAX, 1.0],
+    ] {
+        let mut extreme = cfg.clone();
+        extreme.simulation.size.width = dims[0];
+        extreme.simulation.size.height = dims[1];
+        extreme.simulation.size.depth = dims[2];
+        extreme.simulation.min_grid_size = 1.0;
+
+        let msgs = validate_config(&extreme);
+        assert!(
+            msgs.iter()
+                .any(|m| m.level == ValidationLevel::Info && m.message.contains("auto-scaled")),
+            "expected auto-scale info message for dims {dims:?}, got: {msgs:?}"
+        );
+
+        let (eg, ecells) = extreme.effective_grid();
+        let prod = ecells[0] as u128 * ecells[1] as u128 * ecells[2] as u128;
+        assert!(
+            eg.is_finite() && eg > 0.0,
+            "expected finite positive grid_size for dims {dims:?}, got {eg}"
+        );
+        assert!(
+            prod >= 1 && prod <= hive_core::MAX_GRID_CELLS as u128,
+            "cells {ecells:?} (product {prod}) exceeded MAX_GRID_CELLS for dims {dims:?}"
+        );
+
+        let mut esim = CpuSimulation::new(&extreme, 1);
+        esim.step(1);
+    }
+}
