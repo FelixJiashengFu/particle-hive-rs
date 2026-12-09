@@ -2,8 +2,9 @@ use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, VLine};
 use hive_analytics::{
     density_profile, diffusion_fit, number_density, rdf_shells, structure_factor, thermo_summary,
-    ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult, RdfShells,
-    SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
+    ClusterResult, DensityProfile, DiffusionFit, Ensemble, MsdPoint, MsdTracker, OrderMetrics,
+    RdfResult, RdfShells, SeriesStats, StructureFactor, ThermoHistory, ThermoPoint, ThermoSummary,
+    VelocityHistogram,
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
 
@@ -13,6 +14,11 @@ use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose,
     section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
+
+type RobustRangeKey = (u64, u8);
+type ThermoSummaryKey = (u64, usize, bool, Ensemble, u64);
+type DiffusionFitKey = (u64, bool, u64);
+type ThermoField = fn(&ThermoPoint) -> f32;
 
 /// Cached analytics results displayed in the right-hand Analytics panel.
 pub struct AnalyticsCache {
@@ -36,6 +42,13 @@ pub struct AnalyticsCache {
     pub order_history: Vec<[f64; 2]>,
     /// Particles in the last sampled snapshot (for per-particle quantities).
     pub n_particles: usize,
+    /// Generation counters bumped whenever underlying raw histories change.
+    pub thermo_gen: u64,
+    pub msd_gen: u64,
+    pub order_gen: u64,
+    cached_robust_range: Option<(RobustRangeKey, Option<(f64, f64)>)>,
+    cached_thermo_summary: Option<(ThermoSummaryKey, Option<ThermoSummary>)>,
+    cached_diffusion_fit: Option<(DiffusionFitKey, Option<DiffusionFit>)>,
 }
 
 impl Default for AnalyticsCache {
@@ -61,7 +74,120 @@ impl AnalyticsCache {
             density: None,
             order_history: Vec::new(),
             n_particles: 0,
+            thermo_gen: 0,
+            msd_gen: 0,
+            order_gen: 0,
+            cached_robust_range: None,
+            cached_thermo_summary: None,
+            cached_diffusion_fit: None,
         }
+    }
+
+    /// Appends a thermodynamic sample and invalidates derived thermo caches.
+    pub fn push_thermo(&mut self, point: ThermoPoint) {
+        self.thermo_history.push(point);
+        self.thermo_gen = self.thermo_gen.wrapping_add(1);
+        self.cached_robust_range = None;
+        self.cached_thermo_summary = None;
+    }
+
+    /// Clears the thermodynamic history and invalidates derived thermo caches.
+    pub fn clear_thermo(&mut self) {
+        self.thermo_history.clear();
+        self.energy_reference = None;
+        self.thermo_gen = self.thermo_gen.wrapping_add(1);
+        self.cached_robust_range = None;
+        self.cached_thermo_summary = None;
+    }
+
+    /// Samples MSD from `snapshot` and invalidates the cached diffusion fit.
+    pub fn sample_msd(&mut self, snapshot: &ParticleSnapshot) -> MsdPoint {
+        let pt = self.msd_tracker.sample(snapshot);
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.cached_diffusion_fit = None;
+        pt
+    }
+
+    /// Resets the MSD reference frame to `snapshot` and invalidates the cached diffusion fit.
+    pub fn reset_msd(&mut self, snapshot: &ParticleSnapshot) {
+        self.msd_tracker.reset(snapshot);
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.cached_diffusion_fit = None;
+    }
+
+    /// Cached robust y-range for the enabled thermodynamic series bitmask.
+    pub fn robust_range(&mut self, series_mask: u8) -> Option<(f64, f64)> {
+        let key = (self.thermo_gen, series_mask);
+        if let Some((cached_key, cached_val)) = self.cached_robust_range {
+            if cached_key == key {
+                return cached_val;
+            }
+        }
+        let pts = self.thermo_history.points();
+        let extractors: [(u8, ThermoField); 6] = [
+            (1 << 0, |p| p.kinetic_energy),
+            (1 << 1, |p| p.potential_energy),
+            (1 << 2, |p| p.total_energy),
+            (1 << 3, |p| p.temperature),
+            (1 << 4, |p| p.msqv),
+            (1 << 5, |p| p.pressure),
+        ];
+        let mut series = Vec::new();
+        for (bit, f) in extractors {
+            if series_mask & bit != 0 {
+                series.push(pts.iter().map(|p| f(p) as f64).collect());
+            }
+        }
+        let val = robust_range_series(&series);
+        self.cached_robust_range = Some((key, val));
+        val
+    }
+
+    /// Cached thermodynamic statistics summary keyed by history generation and parameters.
+    pub fn thermo_summary(
+        &mut self,
+        n_particles: usize,
+        is_3d: bool,
+        ensemble: Ensemble,
+        stats_discard: f64,
+    ) -> Option<&ThermoSummary> {
+        let key = (
+            self.thermo_gen,
+            n_particles,
+            is_3d,
+            ensemble,
+            stats_discard.to_bits(),
+        );
+        let hit = self
+            .cached_thermo_summary
+            .as_ref()
+            .is_some_and(|(k, _)| *k == key);
+        if !hit {
+            let computed = thermo_summary(
+                self.thermo_history.points(),
+                n_particles,
+                is_3d,
+                ensemble,
+                stats_discard,
+            );
+            self.cached_thermo_summary = Some((key, computed));
+        }
+        self.cached_thermo_summary
+            .as_ref()
+            .and_then(|(_, v)| v.as_ref())
+    }
+
+    /// Cached Einstein diffusion fit keyed by MSD generation and fit parameters.
+    pub fn diffusion_fit(&mut self, is_3d: bool, msd_fit_skip: f64) -> Option<DiffusionFit> {
+        let key = (self.msd_gen, is_3d, msd_fit_skip.to_bits());
+        if let Some((cached_key, cached_val)) = self.cached_diffusion_fit {
+            if cached_key == key {
+                return cached_val;
+            }
+        }
+        let val = diffusion_fit(self.msd_tracker.history(), is_3d, msd_fit_skip);
+        self.cached_diffusion_fit = Some((key, val));
+        val
     }
 
     /// Stores order metrics with the ids of the snapshot they belong to, and records the
@@ -85,6 +211,7 @@ impl AnalyticsCache {
         }
         self.order = Some(order);
         self.order_orig_ids = snapshot.orig_ids.clone();
+        self.order_gen = self.order_gen.wrapping_add(1);
     }
 
     /// Stores a fresh `g(r)` and what follows from it: the first shell and `S(q)`.
@@ -124,6 +251,12 @@ impl AnalyticsCache {
         self.structure = None;
         self.density = None;
         self.order_history.clear();
+        self.thermo_gen = self.thermo_gen.wrapping_add(1);
+        self.msd_gen = self.msd_gen.wrapping_add(1);
+        self.order_gen = self.order_gen.wrapping_add(1);
+        self.cached_robust_range = None;
+        self.cached_thermo_summary = None;
+        self.cached_diffusion_fit = None;
     }
 }
 
@@ -305,7 +438,7 @@ const PAIR_PALETTE: [Color32; 6] = [
 pub fn show_analytics_tab(
     ui: &mut Ui,
     state: &mut StudioState,
-    cache: &AnalyticsCache,
+    cache: &mut AnalyticsCache,
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
     let lang = state.lang;
@@ -331,613 +464,18 @@ pub fn show_analytics_tab(
     ScrollArea::vertical()
         .id_salt("analytics_scroll")
         .show(ui, |ui| {
-            // 1. Thermodynamics Time Series
             jump_anchor(ui, state, 0);
-            section_header(
-                ui,
-                lang.tr("1. 热力学曲线", "1. Thermodynamics Time-Series"),
-            );
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut state.analytics.show_ke, lang.tr("动能 KE", "KE"));
-                ui.checkbox(&mut state.analytics.show_pe, lang.tr("势能 PE", "PE"));
-                ui.checkbox(&mut state.analytics.show_tot, lang.tr("总能 Etot", "Etot"));
-                ui.checkbox(&mut state.analytics.show_temp, lang.tr("温度 T", "T"));
-                ui.checkbox(&mut state.analytics.show_msqv, lang.tr("均方速度", "<v^2>"));
-                ui.checkbox(&mut state.analytics.show_pressure, lang.tr("压强 P", "P"));
-                if ui.small_button(lang.tr("清空", "Clear")).clicked() {
-                    action = AnalyticsAction::ClearThermo;
-                }
-            });
-
-            if let Some(latest) = cache.thermo_history.latest() {
-                ui.label(
-                    RichText::new(format!(
-                        "T={:.3}  <v^2>={:.3}  P={:.3}  Etot={:.1}",
-                        latest.temperature, latest.msqv, latest.pressure, latest.total_energy
-                    ))
-                    .size(11.0)
-                    .monospace()
-                    .color(accent()),
-                );
-            }
-
-            ui.checkbox(
-                &mut state.analytics.robust_y,
-                lang.tr("忽略初始尖峰（稳健纵轴）", "Ignore start-up spikes (robust y-axis)"),
-            )
-            .on_hover_text(lang.tr(
-                "随机初始构型中重叠的粒子会让最初的样本高出许多个数量级；纵轴改按前 1/4 之后样本的 1%–99% 分位范围",
-                "Overlapping particles in a random start can put the first samples orders of magnitude off; the y-axis then spans the 1st–99th percentile of the samples after the first quarter",
-            ));
-            let pts = cache.thermo_history.points();
-            let robust = if state.analytics.robust_y {
-                let a = &state.analytics;
-                let col = |f: fn(&hive_analytics::ThermoPoint) -> f32| -> Vec<f64> {
-                    pts.iter().map(|p| f(p) as f64).collect()
-                };
-                let mut series = Vec::new();
-                for (on, f) in [
-                    (a.show_ke, (|p| p.kinetic_energy) as fn(&hive_analytics::ThermoPoint) -> f32),
-                    (a.show_pe, |p| p.potential_energy),
-                    (a.show_tot, |p| p.total_energy),
-                    (a.show_temp, |p| p.temperature),
-                    (a.show_msqv, |p| p.msqv),
-                    (a.show_pressure, |p| p.pressure),
-                ] {
-                    if on {
-                        series.push(col(f));
-                    }
-                }
-                robust_range_series(&series)
-            } else {
-                None
-            };
-            Plot::new("thermo_plot")
-                .height(150.0)
-                .legend(Legend::default())
-                .show(ui, |plot_ui| {
-                    if let Some((lo, hi)) = robust {
-                        plot_ui.set_plot_bounds_y(lo..=hi);
-                    }
-                    if state.analytics.show_ke {
-                        let series: Vec<[f64; 2]> = pts
-                            .iter()
-                            .map(|p| [p.time, p.kinetic_energy as f64])
-                            .collect();
-                        plot_ui.line(
-                            Line::new(lang.tr("动能 KE", "KE"), PlotPoints::new(series))
-                                .color(series_blue()),
-                        );
-                    }
-                    if state.analytics.show_pe {
-                        let series: Vec<[f64; 2]> = pts
-                            .iter()
-                            .map(|p| [p.time, p.potential_energy as f64])
-                            .collect();
-                        plot_ui.line(
-                            Line::new(lang.tr("势能 PE", "PE"), PlotPoints::new(series))
-                                .color(amber()),
-                        );
-                    }
-                    if state.analytics.show_tot {
-                        let series: Vec<[f64; 2]> = pts
-                            .iter()
-                            .map(|p| [p.time, p.total_energy as f64])
-                            .collect();
-                        plot_ui.line(
-                            Line::new(lang.tr("总能 Etot", "Etot"), PlotPoints::new(series))
-                                .color(emerald()),
-                        );
-                    }
-                    if state.analytics.show_temp {
-                        let series: Vec<[f64; 2]> =
-                            pts.iter().map(|p| [p.time, p.temperature as f64]).collect();
-                        plot_ui.line(
-                            Line::new(lang.tr("温度 T", "T"), PlotPoints::new(series))
-                                .color(rose()),
-                        );
-                    }
-                    if state.analytics.show_msqv {
-                        let series: Vec<[f64; 2]> =
-                            pts.iter().map(|p| [p.time, p.msqv as f64]).collect();
-                        plot_ui.line(
-                            Line::new(lang.tr("均方速度", "<v^2>"), PlotPoints::new(series))
-                                .color(series_violet()),
-                        );
-                    }
-                    if state.analytics.show_pressure {
-                        let series: Vec<[f64; 2]> =
-                            pts.iter().map(|p| [p.time, p.pressure as f64]).collect();
-                        plot_ui.line(
-                            Line::new(lang.tr("压强 P", "P"), PlotPoints::new(series))
-                                .color(series_orange()),
-                        );
-                    }
-                });
-
+            thermo_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 1);
             statistics_card(ui, state, cache);
-
-            // 2. Velocity Histogram + Maxwell-Boltzmann overlay
             jump_anchor(ui, state, 2);
-            section_header(
-                ui,
-                lang.tr(
-                    "2. 速率分布 & Maxwell-Boltzmann",
-                    "2. Velocity & Maxwell-Boltzmann",
-                ),
-            );
-            ui.horizontal(|ui| {
-                let mut bins = state.analytics.velocity_bins as u32;
-                ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 12..=64)).changed() {
-                    state.analytics.velocity_bins = bins as usize;
-                    action = AnalyticsAction::RefreshDistributions;
-                }
-                if ui.small_button(lang.tr("刷新", "Refresh")).clicked() {
-                    action = AnalyticsAction::RefreshDistributions;
-                }
-            });
-
-            if let Some(vh) = &cache.velocity_hist {
-                ui.label(
-                    RichText::new(format!(
-                        "<|v|>={:.3}   v_rms={:.3}",
-                        vh.mean_speed, vh.rms_speed
-                    ))
-                    .size(11.0)
-                    .monospace()
-                    .color(text_secondary()),
-                );
-                let width = if vh.bin_centers.len() >= 2 {
-                    ((vh.bin_centers[1] - vh.bin_centers[0]) * 0.85) as f64
-                } else {
-                    0.2
-                };
-                let bars: Vec<Bar> = vh
-                    .bin_centers
-                    .iter()
-                    .zip(vh.densities.iter())
-                    .map(|(&x, &y)| Bar::new(x as f64, y as f64).width(width))
-                    .collect();
-                let mb_pts: Vec<[f64; 2]> = vh
-                    .bin_centers
-                    .iter()
-                    .zip(vh.maxwell_boltzmann.iter())
-                    .map(|(&x, &y)| [x as f64, y as f64])
-                    .collect();
-
-                Plot::new("velocity_plot")
-                    .height(140.0)
-                    .legend(Legend::default())
-                    .show(ui, |plot_ui| {
-                        plot_ui.bar_chart(
-                            BarChart::new(lang.tr("速率分布 P(v)", "Speed P(v)"), bars)
-                                .color(accent().linear_multiply(0.7)),
-                        );
-                        plot_ui.line(
-                            Line::new(
-                                lang.tr("Maxwell-Boltzmann 理论曲线", "Maxwell-Boltzmann"),
-                                PlotPoints::new(mb_pts),
-                            )
-                            .color(amber())
-                            .width(2.0),
-                        );
-                    });
-            } else {
-                ui.label(
-                    RichText::new(lang.tr("正在采集速率样本...", "Collecting velocity samples..."))
-                        .size(11.0)
-                        .color(text_muted()),
-                );
-            }
-
-            // 3. Radial Distribution Function g(r)
+            velocity_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 3);
-            section_header(
-                ui,
-                lang.tr("3. 径向分布函数 g(r)", "3. Radial Distribution g(r)"),
-            );
-            ui.horizontal(|ui| {
-                ui.label(lang.tr("截断半径 r_max", "r_max"));
-                if ui
-                    .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
-                    .changed()
-                {
-                    action = AnalyticsAction::RefreshDistributions;
-                }
-            });
-            ui.horizontal(|ui| {
-                let mut bins = state.analytics.rdf_bins as u32;
-                ui.label(lang.tr("分箱数", "Bins"));
-                if ui.add(Slider::new(&mut bins, 24..=160)).changed() {
-                    state.analytics.rdf_bins = bins as usize;
-                    action = AnalyticsAction::RefreshDistributions;
-                }
-                ui.checkbox(
-                    &mut state.analytics.rdf_show_pairs,
-                    lang.tr("显示分对曲线", "Per-pair"),
-                );
-            });
-
-            if let Some(sh) = &cache.shells {
-                let txt = match lang {
-                    UiLang::Zh => format!(
-                        "第一峰 r={:.3}  g={:.2}   第一谷 r={}   配位数 n={}",
-                        sh.first_peak_r,
-                        sh.first_peak_g,
-                        sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}")),
-                        sh.coordination.map_or("—".into(), |v| format!("{v:.2}")),
-                    ),
-                    UiLang::En => format!(
-                        "1st peak r={:.3}  g={:.2}   1st min r={}   coordination n={}",
-                        sh.first_peak_r,
-                        sh.first_peak_g,
-                        sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}")),
-                        sh.coordination.map_or("—".into(), |v| format!("{v:.2}")),
-                    ),
-                };
-                ui.label(RichText::new(txt).size(11.0).monospace().color(text_secondary()))
-                    .on_hover_text(lang.tr(
-                        "配位数 = 第一谷以内的平均近邻数：3D 为 4πρ∫g(r)r²dr，2D 为 2πρ∫g(r)r dr",
-                        "Coordination = mean neighbours inside the first minimum: 4πρ∫g r² dr in 3D, 2πρ∫g r dr in 2D",
-                    ));
-            }
-            if let Some(rdf) = &cache.rdf {
-                let shells = cache.shells;
-                Plot::new("rdf_plot")
-                    .height(145.0)
-                    .legend(Legend::default())
-                    .show(ui, |plot_ui| {
-                        if let Some(sh) = shells {
-                            plot_ui.vline(
-                                VLine::new(lang.tr("第一峰", "1st peak"), sh.first_peak_r)
-                                    .color(accent().gamma_multiply(0.6)),
-                            );
-                            if let Some(m) = sh.first_min_r {
-                                plot_ui.vline(
-                                    VLine::new(lang.tr("第一谷", "1st min"), m)
-                                        .color(amber().gamma_multiply(0.6)),
-                                );
-                            }
-                        }
-                        let total: Vec<[f64; 2]> = rdf
-                            .r_bins
-                            .iter()
-                            .zip(rdf.total_gr.iter())
-                            .map(|(&r, &g)| [r as f64, g as f64])
-                            .collect();
-                        plot_ui.line(
-                            Line::new(
-                                lang.tr("总径向分布 g(r)", "Total g(r)"),
-                                PlotPoints::new(total),
-                            )
-                            .color(strong())
-                            .width(2.0),
-                        );
-                        if state.analytics.rdf_show_pairs {
-                            for (idx, (pair_name, vals)) in rdf.pair_gr.iter().enumerate() {
-                                let pts: Vec<[f64; 2]> = rdf
-                                    .r_bins
-                                    .iter()
-                                    .zip(vals.iter())
-                                    .map(|(&r, &g)| [r as f64, g as f64])
-                                    .collect();
-                                let col = PAIR_PALETTE[idx % PAIR_PALETTE.len()];
-                                plot_ui.line(Line::new(pair_name, PlotPoints::new(pts)).color(col));
-                            }
-                        }
-                    });
-            }
-
-            // 4. Order Parameters & MSD(t)
+            rdf_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 4);
-            section_header(
-                ui,
-                lang.tr(
-                    "4. 晶序参量 ψ₄/ψ₆/q₄/q₆ & 均方位移 MSD",
-                    "4. Order Parameters & MSD(t)",
-                ),
-            );
-            ui.horizontal(|ui| {
-                ui.checkbox(
-                    &mut state.analytics.auto_order,
-                    lang.tr("自动计算序参量", "Auto Order"),
-                );
-                if ui
-                    .small_button(lang.tr("计算序参量", "Compute Order"))
-                    .clicked()
-                {
-                    action = AnalyticsAction::ComputeOrder;
-                }
-                if ui
-                    .small_button(lang.tr("重置 MSD 起点", "Reset MSD t0"))
-                    .clicked()
-                {
-                    action = AnalyticsAction::ResetMsd;
-                }
-            });
-
-            card_frame(false).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                if let Some(ord) = &cache.order {
-                    if state.effective_config.simulation.three_dimensions {
-                        let txt = match lang {
-                            UiLang::Zh => {
-                                format!(
-                                    "3D Steinhardt 序参量:  q4 = {:.4}   q6 = {:.4}",
-                                    ord.q4_global, ord.q6_global
-                                )
-                            }
-                            UiLang::En => {
-                                format!(
-                                    "3D Steinhardt:  q4 = {:.4}   q6 = {:.4}",
-                                    ord.q4_global, ord.q6_global
-                                )
-                            }
-                        };
-                        ui.label(RichText::new(txt).size(11.5).monospace().color(accent()));
-                    } else {
-                        let txt = match lang {
-                            UiLang::Zh => {
-                                format!(
-                                    "2D 键取向序参量:  ψ4 = {:.4}   ψ6 = {:.4}",
-                                    ord.psi4_global, ord.psi6_global
-                                )
-                            }
-                            UiLang::En => {
-                                format!(
-                                    "2D Bond-Orient:  psi4 = {:.4}   psi6 = {:.4}",
-                                    ord.psi4_global, ord.psi6_global
-                                )
-                            }
-                        };
-                        ui.label(RichText::new(txt).size(11.5).monospace().color(accent()));
-                    }
-                } else {
-                    ui.label(
-                        RichText::new(lang.tr("尚未采样序参量", "Order metrics not yet sampled"))
-                            .size(11.0)
-                            .color(text_muted()),
-                    );
-                }
-
-                if let Some(msd) = cache.msd_tracker.latest() {
-                    let txt = match lang {
-                        UiLang::Zh => {
-                            format!(
-                                "均方位移 MSD = {:.4}   扩散系数 D = {:.5}",
-                                msd.msd, msd.diffusion_coeff
-                            )
-                        }
-                        UiLang::En => {
-                            format!(
-                                "MSD = {:.4}   Diffusion D = {:.5}",
-                                msd.msd, msd.diffusion_coeff
-                            )
-                        }
-                    };
-                    ui.label(
-                        RichText::new(txt)
-                            .size(11.5)
-                            .monospace()
-                            .color(emerald()),
-                    );
-                }
-            });
-
-            let is_3d = state.effective_config.simulation.three_dimensions;
-            let fit = diffusion_fit(
-                cache.msd_tracker.history(),
-                is_3d,
-                state.analytics.msd_fit_skip as f64,
-            );
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(lang.tr("拟合跳过前", "Fit skips first"))
-                        .size(11.5)
-                        .color(text_secondary()),
-                );
-                ui.add(
-                    Slider::new(&mut state.analytics.msd_fit_skip, 0.0..=0.8)
-                        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
-                )
-                .on_hover_text(lang.tr(
-                    "短时间内粒子做弹道运动（MSD∝t²），扩散系数只能从长时间的线性段读取",
-                    "At short times motion is ballistic (MSD ∝ t²); D comes from the long-time linear part",
-                ));
-            });
-            if let Some(f) = fit {
-                let regime = match f.alpha {
-                    Some(a) if a > 1.6 => lang.tr("弹道", "ballistic"),
-                    Some(a) if a > 0.8 => lang.tr("扩散", "diffusive"),
-                    Some(_) => lang.tr("亚扩散 / 笼蔽", "sub-diffusive / caged"),
-                    None => "—",
-                };
-                let txt = match lang {
-                    UiLang::Zh => format!(
-                        "拟合 D = {:.5}  (R² = {:.3})   α = {}  {}",
-                        f.d,
-                        f.r2,
-                        f.alpha.map_or("—".into(), |a| format!("{a:.2}")),
-                        regime
-                    ),
-                    UiLang::En => format!(
-                        "fit D = {:.5}  (R² = {:.3})   α = {}  {}",
-                        f.d,
-                        f.r2,
-                        f.alpha.map_or("—".into(), |a| format!("{a:.2}")),
-                        regime
-                    ),
-                };
-                ui.label(RichText::new(txt).size(11.5).monospace().color(emerald()))
-                    .on_hover_text(lang.tr(
-                        "爱因斯坦关系 MSD = 2dDt 的线性拟合；α 为 MSD ∝ t^α 的双对数斜率",
-                        "Least squares on MSD = 2dDt (Einstein); α is the log–log slope of MSD ∝ t^α",
-                    ));
-            }
-            let msd_pts: Vec<[f64; 2]> = cache
-                .msd_tracker
-                .history()
-                .iter()
-                .map(|m| [m.time, m.msd as f64])
-                .collect();
-            Plot::new("msd_plot")
-                .height(125.0)
-                .legend(Legend::default())
-                .show(ui, |plot_ui| {
-                    plot_ui.line(
-                        Line::new("MSD(t)", PlotPoints::new(msd_pts))
-                            .color(emerald())
-                            .width(2.0),
-                    );
-                    if let Some(f) = fit {
-                        let line = vec![
-                            [f.t_from, f.slope * f.t_from + f.intercept],
-                            [f.t_to, f.slope * f.t_to + f.intercept],
-                        ];
-                        plot_ui.line(
-                            Line::new(lang.tr("线性拟合", "Linear fit"), PlotPoints::new(line))
-                                .color(amber())
-                                .style(egui_plot::LineStyle::dashed_dense())
-                                .width(1.5),
-                        );
-                    }
-                });
-            if cache.order_history.len() >= 2 {
-                let name = if is_3d { "q₆(t)" } else { "ψ₆(t)" };
-                let pts = cache.order_history.clone();
-                Plot::new("order_history_plot")
-                    .height(100.0)
-                    .legend(Legend::default())
-                    .include_y(0.0)
-                    .include_y(1.0)
-                    .show(ui, |plot_ui| {
-                        plot_ui.line(
-                            Line::new(name, PlotPoints::new(pts))
-                                .color(accent())
-                                .width(1.8),
-                        );
-                    });
-            }
-
-            // 5. Universal DBSCAN Clustering
+            order_msd_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 5);
-            section_header(
-                ui,
-                lang.tr("5. DBSCAN 聚类分析", "5. Universal DBSCAN Clustering"),
-            );
-            let selected_label = match state.analytics.dbscan_species {
-                None => lang.tr("全部物种", "ALL Species").to_string(),
-                Some(idx) => state
-                    .effective_config
-                    .particles
-                    .get(idx)
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| format!("Species {idx}")),
-            };
-
-            ui.horizontal(|ui| {
-                ui.label(lang.tr("物种筛选", "Species"));
-                ComboBox::from_id_salt("dbscan_species_combo")
-                    .selected_text(selected_label)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(
-                            &mut state.analytics.dbscan_species,
-                            None,
-                            lang.tr("全部物种", "ALL Species"),
-                        );
-                        for (idx, sp) in state.effective_config.particles.iter().enumerate() {
-                            ui.selectable_value(
-                                &mut state.analytics.dbscan_species,
-                                Some(idx),
-                                &sp.name,
-                            );
-                        }
-                    });
-            });
-
-            ui.horizontal(|ui| {
-                ui.label(lang.tr("聚类半径", "Radius"));
-                ui.add(
-                    Slider::new(&mut state.analytics.dbscan_radius, 0.5..=20.0)
-                        .clamping(egui::SliderClamping::Never),
-                );
-            });
-            ui.horizontal(|ui| {
-                let mut mp = state.analytics.dbscan_min_points as u32;
-                ui.label(lang.tr("最少点数", "Min Points"));
-                if ui.add(Slider::new(&mut mp, 2..=20)).changed() {
-                    state.analytics.dbscan_min_points = mp as usize;
-                }
-            });
-
-            ui.horizontal(|ui| {
-                if ui
-                    .button(RichText::new(lang.tr("立即计算", "Calculate")).color(accent()))
-                    .clicked()
-                {
-                    action = AnalyticsAction::ComputeClusters;
-                }
-                ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr("自动", "Auto"));
-                if ui
-                    .add_enabled(
-                        cache.clusters.is_some(),
-                        egui::Button::new(lang.tr("导出 CSV", "Save CSV")),
-                    )
-                    .clicked()
-                {
-                    action = AnalyticsAction::SaveClustersCsv;
-                }
-            });
-
-            if let Some(cl) = &cache.clusters {
-                card_frame(false).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        let cl_txt = match lang {
-                            UiLang::Zh => format!("{} 个簇", cl.num_clusters),
-                            UiLang::En => format!("{} clusters", cl.num_clusters),
-                        };
-                        let noise_txt = match lang {
-                            UiLang::Zh => format!("{} 噪声", cl.noise_count),
-                            UiLang::En => format!("{} noise", cl.noise_count),
-                        };
-                        let max_txt = match lang {
-                            UiLang::Zh => format!("最大 {}", cl.largest_cluster),
-                            UiLang::En => format!("max {}", cl.largest_cluster),
-                        };
-                        pill_badge(ui, &cl_txt, accent(), accent_dim());
-                        pill_badge(ui, &noise_txt, amber(), amber_dim());
-                        pill_badge(ui, &max_txt, emerald(), emerald_dim());
-                    });
-                    let mean_txt = match lang {
-                        UiLang::Zh => format!("平均簇规模: {:.2}", cl.mean_size),
-                        UiLang::En => format!("Mean cluster size: {:.2}", cl.mean_size),
-                    };
-                    ui.label(
-                        RichText::new(mean_txt)
-                            .size(11.0)
-                            .monospace()
-                            .color(text_primary()),
-                    );
-                });
-
-                let bars: Vec<Bar> = cl
-                    .size_histogram
-                    .iter()
-                    .map(|&(size, count)| Bar::new(size as f64, count as f64).width(0.75))
-                    .collect();
-                Plot::new("cluster_hist_plot")
-                    .height(125.0)
-                    .show(ui, |plot_ui| {
-                        plot_ui.bar_chart(
-                            BarChart::new(lang.tr("簇大小分布", "Cluster Sizes"), bars)
-                                .color(accent()),
-                        );
-                    });
-            }
-
+            clusters_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 6);
             structure_section(ui, state, cache);
             jump_anchor(ui, state, 7);
@@ -947,9 +485,602 @@ pub fn show_analytics_tab(
     action
 }
 
+fn thermo_series_mask(state: &StudioState) -> u8 {
+    let a = &state.analytics;
+    (u8::from(a.show_ke))
+        | (u8::from(a.show_pe) << 1)
+        | (u8::from(a.show_tot) << 2)
+        | (u8::from(a.show_temp) << 3)
+        | (u8::from(a.show_msqv) << 4)
+        | (u8::from(a.show_pressure) << 5)
+}
+
+fn thermo_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &mut AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.lang;
+    section_header(
+        ui,
+        lang.tr("1. 热力学曲线", "1. Thermodynamics Time-Series"),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut state.analytics.show_ke, lang.tr("动能 KE", "KE"));
+        ui.checkbox(&mut state.analytics.show_pe, lang.tr("势能 PE", "PE"));
+        ui.checkbox(&mut state.analytics.show_tot, lang.tr("总能 Etot", "Etot"));
+        ui.checkbox(&mut state.analytics.show_temp, lang.tr("温度 T", "T"));
+        ui.checkbox(&mut state.analytics.show_msqv, lang.tr("均方速度", "<v^2>"));
+        ui.checkbox(&mut state.analytics.show_pressure, lang.tr("压强 P", "P"));
+        if ui.small_button(lang.tr("清空", "Clear")).clicked() {
+            *action = AnalyticsAction::ClearThermo;
+        }
+    });
+
+    if let Some(latest) = cache.thermo_history.latest() {
+        ui.label(
+            RichText::new(format!(
+                "T={:.3}  <v^2>={:.3}  P={:.3}  Etot={:.1}",
+                latest.temperature, latest.msqv, latest.pressure, latest.total_energy
+            ))
+            .size(11.0)
+            .monospace()
+            .color(accent()),
+        );
+    }
+
+    ui.checkbox(
+        &mut state.analytics.robust_y,
+        lang.tr("忽略初始尖峰（稳健纵轴）", "Ignore start-up spikes (robust y-axis)"),
+    )
+    .on_hover_text(lang.tr(
+        "随机初始构型中重叠的粒子会让最初的样本高出许多个数量级；纵轴改按前 1/4 之后样本的 1%–99% 分位范围",
+        "Overlapping particles in a random start can put the first samples orders of magnitude off; the y-axis then spans the 1st–99th percentile of the samples after the first quarter",
+    ));
+    let robust = state
+        .analytics
+        .robust_y
+        .then(|| cache.robust_range(thermo_series_mask(state)))
+        .flatten();
+    let pts = cache.thermo_history.points();
+    let a = &state.analytics;
+    let lines: [(bool, &str, Color32, ThermoField); 6] = [
+        (a.show_ke, lang.tr("动能 KE", "KE"), series_blue(), |p| {
+            p.kinetic_energy
+        }),
+        (a.show_pe, lang.tr("势能 PE", "PE"), amber(), |p| {
+            p.potential_energy
+        }),
+        (a.show_tot, lang.tr("总能 Etot", "Etot"), emerald(), |p| {
+            p.total_energy
+        }),
+        (a.show_temp, lang.tr("温度 T", "T"), rose(), |p| {
+            p.temperature
+        }),
+        (
+            a.show_msqv,
+            lang.tr("均方速度", "<v^2>"),
+            series_violet(),
+            |p| p.msqv,
+        ),
+        (
+            a.show_pressure,
+            lang.tr("压强 P", "P"),
+            series_orange(),
+            |p| p.pressure,
+        ),
+    ];
+    Plot::new("thermo_plot")
+        .height(150.0)
+        .legend(Legend::default())
+        .show(ui, |plot_ui| {
+            if let Some((lo, hi)) = robust {
+                plot_ui.set_plot_bounds_y(lo..=hi);
+            }
+            for (enabled, label, color, extract) in lines {
+                if enabled {
+                    let series: Vec<[f64; 2]> =
+                        pts.iter().map(|p| [p.time, extract(p) as f64]).collect();
+                    plot_ui.line(Line::new(label, PlotPoints::new(series)).color(color));
+                }
+            }
+        });
+}
+
+fn velocity_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.lang;
+    section_header(
+        ui,
+        lang.tr(
+            "2. 速率分布 & Maxwell-Boltzmann",
+            "2. Velocity & Maxwell-Boltzmann",
+        ),
+    );
+    ui.horizontal(|ui| {
+        let mut bins = state.analytics.velocity_bins as u32;
+        ui.label(lang.tr("分箱数", "Bins"));
+        if ui.add(Slider::new(&mut bins, 12..=64)).changed() {
+            state.analytics.velocity_bins = bins as usize;
+            *action = AnalyticsAction::RefreshDistributions;
+        }
+        if ui.small_button(lang.tr("刷新", "Refresh")).clicked() {
+            *action = AnalyticsAction::RefreshDistributions;
+        }
+    });
+
+    if let Some(vh) = &cache.velocity_hist {
+        ui.label(
+            RichText::new(format!(
+                "<|v|>={:.3}   v_rms={:.3}",
+                vh.mean_speed, vh.rms_speed
+            ))
+            .size(11.0)
+            .monospace()
+            .color(text_secondary()),
+        );
+        let width = if vh.bin_centers.len() >= 2 {
+            ((vh.bin_centers[1] - vh.bin_centers[0]) * 0.85) as f64
+        } else {
+            0.2
+        };
+        let bars: Vec<Bar> = vh
+            .bin_centers
+            .iter()
+            .zip(vh.densities.iter())
+            .map(|(&x, &y)| Bar::new(x as f64, y as f64).width(width))
+            .collect();
+        let mb_pts: Vec<[f64; 2]> = vh
+            .bin_centers
+            .iter()
+            .zip(vh.maxwell_boltzmann.iter())
+            .map(|(&x, &y)| [x as f64, y as f64])
+            .collect();
+
+        Plot::new("velocity_plot")
+            .height(140.0)
+            .legend(Legend::default())
+            .show(ui, |plot_ui| {
+                plot_ui.bar_chart(
+                    BarChart::new(lang.tr("速率分布 P(v)", "Speed P(v)"), bars)
+                        .color(accent().linear_multiply(0.7)),
+                );
+                plot_ui.line(
+                    Line::new(
+                        lang.tr("Maxwell-Boltzmann 理论曲线", "Maxwell-Boltzmann"),
+                        PlotPoints::new(mb_pts),
+                    )
+                    .color(amber())
+                    .width(2.0),
+                );
+            });
+    } else {
+        ui.label(
+            RichText::new(lang.tr("正在采集速率样本...", "Collecting velocity samples..."))
+                .size(11.0)
+                .color(text_muted()),
+        );
+    }
+}
+
+fn rdf_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.lang;
+    section_header(
+        ui,
+        lang.tr("3. 径向分布函数 g(r)", "3. Radial Distribution g(r)"),
+    );
+    ui.horizontal(|ui| {
+        ui.label(lang.tr("截断半径 r_max", "r_max"));
+        if ui
+            .add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0))
+            .changed()
+        {
+            *action = AnalyticsAction::RefreshDistributions;
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut bins = state.analytics.rdf_bins as u32;
+        ui.label(lang.tr("分箱数", "Bins"));
+        if ui.add(Slider::new(&mut bins, 24..=160)).changed() {
+            state.analytics.rdf_bins = bins as usize;
+            *action = AnalyticsAction::RefreshDistributions;
+        }
+        ui.checkbox(
+            &mut state.analytics.rdf_show_pairs,
+            lang.tr("显示分对曲线", "Per-pair"),
+        );
+    });
+
+    if let Some(sh) = &cache.shells {
+        let txt = match lang {
+            UiLang::Zh => format!(
+                "第一峰 r={:.3}  g={:.2}   第一谷 r={}   配位数 n={}",
+                sh.first_peak_r,
+                sh.first_peak_g,
+                sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}")),
+                sh.coordination.map_or("—".into(), |v| format!("{v:.2}")),
+            ),
+            UiLang::En => format!(
+                "1st peak r={:.3}  g={:.2}   1st min r={}   coordination n={}",
+                sh.first_peak_r,
+                sh.first_peak_g,
+                sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}")),
+                sh.coordination.map_or("—".into(), |v| format!("{v:.2}")),
+            ),
+        };
+        ui.label(RichText::new(txt).size(11.0).monospace().color(text_secondary()))
+            .on_hover_text(lang.tr(
+                "配位数 = 第一谷以内的平均近邻数：3D 为 4πρ∫g(r)r²dr，2D 为 2πρ∫g(r)r dr",
+                "Coordination = mean neighbours inside the first minimum: 4πρ∫g r² dr in 3D, 2πρ∫g r dr in 2D",
+            ));
+    }
+    if let Some(rdf) = &cache.rdf {
+        let shells = cache.shells;
+        Plot::new("rdf_plot")
+            .height(145.0)
+            .legend(Legend::default())
+            .show(ui, |plot_ui| {
+                if let Some(sh) = shells {
+                    plot_ui.vline(
+                        VLine::new(lang.tr("第一峰", "1st peak"), sh.first_peak_r)
+                            .color(accent().gamma_multiply(0.6)),
+                    );
+                    if let Some(m) = sh.first_min_r {
+                        plot_ui.vline(
+                            VLine::new(lang.tr("第一谷", "1st min"), m)
+                                .color(amber().gamma_multiply(0.6)),
+                        );
+                    }
+                }
+                let total: Vec<[f64; 2]> = rdf
+                    .r_bins
+                    .iter()
+                    .zip(rdf.total_gr.iter())
+                    .map(|(&r, &g)| [r as f64, g as f64])
+                    .collect();
+                plot_ui.line(
+                    Line::new(
+                        lang.tr("总径向分布 g(r)", "Total g(r)"),
+                        PlotPoints::new(total),
+                    )
+                    .color(strong())
+                    .width(2.0),
+                );
+                if state.analytics.rdf_show_pairs {
+                    for (idx, (pair_name, vals)) in rdf.pair_gr.iter().enumerate() {
+                        let pts: Vec<[f64; 2]> = rdf
+                            .r_bins
+                            .iter()
+                            .zip(vals.iter())
+                            .map(|(&r, &g)| [r as f64, g as f64])
+                            .collect();
+                        let col = PAIR_PALETTE[idx % PAIR_PALETTE.len()];
+                        plot_ui.line(Line::new(pair_name, PlotPoints::new(pts)).color(col));
+                    }
+                }
+            });
+    }
+}
+
+fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
+    card_frame(false).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if let Some(ord) = &cache.order {
+            let txt = if is_3d {
+                match lang {
+                    UiLang::Zh => format!(
+                        "3D Steinhardt 序参量:  q4 = {:.4}   q6 = {:.4}",
+                        ord.q4_global, ord.q6_global
+                    ),
+                    UiLang::En => format!(
+                        "3D Steinhardt:  q4 = {:.4}   q6 = {:.4}",
+                        ord.q4_global, ord.q6_global
+                    ),
+                }
+            } else {
+                match lang {
+                    UiLang::Zh => format!(
+                        "2D 键取向序参量:  ψ4 = {:.4}   ψ6 = {:.4}",
+                        ord.psi4_global, ord.psi6_global
+                    ),
+                    UiLang::En => format!(
+                        "2D Bond-Orient:  psi4 = {:.4}   psi6 = {:.4}",
+                        ord.psi4_global, ord.psi6_global
+                    ),
+                }
+            };
+            ui.label(RichText::new(txt).size(11.5).monospace().color(accent()));
+        } else {
+            ui.label(
+                RichText::new(lang.tr("尚未采样序参量", "Order metrics not yet sampled"))
+                    .size(11.0)
+                    .color(text_muted()),
+            );
+        }
+
+        if let Some(msd) = cache.msd_tracker.latest() {
+            let txt = match lang {
+                UiLang::Zh => format!(
+                    "均方位移 MSD = {:.4}   扩散系数 D = {:.5}",
+                    msd.msd, msd.diffusion_coeff
+                ),
+                UiLang::En => format!(
+                    "MSD = {:.4}   Diffusion D = {:.5}",
+                    msd.msd, msd.diffusion_coeff
+                ),
+            };
+            ui.label(RichText::new(txt).size(11.5).monospace().color(emerald()));
+        }
+    });
+}
+
+fn order_msd_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &mut AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.lang;
+    let is_3d = state.effective_config.simulation.three_dimensions;
+    section_header(
+        ui,
+        lang.tr(
+            "4. 晶序参量 ψ₄/ψ₆/q₄/q₆ & 均方位移 MSD",
+            "4. Order Parameters & MSD(t)",
+        ),
+    );
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut state.analytics.auto_order,
+            lang.tr("自动计算序参量", "Auto Order"),
+        );
+        if ui
+            .small_button(lang.tr("计算序参量", "Compute Order"))
+            .clicked()
+        {
+            *action = AnalyticsAction::ComputeOrder;
+        }
+        if ui
+            .small_button(lang.tr("重置 MSD 起点", "Reset MSD t0"))
+            .clicked()
+        {
+            *action = AnalyticsAction::ResetMsd;
+        }
+    });
+
+    order_msd_summary_card(ui, lang, is_3d, cache);
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(lang.tr("拟合跳过前", "Fit skips first"))
+                .size(11.5)
+                .color(text_secondary()),
+        );
+        ui.add(
+            Slider::new(&mut state.analytics.msd_fit_skip, 0.0..=0.8)
+                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+        )
+        .on_hover_text(lang.tr(
+            "短时间内粒子做弹道运动（MSD∝t²），扩散系数只能从长时间的线性段读取",
+            "At short times motion is ballistic (MSD ∝ t²); D comes from the long-time linear part",
+        ));
+    });
+    let fit = cache.diffusion_fit(is_3d, state.analytics.msd_fit_skip as f64);
+    if let Some(f) = fit {
+        let regime = match f.alpha {
+            Some(a) if a > 1.6 => lang.tr("弹道", "ballistic"),
+            Some(a) if a > 0.8 => lang.tr("扩散", "diffusive"),
+            Some(_) => lang.tr("亚扩散 / 笼蔽", "sub-diffusive / caged"),
+            None => "—",
+        };
+        let alpha_txt = f.alpha.map_or("—".into(), |a| format!("{a:.2}"));
+        let txt = match lang {
+            UiLang::Zh => format!(
+                "拟合 D = {:.5}  (R² = {:.3})   α = {alpha_txt}  {regime}",
+                f.d, f.r2
+            ),
+            UiLang::En => format!(
+                "fit D = {:.5}  (R² = {:.3})   α = {alpha_txt}  {regime}",
+                f.d, f.r2
+            ),
+        };
+        ui.label(RichText::new(txt).size(11.5).monospace().color(emerald()))
+            .on_hover_text(lang.tr(
+                "爱因斯坦关系 MSD = 2dDt 的线性拟合；α 为 MSD ∝ t^α 的双对数斜率",
+                "Least squares on MSD = 2dDt (Einstein); α is the log–log slope of MSD ∝ t^α",
+            ));
+    }
+    msd_and_order_plots(ui, lang, is_3d, cache, fit);
+}
+
+fn msd_and_order_plots(
+    ui: &mut Ui,
+    lang: UiLang,
+    is_3d: bool,
+    cache: &AnalyticsCache,
+    fit: Option<DiffusionFit>,
+) {
+    let msd_pts: Vec<[f64; 2]> = cache
+        .msd_tracker
+        .history()
+        .iter()
+        .map(|m| [m.time, m.msd as f64])
+        .collect();
+    Plot::new("msd_plot")
+        .height(125.0)
+        .legend(Legend::default())
+        .show(ui, |plot_ui| {
+            plot_ui.line(
+                Line::new("MSD(t)", PlotPoints::new(msd_pts))
+                    .color(emerald())
+                    .width(2.0),
+            );
+            if let Some(f) = fit {
+                let line = vec![
+                    [f.t_from, f.slope * f.t_from + f.intercept],
+                    [f.t_to, f.slope * f.t_to + f.intercept],
+                ];
+                plot_ui.line(
+                    Line::new(lang.tr("线性拟合", "Linear fit"), PlotPoints::new(line))
+                        .color(amber())
+                        .style(egui_plot::LineStyle::dashed_dense())
+                        .width(1.5),
+                );
+            }
+        });
+    if cache.order_history.len() >= 2 {
+        let name = if is_3d { "q₆(t)" } else { "ψ₆(t)" };
+        let pts = cache.order_history.clone();
+        Plot::new("order_history_plot")
+            .height(100.0)
+            .legend(Legend::default())
+            .include_y(0.0)
+            .include_y(1.0)
+            .show(ui, |plot_ui| {
+                plot_ui.line(
+                    Line::new(name, PlotPoints::new(pts))
+                        .color(accent())
+                        .width(1.8),
+                );
+            });
+    }
+}
+
+fn clusters_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.lang;
+    section_header(
+        ui,
+        lang.tr("5. DBSCAN 聚类分析", "5. Universal DBSCAN Clustering"),
+    );
+    let selected_label = match state.analytics.dbscan_species {
+        None => lang.tr("全部物种", "ALL Species").to_string(),
+        Some(idx) => state
+            .effective_config
+            .particles
+            .get(idx)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| format!("Species {idx}")),
+    };
+
+    ui.horizontal(|ui| {
+        ui.label(lang.tr("物种筛选", "Species"));
+        ComboBox::from_id_salt("dbscan_species_combo")
+            .selected_text(selected_label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut state.analytics.dbscan_species,
+                    None,
+                    lang.tr("全部物种", "ALL Species"),
+                );
+                for (idx, sp) in state.effective_config.particles.iter().enumerate() {
+                    ui.selectable_value(&mut state.analytics.dbscan_species, Some(idx), &sp.name);
+                }
+            });
+    });
+
+    ui.horizontal(|ui| {
+        ui.label(lang.tr("聚类半径", "Radius"));
+        ui.add(
+            Slider::new(&mut state.analytics.dbscan_radius, 0.5..=20.0)
+                .clamping(egui::SliderClamping::Never),
+        );
+    });
+    ui.horizontal(|ui| {
+        let mut mp = state.analytics.dbscan_min_points as u32;
+        ui.label(lang.tr("最少点数", "Min Points"));
+        if ui.add(Slider::new(&mut mp, 2..=20)).changed() {
+            state.analytics.dbscan_min_points = mp as usize;
+        }
+    });
+
+    ui.horizontal(|ui| {
+        if ui
+            .button(RichText::new(lang.tr("立即计算", "Calculate")).color(accent()))
+            .clicked()
+        {
+            *action = AnalyticsAction::ComputeClusters;
+        }
+        ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr("自动", "Auto"));
+        if ui
+            .add_enabled(
+                cache.clusters.is_some(),
+                egui::Button::new(lang.tr("导出 CSV", "Save CSV")),
+            )
+            .clicked()
+        {
+            *action = AnalyticsAction::SaveClustersCsv;
+        }
+    });
+
+    if let Some(cl) = &cache.clusters {
+        cluster_summary_and_plot(ui, lang, cl);
+    }
+}
+
+fn cluster_summary_and_plot(ui: &mut Ui, lang: UiLang, cl: &ClusterResult) {
+    card_frame(false).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            let cl_txt = match lang {
+                UiLang::Zh => format!("{} 个簇", cl.num_clusters),
+                UiLang::En => format!("{} clusters", cl.num_clusters),
+            };
+            let noise_txt = match lang {
+                UiLang::Zh => format!("{} 噪声", cl.noise_count),
+                UiLang::En => format!("{} noise", cl.noise_count),
+            };
+            let max_txt = match lang {
+                UiLang::Zh => format!("最大 {}", cl.largest_cluster),
+                UiLang::En => format!("max {}", cl.largest_cluster),
+            };
+            pill_badge(ui, &cl_txt, accent(), accent_dim());
+            pill_badge(ui, &noise_txt, amber(), amber_dim());
+            pill_badge(ui, &max_txt, emerald(), emerald_dim());
+        });
+        let mean_txt = match lang {
+            UiLang::Zh => format!("平均簇规模: {:.2}", cl.mean_size),
+            UiLang::En => format!("Mean cluster size: {:.2}", cl.mean_size),
+        };
+        ui.label(
+            RichText::new(mean_txt)
+                .size(11.0)
+                .monospace()
+                .color(text_primary()),
+        );
+    });
+
+    let bars: Vec<Bar> = cl
+        .size_histogram
+        .iter()
+        .map(|&(size, count)| Bar::new(size as f64, count as f64).width(0.75))
+        .collect();
+    Plot::new("cluster_hist_plot")
+        .height(125.0)
+        .show(ui, |plot_ui| {
+            plot_ui.bar_chart(
+                BarChart::new(lang.tr("簇大小分布", "Cluster Sizes"), bars).color(accent()),
+            );
+        });
+}
+
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
 /// spreads and drifts, the heat capacity and the number of independent samples.
-fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache) {
+fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCache) {
     let lang = state.lang;
     let is_3d = state.effective_config.simulation.three_dimensions;
     ui.horizontal(|ui| {
@@ -969,9 +1100,9 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
         ));
     });
     let (ensemble, canonical) = ensemble_of(&state.effective_config, state.annealing_enabled);
-    let Some(sum) = thermo_summary(
-        cache.thermo_history.points(),
-        cache.n_particles.max(1),
+    let n_particles = cache.n_particles.max(1);
+    let Some(sum) = cache.thermo_summary(
+        n_particles,
         is_3d,
         ensemble,
         state.analytics.stats_discard as f64,
@@ -986,62 +1117,9 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
         );
         return;
     };
-    let rows: [(&str, &SeriesStats); 5] = [
-        (lang.tr("温度 T", "T"), &sum.temperature),
-        (lang.tr("动能 KE", "KE"), &sum.kinetic),
-        (lang.tr("势能 PE", "PE"), &sum.potential),
-        (lang.tr("总能 E", "Etot"), &sum.total),
-        (lang.tr("压强 P", "P"), &sum.pressure),
-    ];
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        egui::Grid::new("stats_grid")
-            .num_columns(4)
-            .striped(true)
-            .spacing([10.0, 3.0])
-            .show(ui, |ui| {
-                let head = |ui: &mut Ui, t: &str| {
-                    ui.label(RichText::new(t).size(10.5).color(text_muted()));
-                };
-                head(ui, "");
-                head(ui, lang.tr("均值 ± SEM", "mean ± SEM"));
-                head(ui, "σ");
-                head(ui, lang.tr("漂移 /t", "drift /t"));
-                ui.end_row();
-                for (name, st) in rows {
-                    ui.label(RichText::new(name).size(11.5).color(text_primary()));
-                    ui.label(
-                        RichText::new(format_pm(st.mean, st.sem))
-                            .size(11.0)
-                            .monospace()
-                            .color(accent()),
-                    );
-                    ui.label(RichText::new(format_short(st.std)).size(11.0).monospace());
-                    // Three standard errors of the slope: a trend, not noise.
-                    let significant = st.drift.abs() > 3.0 * st.drift_err;
-                    ui.label(
-                        RichText::new(format_short(st.drift))
-                            .size(11.0)
-                            .monospace()
-                            .color(if significant { amber() } else { text_secondary() }),
-                    )
-                    .on_hover_text(match lang {
-                        UiLang::Zh => format!(
-                            "斜率 {:.3e} ± {:.1e}{}",
-                            st.drift,
-                            st.drift_err,
-                            if significant { "：显著趋势，可能尚未平衡" } else { "：与噪声相当" }
-                        ),
-                        UiLang::En => format!(
-                            "slope {:.3e} ± {:.1e}{}",
-                            st.drift,
-                            st.drift_err,
-                            if significant { ": a real trend, maybe not equilibrated" } else { ": within noise" }
-                        ),
-                    });
-                    ui.end_row();
-                }
-            });
+        statistics_grid(ui, lang, sum);
         ui.add_space(3.0);
         let ens = match (ensemble, lang) {
             (Ensemble::Nve, UiLang::Zh) => "NVE · 动能涨落 (Lebowitz)",
@@ -1092,26 +1170,104 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
         ));
         if ui
             .small_button(lang.tr("复制为表格", "Copy as table"))
-            .on_hover_text(lang.tr("Markdown 表格，可直接粘贴到笔记或论文草稿", "A Markdown table for notes or drafts"))
+            .on_hover_text(lang.tr(
+                "Markdown 表格，可直接粘贴到笔记或论文草稿",
+                "A Markdown table for notes or drafts",
+            ))
             .clicked()
         {
-            let mut md = String::from("| quantity | mean | SEM | σ | drift/t | n | g |\n|---|---|---|---|---|---|---|\n");
-            for (name, st) in [
-                ("T", &sum.temperature),
-                ("KE", &sum.kinetic),
-                ("PE", &sum.potential),
-                ("Etot", &sum.total),
-                ("P", &sum.pressure),
-            ] {
-                md.push_str(&format!(
-                    "| {name} | {:.6} | {:.2e} | {:.4e} | {:.3e} | {} | {:.1} |\n",
-                    st.mean, st.sem, st.std, st.drift, st.n, st.inefficiency
-                ));
-            }
-            md.push_str(&format!("\nC_V/(N k_B) = {cv} ({ens})\n"));
-            ui.ctx().copy_text(md);
+            ui.ctx().copy_text(statistics_markdown(sum, &cv, ens));
         }
     });
+}
+
+fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
+    let rows: [(&str, &SeriesStats); 5] = [
+        (lang.tr("温度 T", "T"), &sum.temperature),
+        (lang.tr("动能 KE", "KE"), &sum.kinetic),
+        (lang.tr("势能 PE", "PE"), &sum.potential),
+        (lang.tr("总能 E", "Etot"), &sum.total),
+        (lang.tr("压强 P", "P"), &sum.pressure),
+    ];
+    egui::Grid::new("stats_grid")
+        .num_columns(4)
+        .striped(true)
+        .spacing([10.0, 3.0])
+        .show(ui, |ui| {
+            let head = |ui: &mut Ui, t: &str| {
+                ui.label(RichText::new(t).size(10.5).color(text_muted()));
+            };
+            head(ui, "");
+            head(ui, lang.tr("均值 ± SEM", "mean ± SEM"));
+            head(ui, "σ");
+            head(ui, lang.tr("漂移 /t", "drift /t"));
+            ui.end_row();
+            for (name, st) in rows {
+                ui.label(RichText::new(name).size(11.5).color(text_primary()));
+                ui.label(
+                    RichText::new(format_pm(st.mean, st.sem))
+                        .size(11.0)
+                        .monospace()
+                        .color(accent()),
+                );
+                ui.label(RichText::new(format_short(st.std)).size(11.0).monospace());
+                // Three standard errors of the slope: a trend, not noise.
+                let significant = st.drift.abs() > 3.0 * st.drift_err;
+                ui.label(
+                    RichText::new(format_short(st.drift))
+                        .size(11.0)
+                        .monospace()
+                        .color(if significant {
+                            amber()
+                        } else {
+                            text_secondary()
+                        }),
+                )
+                .on_hover_text(match lang {
+                    UiLang::Zh => format!(
+                        "斜率 {:.3e} ± {:.1e}{}",
+                        st.drift,
+                        st.drift_err,
+                        if significant {
+                            "：显著趋势，可能尚未平衡"
+                        } else {
+                            "：与噪声相当"
+                        }
+                    ),
+                    UiLang::En => format!(
+                        "slope {:.3e} ± {:.1e}{}",
+                        st.drift,
+                        st.drift_err,
+                        if significant {
+                            ": a real trend, maybe not equilibrated"
+                        } else {
+                            ": within noise"
+                        }
+                    ),
+                });
+                ui.end_row();
+            }
+        });
+}
+
+fn statistics_markdown(sum: &ThermoSummary, cv: &str, ens: &str) -> String {
+    let mut md = String::from(
+        "| quantity | mean | SEM | σ | drift/t | n | g |\n|---|---|---|---|---|---|---|\n",
+    );
+    for (name, st) in [
+        ("T", &sum.temperature),
+        ("KE", &sum.kinetic),
+        ("PE", &sum.potential),
+        ("Etot", &sum.total),
+        ("P", &sum.pressure),
+    ] {
+        md.push_str(&format!(
+            "| {name} | {:.6} | {:.2e} | {:.4e} | {:.3e} | {} | {:.1} |\n",
+            st.mean, st.sem, st.std, st.drift, st.n, st.inefficiency
+        ));
+    }
+    md.push_str(&format!("\nC_V/(N k_B) = {cv} ({ens})\n"));
+    md
 }
 
 /// `S(q)` from `g(r)`, with its main peak.
@@ -1310,5 +1466,147 @@ mod tests {
         assert_eq!(format_pm(-18000.0, 30.0), "-18000 ± 30");
         assert!(format_pm(3.0e7, 1.0e4).contains('e'));
         assert_eq!(format_pm(f64::NAN, 1.0), "—");
+    }
+
+    fn sample_thermo_point(i: usize, spike: bool) -> ThermoPoint {
+        let base = -100.0 - i as f32 * 0.5;
+        let pe = if spike { 2.0e5 } else { base };
+        let ke = 50.0 + (i as f32).sin() * 2.0;
+        ThermoPoint {
+            step: i as u64,
+            time: i as f64 * 0.1,
+            kinetic_energy: ke,
+            potential_energy: pe,
+            total_energy: ke + pe,
+            temperature: 1.0 + (i as f32 * 0.3).cos() * 0.05,
+            msqv: 2.0,
+            pressure: 0.5 + (i as f32 * 0.2).sin() * 0.02,
+            per_species_msqv: Vec::new(),
+        }
+    }
+
+    fn sample_snapshot(time: f64, x_offset: f32) -> ParticleSnapshot {
+        ParticleSnapshot {
+            step: (time * 10.0) as u64,
+            sim_time: time,
+            box_size: [20.0, 20.0, 20.0],
+            is_3d: false,
+            boundary: hive_core::BoundaryMode::Periodic,
+            positions: vec![[x_offset, 0.0, 0.0], [1.0 + x_offset * 1.5, 0.0, 0.0]],
+            unwrapped_positions: vec![[x_offset, 0.0, 0.0], [1.0 + x_offset * 1.5, 0.0, 0.0]],
+            velocities: vec![[1.0, 0.0, 0.0], [1.5, 0.0, 0.0]],
+            forces: vec![[0.0, 0.0, 0.0]; 2],
+            types: vec![0, 0],
+            cluster_ids: None,
+            species_names: vec!["A".into()],
+            species_masses: vec![1.0],
+            species_radii: vec![0.5],
+            orig_ids: vec![0, 1],
+            potential_energies: vec![-1.0, -1.0],
+            local_counts: vec![1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn analytics_cache_hits_and_invalidates_thermo_derived_entries() {
+        let mut cache = AnalyticsCache::new();
+        for i in 0..40 {
+            cache.push_thermo(sample_thermo_point(i, i < 3));
+        }
+        let gen0 = cache.thermo_gen;
+        assert_eq!(gen0, 40);
+
+        // Robust range: PE (bit 1) has a start-up spike; KE (bit 0) is calm.
+        let r_pe = cache.robust_range(1 << 1);
+        assert!(r_pe.is_some());
+        assert_eq!(
+            cache.cached_robust_range.map(|(k, _)| k),
+            Some((gen0, 1 << 1))
+        );
+        // Cache hit on same key.
+        assert_eq!(cache.robust_range(1 << 1), r_pe);
+        // Changing series_mask misses cache and recomputes.
+        assert_eq!(cache.robust_range(1 << 0), None);
+        assert_eq!(
+            cache.cached_robust_range.map(|(k, _)| k),
+            Some((gen0, 1 << 0))
+        );
+
+        // Thermo summary: hit on identical params, miss on stats_discard or ensemble change.
+        let sum_nvt = cache
+            .thermo_summary(64, false, Ensemble::Nvt, 0.2)
+            .expect("summary")
+            .clone();
+        assert_eq!(
+            cache.thermo_summary(64, false, Ensemble::Nvt, 0.2),
+            Some(&sum_nvt)
+        );
+        let sum_discard = cache
+            .thermo_summary(64, false, Ensemble::Nvt, 0.5)
+            .expect("summary with 0.5 discard")
+            .clone();
+        assert_ne!(sum_discard.temperature.n, sum_nvt.temperature.n);
+
+        let sum_nve = cache
+            .thermo_summary(64, false, Ensemble::Nve, 0.5)
+            .expect("nve summary")
+            .clone();
+        assert_eq!(sum_nve.ensemble, Ensemble::Nve);
+
+        // Pushing invalidates both derived thermo caches and bumps thermo_gen.
+        cache.push_thermo(sample_thermo_point(40, false));
+        assert_eq!(cache.thermo_gen, gen0 + 1);
+        assert!(cache.cached_robust_range.is_none());
+        assert!(cache.cached_thermo_summary.is_none());
+
+        // Clearing thermo invalidates caches and yields None summary.
+        let _ = cache.thermo_summary(64, false, Ensemble::Nvt, 0.2);
+        cache.clear_thermo();
+        assert_eq!(cache.thermo_gen, gen0 + 2);
+        assert!(cache.cached_robust_range.is_none());
+        assert!(cache.cached_thermo_summary.is_none());
+        assert!(cache
+            .thermo_summary(64, false, Ensemble::Nvt, 0.2)
+            .is_none());
+    }
+
+    #[test]
+    fn analytics_cache_hits_and_invalidates_msd_and_order() {
+        let mut cache = AnalyticsCache::new();
+        let snap0 = sample_snapshot(0.0, 0.0);
+        cache.reset_msd(&snap0);
+        let gen_after_reset = cache.msd_gen;
+        for i in 1..=12 {
+            let t = i as f64 * 0.5;
+            let snap = sample_snapshot(t, (t as f32).sqrt());
+            cache.sample_msd(&snap);
+        }
+        let gen1 = cache.msd_gen;
+        assert_eq!(gen1, gen_after_reset + 12);
+
+        let fit_20 = cache.diffusion_fit(false, 0.2).expect("fit at 0.2 skip");
+        assert_eq!(cache.diffusion_fit(false, 0.2), Some(fit_20));
+        let fit_50 = cache.diffusion_fit(false, 0.5).expect("fit at 0.5 skip");
+        assert_ne!(fit_50.t_from, fit_20.t_from);
+        let fit_3d = cache.diffusion_fit(true, 0.5).expect("3d fit");
+        assert!((fit_3d.d * 3.0 - fit_50.d * 2.0).abs() < 1e-12);
+
+        // Resetting MSD bumps msd_gen and invalidates cached diffusion_fit.
+        cache.reset_msd(&snap0);
+        assert_eq!(cache.msd_gen, gen1 + 1);
+        assert!(cache.cached_diffusion_fit.is_none());
+        assert!(cache.diffusion_fit(false, 0.2).is_none());
+
+        // set_order and clear_all bump order_gen and clear derived caches.
+        let ord_gen0 = cache.order_gen;
+        let ord = hive_analytics::compute_order_metrics(&snap0, None);
+        cache.set_order(ord, &snap0);
+        assert_eq!(cache.order_gen, ord_gen0 + 1);
+
+        cache.clear_all();
+        assert_eq!(cache.order_gen, ord_gen0 + 2);
+        assert!(cache.cached_robust_range.is_none());
+        assert!(cache.cached_thermo_summary.is_none());
+        assert!(cache.cached_diffusion_fit.is_none());
     }
 }
