@@ -817,8 +817,9 @@ pub fn chrome(
     side: DockSide,
     zh: bool,
 ) -> ChromeEvents {
+    use crate::ui::glass;
     use crate::ui::theme::{accent, wash};
-    use egui::{CursorIcon, Sense, Stroke};
+    use egui::{CursorIcon, Role, Sense, Stroke};
     let mut ev = ChromeEvents::default();
     let base = egui::Id::unique(("panel_chrome", id.index()));
 
@@ -827,6 +828,11 @@ pub fn chrome(
         Pos2::new(rect.left() + 22.0, rect.top() + 1.0),
         Pos2::new(rect.right() - 22.0, rect.top() + 13.0),
     );
+    let grip_label = if zh {
+        format!("{}面板拖动把手", id.label(true))
+    } else {
+        format!("{} panel drag grip", id.label(false))
+    };
     let resp = ui
         .interact(grip, base.with("grip"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::Grab)
@@ -835,13 +841,15 @@ pub fn chrome(
         } else {
             "Drag to dock to any edge · double-click to float/dock · right-click for more · flick to an edge to hide"
         });
-    let active = resp.hovered() || resp.dragged();
+    glass::a11y_label(&resp, Role::Button, grip_label);
+    let active = resp.hovered() || resp.dragged() || resp.has_focus();
     let bar = Rect::from_center_size(
         Pos2::new(rect.center().x, rect.top() + 7.0),
         Vec2::new(if active { 46.0 } else { 34.0 }, 4.0),
     );
     ui.painter()
         .rect_filled(bar, 2.0, if active { accent() } else { wash(70) });
+    glass::paint_focus_ring_rect(ui.painter(), &resp, grip, 6.0);
     if resp.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     }
@@ -990,7 +998,8 @@ pub fn chrome(
         let r = ui
             .interact(zone, base.with(("edge", k)), Sense::drag())
             .on_hover_cursor(cursor);
-        if r.hovered() || r.dragged() {
+        glass::a11y_label(&r, Role::Splitter, resize_edge_label(id, e, zh));
+        if r.hovered() || r.dragged() || r.has_focus() {
             let p = ui.painter();
             let line = |a: Pos2, b: Pos2| {
                 p.line_segment([a, b], Stroke::new(2.0, accent().gamma_multiply(0.7)))
@@ -1017,6 +1026,7 @@ pub fn chrome(
                 );
             }
         }
+        glass::paint_focus_ring_rect(ui.painter(), &r, zone, 3.0);
         if r.dragged() {
             ui.ctx().set_cursor_icon(cursor);
             let d = r.drag_delta();
@@ -1028,14 +1038,49 @@ pub fn chrome(
     ev
 }
 
+fn resize_edge_label(id: PanelId, e: Edges, zh: bool) -> String {
+    let panel = id.label(zh);
+    let edge = match (e.left, e.right, e.top, e.bottom, zh) {
+        (false, true, false, true, true) => "右下角",
+        (false, true, false, true, false) => "bottom-right corner",
+        (true, false, false, true, true) => "左下角",
+        (true, false, false, true, false) => "bottom-left corner",
+        (false, true, true, false, true) => "右上角",
+        (false, true, true, false, false) => "top-right corner",
+        (true, false, true, false, true) => "左上角",
+        (true, false, true, false, false) => "top-left corner",
+        (false, true, false, false, true) => "右边缘",
+        (false, true, false, false, false) => "right edge",
+        (true, false, false, false, true) => "左边缘",
+        (true, false, false, false, false) => "left edge",
+        (false, false, false, true, true) => "下边缘",
+        (false, false, false, true, false) => "bottom edge",
+        (false, false, true, false, true) => "上边缘",
+        (false, false, true, false, false) => "top edge",
+        (_, _, _, _, true) => "边缘",
+        (_, _, _, _, false) => "edge",
+    };
+    if zh {
+        format!("调整{panel}面板{edge}大小")
+    } else {
+        format!("Resize {panel} panel {edge}")
+    }
+}
+
 /// The divider between two panels sharing an edge. Returns the drag along the edge.
-pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect) -> Option<f32> {
+pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect, zh: bool) -> Option<f32> {
+    use crate::ui::glass;
     use crate::ui::theme::{accent, wash};
     let vertical_stack = side.is_vertical_edge();
     let hit = if vertical_stack {
         rect.expand2(Vec2::new(0.0, 3.0))
     } else {
         rect.expand2(Vec2::new(3.0, 0.0))
+    };
+    let label = if zh {
+        "调整面板分隔条大小"
+    } else {
+        "Resize panel split divider"
     };
     let mut out = None;
     egui::Area::new(egui::Id::unique("panel_divider"))
@@ -1050,7 +1095,8 @@ pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect) -> Option<f32> {
                 } else {
                     egui::CursorIcon::ResizeColumn
                 });
-            let active = r.hovered() || r.dragged();
+            glass::a11y_label(&r, egui::Role::Splitter, label);
+            let active = r.hovered() || r.dragged() || r.has_focus();
             let c = hit.center();
             let bar = if vertical_stack {
                 Rect::from_center_size(c, Vec2::new(if active { 52.0 } else { 36.0 }, 4.0))
@@ -1059,6 +1105,7 @@ pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect) -> Option<f32> {
             };
             ui.painter()
                 .rect_filled(bar, 2.0, if active { accent() } else { wash(60) });
+            glass::paint_focus_ring_rect(ui.painter(), &r, bar.expand(2.0), 4.0);
             if r.dragged() {
                 let d = r.drag_delta();
                 out = Some(if vertical_stack { d.y } else { d.x });
@@ -1102,17 +1149,19 @@ pub fn peek_tab(ctx: &egui::Context, id: PanelId, rect: Rect, side: DockSide, zh
         .fixed_pos(r.min)
         .constrain(false)
         .show(ctx, |ui| {
+            let label = match (id, zh) {
+                (PanelId::Workbench, true) => "展开工作台（点击或向内拉）",
+                (PanelId::Workbench, false) => "Show the workbench (click or pull)",
+                (PanelId::Inspector, true) => "展开检视器（点击或向内拉）",
+                (PanelId::Inspector, false) => "Show the inspector (click or pull)",
+            };
             let resp = ui
                 .allocate_rect(r, egui::Sense::click_and_drag())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(match (id, zh) {
-                    (PanelId::Workbench, true) => "展开工作台（点击或向内拉）",
-                    (PanelId::Workbench, false) => "Show the workbench (click or pull)",
-                    (PanelId::Inspector, true) => "展开检视器（点击或向内拉）",
-                    (PanelId::Inspector, false) => "Show the inspector (click or pull)",
-                });
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(key.with("hot"), resp.hovered() || resp.dragged()));
+                .on_hover_text(label);
+            glass::a11y_label(&resp, egui::Role::Button, label);
+            let hot = resp.hovered() || resp.dragged() || resp.has_focus();
+            ui.ctx().data_mut(|d| d.insert_temp(key.with("hot"), hot));
             if resp.clicked() {
                 open = true;
             }
@@ -1133,7 +1182,7 @@ pub fn peek_tab(ctx: &egui::Context, id: PanelId, rect: Rect, side: DockSide, zh
             // A chevron pointing into the window.
             let c = r.center();
             let n = Vec2::new(-inward.y, inward.x);
-            let col = if resp.hovered() {
+            let col = if resp.hovered() || resp.has_focus() {
                 accent()
             } else {
                 text_secondary()
@@ -1146,6 +1195,12 @@ pub fn peek_tab(ctx: &egui::Context, id: PanelId, rect: Rect, side: DockSide, zh
                 ],
                 egui::Stroke::new(1.6, col),
             ));
+            glass::paint_focus_ring_rect(
+                ui.painter(),
+                &resp,
+                r.shrink(1.0),
+                (r.width().min(r.height()) * 0.5 - 1.0).max(2.0),
+            );
         });
     if open {
         ctx.data_mut(|d| d.insert_temp(key.with("hot"), false));
@@ -1417,5 +1472,91 @@ mod tests {
         assert_eq!(garbage.split, 0.5);
         assert_eq!(garbage.workbench.width, MIN_WIDTH);
         assert_eq!(garbage.workbench.last_edge, DockSide::Left);
+    }
+
+    #[test]
+    fn chrome_divider_and_peek_tab_emit_localized_accesskit_metadata() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let panel_rect = Rect::from_min_size(Pos2::new(12.0, 68.0), Vec2::new(340.0, 500.0));
+        let div_rect = Rect::from_min_size(Pos2::new(12.0, 320.0), Vec2::new(340.0, 6.0));
+        let peek_rect = Rect::from_min_size(Pos2::new(0.0, 200.0), Vec2::new(18.0, 64.0));
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+
+        for zh in [false, true] {
+            let mut warmup = ctx.run_pass(input(), |ctx| {
+                ctx.root_ui(|ui| {
+                    let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
+                });
+                let _ = divider(ctx, DockSide::Left, div_rect, zh);
+                let _ = peek_tab(ctx, PanelId::Workbench, peek_rect, DockSide::Left, zh);
+            });
+            warmup.textures_delta.clear();
+            let mut out = ctx.run_pass(input(), |ctx| {
+                ctx.root_ui(|ui| {
+                    let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
+                });
+                let _ = divider(ctx, DockSide::Left, div_rect, zh);
+                let _ = peek_tab(ctx, PanelId::Workbench, peek_rect, DockSide::Left, zh);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+
+            let grip_expected = if zh {
+                "工作台面板拖动把手"
+            } else {
+                "Workbench panel drag grip"
+            };
+            assert!(
+                update.nodes.iter().any(
+                    |(_, n)| n.role() == egui::Role::Button && n.label() == Some(grip_expected)
+                ),
+                "missing grip node `{grip_expected}`"
+            );
+
+            let edge_expected = if zh {
+                "调整工作台面板右边缘大小"
+            } else {
+                "Resize Workbench panel right edge"
+            };
+            assert!(
+                update.nodes.iter().any(|(_, n)| {
+                    n.role() == egui::Role::Splitter && n.label() == Some(edge_expected)
+                }),
+                "missing resize edge node `{edge_expected}`"
+            );
+
+            let div_expected = if zh {
+                "调整面板分隔条大小"
+            } else {
+                "Resize panel split divider"
+            };
+            assert!(
+                update.nodes.iter().any(|(_, n)| {
+                    n.role() == egui::Role::Splitter && n.label() == Some(div_expected)
+                }),
+                "missing divider node `{div_expected}`"
+            );
+
+            let peek_expected = if zh {
+                "展开工作台（点击或向内拉）"
+            } else {
+                "Show the workbench (click or pull)"
+            };
+            assert!(
+                update.nodes.iter().any(|(_, n)| {
+                    n.role() == egui::Role::Button && n.label() == Some(peek_expected)
+                }),
+                "missing peek_tab node `{peek_expected}`"
+            );
+        }
     }
 }

@@ -528,6 +528,12 @@ pub fn show_palette(
                 }
                 let p = ui.painter();
                 let active = row == palette.cursor;
+                let row_label = if e.keys.is_empty() {
+                    format!("{} — {}", e.title, e.group)
+                } else {
+                    format!("{} ({}) — {}", e.title, e.keys, e.group)
+                };
+                glass::a11y_selected(&resp, egui::Role::ListBoxOption, active, row_label);
                 p.text(
                     r.left_center() + Vec2::new(12.0, 0.0),
                     Align2::LEFT_CENTER,
@@ -561,6 +567,7 @@ pub fn show_palette(
                     egui::FontId::proportional(11.5),
                     if active { accent() } else { text_muted() },
                 );
+                glass::paint_focus_ring_rect(p, &resp, r.shrink2(Vec2::new(1.0, 2.0)), 12.0);
             }
         },
     );
@@ -654,9 +661,12 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
                         .color(strong()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if glass::icon_button(ui, 26.0, false, |p, r, c| {
+                    let close_label =
+                        lang.tr("关闭快捷键一览 (Esc)", "Close keyboard shortcuts (Esc)");
+                    if glass::icon_button(ui, 26.0, false, close_label, |p, r, c| {
                         icons::paint(p, Icon::Close, r, c)
                     })
+                    .on_hover_text(close_label)
                     .clicked()
                     {
                         close = true;
@@ -729,5 +739,68 @@ mod tests {
         assert!(search(&all, "vortex")
             .iter()
             .any(|e| matches!(e.action, StudioAction::SetTool(InteractiveTool::Vortex))));
+    }
+
+    #[test]
+    fn palette_rows_and_help_close_emit_accesskit_metadata() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let preset = &builtin_presets()[0];
+        let state =
+            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En)
+                .unwrap();
+        let mut pal = PaletteState::default();
+        pal.open();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        let input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+
+        // Frame 1 completes Area's initial sizing pass; frame 2 emits full AccessKit nodes.
+        let mut warmup = ctx.run_pass(input(), |ctx| {
+            let _ = show_palette(ctx, screen, &mut pal, &state);
+        });
+        warmup.textures_delta.clear();
+        let mut out = ctx.run_pass(input(), |ctx| {
+            let _ = show_palette(ctx, screen, &mut pal, &state);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let rows: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ListBoxOption)
+            .collect();
+        assert!(
+            !rows.is_empty(),
+            "command palette should emit ListBoxOption rows"
+        );
+        assert!(rows
+            .iter()
+            .all(|(_, n)| n.label().is_some_and(|l| !l.is_empty())));
+        assert!(rows
+            .iter()
+            .any(|(_, n)| n.toggled() == Some(egui::accesskit::Toggled::True)));
+
+        let mut help_open = true;
+        let mut help_warmup = ctx.run_pass(input(), |ctx| {
+            show_help(ctx, screen, &mut help_open, UiLang::Zh);
+        });
+        help_warmup.textures_delta.clear();
+        let mut help_out = ctx.run_pass(input(), |ctx| {
+            show_help(ctx, screen, &mut help_open, UiLang::Zh);
+        });
+        help_out.textures_delta.clear();
+        let help_update = help_out
+            .platform_output
+            .accesskit_update
+            .expect("help accesskit update");
+        assert!(help_update.nodes.iter().any(|(_, n)| {
+            n.role() == egui::Role::Button && n.label() == Some("关闭快捷键一览 (Esc)")
+        }));
     }
 }

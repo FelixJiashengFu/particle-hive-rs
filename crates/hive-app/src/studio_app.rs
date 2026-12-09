@@ -1724,8 +1724,9 @@ impl StudioApp {
         for id in [front.other(), front] {
             self.show_panel(ctx, id, layout, cur_step, snap);
         }
+        let zh = self.state.lang == UiLang::Zh;
         if let Some((side, r)) = layout.divider {
-            if let Some(d) = panels::divider(ctx, side, r) {
+            if let Some(d) = panels::divider(ctx, side, r, zh) {
                 let a = layout.frame(PanelId::Workbench).home;
                 let b = layout.frame(PanelId::Inspector).home;
                 let len = if side.is_vertical_edge() {
@@ -1744,7 +1745,6 @@ impl StudioApp {
                     (self.state.panels.split + sign * d / len.max(1.0)).clamp(0.2, 0.8);
             }
         }
-        let zh = self.state.lang == UiLang::Zh;
         for (id, r, side) in layout.peek_tabs(&self.state.panels) {
             if panels::peek_tab(ctx, id, r, side, zh) {
                 self.state.panels.get_mut(id).open = true;
