@@ -72,6 +72,7 @@ impl AnalyticsUploadTarget for GpuSimulation {
 }
 
 /// Result of synchronizing color-mode-specific analytics with a GPU target.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct ColorModeAnalytics {
     pub order: Option<OrderMetrics>,
     pub clusters: Option<ClusterResult>,

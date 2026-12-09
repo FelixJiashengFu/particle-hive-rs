@@ -196,6 +196,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             msd: Some(msd.history()),
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
+            equilibration_discard: args.equilibration_discard,
+            msd_fit_skip: args.msd_fit_skip,
         });
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
@@ -382,6 +384,7 @@ mod tests {
 
     use super::*;
     use crate::cli::{ColorModeChoice, ColormapChoice};
+    use crate::export_helpers::{EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP};
 
     const SMALL_TEST_CONFIG_YAML: &str = r#"
 name: "Headless MSD Test"
@@ -458,6 +461,8 @@ interactions:
             width: 640,
             height: 480,
             xyz_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         }
     }
 
@@ -515,6 +520,8 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         });
         assert!(res.is_err());
     }
@@ -548,6 +555,8 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: Some(5),
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         })
         .expect("cmd_run cpu should succeed");
 
@@ -628,10 +637,37 @@ interactions:
 
         let raw = fs::read_to_string(&json_file.0).expect("read summary json");
         let val: serde_json::Value = serde_json::from_str(&raw).expect("parse summary json");
+        assert_eq!(val["statistics"]["equilibration_discard"], EXPORT_DISCARD);
+        assert_eq!(val["statistics"]["msd_fit_skip"], EXPORT_MSD_FIT_SKIP);
         assert!(
             val["statistics"]["diffusion"].is_null(),
             "expected statistics.diffusion to be null, got: {}",
             val["statistics"]["diffusion"]
         );
+    }
+
+    #[test]
+    fn cmd_run_exports_non_null_diffusion_and_custom_window_fractions() {
+        let cfg_file = temp_path("custom_windows_cfg.yml");
+        let json_file = temp_path("custom_windows_summary.json");
+        fs::write(&cfg_file.0, SMALL_TEST_CONFIG_YAML).expect("write test config");
+
+        let mut args = cpu_run_args(cfg_file.0.clone(), 60, json_file.0.clone());
+        args.equilibration_discard = 0.25;
+        args.msd_fit_skip = 0.4;
+        cmd_run(args).expect("headless cpu run");
+
+        let raw = fs::read_to_string(&json_file.0).expect("read summary json");
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("parse summary json");
+
+        assert_eq!(val["statistics"]["equilibration_discard"], 0.25);
+        assert_eq!(val["statistics"]["msd_fit_skip"], 0.4);
+        assert!(
+            val["statistics"]["diffusion"].is_object(),
+            "expected non-null statistics.diffusion, got: {}",
+            val["statistics"]["diffusion"]
+        );
+        assert!(val["statistics"]["diffusion"]["d"].is_number());
+        assert!(val["statistics"]["diffusion"]["n"].as_u64().unwrap_or(0) >= 3);
     }
 }

@@ -4,6 +4,7 @@
 use egui::{Align2, Color32, Id, Pos2, RichText, Vec2};
 use hive_analytics::{ClusterResult, OrderMetrics};
 use hive_core::ParticleSnapshot;
+use hive_gpu::InspectedParticle;
 
 use crate::app_state::StudioState;
 use crate::ui::glass::{self, GlassKind};
@@ -45,6 +46,7 @@ pub fn show_inspector(
     ctx: &egui::Context,
     anchor: Pos2,
     state: &StudioState,
+    live_particle: Option<&InspectedParticle>,
     snapshot: Option<&ParticleSnapshot>,
     order: Option<&OrderMetrics>,
     order_orig_ids: &[u32],
@@ -52,25 +54,50 @@ pub fn show_inspector(
 ) -> InspectAction {
     let lang = state.lang;
     let mut action = InspectAction::None;
-    let (Some(sel_oid), Some(snap)) = (state.selected_orig_id, snapshot) else {
+    let Some(sel_oid) = state.selected_orig_id else {
         return action;
     };
-    let Some(idx) = snap.orig_ids.iter().position(|&oid| oid == sel_oid) else {
-        return action;
-    };
-    let type_id = snap.types.get(idx).copied().unwrap_or(0) as usize;
-    let sp_name = snap
-        .species_names
+    let is_3d = state.effective_config.simulation.three_dimensions;
+    let (type_id, pos, vel, frc, pe, local_n) =
+        if let Some(lp) = live_particle.filter(|p| p.orig_id == sel_oid) {
+            let p = &lp.particle;
+            let a = &lp.aux;
+            (
+                p.meta[0] as usize,
+                [p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]],
+                [p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]],
+                [p.force_pot[0], p.force_pot[1], p.force_pot[2]],
+                p.force_pot[3],
+                a.unwrapped_local[3],
+            )
+        } else if let Some(snap) = snapshot {
+            let Some(idx) = snap.orig_ids.iter().position(|&oid| oid == sel_oid) else {
+                return action;
+            };
+            (
+                snap.types.get(idx).copied().unwrap_or(0) as usize,
+                snap.positions[idx],
+                snap.velocities[idx],
+                snap.forces[idx],
+                snap.potential_energies.get(idx).copied().unwrap_or(0.0),
+                snap.local_counts.get(idx).copied().unwrap_or(0.0),
+            )
+        } else {
+            return action;
+        };
+    let sp_name = state
+        .effective_config
+        .particles
         .get(type_id)
-        .map(String::as_str)
+        .map(|s| s.name.as_str())
+        .or_else(|| {
+            snapshot
+                .and_then(|s| s.species_names.get(type_id))
+                .map(String::as_str)
+        })
         .unwrap_or("?");
-    let pos = snap.positions[idx];
-    let vel = snap.velocities[idx];
-    let frc = snap.forces[idx];
     let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
     let fmag = (frc[0] * frc[0] + frc[1] * frc[1] + frc[2] * frc[2]).sqrt();
-    let pe = snap.potential_energies.get(idx).copied().unwrap_or(0.0);
-    let local_n = snap.local_counts.get(idx).copied().unwrap_or(0.0);
     let cluster_str = if let Some(cl) = clusters {
         match cl.assignments_by_orig_id.get(sel_oid as usize).copied() {
             Some(c) if c >= 0 => format!("#{c}"),
@@ -79,8 +106,8 @@ pub fn show_inspector(
     } else {
         "–".to_string()
     };
-    let order_str = match order.and_then(|o| order_for(o, order_orig_ids, sel_oid, snap.is_3d)) {
-        Some((a, b)) if snap.is_3d => format!("q₄ {a:.3}  q₆ {b:.3}"),
+    let order_str = match order.and_then(|o| order_for(o, order_orig_ids, sel_oid, is_3d)) {
+        Some((a, b)) if is_3d => format!("q₄ {a:.3}  q₆ {b:.3}"),
         Some((a, b)) => format!("ψ₄ {a:.3}  ψ₆ {b:.3}"),
         None => "–".to_string(),
     };
@@ -115,18 +142,20 @@ pub fn show_inspector(
                 };
                 ui.label(RichText::new(title).strong().size(13.5).color(strong()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if glass::icon_button(ui, 24.0, false, |p, r, c| {
+                    let close_tip = lang.tr("取消选中 (Esc)", "Deselect (Esc)");
+                    if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
                         icons::paint(p, Icon::Close, r, c)
                     })
-                    .on_hover_text(lang.tr("取消选中 (Esc)", "Deselect (Esc)"))
+                    .on_hover_text(close_tip)
                     .clicked()
                     {
                         action = InspectAction::Close;
                     }
-                    if glass::icon_button(ui, 24.0, state.follow_selected, |p, r, c| {
+                    let follow_tip = lang.tr("相机跟随 (G)", "Camera follows (G)");
+                    if glass::icon_button(ui, 24.0, state.follow_selected, follow_tip, |p, r, c| {
                         icons::paint(p, Icon::Follow, r, c)
                     })
-                    .on_hover_text(lang.tr("相机跟随 (G)", "Camera follows (G)"))
+                    .on_hover_text(follow_tip)
                     .clicked()
                     {
                         action = InspectAction::ToggleFollow;
