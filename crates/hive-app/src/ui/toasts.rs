@@ -1,12 +1,19 @@
-//! Glass toasts: short notices that rise in above the status bar, stack newest at the bottom
-//! and sink away after a few seconds (errors stay longer).
+//! Glass toasts: short notices that rise in above the status bar, stack newest at the bottom,
+//! pause on hover or focus, can be dismissed manually, and announce themselves to AccessKit.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use egui::{Align2, Id, Pos2, Rect, RichText, Vec2};
+use egui::{Align2, Id, Pos2, Rect, RichText, Sense, Vec2};
+use serde::{Deserialize, Serialize};
 
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
+use crate::ui::i18n::UiLang;
+use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{accent, emerald, rose, text_primary};
+
+pub const MIN_TIMEOUT_SCALE: f32 = 1.0;
+pub const MAX_TIMEOUT_SCALE: f32 = 10.0;
+const FADE_OUT_GRACE: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -15,15 +22,56 @@ pub enum ToastKind {
     Error,
 }
 
+/// User preferences controlling toast timing and persistence (WCAG 2.2 SC 2.2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToastPrefs {
+    /// Whether non-persistent toasts automatically dismiss after their lifetime.
+    pub auto_dismiss: bool,
+    /// When true, `ToastKind::Error` notices stay on screen until manually dismissed.
+    pub persist_errors: bool,
+    /// Multiplier applied to default toast lifetimes (clamped to `1.0..=10.0`).
+    pub timeout_scale: f32,
+}
+
+impl Default for ToastPrefs {
+    fn default() -> Self {
+        Self {
+            auto_dismiss: true,
+            persist_errors: true,
+            timeout_scale: 1.0,
+        }
+    }
+}
+
+impl ToastPrefs {
+    /// Clamps `timeout_scale` to `1.0..=10.0` and replaces non-finite values with `1.0`.
+    pub fn sanitized(self) -> Self {
+        let timeout_scale = if self.timeout_scale.is_finite() {
+            self.timeout_scale
+                .clamp(MIN_TIMEOUT_SCALE, MAX_TIMEOUT_SCALE)
+        } else {
+            1.0
+        };
+        Self {
+            auto_dismiss: self.auto_dismiss,
+            persist_errors: self.persist_errors,
+            timeout_scale,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Toast {
     pub id: u64,
     pub text: String,
     pub kind: ToastKind,
-    pub born: Instant,
+    pub elapsed: Duration,
+    pub dismissed: bool,
 }
 
 impl Toast {
+    /// Base auto-dismiss lifetime before applying `ToastPrefs::timeout_scale`.
     pub fn lifetime(&self) -> Duration {
         match self.kind {
             ToastKind::Error => Duration::from_secs(8),
@@ -31,8 +79,30 @@ impl Toast {
         }
     }
 
-    pub fn expired(&self, now: Instant) -> bool {
-        now.duration_since(self.born) > self.lifetime() + Duration::from_millis(400)
+    /// Effective auto-dismiss lifetime under `prefs`, or `None` if this toast stays until dismissed.
+    pub fn effective_lifetime(&self, prefs: ToastPrefs) -> Option<Duration> {
+        let prefs = prefs.sanitized();
+        if !prefs.auto_dismiss {
+            return None;
+        }
+        if self.kind == ToastKind::Error && prefs.persist_errors {
+            return None;
+        }
+        Some(self.lifetime().mul_f32(prefs.timeout_scale))
+    }
+
+    pub fn auto_dismisses(&self, prefs: ToastPrefs) -> bool {
+        self.effective_lifetime(prefs).is_some()
+    }
+
+    pub fn expired(&self, prefs: ToastPrefs) -> bool {
+        if self.dismissed {
+            return true;
+        }
+        match self.effective_lifetime(prefs) {
+            Some(life) => self.elapsed > life + FADE_OUT_GRACE,
+            None => false,
+        }
     }
 }
 
@@ -44,7 +114,8 @@ pub const MAX_TOASTS: usize = 4;
 pub fn push_toast(toasts: &mut Vec<Toast>, next_id: &mut u64, text: String, kind: ToastKind) {
     if let Some(last) = toasts.last_mut() {
         if last.text == text && last.kind == kind {
-            last.born = Instant::now();
+            last.elapsed = Duration::ZERO;
+            last.dismissed = false;
             return;
         }
     }
@@ -53,22 +124,34 @@ pub fn push_toast(toasts: &mut Vec<Toast>, next_id: &mut u64, text: String, kind
         id: *next_id,
         text,
         kind,
-        born: Instant::now(),
+        elapsed: Duration::ZERO,
+        dismissed: false,
     });
     while toasts.len() > MAX_TOASTS {
         toasts.remove(0);
     }
 }
 
-/// Draws the stack with its bottom edge at `bottom_center`; drops expired toasts.
-pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>, bottom_center: Pos2) {
-    let now = Instant::now();
-    toasts.retain(|t| !t.expired(now));
+/// Draws the stack with its bottom edge at `bottom_center`; pauses timers on hover/focus and
+/// drops dismissed or expired toasts.
+pub fn show_toasts(
+    ctx: &egui::Context,
+    toasts: &mut Vec<Toast>,
+    bottom_center: Pos2,
+    dt: f32,
+    lang: UiLang,
+    prefs: ToastPrefs,
+) {
+    let prefs = prefs.sanitized();
+    let dt_dur = Duration::from_secs_f32(if dt.is_finite() { dt.max(0.0) } else { 0.0 });
+
+    toasts.retain(|t| !t.expired(prefs));
     let mut y = bottom_center.y;
-    for toast in toasts.iter().rev() {
-        let age = now.duration_since(toast.born).as_secs_f32();
-        let life = toast.lifetime().as_secs_f32();
-        let leaving = age > life;
+    let close_label = lang.tr("关闭通知", "Dismiss notification");
+
+    for toast in toasts.iter_mut().rev() {
+        let effective_life = toast.effective_lifetime(prefs);
+        let leaving = effective_life.is_some_and(|life| toast.elapsed > life);
         let id = Id::unique(("toast", toast.id));
         // Rises in from below on a spring, fades out at the end of its life.
         let rise = glass::spring(
@@ -78,12 +161,13 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>, bottom_center: 
             SPRING_PANEL,
         );
         let opacity = rise.clamp(0.0, 1.0);
-        let (accent, mark) = match toast.kind {
+        let (accent_col, mark) = match toast.kind {
             ToastKind::Info => (accent(), "●"),
             ToastKind::Success => (emerald(), "✔"),
             ToastKind::Error => (rose(), "⚠"),
         };
-        let galley_w = (toast.text.chars().count() as f32 * 7.2 + 56.0).clamp(160.0, 560.0);
+        let close_size = 24.0;
+        let galley_w = (toast.text.chars().count() as f32 * 7.2 + 84.0).clamp(192.0, 584.0);
         let size = Vec2::new(galley_w, 36.0);
         let offset = (1.0 - rise) * 18.0;
         let rect = Rect::from_min_size(
@@ -91,33 +175,99 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>, bottom_center: 
             size,
         );
         glass::push(ctx, rect, size.y * 0.5, GlassKind::Toast, opacity);
+
+        let mut paused = false;
+        let mut clicked_close = false;
         egui::Area::new(id)
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
-            .interactable(false)
+            .constrain(false)
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                // Claim only the pill rect so pointer events outside pass through to the viewport.
+                let pill_resp = ui.allocate_rect(rect, Sense::hover());
                 let painter = ui.painter_at(rect);
                 painter.text(
                     rect.left_center() + Vec2::new(16.0, 0.0),
                     Align2::LEFT_CENTER,
                     mark,
                     egui::FontId::proportional(12.0),
-                    accent,
+                    accent_col,
+                );
+                let close_rect = Rect::from_min_size(
+                    Pos2::new(
+                        rect.right() - 8.0 - close_size,
+                        rect.center().y - close_size * 0.5,
+                    ),
+                    Vec2::splat(close_size),
                 );
                 let text_rect = Rect::from_min_max(
                     rect.min + Vec2::new(34.0, 0.0),
-                    rect.max - Vec2::new(14.0, 0.0),
+                    Pos2::new(close_rect.left() - 6.0, rect.max.y),
                 );
-                ui.put(
-                    text_rect,
-                    egui::Label::new(RichText::new(&toast.text).size(12.5).color(text_primary()))
-                        .truncate(),
-                );
+                let label_resp = ui
+                    .put(
+                        text_rect,
+                        egui::Label::new(
+                            RichText::new(&toast.text).size(12.5).color(text_primary()),
+                        )
+                        .truncate()
+                        .sense(Sense::hover()),
+                    )
+                    .on_hover_text(&toast.text);
+
+                ctx.accesskit_node_builder(label_resp.id, |node| {
+                    match toast.kind {
+                        ToastKind::Error => {
+                            node.set_role(egui::accesskit::Role::Alert);
+                            node.set_live(egui::accesskit::Live::Assertive);
+                        }
+                        ToastKind::Info | ToastKind::Success => {
+                            node.set_role(egui::accesskit::Role::Status);
+                            node.set_live(egui::accesskit::Live::Polite);
+                        }
+                    }
+                    node.set_live_atomic();
+                    node.set_label(toast.text.clone());
+                });
+
+                let close_resp = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(close_rect), |ui| {
+                        glass::icon_button(ui, close_size, false, close_label, |p, r, c| {
+                            icons::paint(p, Icon::Close, r, c)
+                        })
+                        .on_hover_text(close_label)
+                    })
+                    .inner;
+                ctx.accesskit_node_builder(close_resp.id, |node| {
+                    node.set_role(egui::accesskit::Role::Button);
+                    node.set_label(close_label);
+                });
+
+                if close_resp.clicked() {
+                    clicked_close = true;
+                }
+                let hovered = ui.rect_contains_pointer(rect)
+                    || pill_resp.hovered()
+                    || label_resp.hovered()
+                    || close_resp.hovered();
+                let focused =
+                    pill_resp.has_focus() || label_resp.has_focus() || close_resp.has_focus();
+                paused = hovered || focused;
             });
+
+        if clicked_close {
+            toast.dismissed = true;
+        } else if !paused && effective_life.is_some() {
+            toast.elapsed = toast.elapsed.saturating_add(dt_dur);
+        }
         y -= size.y + 8.0;
     }
-    if !toasts.is_empty() {
+
+    toasts.retain(|t| !t.expired(prefs));
+    if toasts.iter().any(|t| t.auto_dismisses(prefs)) {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
 }
@@ -125,14 +275,38 @@ pub fn show_toasts(ctx: &egui::Context, toasts: &mut Vec<Toast>, bottom_center: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Event, Modifiers, PointerButton, RawInput};
+
+    fn run_toasts_frame(
+        ctx: &egui::Context,
+        input: RawInput,
+        toasts: &mut Vec<Toast>,
+        dt: f32,
+        prefs: ToastPrefs,
+    ) -> egui::FullOutput {
+        let mut out = ctx.run_ui(input, |ui| {
+            show_toasts(
+                ui.ctx(),
+                toasts,
+                Pos2::new(400.0, 500.0),
+                dt,
+                UiLang::En,
+                prefs,
+            );
+        });
+        out.textures_delta.clear();
+        out
+    }
 
     #[test]
     fn duplicate_toasts_refresh_and_stack_is_bounded() {
         let mut toasts = Vec::new();
         let mut next = 0;
         push_toast(&mut toasts, &mut next, "a".into(), ToastKind::Info);
+        toasts[0].elapsed = Duration::from_secs(2);
         push_toast(&mut toasts, &mut next, "a".into(), ToastKind::Info);
         assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].elapsed, Duration::ZERO);
         for i in 0..10 {
             push_toast(&mut toasts, &mut next, format!("n{i}"), ToastKind::Success);
         }
@@ -141,14 +315,248 @@ mod tests {
     }
 
     #[test]
-    fn errors_live_longer() {
+    fn errors_live_longer_and_persist_when_enabled() {
         let mut toasts = Vec::new();
         let mut next = 0;
         push_toast(&mut toasts, &mut next, "ok".into(), ToastKind::Info);
         push_toast(&mut toasts, &mut next, "bad".into(), ToastKind::Error);
         assert!(toasts[1].lifetime() > toasts[0].lifetime());
-        let later = Instant::now() + Duration::from_secs(5);
-        assert!(toasts[0].expired(later));
-        assert!(!toasts[1].expired(later));
+
+        let non_persistent = ToastPrefs {
+            auto_dismiss: true,
+            persist_errors: false,
+            timeout_scale: 1.0,
+        };
+        toasts[0].elapsed = Duration::from_secs(5);
+        toasts[1].elapsed = Duration::from_secs(5);
+        assert!(toasts[0].expired(non_persistent));
+        assert!(!toasts[1].expired(non_persistent));
+
+        // With persist_errors = true, error toast never expires on its own.
+        let persistent = ToastPrefs {
+            auto_dismiss: true,
+            persist_errors: true,
+            timeout_scale: 1.0,
+        };
+        toasts[1].elapsed = Duration::from_secs(1000);
+        assert!(!toasts[1].expired(persistent));
+    }
+
+    #[test]
+    fn auto_dismiss_off_and_timeout_scale_10x() {
+        let mut toasts = Vec::new();
+        let mut next = 0;
+        push_toast(&mut toasts, &mut next, "info".into(), ToastKind::Info);
+
+        let no_auto = ToastPrefs {
+            auto_dismiss: false,
+            persist_errors: false,
+            timeout_scale: 1.0,
+        };
+        toasts[0].elapsed = Duration::from_secs(10_000);
+        assert!(!toasts[0].expired(no_auto));
+
+        let scaled = ToastPrefs {
+            auto_dismiss: true,
+            persist_errors: false,
+            timeout_scale: 10.0,
+        };
+        // 4.2s * 10 = 42s (+ 0.4s grace = 42.4s)
+        toasts[0].elapsed = Duration::from_secs(42);
+        assert!(!toasts[0].expired(scaled));
+        toasts[0].elapsed = Duration::from_secs(43);
+        assert!(toasts[0].expired(scaled));
+    }
+
+    #[test]
+    fn hover_and_focus_pause_toast_timer() {
+        let ctx = egui::Context::default();
+        let mut toasts = Vec::new();
+        let mut next = 0;
+        push_toast(&mut toasts, &mut next, "Hover me".into(), ToastKind::Info);
+        let prefs = ToastPrefs {
+            auto_dismiss: true,
+            persist_errors: false,
+            timeout_scale: 1.0,
+        };
+
+        // Initial unhovered frame advances elapsed.
+        let _ = run_toasts_frame(&ctx, RawInput::default(), &mut toasts, 0.5, prefs);
+        assert!((toasts[0].elapsed.as_secs_f32() - 0.5).abs() < 1e-4);
+
+        // Hover over the toast pill center (bottom_center = (400, 500), height = 36 => center y ~ 482).
+        let hover_input = RawInput {
+            events: vec![Event::PointerMoved(Pos2::new(400.0, 482.0))],
+            ..Default::default()
+        };
+        let _ = run_toasts_frame(&ctx, hover_input.clone(), &mut toasts, 2.0, prefs);
+        let elapsed_after_first_hover = toasts[0].elapsed;
+        let _ = run_toasts_frame(&ctx, hover_input, &mut toasts, 2.0, prefs);
+        assert_eq!(
+            toasts[0].elapsed, elapsed_after_first_hover,
+            "hovered toast timer must stay paused"
+        );
+
+        // Move pointer away and give keyboard focus to the Close button via Tab.
+        let leave_and_tab = RawInput {
+            events: vec![
+                Event::PointerMoved(Pos2::new(10.0, 10.0)),
+                Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = run_toasts_frame(&ctx, leave_and_tab, &mut toasts, 0.0, prefs);
+        let elapsed_before_focus_frame = toasts[0].elapsed;
+        let _ = run_toasts_frame(
+            &ctx,
+            RawInput {
+                events: vec![Event::PointerMoved(Pos2::new(10.0, 10.0))],
+                ..Default::default()
+            },
+            &mut toasts,
+            2.0,
+            prefs,
+        );
+        assert_eq!(
+            toasts[0].elapsed, elapsed_before_focus_frame,
+            "focused toast child must pause timer"
+        );
+
+        // Clearing keyboard focus resumes the timer from where it paused.
+        ctx.memory_mut(|m| {
+            if let Some(focused_id) = m.focused() {
+                m.surrender_focus(focused_id);
+            }
+        });
+        let _ = run_toasts_frame(
+            &ctx,
+            RawInput {
+                events: vec![Event::PointerMoved(Pos2::new(10.0, 10.0))],
+                ..Default::default()
+            },
+            &mut toasts,
+            1.0,
+            prefs,
+        );
+        assert!(
+            toasts[0].elapsed > elapsed_before_focus_frame,
+            "timer must resume once hover and focus are cleared"
+        );
+    }
+
+    #[test]
+    fn manual_close_button_dismisses_toast() {
+        let ctx = egui::Context::default();
+        let mut toasts = Vec::new();
+        let mut next = 0;
+        push_toast(
+            &mut toasts,
+            &mut next,
+            "Persistent error".into(),
+            ToastKind::Error,
+        );
+        let prefs = ToastPrefs::default();
+
+        // Warm up two frames: frame 1 is egui::Area's sizing pass, frame 2 populates hit-test rects.
+        let _ = run_toasts_frame(&ctx, RawInput::default(), &mut toasts, 0.016, prefs);
+        let _ = run_toasts_frame(&ctx, RawInput::default(), &mut toasts, 0.016, prefs);
+        assert_eq!(toasts.len(), 1);
+
+        let galley_w = ("Persistent error".chars().count() as f32 * 7.2 + 84.0).clamp(192.0, 584.0);
+        let right = 400.0 + galley_w * 0.5;
+        let close_center = Pos2::new(right - 8.0 - 12.0, 500.0 - 18.0);
+
+        let press = RawInput {
+            events: vec![
+                Event::PointerMoved(close_center),
+                Event::PointerButton {
+                    pos: close_center,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = run_toasts_frame(&ctx, press, &mut toasts, 0.016, prefs);
+
+        let release = RawInput {
+            events: vec![
+                Event::PointerMoved(close_center),
+                Event::PointerButton {
+                    pos: close_center,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        let _ = run_toasts_frame(&ctx, release, &mut toasts, 0.016, prefs);
+        assert!(
+            toasts.is_empty(),
+            "clicking the Close button must dismiss the toast"
+        );
+    }
+
+    #[test]
+    fn toasts_emit_accesskit_live_roles() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut toasts = Vec::new();
+        let mut next = 0;
+        push_toast(
+            &mut toasts,
+            &mut next,
+            "Saved file".into(),
+            ToastKind::Success,
+        );
+        push_toast(&mut toasts, &mut next, "Disk full".into(), ToastKind::Error);
+
+        // Frame 1 is egui::Area's sizing pass (invisible); frame 2 emits visible AccessKit nodes.
+        let _ = run_toasts_frame(
+            &ctx,
+            RawInput::default(),
+            &mut toasts,
+            0.016,
+            ToastPrefs::default(),
+        );
+        let out = run_toasts_frame(
+            &ctx,
+            RawInput::default(),
+            &mut toasts,
+            0.016,
+            ToastPrefs::default(),
+        );
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit TreeUpdate should be present");
+
+        let status_node = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Saved file"))
+            .map(|(_, n)| n)
+            .expect("status toast node");
+        assert_eq!(status_node.role(), egui::accesskit::Role::Status);
+        assert_eq!(status_node.live(), Some(egui::accesskit::Live::Polite));
+        assert!(status_node.is_live_atomic());
+
+        let alert_node = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Disk full"))
+            .map(|(_, n)| n)
+            .expect("error toast node");
+        assert_eq!(alert_node.role(), egui::accesskit::Role::Alert);
+        assert_eq!(alert_node.live(), Some(egui::accesskit::Live::Assertive));
+        assert!(alert_node.is_live_atomic());
     }
 }
