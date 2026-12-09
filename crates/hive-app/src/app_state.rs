@@ -441,7 +441,6 @@ impl StudioState {
         next.auto_rotate = self.auto_rotate;
         next.auto_rotate_speed = self.auto_rotate_speed;
         next.glass = self.glass;
-        next.recording = self.recording.clone();
         next.toasts = self.toasts.clone();
         next.next_toast_id = self.next_toast_id;
         next.frame_count = self.frame_count;
@@ -744,12 +743,23 @@ mod tests {
         let mut old = StudioState::from_yaml(a.yaml, None, None, 1, UiLang::En).unwrap();
         old.panels.workbench.width = 300.0;
         old.appearance.theme_id = "linen".into();
+        old.recording = Some(RecordingState {
+            dir: PathBuf::from("/tmp/rec"),
+            every: 2,
+            frames_written: 12,
+            frame_counter: 24,
+            max_frames: 600,
+        });
         old.set_status("hello", false);
         let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
         old.carry_interface_to(&mut next);
         assert_eq!(next.panels.workbench.width, 300.0);
         assert_eq!(next.appearance.theme_id, "linen");
         assert_eq!(next.toasts.len(), 1);
+        assert!(
+            next.recording.is_none(),
+            "active recording must not be carried across YAML reloads"
+        );
         assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
     }
 

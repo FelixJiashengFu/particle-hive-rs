@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use hive_analytics::{
     compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
     MsdTracker, OrderMetrics, ThermoHistory,
@@ -201,7 +201,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             clusters: Some(&cl),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
-            msd: None,
+            msd: Some(msd.history()),
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
         });
@@ -233,13 +233,9 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 renderer.render_to_png(gs, &cam, &vis, args.width, args.height, png_path)?;
             }
             SimBackend::Cpu(_) => {
-                let mut gs = GpuSimulation::new_headless(&cfg, args.seed)?;
-                let mut left = args.steps;
-                while left > 0 {
-                    let chunk = left.min(u32::MAX as u64) as u32;
-                    gs.step(chunk);
-                    left -= chunk as u64;
-                }
+                let mut gs = GpuSimulation::new_headless(&cfg, args.seed)
+                    .context("Failed to initialize GPU renderer for --render-png")?;
+                gs.upload_snapshot(&final_snap);
                 let mut renderer = SceneRenderer::new(gs.device(), wgpu::TextureFormat::Rgba8Unorm);
                 renderer.render_to_png(&mut gs, &cam, &vis, args.width, args.height, png_path)?;
             }
@@ -429,7 +425,8 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::{ColorModeChoice, ColormapChoice};
+    use super::*;
+    use crate::cli::{BackendChoice, ColorModeChoice, ColormapChoice, RunArgs};
 
     #[test]
     fn color_mode_and_colormap_mappings_cover_all_variants() {
@@ -441,5 +438,47 @@ mod tests {
             let gpu_c = c.to_gpu();
             assert_eq!(gpu_c.label(), c.label());
         }
+    }
+
+    #[test]
+    fn cmd_run_cpu_out_json_includes_msd_diffusion_statistics() {
+        let out_json = std::env::temp_dir().join(format!(
+            "hive_headless_msd_test_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&out_json);
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            backend: BackendChoice::Cpu,
+            steps: 30,
+            seed: 42,
+            out_xyz: None,
+            xyz_every: None,
+            out_csv: None,
+            out_json: Some(out_json.clone()),
+            render_png: None,
+            width: 320,
+            height: 240,
+        })
+        .expect("headless CPU run should succeed");
+
+        let raw = std::fs::read_to_string(&out_json).expect("read summary json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse summary json");
+        let diffusion = &parsed["statistics"]["diffusion"];
+        assert!(
+            diffusion.is_object(),
+            "expected non-null statistics.diffusion object, got: {diffusion}"
+        );
+        assert!(
+            diffusion["d"].is_number(),
+            "expected numeric d in {diffusion}"
+        );
+        assert!(
+            diffusion["n"].as_u64().unwrap_or(0) > 0,
+            "expected positive sample count n in {diffusion}"
+        );
+        let _ = std::fs::remove_file(&out_json);
     }
 }

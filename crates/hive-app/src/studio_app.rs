@@ -10,8 +10,8 @@ use hive_analytics::{
     dbscan_clusters, ClusterOptions,
 };
 use hive_core::{
-    parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
-    RuntimeOverrides, ThermostatMode,
+    serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo, RuntimeOverrides,
+    ThermostatMode,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -26,6 +26,7 @@ use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
     SummaryContext,
 };
+use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
 use crate::ui::appearance_tab::show_appearance_tab;
@@ -50,6 +51,9 @@ const ENERGY_REFERENCE_STEP: u64 = 200;
 
 /// How long a camera move (fit, view presets) glides.
 const CAMERA_GLIDE: Duration = Duration::from_millis(480);
+
+/// Default frame limit for interactive Studio PNG sequence recordings.
+const DEFAULT_MAX_RECORDING_FRAMES: u32 = 600;
 
 fn load_app_icon() -> Result<egui::IconData> {
     let img = image::load_from_memory(APP_ICON_PNG)
@@ -188,6 +192,7 @@ pub struct StudioApp {
     last_inspect_poll: Instant,
     palette: PaletteState,
     studio_shot: PendingResult,
+    recording_worker: Option<PngEncodeWorker>,
 
     gui_args: GuiArgs,
     screenshot_requested: bool,
@@ -379,6 +384,7 @@ impl StudioApp {
             last_inspect_poll: Instant::now(),
             palette,
             studio_shot: Arc::new(Mutex::new(None)),
+            recording_worker: None,
             gui_args,
             screenshot_requested: false,
             screenshot_saved: Arc::new(AtomicBool::new(false)),
@@ -451,10 +457,11 @@ impl StudioApp {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         reset_camera: bool,
-    ) {
+    ) -> Result<()> {
         let lang = self.state.lang;
         match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed, lang) {
             Ok(mut new_state) => {
+                self.stop_recording();
                 self.state.carry_interface_to(&mut new_state);
                 self.state = new_state;
                 let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
@@ -468,31 +475,39 @@ impl StudioApp {
                     self.restart_analytics(&snap, stats);
                     self.cached_snapshot = Some(snap);
                 }
+                self.on_color_mode_changed();
                 if reset_camera {
                     self.frame_camera(CameraPreset::AutoFit, false);
                     self.pending_fit = true;
                 }
+                Ok(())
             }
             Err(err) => {
                 self.state.set_status(
                     format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
                     true,
                 );
+                Err(err)
             }
         }
     }
 
     fn load_preset(&mut self, preset: &'static PresetInfo) {
-        self.reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true);
-        let lang = self.state.lang;
-        let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
-        self.state.notify(
-            format!("{}: {title}", lang.tr("已载入", "Loaded")),
-            ToastKind::Success,
-        );
+        if self
+            .reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true)
+            .is_ok()
+        {
+            let lang = self.state.lang;
+            let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
+            self.state.notify(
+                format!("{}: {title}", lang.tr("已载入", "Loaded")),
+                ToastKind::Success,
+            );
+        }
     }
 
     fn reset_simulation(&mut self) {
+        self.stop_recording();
         let cfg = self.state.base_config.clone();
         let ov = self.effective_overrides_for_gpu(0);
         let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
@@ -504,12 +519,16 @@ impl StudioApp {
         };
         if let Some((snap, stats)) = snap_stats {
             self.restart_analytics(&snap, stats);
-            if self.state.analytics.auto_order && snap.len() <= 12_000 {
+            if self.state.analytics.auto_order
+                && self.state.visuals.color_mode != ColorModeChoice::Order
+                && snap.len() <= 12_000
+            {
                 let ord = compute_order_metrics(&snap, None);
                 self.analytics.set_order(ord, &snap);
             }
             self.cached_snapshot = Some(snap);
         }
+        self.on_color_mode_changed();
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
         self.state.follow_selected = false;
@@ -618,11 +637,15 @@ impl StudioApp {
         {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.notify(
-                        format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
-                        ToastKind::Success,
-                    );
+                    if self
+                        .reload_simulation_from_yaml(&text, None, Some(path.clone()), true)
+                        .is_ok()
+                    {
+                        self.state.notify(
+                            format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
+                            ToastKind::Success,
+                        );
+                    }
                 }
                 Err(e) => self
                     .state
@@ -669,6 +692,23 @@ impl StudioApp {
             cam.reframe_region(free, ([0.5, 0.5], [1.0, 1.0]), aspect);
         }
         cam
+    }
+
+    fn render_scene_rgba(&self, size: [u32; 2]) -> Result<Vec<u8>> {
+        let vis = self.build_visual_options(None);
+        let camera = self.export_camera();
+        let rs = self.render_state.as_ref().context("No render_state")?;
+        let mut guard = rs.renderer.write();
+        let gpu = guard
+            .callback_resources
+            .get_mut::<StudioGpu>()
+            .context("Studio GPU resources missing")?;
+        let mut sim = self
+            .gpu_sim
+            .lock()
+            .map_err(|_| anyhow::anyhow!("GPU simulation locked"))?;
+        gpu.scene
+            .render_to_rgba(&mut sim, &camera, &vis, size[0], size[1])
     }
 
     fn render_scene_png(&self, path: &Path, size: [u32; 2]) -> Result<()> {
@@ -839,61 +879,158 @@ impl StudioApp {
         }
     }
 
+    /// Stops an active recording, draining any pending background PNG writes and emitting a summary toast.
+    fn stop_recording(&mut self) {
+        let worker = self.recording_worker.take();
+        let Some(rec) = self.state.recording.take() else {
+            if let Some(worker) = worker {
+                let _ = worker.finish();
+            }
+            return;
+        };
+        let lang = self.state.lang;
+        let summary = worker.map(PngEncodeWorker::finish);
+        if let Some(err) = summary.as_ref().and_then(|s| s.error.as_deref()) {
+            self.state.set_status(
+                format!("{}: {err}", lang.tr("录制失败", "Recording failed")),
+                true,
+            );
+            return;
+        }
+        let frames = summary.map_or(rec.frames_written, |s| s.frames_written);
+        self.state.notify(
+            format!(
+                "{} {} {} → {}",
+                lang.tr("录制完成：", "Recorded"),
+                frames,
+                lang.tr("帧", "frames"),
+                rec.dir.display()
+            ),
+            ToastKind::Success,
+        );
+    }
+
     fn toggle_recording(&mut self) {
         let lang = self.state.lang;
-        if let Some(rec) = self.state.recording.take() {
-            self.state.notify(
-                format!(
-                    "{} {} {} → {}",
-                    lang.tr("录制完成：", "Recorded"),
-                    rec.frames_written,
-                    lang.tr("帧", "frames"),
-                    rec.dir.display()
-                ),
-                ToastKind::Success,
-            );
+        if self.state.recording.is_some() {
+            self.stop_recording();
             return;
         }
         if let Some(dir) = rfd::FileDialog::new().pick_folder() {
-            self.state.recording = Some(RecordingState {
-                dir: dir.clone(),
-                every: 2,
-                frames_written: 0,
-                frame_counter: 0,
-                max_frames: 0,
-            });
-            self.state.paused = false;
-            self.state.notify(
-                format!("{}: {}", lang.tr("开始录制", "Recording to"), dir.display()),
-                ToastKind::Info,
-            );
+            match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {
+                Ok(worker) => {
+                    self.recording_worker = Some(worker);
+                    self.state.recording = Some(RecordingState {
+                        dir: dir.clone(),
+                        every: 2,
+                        frames_written: 0,
+                        frame_counter: 0,
+                        max_frames: DEFAULT_MAX_RECORDING_FRAMES,
+                    });
+                    self.state.paused = false;
+                    self.state.notify(
+                        format!("{}: {}", lang.tr("开始录制", "Recording to"), dir.display()),
+                        ToastKind::Info,
+                    );
+                }
+                Err(e) => {
+                    self.state.set_status(
+                        format!(
+                            "{}: {e}",
+                            lang.tr("录制启动失败", "Failed to start recording")
+                        ),
+                        true,
+                    );
+                }
+            }
         }
     }
 
-    /// Writes the next frame of a recording, if one is due.
+    /// Captures and enqueues the next frame of a recording, if one is due.
     fn record_frame(&mut self, size: [u32; 2]) {
-        let Some(rec) = self.state.recording.as_mut() else {
+        if self.state.recording.is_none() {
             return;
+        }
+        if let Some(err) = self
+            .recording_worker
+            .as_ref()
+            .and_then(PngEncodeWorker::take_error)
+        {
+            if let Some(worker) = self.recording_worker.take() {
+                let _ = worker.finish();
+            }
+            self.state.recording = None;
+            let lang = self.state.lang;
+            self.state.set_status(
+                format!("{}: {err}", lang.tr("录制失败", "Recording failed")),
+                true,
+            );
+            return;
+        }
+        if size[0] == 0 || size[1] == 0 || self.state.paused {
+            return;
+        }
+        if self
+            .recording_worker
+            .as_ref()
+            .is_some_and(PngEncodeWorker::is_full)
+        {
+            return;
+        }
+        let path = {
+            let Some(rec) = self.state.recording.as_mut() else {
+                return;
+            };
+            rec.frame_counter += 1;
+            if rec.frame_counter % rec.every.max(1) != 0 {
+                return;
+            }
+            rec.dir.join(format!("frame_{:05}.png", rec.frames_written))
         };
-        if self.state.paused {
-            return;
-        }
-        rec.frame_counter += 1;
-        if rec.frame_counter % rec.every.max(1) != 0 {
-            return;
-        }
-        let path = rec.dir.join(format!("frame_{:05}.png", rec.frames_written));
         // The window's own size: the scene and glass textures are not reallocated per frame.
-        match self.render_scene_png(&path, size) {
-            Ok(()) => {
-                if let Some(rec) = self.state.recording.as_mut() {
+        let pixels = match self.render_scene_rgba(size) {
+            Ok(pixels) => pixels,
+            Err(e) => {
+                if let Some(worker) = self.recording_worker.take() {
+                    let _ = worker.finish();
+                }
+                self.state.recording = None;
+                let lang = self.state.lang;
+                self.state.set_status(
+                    format!("{}: {e}", lang.tr("录制失败", "Recording failed")),
+                    true,
+                );
+                return;
+            }
+        };
+        let enqueue_res = match self.recording_worker.as_ref() {
+            Some(worker) => worker.try_enqueue(PngEncodeJob {
+                path,
+                width: size[0],
+                height: size[1],
+                pixels,
+            }),
+            None => Err(anyhow::anyhow!("PNG encoder worker not initialized")),
+        };
+        match enqueue_res {
+            Ok(EnqueueOutcome::Enqueued) => {
+                let reached_cap = if let Some(rec) = self.state.recording.as_mut() {
                     rec.frames_written += 1;
-                    if rec.max_frames > 0 && rec.frames_written >= rec.max_frames {
-                        self.toggle_recording();
-                    }
+                    rec.max_frames > 0 && rec.frames_written >= rec.max_frames
+                } else {
+                    false
+                };
+                if reached_cap {
+                    self.stop_recording();
                 }
             }
+            Ok(EnqueueOutcome::QueueFull) => {
+                // Bounded worker queue is saturated; skip this frame to keep UI responsive.
+            }
             Err(e) => {
+                if let Some(worker) = self.recording_worker.take() {
+                    let _ = worker.finish();
+                }
                 self.state.recording = None;
                 let lang = self.state.lang;
                 self.state.set_status(
@@ -1113,15 +1250,19 @@ impl StudioApp {
         }) {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.notify(
-                        format!(
-                            "{}: {}",
-                            lang.tr("已拖入加载", "Loaded dropped"),
-                            path.display()
-                        ),
-                        ToastKind::Success,
-                    );
+                    if self
+                        .reload_simulation_from_yaml(&text, None, Some(path.clone()), true)
+                        .is_ok()
+                    {
+                        self.state.notify(
+                            format!(
+                                "{}: {}",
+                                lang.tr("已拖入加载", "Loaded dropped"),
+                                path.display()
+                            ),
+                            ToastKind::Success,
+                        );
+                    }
                 }
                 Err(e) => self.state.set_status(
                     format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
@@ -1372,8 +1513,10 @@ impl StudioApp {
                 YamlAction::ApplyHotReload => {
                     let yaml = self.state.yaml_text.clone();
                     let file = self.state.active_file_path.clone();
-                    if parse_yaml_config(&yaml).is_ok() {
-                        self.reload_simulation_from_yaml(&yaml, None, file, false);
+                    if self
+                        .reload_simulation_from_yaml(&yaml, None, file, false)
+                        .is_ok()
+                    {
                         self.state.notify(
                             lang.tr("YAML 配置已热重载", "Hot-reloaded YAML configuration"),
                             ToastKind::Success,
@@ -2018,6 +2161,13 @@ impl eframe::App for StudioApp {
         );
     }
 
+    fn on_exit(&mut self) {
+        self.state.recording = None;
+        if let Some(worker) = self.recording_worker.take() {
+            let _ = worker.finish();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Restyle egui only when the theme's palette changes.
@@ -2203,8 +2353,8 @@ impl eframe::App for StudioApp {
         if self.state.recording.is_some() {
             let ppp = ctx.pixels_per_point();
             let size = [
-                (screen.width() * ppp).round() as u32,
-                (screen.height() * ppp).round() as u32,
+                (screen.width().max(0.0) * ppp).round() as u32,
+                (screen.height().max(0.0) * ppp).round() as u32,
             ];
             self.record_frame(size);
         }
