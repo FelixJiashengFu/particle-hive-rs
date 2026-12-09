@@ -975,15 +975,62 @@ impl StudioApp {
     }
 
     fn handle_camera_action(&mut self, action: CameraAction) {
+        let is_3d = self.state.effective_config.simulation.three_dimensions;
+        let aspect = self.layout.map_or(16.0 / 9.0, |l| {
+            (l.screen.width() / l.screen.height().max(1.0)).max(1e-3)
+        });
+        if apply_camera_step(
+            &mut self.camera,
+            action,
+            is_3d,
+            aspect,
+            &mut self.state.follow_selected,
+        ) {
+            self.camera_glide = None;
+            return;
+        }
         let preset = match action {
             CameraAction::Iso => CameraPreset::Iso,
             CameraAction::Xy => CameraPreset::TopXY,
             CameraAction::Xz => CameraPreset::FrontXZ,
             CameraAction::Yz => CameraPreset::SideYZ,
             CameraAction::Fit => CameraPreset::AutoFit,
+            CameraAction::OrbitStep(..)
+            | CameraAction::PanStep(..)
+            | CameraAction::ZoomStep(..) => unreachable!(),
         };
         self.state.follow_selected = false;
         self.frame_camera(preset, true);
+    }
+
+    fn cycle_particle(&mut self, delta: i8) {
+        if self
+            .cached_snapshot
+            .as_ref()
+            .is_none_or(|snap| snap.orig_ids.is_empty())
+        {
+            if let Some(snap) = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot()) {
+                self.cached_snapshot = Some(snap);
+            }
+        }
+        let next = self
+            .cached_snapshot
+            .as_ref()
+            .and_then(|snap| cycle_particle_id(&snap.orig_ids, self.state.selected_orig_id, delta));
+        if next != self.state.selected_orig_id {
+            self.state.follow_selected = false;
+        }
+        self.state.selected_orig_id = next;
+    }
+
+    fn active_resize_panel(&self) -> Option<PanelId> {
+        if self.state.panels.get(self.front_panel).open {
+            Some(self.front_panel)
+        } else if self.state.panels.get(self.front_panel.other()).open {
+            Some(self.front_panel.other())
+        } else {
+            None
+        }
     }
 
     /// Glides, turns (auto-rotate) and follows, once per frame.
@@ -1154,8 +1201,68 @@ impl StudioApp {
         }
         // A focused button takes Space itself (egui clicks it); don't toggle twice.
         let space_taken = ctx.memory(|m| m.focused().is_some());
+        let is_3d = self.state.effective_config.simulation.three_dimensions;
+        let resize_target = self.active_resize_panel();
         ctx.input(|i| {
             let plain = i.modifiers.is_none();
+            let shift_only = i.modifiers.shift_only();
+            let alt_only =
+                i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.mac_cmd;
+            let no_cmd_alt = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.mac_cmd;
+            if alt_only {
+                if i.key_pressed(Key::ArrowLeft) {
+                    return resize_target.map_or(StudioAction::None, |id| {
+                        StudioAction::ResizePanel(id, -1, 0)
+                    });
+                } else if i.key_pressed(Key::ArrowRight) {
+                    return resize_target
+                        .map_or(StudioAction::None, |id| StudioAction::ResizePanel(id, 1, 0));
+                } else if i.key_pressed(Key::ArrowUp) {
+                    return resize_target
+                        .map_or(StudioAction::None, |id| StudioAction::ResizePanel(id, 0, 1));
+                } else if i.key_pressed(Key::ArrowDown) {
+                    return resize_target.map_or(StudioAction::None, |id| {
+                        StudioAction::ResizePanel(id, 0, -1)
+                    });
+                } else if i.key_pressed(Key::Comma) {
+                    return StudioAction::AdjustSplit(-1);
+                } else if i.key_pressed(Key::Period) {
+                    return StudioAction::AdjustSplit(1);
+                }
+            }
+            if shift_only {
+                if i.key_pressed(Key::ArrowLeft) {
+                    return StudioAction::Camera(CameraAction::PanStep(-1, 0));
+                } else if i.key_pressed(Key::ArrowRight) {
+                    return StudioAction::Camera(CameraAction::PanStep(1, 0));
+                } else if i.key_pressed(Key::ArrowUp) {
+                    return StudioAction::Camera(CameraAction::PanStep(0, 1));
+                } else if i.key_pressed(Key::ArrowDown) {
+                    return StudioAction::Camera(CameraAction::PanStep(0, -1));
+                } else if i.key_pressed(Key::N) {
+                    return StudioAction::CycleParticle(-1);
+                }
+            }
+            if plain {
+                let arrow = if i.key_pressed(Key::ArrowLeft) {
+                    Some((-1, 0))
+                } else if i.key_pressed(Key::ArrowRight) {
+                    Some((1, 0))
+                } else if i.key_pressed(Key::ArrowUp) {
+                    Some((0, 1))
+                } else if i.key_pressed(Key::ArrowDown) {
+                    Some((0, -1))
+                } else {
+                    None
+                };
+                if let Some((dx, dy)) = arrow {
+                    return StudioAction::Camera(if is_3d {
+                        CameraAction::OrbitStep(dx, dy)
+                    } else {
+                        CameraAction::PanStep(dx, dy)
+                    });
+                }
+            }
             let tool_keys = [
                 (Key::Num1, InteractiveTool::Orbit),
                 (Key::Num2, InteractiveTool::Inspect),
@@ -1182,7 +1289,7 @@ impl StudioApp {
                 StudioAction::TogglePlay
             } else if plain && i.key_pressed(Key::R) {
                 StudioAction::ResetSim
-            } else if i.key_pressed(Key::Period) {
+            } else if plain && i.key_pressed(Key::Period) {
                 StudioAction::StepOnce
             } else if plain && i.key_pressed(Key::F) {
                 StudioAction::Camera(CameraAction::Fit)
@@ -1190,6 +1297,12 @@ impl StudioApp {
                 StudioAction::ToggleAutoRotate
             } else if plain && i.key_pressed(Key::G) {
                 StudioAction::ToggleFollow
+            } else if plain && i.key_pressed(Key::N) {
+                StudioAction::CycleParticle(1)
+            } else if no_cmd_alt && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+                StudioAction::Camera(CameraAction::ZoomStep(1))
+            } else if no_cmd_alt && i.key_pressed(Key::Minus) {
+                StudioAction::Camera(CameraAction::ZoomStep(-1))
             } else if plain && i.key_pressed(Key::T) {
                 StudioAction::ToggleTone
             } else if i.key_pressed(Key::OpenBracket) {
@@ -1219,6 +1332,7 @@ impl StudioApp {
             StudioAction::ExportCsv => self.handle_export_csv(),
             StudioAction::ExportJson => self.handle_export_json(),
             StudioAction::Camera(cam) => self.handle_camera_action(cam),
+            StudioAction::CycleParticle(delta) => self.cycle_particle(delta),
             StudioAction::ToggleLanguage => {
                 self.state.lang = self.state.lang.toggle();
                 ctx.send_viewport_cmd(ViewportCommand::Title(
@@ -1309,6 +1423,18 @@ impl StudioApp {
                     self.state.panels.dock(id, side, None);
                 }
                 self.front_panel = id;
+            }
+            StudioAction::ResizePanel(id, dw, dh) => {
+                self.state.panels.resize_step(id, dw, dh);
+            }
+            StudioAction::ResetPanelSize(id) => {
+                self.state.panels.reset_panel_size(id);
+            }
+            StudioAction::AdjustSplit(delta) => {
+                self.state.panels.adjust_split(delta);
+            }
+            StudioAction::ResetSplit => {
+                self.state.panels.reset_split();
             }
         }
     }
@@ -1479,6 +1605,7 @@ impl StudioApp {
         let home = Self::animated_rect(ctx, id, frame.home, snap || dragging_me || resizing);
         let rect = home.translate(frame.rect.min - frame.home.min);
         let zh = self.state.lang == UiLang::Zh;
+        let shares_edge = self.state.panels.shares_edge();
         let area_id = egui::Id::unique(("panel_card", id.index()));
         if self.front_panel == id {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, area_id));
@@ -1506,7 +1633,7 @@ impl StudioApp {
                         (analytics_action, color_mode_changed) = self.inspector_contents(ui);
                     }
                 }
-                panels::chrome(ui, id, rect, frame.side, zh)
+                panels::chrome(ui, id, rect, frame.side, shares_edge, zh)
             },
         )
         .inner;
@@ -1608,6 +1735,18 @@ impl StudioApp {
             None => {}
             Some(None) => self.state.panels.get_mut(id).open = false,
             Some(Some(side)) => self.dock_panel(id, side, layout),
+        }
+        if let Some((dw, dh)) = ev.resize_step {
+            self.state.panels.resize_step(id, dw, dh);
+        }
+        if ev.reset_size {
+            self.state.panels.reset_panel_size(id);
+        }
+        if let Some(ds) = ev.split_step {
+            self.state.panels.adjust_split(ds);
+        }
+        if ev.reset_split {
+            self.state.panels.reset_split();
         }
         if let Some((edges, d)) = ev.resize {
             let both_here =
@@ -1980,6 +2119,74 @@ impl StudioApp {
     }
 }
 
+/// Discrete orbit step in radians (15 degrees).
+const CAMERA_ORBIT_STEP_RAD: f32 = std::f32::consts::PI / 12.0;
+/// Discrete screen-space pan step (fraction of viewport).
+const CAMERA_PAN_STEP_NORM: f32 = 0.08;
+/// Discrete multiplicative zoom step factor.
+const CAMERA_ZOOM_STEP_FACTOR: f32 = 1.15;
+
+/// Applies an incremental camera step (`OrbitStep`, `PanStep`, `ZoomStep`).
+/// Returns `true` if `action` was handled as a discrete step, or `false` for view presets.
+fn apply_camera_step(
+    camera: &mut Camera3D,
+    action: CameraAction,
+    is_3d: bool,
+    aspect: f32,
+    follow_selected: &mut bool,
+) -> bool {
+    match action {
+        CameraAction::OrbitStep(yaw_steps, pitch_steps) => {
+            if is_3d {
+                camera.orbit(
+                    f32::from(yaw_steps) * CAMERA_ORBIT_STEP_RAD,
+                    f32::from(pitch_steps) * CAMERA_ORBIT_STEP_RAD,
+                );
+            }
+            true
+        }
+        CameraAction::PanStep(right_steps, up_steps) => {
+            *follow_selected = false;
+            camera.pan_screen(
+                -f32::from(right_steps) * CAMERA_PAN_STEP_NORM,
+                f32::from(up_steps) * CAMERA_PAN_STEP_NORM,
+                aspect,
+            );
+            true
+        }
+        CameraAction::ZoomStep(steps) => {
+            if steps != 0 {
+                camera.zoom(CAMERA_ZOOM_STEP_FACTOR.powi(-i32::from(steps)));
+            }
+            true
+        }
+        CameraAction::Iso
+        | CameraAction::Xy
+        | CameraAction::Xz
+        | CameraAction::Yz
+        | CameraAction::Fit => false,
+    }
+}
+
+/// Steps through `orig_ids` with wrap-around from `current`.
+fn cycle_particle_id(orig_ids: &[u32], current: Option<u32>, delta: i8) -> Option<u32> {
+    if orig_ids.is_empty() || delta == 0 {
+        return current.filter(|id| orig_ids.contains(id));
+    }
+    let len = orig_ids.len() as isize;
+    let next_idx = match current.and_then(|id| orig_ids.iter().position(|&o| o == id)) {
+        Some(idx) => (idx as isize + delta as isize).rem_euclid(len) as usize,
+        None => {
+            if delta > 0 {
+                0
+            } else {
+                orig_ids.len() - 1
+            }
+        }
+    };
+    orig_ids.get(next_idx).copied()
+}
+
 /// A panel's tab bar: the travelling lens, no wider than 520 points on a wide panel.
 fn tab_bar(ui: &mut egui::Ui, salt: &str, labels: &[&str], selected: &mut usize) -> bool {
     let w = ui.available_width().min(520.0);
@@ -2155,6 +2362,8 @@ impl eframe::App for StudioApp {
                 self.state.follow_selected = false;
             }
             InspectAction::ToggleFollow => action = action.or(StudioAction::ToggleFollow),
+            InspectAction::PrevParticle => action = action.or(StudioAction::CycleParticle(-1)),
+            InspectAction::NextParticle => action = action.or(StudioAction::CycleParticle(1)),
         }
 
         if let Some(res) = self.studio_shot.lock().ok().and_then(|mut s| s.take()) {
@@ -2278,5 +2487,93 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    #[test]
+    fn cycle_particle_id_wraps_forward_and_backward() {
+        let ids = [10, 20, 30];
+        assert_eq!(cycle_particle_id(&[], None, 1), None);
+        assert_eq!(cycle_particle_id(&ids, None, 1), Some(10));
+        assert_eq!(cycle_particle_id(&ids, None, -1), Some(30));
+        assert_eq!(cycle_particle_id(&ids, Some(10), 1), Some(20));
+        assert_eq!(cycle_particle_id(&ids, Some(30), 1), Some(10));
+        assert_eq!(cycle_particle_id(&ids, Some(10), -1), Some(30));
+        // Stale id not in snapshot resets cleanly to first/last.
+        assert_eq!(cycle_particle_id(&ids, Some(999), 1), Some(10));
+        assert_eq!(cycle_particle_id(&ids, Some(999), -1), Some(30));
+    }
+
+    #[test]
+    fn apply_camera_step_updates_camera_and_follow_flag() {
+        let mut cam = Camera3D::for_box([100.0, 100.0, 100.0], true);
+        let initial = cam;
+        let mut follow = true;
+
+        assert!(!apply_camera_step(
+            &mut cam,
+            CameraAction::Fit,
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!(follow);
+
+        // Orbit in 3D changes yaw/pitch and preserves follow_selected.
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::OrbitStep(1, 1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!((cam.yaw - (initial.yaw + CAMERA_ORBIT_STEP_RAD)).abs() < 1e-5);
+        assert!((cam.pitch - (initial.pitch + CAMERA_ORBIT_STEP_RAD)).abs() < 1e-5);
+        assert!(follow);
+
+        // Orbit in 2D is a no-op so the 2D plane never tilts.
+        let mut cam_2d = Camera3D::for_box([100.0, 100.0, 0.0], false);
+        let yaw_2d = cam_2d.yaw;
+        let pitch_2d = cam_2d.pitch;
+        assert!(apply_camera_step(
+            &mut cam_2d,
+            CameraAction::OrbitStep(2, 2),
+            false,
+            1.5,
+            &mut follow
+        ));
+        assert_eq!(cam_2d.yaw, yaw_2d);
+        assert_eq!(cam_2d.pitch, pitch_2d);
+
+        // Zoom in decreases distance, zoom out restores it, and preserves follow_selected.
+        let dist_before = cam.distance;
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::ZoomStep(1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!(cam.distance < dist_before);
+        assert!(follow);
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::ZoomStep(-1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!((cam.distance - dist_before).abs() < 1e-3);
+
+        // Pan moves target and clears follow_selected.
+        let target_before = cam.target;
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::PanStep(1, 1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert_ne!(cam.target, target_before);
+        assert!(!follow);
     }
 }

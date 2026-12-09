@@ -14,6 +14,12 @@ pub enum CameraAction {
     Xz,
     Yz,
     Fit,
+    /// Discrete orbit step in `(yaw_steps, pitch_steps)`.
+    OrbitStep(i8, i8),
+    /// Discrete screen-space pan step in `(right_steps, up_steps)`.
+    PanStep(i8, i8),
+    /// Discrete zoom step (`> 0` zooms in, `< 0` zooms out).
+    ZoomStep(i8),
 }
 
 #[derive(Clone, Copy)]
@@ -32,6 +38,8 @@ pub enum StudioAction {
     ExportCsv,
     ExportJson,
     Camera(CameraAction),
+    /// Cycle the selected particle forward (`> 0`) or backward (`< 0`).
+    CycleParticle(i8),
     ToggleLanguage,
     ToggleLeft,
     ToggleRight,
@@ -50,6 +58,14 @@ pub enum StudioAction {
     ToggleTone,
     ApplyLayout(LayoutPreset),
     DockPanel(PanelId, DockSide),
+    /// Resize a panel by discrete `(width_steps, height_steps)`.
+    ResizePanel(PanelId, i8, i8),
+    /// Reset a panel's size to its default.
+    ResetPanelSize(PanelId),
+    /// Adjust the shared-edge split ratio by discrete steps.
+    AdjustSplit(i8),
+    /// Reset the shared-edge split ratio to 50/50.
+    ResetSplit,
 }
 
 impl StudioAction {
