@@ -1,8 +1,11 @@
 // Shared integer wrapping and PCG pseudo-random helpers.
 
 fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
+    let nu = u32(n);
+    if (v < 0) {
+        return n - 1 - i32(u32(-(v + 1)) % nu);
+    }
+    return i32(u32(v) % nu);
 }
 
 fn pcg_hash(input: u32) -> u32 {
