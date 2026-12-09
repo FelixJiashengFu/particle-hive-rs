@@ -491,7 +491,7 @@ mod tests {
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let mut camera = CameraController::new(box_arr, is_3d);
-        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default(), None);
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         let mut worker = IoWorker::new();
         let ctx = egui::Context::default();
 

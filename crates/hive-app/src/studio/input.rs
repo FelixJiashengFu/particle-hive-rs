@@ -3,10 +3,11 @@ use std::sync::Arc;
 
 use egui::{Key, Modifiers, ViewportCommand};
 use hive_analytics::compute_thermo;
-use hive_core::{PresetInfo, RuntimeOverrides};
-use hive_gpu::CameraPreset;
+use hive_core::{ParticleSnapshot, PresetInfo, RuntimeOverrides};
+use hive_gpu::{CameraPreset, GpuStatsOut};
 
 use crate::actions::{CameraAction, StudioAction};
+use crate::analytics_worker::TargetedFlags;
 use crate::app_state::{InteractiveTool, RightTab, StudioState};
 use crate::config_io::read_yaml_file_bounded;
 use crate::studio::analytics_controller::{AnalyticsController, HEAVY_ANALYTICS_PARTICLE_CAP};
@@ -80,10 +81,7 @@ pub fn reload_simulation_from_yaml(
                 &RuntimeOverrides::default(),
                 state.sim.seed,
             ) {
-                Ok((snap, stats)) => {
-                    analytics.restart_analytics(state, &snap, stats);
-                    analytics.cached_snapshot = Some(Arc::new(snap));
-                }
+                Ok((snap, stats)) => restart_after_reload(state, sim, analytics, snap, stats),
                 Err(err) => sim.report_lock_error(state, &err),
             }
             if reset_camera {
@@ -98,6 +96,25 @@ pub fn reload_simulation_from_yaml(
             );
         }
     }
+}
+
+/// Restarts analytics on a freshly (re)initialised simulation and moves the worker to the
+/// simulation's new buffer generation so stale readbacks and results are dropped.
+fn restart_after_reload(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+    snap: ParticleSnapshot,
+    stats: GpuStatsOut,
+) {
+    let generation = match sim.buffer_generation() {
+        Ok(g) => g,
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return;
+        }
+    };
+    analytics.restart_analytics(state, Arc::new(snap), stats, generation);
 }
 
 pub fn load_preset(
@@ -136,12 +153,19 @@ pub fn reset_simulation(
     let ov = effective_overrides_for_gpu(state, 0);
     match sim.reload_config(&cfg, &ov, state.sim.seed) {
         Ok((snap, stats)) => {
-            analytics.restart_analytics(state, &snap, stats);
-            let snap = Arc::new(snap);
-            if state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP {
-                analytics.enqueue_order_job(state, Arc::clone(&snap));
+            let need_order =
+                state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP;
+            restart_after_reload(state, sim, analytics, snap, stats);
+            if need_order {
+                analytics.dispatch_targeted(
+                    state,
+                    sim,
+                    TargetedFlags {
+                        order: true,
+                        ..Default::default()
+                    },
+                );
             }
-            analytics.cached_snapshot = Some(snap);
         }
         Err(err) => sim.report_lock_error(state, &err),
     }
@@ -556,7 +580,7 @@ mod tests {
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let camera = CameraController::new(box_arr, is_3d);
         let panels = PanelController::default();
-        let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default(), None);
+        let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         let io = IoWorker::new();
         let palette = PaletteState::default();
         let help_focus = ModalFocusState::default();
@@ -641,6 +665,12 @@ mod tests {
 
         assert_eq!(state.tool.active_tool, InteractiveTool::Vortex);
         assert_eq!(state.visuals.color_mode, ColorModeChoice::Order);
+        // Order colouring is computed on the background worker and uploaded once it lands.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sim.log_snapshot().2 == 0 && std::time::Instant::now() < deadline {
+            analytics.poll_async_readbacks_and_worker(&mut state, &sim);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let (steps, _, order_uploads, _, _) = sim.log_snapshot();
         assert_eq!(steps, vec![1]);
         assert_eq!(order_uploads, 1);
@@ -722,7 +752,7 @@ mod tests {
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 6, 0);
         let sim = MockSimBackend::new(snap.clone()).with_poisoned(true);
-        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default(), None);
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
 
         reset_simulation(&mut state, &sim, &mut analytics);
         assert!(

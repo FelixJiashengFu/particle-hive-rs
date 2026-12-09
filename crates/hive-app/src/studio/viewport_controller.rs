@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -335,22 +334,22 @@ impl ViewportController {
                     ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                     ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
                 ];
-                match sim.readback_snapshot() {
-                    Ok(snap) => {
-                        let picked = camera.camera.pick_particle(
-                            uv,
-                            aspect,
-                            &snap,
-                            state.visuals.sphere_scale,
-                            state.visuals.show_hidden_sites,
-                        );
-                        if picked != state.tool.selected_orig_id {
-                            state.chrome.follow_selected = false;
-                        }
-                        state.tool.selected_orig_id = picked;
-                        analytics.cached_snapshot = Some(Arc::new(snap));
+                if let Some(snap) = analytics.cached_snapshot.clone() {
+                    let picked = camera.camera.pick_particle(
+                        uv,
+                        aspect,
+                        &snap,
+                        state.visuals.sphere_scale,
+                        state.visuals.show_hidden_sites,
+                    );
+                    if picked != state.tool.selected_orig_id {
+                        state.chrome.follow_selected = false;
+                        analytics.inspected_particle = None;
                     }
-                    Err(err) => sim.report_lock_error(state, &err),
+                    state.tool.selected_orig_id = picked;
+                    if let Some(oid) = picked {
+                        analytics.request_particle_readback(state, sim, oid);
+                    }
                 }
             }
         }

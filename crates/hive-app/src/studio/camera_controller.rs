@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use egui::Rect;
 use hive_core::ParticleSnapshot;
-use hive_gpu::{Camera3D, CameraPreset};
+use hive_gpu::{Camera3D, CameraPreset, InspectedParticle};
 
 use crate::actions::CameraAction;
 use crate::app_state::StudioState;
@@ -17,6 +17,14 @@ struct CameraGlide {
     from: Camera3D,
     to: Camera3D,
     start: Instant,
+}
+
+/// Where the follow camera can read the selected particle's position from.
+#[derive(Clone, Copy, Default)]
+pub struct FollowSources<'a> {
+    pub snapshot: Option<&'a ParticleSnapshot>,
+    /// Live targeted readback; preferred over the (older) cached snapshot.
+    pub live_particle: Option<&'a InspectedParticle>,
 }
 
 /// Owns the 3D camera, smooth view glides, auto-fit, and free-region tracking.
@@ -160,7 +168,7 @@ impl CameraController {
         state: &mut StudioState,
         layout: &StudioLayout,
         dragging_panel: bool,
-        cached_snapshot: Option<&ParticleSnapshot>,
+        follow: FollowSources<'_>,
         dt: f32,
     ) {
         if self.pending_fit {
@@ -168,7 +176,7 @@ impl CameraController {
             self.frame_camera(state, Some(layout), CameraPreset::AutoFit, false);
         }
         self.follow_free_region(state, layout.screen, dragging_panel);
-        self.animate_camera(state, cached_snapshot, dt);
+        self.animate_camera(state, follow.snapshot, follow.live_particle, dt);
         if state.chrome.auto_rotate || state.chrome.follow_selected || self.is_gliding() {
             ctx.request_repaint();
         }
@@ -179,6 +187,7 @@ impl CameraController {
         &mut self,
         state: &mut StudioState,
         cached_snapshot: Option<&ParticleSnapshot>,
+        live_particle: Option<&InspectedParticle>,
         dt: f32,
     ) {
         if let Some(g) = self.camera_glide {
@@ -196,6 +205,11 @@ impl CameraController {
         }
         if state.chrome.follow_selected {
             let target = state.tool.selected_orig_id.and_then(|oid| {
+                // Prefer the live targeted readback over the (older) cached snapshot.
+                if let Some(lp) = live_particle.filter(|p| p.orig_id == oid) {
+                    let p = lp.particle.pos_radius;
+                    return Some(glam::Vec3::new(p[0], p[1], p[2]));
+                }
                 let snap = cached_snapshot?;
                 let idx = snap.orig_ids.iter().position(|&o| o == oid)?;
                 Some(glam::Vec3::from_array(snap.positions[idx]))
@@ -244,14 +258,14 @@ mod tests {
         if let Some(ref mut g) = ctrl.camera_glide {
             g.start = Instant::now() - CAMERA_GLIDE - Duration::from_millis(10);
         }
-        ctrl.animate_camera(&mut state, None, 0.016);
+        ctrl.animate_camera(&mut state, None, None, 0.016);
         assert!(!ctrl.is_gliding());
 
         // Auto-rotate orbits the camera yaw in 3D.
         let yaw_before = ctrl.camera.yaw;
         state.chrome.auto_rotate = true;
         state.chrome.auto_rotate_speed = 30.0;
-        ctrl.animate_camera(&mut state, None, 0.5);
+        ctrl.animate_camera(&mut state, None, None, 0.5);
         assert!((ctrl.camera.yaw - yaw_before).abs() > 1e-3);
 
         // Follow selected particle smoothly tracks position and snaps on periodic wrap.
@@ -260,12 +274,12 @@ mod tests {
         state.tool.selected_orig_id = Some(snap.orig_ids[1]);
         state.chrome.follow_selected = true;
         ctrl.camera.target = glam::Vec3::new(9.0, 12.0, 5.0);
-        ctrl.animate_camera(&mut state, Some(&snap), 0.1);
+        ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
         assert!(ctrl.camera.target.x > 9.0 && ctrl.camera.target.x < 10.0);
 
         // Periodic wrap jump snaps directly.
         snap.positions[1] = [100.0, 100.0, 5.0];
-        ctrl.animate_camera(&mut state, Some(&snap), 0.1);
+        ctrl.animate_camera(&mut state, Some(&snap), None, 0.1);
         assert_eq!(ctrl.camera.target, glam::Vec3::new(100.0, 100.0, 5.0));
     }
 }

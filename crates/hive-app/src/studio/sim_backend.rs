@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
-use hive_gpu::{BrushState, GpuSimulation, GpuStatsOut};
+use hive_gpu::{BrushState, GpuSimulation, GpuStatsOut, InspectedParticle, RawSnapshotReadback};
 
 use crate::app_state::StudioState;
 
@@ -91,6 +91,13 @@ impl<T> SimMutex<T> {
 /// Shared lock-safe handle to the live [`GpuSimulation`].
 pub type GpuSimHandle = SimMutex<GpuSimulation>;
 
+/// Completed non-blocking GPU readbacks polled once per frame.
+pub struct AsyncReadbacks {
+    pub snapshot: Option<RawSnapshotReadback>,
+    pub particle: Option<InspectedParticle>,
+    pub buffer_generation: u64,
+}
+
 /// Abstraction over the simulation engine used by studio controllers and unit tests.
 pub trait SimulationBackend {
     fn step_count(&self) -> Result<u64, SimLockError>;
@@ -119,6 +126,17 @@ pub trait SimulationBackend {
         &self,
         include_stats: bool,
     ) -> Result<(ParticleSnapshot, Option<GpuStatsOut>), SimLockError>;
+    /// Bumps whenever particle buffers are reallocated or reinitialised; stale async
+    /// readbacks and worker results from older generations are discarded.
+    fn buffer_generation(&self) -> Result<u64, SimLockError>;
+    /// Queues a non-blocking full snapshot readback. Returns `true` if one was queued.
+    fn request_snapshot_readback(&self) -> Result<bool, SimLockError>;
+    /// Queues a non-blocking single-particle readback for the inspector.
+    fn request_particle_readback(&self, orig_id: u32) -> Result<bool, SimLockError>;
+    /// Polls both staging rings and returns any completed readbacks with the current generation.
+    fn poll_async_readbacks(&self) -> Result<AsyncReadbacks, SimLockError>;
+    /// True while either staging ring still has a readback in flight.
+    fn has_inflight_readbacks(&self) -> Result<bool, SimLockError>;
     fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError);
 }
 
@@ -207,6 +225,36 @@ impl SimulationBackend for GpuSimHandle {
         })
     }
 
+    fn buffer_generation(&self) -> Result<u64, SimLockError> {
+        self.with_sim("buffer_generation", |sim| sim.buffer_generation())
+    }
+
+    fn request_snapshot_readback(&self) -> Result<bool, SimLockError> {
+        self.with_sim("request_snapshot_readback", |sim| {
+            sim.request_snapshot_readback()
+        })
+    }
+
+    fn request_particle_readback(&self, orig_id: u32) -> Result<bool, SimLockError> {
+        self.with_sim("request_particle_readback", |sim| {
+            sim.request_particle_readback(orig_id)
+        })
+    }
+
+    fn poll_async_readbacks(&self) -> Result<AsyncReadbacks, SimLockError> {
+        self.with_sim("poll_async_readbacks", |sim| AsyncReadbacks {
+            snapshot: sim.poll_snapshot_readback(),
+            particle: sim.poll_particle_readback(),
+            buffer_generation: sim.buffer_generation(),
+        })
+    }
+
+    fn has_inflight_readbacks(&self) -> Result<bool, SimLockError> {
+        self.with_sim("has_inflight_readbacks", |sim| {
+            sim.has_inflight_snapshot_readback() || sim.has_inflight_particle_readback()
+        })
+    }
+
     fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {
         SimMutex::report_lock_error(self, state, err);
     }
@@ -237,6 +285,9 @@ pub mod mock {
         snapshot: ParticleSnapshot,
         stats: GpuStatsOut,
         poisoned: bool,
+        buffer_generation: u64,
+        snapshot_requests: usize,
+        particle_requests: Vec<u32>,
         log: MockCallLog,
     }
 
@@ -249,6 +300,9 @@ pub mod mock {
                     snapshot,
                     stats: GpuStatsOut::default(),
                     poisoned: false,
+                    buffer_generation: 0,
+                    snapshot_requests: 0,
+                    particle_requests: Vec::new(),
                     log: MockCallLog::default(),
                 }),
             }
@@ -311,6 +365,11 @@ pub mod mock {
                 local_counts,
                 cluster_ids: None,
             }
+        }
+
+        pub fn readback_requests(&self) -> (usize, Vec<u32>) {
+            let g = self.inner.lock().unwrap();
+            (g.snapshot_requests, g.particle_requests.clone())
         }
 
         pub fn log_snapshot(&self) -> (Vec<u32>, usize, usize, usize, usize) {
@@ -404,6 +463,7 @@ pub mod mock {
             g.snapshot = Self::snapshot_for_config(config, 12, 0);
             g.log.overrides.push(overrides.clone());
             g.log.reloads += 1;
+            g.buffer_generation += 1;
             Ok((g.snapshot.clone(), g.stats))
         }
 
@@ -462,6 +522,56 @@ pub mod mock {
             let snap = self.readback_snapshot()?;
             let stats = include_stats.then(|| self.inner.lock().unwrap().stats);
             Ok((snap, stats))
+        }
+
+        fn buffer_generation(&self) -> Result<u64, SimLockError> {
+            let g = self.inner.lock().unwrap();
+            if g.poisoned {
+                return Err(SimLockError {
+                    context: "buffer_generation",
+                });
+            }
+            Ok(g.buffer_generation)
+        }
+
+        fn request_snapshot_readback(&self) -> Result<bool, SimLockError> {
+            let mut g = self.inner.lock().unwrap();
+            if g.poisoned {
+                return Err(SimLockError {
+                    context: "request_snapshot_readback",
+                });
+            }
+            g.snapshot_requests += 1;
+            Ok(true)
+        }
+
+        fn request_particle_readback(&self, orig_id: u32) -> Result<bool, SimLockError> {
+            let mut g = self.inner.lock().unwrap();
+            if g.poisoned {
+                return Err(SimLockError {
+                    context: "request_particle_readback",
+                });
+            }
+            g.particle_requests.push(orig_id);
+            Ok(true)
+        }
+
+        fn poll_async_readbacks(&self) -> Result<AsyncReadbacks, SimLockError> {
+            let g = self.inner.lock().unwrap();
+            if g.poisoned {
+                return Err(SimLockError {
+                    context: "poll_async_readbacks",
+                });
+            }
+            Ok(AsyncReadbacks {
+                snapshot: None,
+                particle: None,
+                buffer_generation: g.buffer_generation,
+            })
+        }
+
+        fn has_inflight_readbacks(&self) -> Result<bool, SimLockError> {
+            Ok(false)
         }
 
         fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {

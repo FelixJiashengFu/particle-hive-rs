@@ -11,7 +11,7 @@ use crate::cli::{GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::automation::{apply_startup_overrides, AutomationController};
-use crate::studio::camera_controller::CameraController;
+use crate::studio::camera_controller::{CameraController, FollowSources};
 use crate::studio::input::{
     apply_action, apply_panel_events, process_global_inputs, sync_overrides_to_gpu,
 };
@@ -157,6 +157,7 @@ impl StudioApp {
         )?;
         let snap = gpu_sim.readback_snapshot();
         let stats = gpu_sim.readback_stats();
+        let initial_generation = gpu_sim.buffer_generation();
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.tool.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);
         }
@@ -169,8 +170,8 @@ impl StudioApp {
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
         let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
         let sim = GpuSimHandle::new(gpu_sim);
-        let mut analytics =
-            AnalyticsController::new(&state, snap, stats, Some(cc.egui_ctx.clone()));
+        let mut analytics = AnalyticsController::new(&state, snap, stats);
+        analytics.attach_generation(initial_generation);
         analytics.on_color_mode_changed(&mut state, &sim);
 
         Ok(Self {
@@ -369,6 +370,9 @@ impl eframe::App for StudioApp {
             self.palette.open,
         );
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+        // Poll non-blocking GPU staging rings and background analytics worker results.
+        self.analytics
+            .poll_async_readbacks_and_worker(&mut self.state, &self.sim);
         let counters = self.step_simulation(&ctx);
         self.analytics
             .poll_if_needed(&ctx, &mut self.state, &self.sim, counters.2);
@@ -380,7 +384,10 @@ impl eframe::App for StudioApp {
             &mut self.state,
             &layout,
             self.panels.is_dragging(),
-            self.analytics.cached_snapshot.as_deref(),
+            FollowSources {
+                snapshot: self.analytics.cached_snapshot.as_deref(),
+                live_particle: self.analytics.inspected_particle.as_ref(),
+            },
             dt,
         );
         self.render_panels_and_dock(&ctx, &layout, counters, action, dt);

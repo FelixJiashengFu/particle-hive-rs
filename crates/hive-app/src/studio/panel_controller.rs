@@ -220,6 +220,7 @@ impl PanelController {
             ctx,
             anchor,
             state,
+            analytics.inspected_particle.as_ref(),
             analytics.cached_snapshot.as_deref(),
             analytics.cache.order.as_ref(),
             &analytics.cache.order_orig_ids,
