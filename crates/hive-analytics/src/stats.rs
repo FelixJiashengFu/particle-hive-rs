@@ -99,7 +99,12 @@ pub fn blocked_sem(y: &[f64]) -> f64 {
         let m = level.iter().sum::<f64>() / n;
         let c0 = level.iter().map(|v| (v - m).powi(2)).sum::<f64>() / n;
         estimates.push((level.len(), (c0 / (n - 1.0)).sqrt()));
-        level = level.chunks_exact(2).map(|p| 0.5 * (p[0] + p[1])).collect();
+        level = level
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[a, b]| 0.5 * (a + b))
+            .collect();
     }
     let max_with = |blocks: usize| {
         estimates
