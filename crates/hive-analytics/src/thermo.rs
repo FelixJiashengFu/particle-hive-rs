@@ -43,6 +43,14 @@ impl ThermoHistory {
     }
 
     pub fn push(&mut self, point: ThermoPoint) {
+        if let Some(last) = self.points.last() {
+            if point.step < last.step || point.time < last.time {
+                // Step or time moved backward: a reset or a new preset.
+                self.points.clear();
+            } else if point.step <= last.step && point.time <= last.time {
+                return;
+            }
+        }
         self.points.push(point);
         if self.points.len() > self.capacity {
             let excess = self.points.len() - self.capacity;

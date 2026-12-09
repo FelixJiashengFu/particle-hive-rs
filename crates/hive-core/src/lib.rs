@@ -8,8 +8,8 @@ pub mod state;
 pub mod yaml_compat;
 
 pub use config::{
-    AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, ConversionDef, EditableForceParam,
-    ForceKind, IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
+    AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, ConversionDef, ForceKind,
+    IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
     ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings, SimSettingsOverrides,
     SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule, MAX_GRID_CELLS,
     MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
@@ -24,5 +24,5 @@ pub use presets::{builtin_presets, find_preset, PresetInfo};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
     ensure_valid_config, parse_yaml_config, serialize_yaml_config, validate_config,
-    ValidationLevel, ValidationMessage,
+    ValidationLevel, ValidationMessage, MAX_YAML_BYTES,
 };

@@ -10,11 +10,37 @@ use hive_core::{
 use pollster::block_on;
 
 use crate::compute::{ComputePipelines, GpuBuffers, BATCH_UNIFORM_SLOTS};
+use crate::readback::{
+    build_particle_snapshot, InspectReadbackRing, InspectedParticle, RawSnapshotReadback,
+    SnapshotReadbackRing,
+};
 use crate::types::{
     BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu, MAX_GPU_BONDS,
 };
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Requests a headless wgpu adapter, preferring a high-performance hardware GPU
+/// and falling back to a software adapter (such as Mesa Lavapipe or Windows WARP)
+/// when no hardware adapter is available.
+pub fn request_headless_adapter(
+    instance: &wgpu::Instance,
+) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .or_else(|_| {
+        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: true,
+            ..Default::default()
+        }))
+    })
+}
 
 /// High-throughput WebGPU/wgpu particle molecular dynamics simulation engine.
 pub struct GpuSimulation {
@@ -31,6 +57,8 @@ pub struct GpuSimulation {
 
     pipelines: ComputePipelines,
     pub(crate) buffers: GpuBuffers,
+    snapshot_ring: SnapshotReadbackRing,
+    inspect_ring: InspectReadbackRing,
 
     particle_count: u32,
     next_orig_id: u32,
@@ -90,6 +118,8 @@ impl GpuSimulation {
             brush: BrushState::default(),
             pipelines,
             buffers,
+            snapshot_ring: SnapshotReadbackRing::new(),
+            inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id: particle_count,
             has_convert_to,
@@ -111,16 +141,12 @@ impl GpuSimulation {
         Ok(sim)
     }
 
-    /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter.
+    /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter,
+    /// falling back to a software adapter when no hardware GPU is available.
     pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .context("No suitable GPU adapter found for hive-gpu")?;
+        let adapter = request_headless_adapter(&instance)
+            .context("No suitable GPU or software fallback adapter found for hive-gpu")?;
 
         let adapter_name = adapter.get_info().name;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -602,7 +628,6 @@ impl GpuSimulation {
                 rxn_data.len(),
                 total_cells,
             )?;
-            self.buffer_generation = self.buffer_generation.wrapping_add(1);
         } else if total_cells != self.buffers.total_cells {
             self.buffers.refresh_prefix_sum_count(
                 &self.device,
@@ -611,6 +636,11 @@ impl GpuSimulation {
                 total_cells,
             );
         }
+        // Always bump generation and drop staging rings on reset/reload so any in-flight
+        // async readbacks or background analytics jobs from the previous state are discarded.
+        self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.snapshot_ring.clear();
+        self.inspect_ring.clear();
 
         self.base_config = config.clone();
         self.effective_config = effective_config;
@@ -696,6 +726,8 @@ impl GpuSimulation {
             };
             self.buffers = new_buffers;
             self.buffer_generation = self.buffer_generation.wrapping_add(1);
+            self.snapshot_ring.clear();
+            self.inspect_ring.clear();
             let species_data = self.effective_config.to_gpu_species();
             let pair_data = self.effective_config.to_gpu_pair_table();
             let rxn_data = self.effective_config.to_gpu_reactions();
@@ -879,65 +911,84 @@ impl GpuSimulation {
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,
     /// ordered canonically by `orig_id` when contiguous.
     pub fn readback_snapshot(&self) -> ParticleSnapshot {
-        let cfg = &self.effective_config;
-        let is_3d = cfg.simulation.three_dimensions;
-        let box_size = cfg.simulation.size.as_array(is_3d);
         let raw_p = self.readback_raw_particles();
         let raw_a = self.readback_raw_aux();
-        let n = raw_p.len();
+        build_particle_snapshot(
+            raw_p,
+            raw_a,
+            &self.effective_config,
+            self.step_count,
+            self.sim_time,
+        )
+    }
 
-        let mut pairs: Vec<(ParticleGpu, AuxParticleGpu)> = raw_p.into_iter().zip(raw_a).collect();
-        pairs.sort_by_key(|(p, _)| p.meta[1]);
+    /// Queues a non-blocking snapshot copy (`particles_a`, `aux_a`, `stats_out`) into an idle
+    /// slot of the double-buffered staging ring and initiates `map_async`.
+    /// Returns `false` if all ring slots are currently in-flight.
+    pub fn request_snapshot_readback(&mut self) -> bool {
+        self.snapshot_ring.request(
+            &self.device,
+            &self.queue,
+            &self.buffers.particles_a,
+            &self.buffers.aux_a,
+            &self.buffers.stats_out,
+            self.buffers.particle_cap,
+            self.particle_count,
+            self.buffer_generation,
+            self.step_count,
+            self.sim_time,
+        )
+    }
 
-        let mut positions = Vec::with_capacity(n);
-        let mut velocities = Vec::with_capacity(n);
-        let mut forces = Vec::with_capacity(n);
-        let mut potential_energies = Vec::with_capacity(n);
-        let mut unwrapped_positions = Vec::with_capacity(n);
-        let mut types = Vec::with_capacity(n);
-        let mut orig_ids = Vec::with_capacity(n);
-        let mut local_counts = Vec::with_capacity(n);
-        let mut cluster_ids = Vec::with_capacity(n);
-        let mut any_cluster = false;
+    /// Advances pending snapshot mappings non-blockingly (`PollType::Poll`) and returns the
+    /// newest completed raw snapshot matching the current `buffer_generation`.
+    pub fn poll_snapshot_readback(&mut self) -> Option<RawSnapshotReadback> {
+        self.snapshot_ring
+            .poll(&self.device, self.buffer_generation)
+    }
 
-        for (p, a) in pairs {
-            positions.push([p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]]);
-            velocities.push([p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]]);
-            forces.push([p.force_pot[0], p.force_pot[1], p.force_pot[2]]);
-            potential_energies.push(p.force_pot[3]);
-            unwrapped_positions.push([
-                a.unwrapped_local[0],
-                a.unwrapped_local[1],
-                a.unwrapped_local[2],
-            ]);
-            types.push(p.meta[0]);
-            orig_ids.push(p.meta[1]);
-            local_counts.push(a.unwrapped_local[3]);
-            if p.meta[2] != u32::MAX {
-                any_cluster = true;
-            }
-            cluster_ids.push(p.meta[2]);
-        }
+    /// Returns true if a non-blocking snapshot readback is currently in-flight.
+    pub fn has_inflight_snapshot_readback(&self) -> bool {
+        self.snapshot_ring.has_inflight()
+    }
 
-        ParticleSnapshot {
-            positions,
-            velocities,
-            forces,
-            potential_energies,
-            unwrapped_positions,
-            types,
-            orig_ids,
-            local_counts,
-            cluster_ids: if any_cluster { Some(cluster_ids) } else { None },
-            step: self.step_count,
-            sim_time: self.sim_time,
-            box_size,
-            is_3d,
-            boundary: cfg.simulation.boundary,
-            species_names: cfg.species_names(),
-            species_masses: cfg.particles.iter().map(|s| s.def.mass).collect(),
-            species_radii: cfg.particles.iter().map(|s| s.def.radius).collect(),
-        }
+    /// Returns the currently allocated snapshot ring capacity and slot count (for diagnostics/tests).
+    pub fn snapshot_ring_metrics(&self) -> (usize, usize) {
+        (
+            self.snapshot_ring.allocated_cap(),
+            self.snapshot_ring.slot_count(),
+        )
+    }
+
+    /// Queues a non-blocking targeted single-particle readback for `orig_id`.
+    /// Dispatches a lightweight GPU compute lookup and copies only 96 bytes into a reusable
+    /// staging slot. Returns `false` if all slots are busy or there are no particles.
+    pub fn request_particle_readback(&mut self, orig_id: u32) -> bool {
+        self.inspect_ring.request(
+            &self.device,
+            &self.queue,
+            &self.pipelines.reset_picked,
+            &self.pipelines.find_particle,
+            &self.buffers.bg_pick,
+            &self.buffers.pick_params,
+            &self.buffers.picked_out,
+            orig_id,
+            self.particle_count,
+            self.buffer_generation,
+            self.step_count,
+            self.sim_time,
+        )
+    }
+
+    /// Advances pending single-particle mappings non-blockingly (`PollType::Poll`) and returns
+    /// the newest completed particle matching the current `buffer_generation`.
+    pub fn poll_particle_readback(&mut self) -> Option<InspectedParticle> {
+        self.inspect_ring.poll(&self.device, self.buffer_generation)
+    }
+
+    /// Returns true if a targeted single-particle readback is currently in-flight.
+    pub fn has_inflight_particle_readback(&self) -> bool {
+        self.inspect_ring.has_inflight()
     }
 
     pub(crate) fn encode_color_and_bonds(
