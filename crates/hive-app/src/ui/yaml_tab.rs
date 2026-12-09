@@ -20,7 +20,7 @@ pub enum YamlAction {
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
 pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
     let mut action = YamlAction::None;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     section_header(
         ui,
@@ -43,9 +43,9 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             ))
             .clicked()
         {
-            match serialize_yaml_config(&state.effective_config) {
+            match serialize_yaml_config(&state.sim.effective_config) {
                 Ok(text) => {
-                    state.yaml_text = text;
+                    state.yaml.text = text;
                     state.revalidate_yaml_buffer();
                 }
                 Err(e) => {
@@ -57,7 +57,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             }
         }
         if ui
-            .add_enabled(state.yaml_dirty, egui::Button::new(lang.tr("还原", "Revert")))
+            .add_enabled(state.yaml.dirty, egui::Button::new(lang.tr("还原", "Revert")))
             .clicked()
         {
             action = YamlAction::RevertToActive;
@@ -86,24 +86,26 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
     }
 
     // Real-time Validation Banner
-    let has_parse_err = state.yaml_parse_error.is_some();
+    let has_parse_err = state.yaml.parse_error.is_some();
     let err_count = state
-        .yaml_validation
+        .yaml
+        .validation
         .iter()
         .filter(|m| m.level == ValidationLevel::Error)
         .count();
     let warn_count = state
-        .yaml_validation
+        .yaml
+        .validation
         .iter()
         .filter(|m| m.level == ValidationLevel::Warning)
         .count();
 
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        if let Some(err) = &state.yaml_parse_error {
+        if let Some(err) = &state.yaml.parse_error {
             ui.horizontal(|ui| {
                 pill_badge(ui, lang.tr("语法错误", "SYNTAX ERROR"), rose(), rose_dim());
-                if state.yaml_dirty {
+                if state.yaml.dirty {
                     pill_badge(ui, lang.tr("未应用", "UNAPPLIED"), amber(), amber_dim());
                 }
             });
@@ -138,14 +140,14 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     };
                     pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
-                if state.yaml_dirty {
+                if state.yaml.dirty {
                     pill_badge(ui, lang.tr("已修改", "MODIFIED"), amber(), amber_dim());
                 }
             });
         }
 
-        if !has_parse_err && !state.yaml_validation.is_empty() {
-            for msg in state.yaml_validation.iter().take(4) {
+        if !has_parse_err && !state.yaml.validation.is_empty() {
+            for msg in state.yaml.validation.iter().take(4) {
                 let col = match msg.level {
                     ValidationLevel::Error => rose(),
                     ValidationLevel::Warning => amber(),
@@ -167,7 +169,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         .id_salt("yaml_editor_scroll")
         .show(ui, |ui| {
             let resp = ui.add(
-                TextEdit::multiline(&mut state.yaml_text)
+                TextEdit::multiline(&mut state.yaml.text)
                     .font(egui::TextStyle::Monospace)
                     .code_editor()
                     .desired_width(f32::INFINITY)

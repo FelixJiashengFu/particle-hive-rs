@@ -50,9 +50,9 @@ pub fn show_inspector(
     order_orig_ids: &[u32],
     clusters: Option<&ClusterResult>,
 ) -> InspectAction {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let mut action = InspectAction::None;
-    let (Some(sel_oid), Some(snap)) = (state.selected_orig_id, snapshot) else {
+    let (Some(sel_oid), Some(snap)) = (state.tool.selected_orig_id, snapshot) else {
         return action;
     };
     let Some(idx) = snap.orig_ids.iter().position(|&oid| oid == sel_oid) else {
@@ -85,6 +85,7 @@ pub fn show_inspector(
         None => "–".to_string(),
     };
     let sp_color = state
+        .sim
         .effective_config
         .species_def(type_id)
         .map(|d| d.color_rgba())
@@ -123,7 +124,7 @@ pub fn show_inspector(
                     {
                         action = InspectAction::Close;
                     }
-                    if glass::icon_button(ui, 24.0, state.follow_selected, |p, r, c| {
+                    if glass::icon_button(ui, 24.0, state.chrome.follow_selected, |p, r, c| {
                         icons::paint(p, Icon::Follow, r, c)
                     })
                     .on_hover_text(lang.tr("相机跟随 (G)", "Camera follows (G)"))
@@ -172,7 +173,7 @@ pub fn show_inspector(
                     );
                     ui.end_row();
                 });
-            if state.follow_selected {
+            if state.chrome.follow_selected {
                 ui.label(
                     RichText::new(lang.tr("● 相机正在跟随", "● Camera is following"))
                         .size(11.0)

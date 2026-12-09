@@ -1693,6 +1693,7 @@ dependencies = [
  "hive-gpu",
  "image",
  "log",
+ "pollster 1.0.3",
  "rfd",
  "serde",
  "serde_json",

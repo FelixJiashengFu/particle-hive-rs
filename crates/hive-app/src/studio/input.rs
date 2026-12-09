@@ -1,0 +1,681 @@
+use std::path::PathBuf;
+
+use egui::{Key, Modifiers, ViewportCommand};
+use hive_analytics::{compute_order_metrics, compute_thermo};
+use hive_core::{PresetInfo, RuntimeOverrides};
+use hive_gpu::CameraPreset;
+
+use crate::actions::{CameraAction, StudioAction};
+use crate::app_state::{InteractiveTool, RightTab, StudioState};
+use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::camera_controller::CameraController;
+use crate::studio::io_worker::{DialogKind, IoWorker};
+use crate::studio::panel_controller::{PanelController, PanelEvents};
+use crate::studio::sim_backend::SimulationBackend;
+use crate::ui::dock::StudioLayout;
+use crate::ui::i18n::{preset_text, studio_window_title};
+use crate::ui::palette::PaletteState;
+use crate::ui::panels::PanelId;
+use crate::ui::themes::UiTone;
+use crate::ui::toasts::ToastKind;
+
+pub fn effective_overrides_for_gpu(state: &StudioState, step: u64) -> RuntimeOverrides {
+    let mut ov = state.sim.overrides.clone();
+    if !state.sim.annealing_enabled {
+        if ov.sim.target_velocity.is_none() {
+            ov.sim.target_velocity = Some(state.sim.base_config.simulation.target_velocity);
+        }
+        if ov.sim.target_velocity_strength.is_none() {
+            ov.sim.target_velocity_strength =
+                Some(state.sim.base_config.simulation.target_velocity_strength);
+        }
+    } else if state.sim.annealing_stages_dirty {
+        if let Some((v2, strength, _, _)) = state.sim.effective_config.anneal_target_at_step(step) {
+            if ov.sim.target_velocity.is_none() {
+                ov.sim.target_velocity = Some(v2);
+            }
+            if ov.sim.target_velocity_strength.is_none() {
+                ov.sim.target_velocity_strength = Some(strength);
+            }
+        }
+    }
+    ov
+}
+
+pub fn sync_overrides_to_gpu(state: &mut StudioState, sim: &dyn SimulationBackend) {
+    let step = match sim.step_count() {
+        Ok(s) => s,
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return;
+        }
+    };
+    let ov = effective_overrides_for_gpu(state, step);
+    if let Err(err) = sim.update_overrides(&ov) {
+        sim.report_lock_error(state, &err);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reload_simulation_from_yaml(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    yaml: &str,
+    preset_id: Option<String>,
+    file_path: Option<PathBuf>,
+    reset_camera: bool,
+) {
+    let lang = state.chrome.lang;
+    match StudioState::from_yaml(yaml, preset_id, file_path, state.sim.seed, lang) {
+        Ok(mut new_state) => {
+            state.carry_interface_to(&mut new_state);
+            *state = new_state;
+            match sim.reload_config(
+                &state.sim.effective_config,
+                &RuntimeOverrides::default(),
+                state.sim.seed,
+            ) {
+                Ok((snap, stats)) => {
+                    analytics.restart_analytics(state, &snap, stats);
+                    analytics.cached_snapshot = Some(snap);
+                }
+                Err(err) => sim.report_lock_error(state, &err),
+            }
+            if reset_camera {
+                camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
+                camera.pending_fit = true;
+            }
+        }
+        Err(err) => {
+            state.set_status(
+                format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
+                true,
+            );
+        }
+    }
+}
+
+pub fn load_preset(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    preset: &'static PresetInfo,
+) {
+    reload_simulation_from_yaml(
+        state,
+        sim,
+        camera,
+        analytics,
+        layout,
+        preset.yaml,
+        Some(preset.id.to_string()),
+        None,
+        true,
+    );
+    let lang = state.chrome.lang;
+    let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
+    state.notify(
+        format!("{}: {title}", lang.tr("已载入", "Loaded")),
+        ToastKind::Success,
+    );
+}
+
+pub fn reset_simulation(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) {
+    let cfg = state.sim.base_config.clone();
+    let ov = effective_overrides_for_gpu(state, 0);
+    match sim.reload_config(&cfg, &ov, state.sim.seed) {
+        Ok((snap, stats)) => {
+            analytics.restart_analytics(state, &snap, stats);
+            if state.analytics.auto_order && snap.len() <= 12_000 {
+                let ord = compute_order_metrics(&snap, None);
+                analytics.cache.set_order(ord, &snap);
+            }
+            analytics.cached_snapshot = Some(snap);
+        }
+        Err(err) => sim.report_lock_error(state, &err),
+    }
+    state.sim.annealing_stages_dirty = false;
+    state.tool.selected_orig_id = None;
+    state.chrome.follow_selected = false;
+    let msg = state
+        .chrome
+        .lang
+        .tr("模拟已重置", "Simulation reset")
+        .to_string();
+    state.set_status(msg, false);
+}
+
+pub fn step_once(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) {
+    match sim.step_once_with_snapshot() {
+        Ok((stats, snap)) => {
+            analytics.last_stats = stats;
+            analytics.cache.thermo_history.push(compute_thermo(
+                &snap,
+                &state.sim.effective_config,
+                analytics.last_stats.sum_virial,
+            ));
+            analytics.cache.msd_tracker.sample(&snap);
+            analytics.cached_snapshot = Some(snap);
+        }
+        Err(err) => sim.report_lock_error(state, &err),
+    }
+}
+
+/// Drag-and-drop and keyboard shortcuts.
+#[allow(clippy::too_many_arguments)]
+pub fn process_global_inputs(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    palette_open: bool,
+) -> StudioAction {
+    let lang = state.chrome.lang;
+    let dropped: Vec<PathBuf> = ctx.input(|i| {
+        i.raw
+            .dropped_files
+            .iter()
+            .map(|f| f.path().to_path_buf())
+            .collect()
+    });
+    if let Some(path) = dropped.into_iter().find(|p| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
+    }) {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                reload_simulation_from_yaml(
+                    state,
+                    sim,
+                    camera,
+                    analytics,
+                    layout,
+                    &text,
+                    None,
+                    Some(path.clone()),
+                    true,
+                );
+                state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("已拖入加载", "Loaded dropped"),
+                        path.display()
+                    ),
+                    ToastKind::Success,
+                );
+            }
+            Err(e) => state.set_status(
+                format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
+                true,
+            ),
+        }
+    }
+
+    // Command shortcuts work even while a text field has focus.
+    let cmd = ctx.input_mut(|i| {
+        if i.consume_key(Modifiers::COMMAND, Key::K) {
+            StudioAction::OpenPalette
+        } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
+            StudioAction::SaveStudioScreenshot
+        } else if i.consume_key(Modifiers::COMMAND, Key::S) {
+            StudioAction::SaveYaml
+        } else if i.consume_key(Modifiers::COMMAND, Key::O) {
+            StudioAction::OpenYaml
+        } else if i.consume_key(Modifiers::NONE, Key::F1) {
+            StudioAction::ToggleHelp
+        } else {
+            StudioAction::None
+        }
+    });
+    if !cmd.is_none() {
+        return cmd;
+    }
+    if ctx.egui_wants_keyboard_input() || palette_open {
+        return StudioAction::None;
+    }
+    // A focused button takes Space itself (egui clicks it); don't toggle twice.
+    let space_taken = ctx.memory(|m| m.focused().is_some());
+    ctx.input(|i| {
+        let plain = i.modifiers.is_none();
+        let tool_keys = [
+            (Key::Num1, InteractiveTool::Orbit),
+            (Key::Num2, InteractiveTool::Inspect),
+            (Key::Num3, InteractiveTool::Attract),
+            (Key::Num4, InteractiveTool::Repel),
+            (Key::Num5, InteractiveTool::Vortex),
+            (Key::Num6, InteractiveTool::Heat),
+            (Key::Num7, InteractiveTool::Freeze),
+            (Key::Num8, InteractiveTool::Spawn),
+        ];
+        if let Some(tool) = tool_keys
+            .into_iter()
+            .find_map(|(k, t)| (plain && i.key_pressed(k)).then_some(t))
+        {
+            return StudioAction::SetTool(tool);
+        }
+        let help = i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::Text(t) if t == "?"));
+        if help {
+            StudioAction::ToggleHelp
+        } else if i.key_pressed(Key::Space) && !space_taken {
+            StudioAction::TogglePlay
+        } else if plain && i.key_pressed(Key::R) {
+            StudioAction::ResetSim
+        } else if i.key_pressed(Key::Period) {
+            StudioAction::StepOnce
+        } else if plain && i.key_pressed(Key::F) {
+            StudioAction::Camera(CameraAction::Fit)
+        } else if plain && i.key_pressed(Key::A) {
+            StudioAction::ToggleAutoRotate
+        } else if plain && i.key_pressed(Key::G) {
+            StudioAction::ToggleFollow
+        } else if plain && i.key_pressed(Key::T) {
+            StudioAction::ToggleTone
+        } else if i.key_pressed(Key::OpenBracket) {
+            StudioAction::ToggleLeft
+        } else if i.key_pressed(Key::CloseBracket) {
+            StudioAction::ToggleRight
+        } else {
+            StudioAction::None
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_action(
+    ctx: &egui::Context,
+    action: StudioAction,
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    panels: &mut PanelController,
+    analytics: &mut AnalyticsController,
+    io: &mut IoWorker,
+    palette: &mut PaletteState,
+) {
+    let lang = state.chrome.lang;
+    let layout = panels.layout;
+    match action {
+        StudioAction::None => {}
+        StudioAction::TogglePlay => state.sim.paused = !state.sim.paused,
+        StudioAction::StepOnce => step_once(state, sim, analytics),
+        StudioAction::ResetSim => reset_simulation(state, sim, analytics),
+        StudioAction::PassesChanged => sync_overrides_to_gpu(state, sim),
+        StudioAction::SelectPreset(p) => {
+            load_preset(state, sim, camera, analytics, layout.as_ref(), p)
+        }
+        StudioAction::OpenYaml => {
+            io.open_dialog(DialogKind::OpenYaml, ctx);
+        }
+        StudioAction::SaveYaml => {
+            io.open_dialog(DialogKind::SaveYaml, ctx);
+        }
+        StudioAction::SavePng => {
+            io.open_dialog(DialogKind::SavePng, ctx);
+        }
+        StudioAction::SaveStudioScreenshot => {
+            io.open_dialog(DialogKind::SaveStudioScreenshot, ctx);
+        }
+        StudioAction::ExportXyz => {
+            io.open_dialog(DialogKind::ExportXyz, ctx);
+        }
+        StudioAction::ExportCsv => {
+            io.open_dialog(DialogKind::ExportCsv, ctx);
+        }
+        StudioAction::ExportJson => {
+            io.open_dialog(DialogKind::ExportJson, ctx);
+        }
+        StudioAction::Camera(cam) => camera.handle_camera_action(state, layout.as_ref(), cam),
+        StudioAction::ToggleLanguage => {
+            state.chrome.lang = state.chrome.lang.toggle();
+            ctx.send_viewport_cmd(ViewportCommand::Title(
+                studio_window_title(state.chrome.lang).to_string(),
+            ));
+        }
+        StudioAction::ToggleLeft => state.chrome.panels.toggle(PanelId::Workbench),
+        StudioAction::ToggleRight => state.chrome.panels.toggle(PanelId::Inspector),
+        StudioAction::SetTool(t) => state.tool.active_tool = t,
+        StudioAction::ToggleAutoRotate => {
+            state.chrome.auto_rotate = !state.chrome.auto_rotate;
+            if state.chrome.auto_rotate && !state.sim.effective_config.simulation.three_dimensions {
+                state.notify(
+                    lang.tr(
+                        "自动旋转仅适用于 3D 场景",
+                        "Auto-rotate turns 3D scenes only",
+                    ),
+                    ToastKind::Info,
+                );
+            }
+        }
+        StudioAction::ToggleFollow => {
+            if state.tool.selected_orig_id.is_some() {
+                state.chrome.follow_selected = !state.chrome.follow_selected;
+            } else {
+                state.chrome.follow_selected = false;
+                state.notify(
+                    lang.tr("先点击选中一个粒子", "Click a particle first"),
+                    ToastKind::Info,
+                );
+            }
+        }
+        StudioAction::ToggleRecording => io.toggle_recording(state, ctx),
+        StudioAction::OpenPalette => {
+            if palette.open {
+                palette.close();
+            } else {
+                palette.open();
+            }
+        }
+        StudioAction::ToggleHelp => state.chrome.help_open = !state.chrome.help_open,
+        StudioAction::ToggleTransparency => {
+            state.chrome.glass.transparency = !state.chrome.glass.transparency;
+        }
+        StudioAction::SetColorMode(mode) => {
+            state.visuals.color_mode = mode;
+            analytics.on_color_mode_changed(state, sim);
+        }
+        StudioAction::OpenAppearance => {
+            let p = state.chrome.panels.get_mut(PanelId::Inspector);
+            let was_open = p.open;
+            p.open = true;
+            panels.front_panel = PanelId::Inspector;
+            if was_open && state.chrome.right_tab == RightTab::Appearance {
+                state.chrome.right_tab = RightTab::Visuals;
+            } else {
+                state.chrome.right_tab = RightTab::Appearance;
+            }
+        }
+        StudioAction::SetTheme(t) => {
+            state.appearance.theme_id = t.id.to_string();
+            state.notify(
+                format!(
+                    "{}: {}",
+                    lang.tr("主题", "Theme"),
+                    lang.tr(t.name_zh, t.name_en)
+                ),
+                ToastKind::Info,
+            );
+        }
+        StudioAction::ToggleTone => {
+            state.appearance.tone = if state.appearance.is_dark() {
+                UiTone::Light
+            } else {
+                UiTone::Dark
+            };
+        }
+        StudioAction::ApplyLayout(preset) => {
+            state.chrome.panels.apply_preset(preset);
+            panels.clear_drag();
+        }
+        StudioAction::DockPanel(id, side) => {
+            if let Some(layout) = layout {
+                panels.dock_panel(state, id, side, &layout);
+            } else {
+                state.chrome.panels.dock(id, side, None);
+            }
+            panels.front_panel = id;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn apply_panel_events(
+    ctx: &egui::Context,
+    events: PanelEvents,
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    panels: &PanelController,
+    analytics: &mut AnalyticsController,
+    io: &mut IoWorker,
+) {
+    let layout = panels.layout;
+    if let Some(p) = events.load_preset {
+        load_preset(state, sim, camera, analytics, layout.as_ref(), p);
+    }
+    if events.sync_overrides {
+        sync_overrides_to_gpu(state, sim);
+    }
+    if events.hot_reload_yaml {
+        let yaml = state.yaml.text.clone();
+        let file = state.sim.active_file_path.clone();
+        reload_simulation_from_yaml(
+            state,
+            sim,
+            camera,
+            analytics,
+            layout.as_ref(),
+            &yaml,
+            None,
+            file,
+            false,
+        );
+        let msg = state
+            .chrome
+            .lang
+            .tr("YAML 配置已热重载", "Hot-reloaded YAML configuration")
+            .to_string();
+        state.notify(msg, ToastKind::Success);
+    }
+    if events.open_yaml_dialog {
+        io.open_dialog(DialogKind::OpenYaml, ctx);
+    }
+    if events.save_yaml_dialog {
+        io.open_dialog(DialogKind::SaveYaml, ctx);
+    }
+    if events.color_mode_changed {
+        analytics.on_color_mode_changed(state, sim);
+    }
+    if analytics.handle_analytics_action(state, sim, events.analytics_action)
+        && analytics.cache.clusters.is_some()
+    {
+        io.open_dialog(DialogKind::ExportClustersCsv, ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::ColorModeChoice;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::i18n::UiLang;
+    use hive_core::builtin_presets;
+    use hive_gpu::GpuStatsOut;
+
+    fn make_harness() -> (
+        egui::Context,
+        StudioState,
+        MockSimBackend,
+        CameraController,
+        PanelController,
+        AnalyticsController,
+        IoWorker,
+        PaletteState,
+    ) {
+        let preset = &builtin_presets()[0];
+        let state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::En,
+        )
+        .expect("state");
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 10, 0);
+        let sim = MockSimBackend::new(snap.clone());
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let camera = CameraController::new(box_arr, is_3d);
+        let panels = PanelController::default();
+        let analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let io = IoWorker::new();
+        let palette = PaletteState::default();
+        (
+            egui::Context::default(),
+            state,
+            sim,
+            camera,
+            panels,
+            analytics,
+            io,
+            palette,
+        )
+    }
+
+    #[test]
+    fn apply_action_dispatches_play_step_tool_and_color_mode() {
+        let (ctx, mut state, sim, mut camera, mut panels, mut analytics, mut io, mut palette) =
+            make_harness();
+
+        assert!(!state.sim.paused);
+        apply_action(
+            &ctx,
+            StudioAction::TogglePlay,
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut panels,
+            &mut analytics,
+            &mut io,
+            &mut palette,
+        );
+        assert!(state.sim.paused);
+
+        apply_action(
+            &ctx,
+            StudioAction::StepOnce,
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut panels,
+            &mut analytics,
+            &mut io,
+            &mut palette,
+        );
+        apply_action(
+            &ctx,
+            StudioAction::SetTool(InteractiveTool::Vortex),
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut panels,
+            &mut analytics,
+            &mut io,
+            &mut palette,
+        );
+        apply_action(
+            &ctx,
+            StudioAction::SetColorMode(ColorModeChoice::Order),
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut panels,
+            &mut analytics,
+            &mut io,
+            &mut palette,
+        );
+
+        assert_eq!(state.tool.active_tool, InteractiveTool::Vortex);
+        assert_eq!(state.visuals.color_mode, ColorModeChoice::Order);
+        let (steps, _, order_uploads, _, _) = sim.log_snapshot();
+        assert_eq!(steps, vec![1]);
+        assert_eq!(order_uploads, 1);
+    }
+
+    #[test]
+    fn reload_yaml_and_reset_simulation_work_without_gpu() {
+        let (ctx, mut state, sim, mut camera, mut panels, mut analytics, mut io, mut palette) =
+            make_harness();
+
+        // Reload valid preset YAML carries interface state and reloads backend.
+        state.chrome.panels.workbench.width = 333.0;
+        let next_preset = &builtin_presets()[1];
+        reload_simulation_from_yaml(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            next_preset.yaml,
+            Some(next_preset.id.to_string()),
+            None,
+            true,
+        );
+        assert_eq!(state.sim.active_preset_id.as_deref(), Some(next_preset.id));
+        assert_eq!(state.chrome.panels.workbench.width, 333.0);
+        assert!(camera.pending_fit);
+
+        // Reload invalid YAML leaves state intact and reports error toast.
+        let toasts_before = state.chrome.toasts.len();
+        reload_simulation_from_yaml(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            "not: [valid: yaml",
+            None,
+            None,
+            false,
+        );
+        assert_eq!(state.chrome.toasts.len(), toasts_before + 1);
+        assert_eq!(state.sim.active_preset_id.as_deref(), Some(next_preset.id));
+
+        // Reset clears selection and reloads backend.
+        state.tool.selected_orig_id = Some(3);
+        state.chrome.follow_selected = true;
+        apply_action(
+            &ctx,
+            StudioAction::ResetSim,
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut panels,
+            &mut analytics,
+            &mut io,
+            &mut palette,
+        );
+        assert!(state.tool.selected_orig_id.is_none());
+        assert!(!state.chrome.follow_selected);
+        let (_, reloads, _, _, _) = sim.log_snapshot();
+        assert_eq!(reloads, 2);
+    }
+
+    #[test]
+    fn poisoned_backend_reports_error_toast_on_reset() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 6, 0);
+        let sim = MockSimBackend::new(snap.clone()).with_poisoned(true);
+        let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+
+        reset_simulation(&mut state, &sim, &mut analytics);
+        assert!(
+            state
+                .chrome
+                .toasts
+                .iter()
+                .any(|t| t.kind == ToastKind::Error),
+            "expected an error toast when backend reports lock poison"
+        );
+    }
+}

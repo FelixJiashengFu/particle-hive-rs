@@ -1,0 +1,271 @@
+use std::time::{Duration, Instant};
+
+use egui::Rect;
+use hive_core::ParticleSnapshot;
+use hive_gpu::{Camera3D, CameraPreset};
+
+use crate::actions::CameraAction;
+use crate::app_state::StudioState;
+use crate::ui::dock::StudioLayout;
+use crate::ui::panels::PanelId;
+
+/// How long a camera move (fit, view presets) glides.
+const CAMERA_GLIDE: Duration = Duration::from_millis(480);
+
+#[derive(Debug, Clone, Copy)]
+struct CameraGlide {
+    from: Camera3D,
+    to: Camera3D,
+    start: Instant,
+}
+
+/// Owns the 3D camera, smooth view glides, auto-fit, and free-region tracking.
+pub struct CameraController {
+    pub camera: Camera3D,
+    camera_glide: Option<CameraGlide>,
+    /// Frame the camera into the free space once the layout is known (startup, new preset).
+    pub pending_fit: bool,
+    /// The free region the panels settle on (normalised centre and size): when it changes,
+    /// the camera glides so the scene keeps its place in it.
+    settled_free: Option<([f32; 2], [f32; 2])>,
+}
+
+impl CameraController {
+    pub fn new(box_arr: [f32; 3], is_3d: bool) -> Self {
+        let mut camera = Camera3D::for_box(box_arr, is_3d);
+        camera.apply_preset(CameraPreset::AutoFit, box_arr, is_3d);
+        Self {
+            camera,
+            camera_glide: None,
+            pending_fit: true,
+            settled_free: None,
+        }
+    }
+
+    pub fn is_gliding(&self) -> bool {
+        self.camera_glide.is_some()
+    }
+
+    pub fn cancel_glide(&mut self) {
+        self.camera_glide = None;
+    }
+
+    /// The camera for images of the scene alone (PNG export, recordings): the view is framed
+    /// into the space the panels leave free, which a picture without panels does not need.
+    pub fn export_camera(&self, layout: Option<&StudioLayout>) -> Camera3D {
+        let mut cam = self.camera;
+        if let (Some(free), Some(layout)) = (self.settled_free, layout) {
+            let aspect = layout.screen.width() / layout.screen.height().max(1.0);
+            cam.reframe_region(free, ([0.5, 0.5], [1.0, 1.0]), aspect);
+        }
+        cam
+    }
+
+    /// Points the camera at a view preset, framed into the space the glass cards leave free.
+    pub fn frame_camera(
+        &mut self,
+        state: &StudioState,
+        layout: Option<&StudioLayout>,
+        preset: CameraPreset,
+        glide: bool,
+    ) {
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let mut target = self.camera;
+        target.apply_preset(preset, box_arr, is_3d);
+        if let Some(layout) = layout {
+            let (center, size) = Self::settled_free_region(state, layout.screen);
+            let aspect = layout.screen.width() / layout.screen.height().max(1.0);
+            target.frame_in_region(center, size, aspect);
+            self.settled_free = Some((center, size));
+        }
+        if glide && state.chrome.glass.motion {
+            self.camera_glide = Some(CameraGlide {
+                from: self.camera,
+                to: target,
+                start: Instant::now(),
+            });
+        } else {
+            self.camera = target;
+            self.camera_glide = None;
+        }
+    }
+
+    /// The free region once the panels have finished moving (normalised centre and size).
+    pub fn settled_free_region(state: &StudioState, screen: Rect) -> ([f32; 2], [f32; 2]) {
+        let target_shown = PanelId::ALL.map(|id| {
+            if state.chrome.panels.get(id).open {
+                1.0
+            } else {
+                0.0
+            }
+        });
+        StudioLayout::compute(screen, &state.chrome.panels, target_shown, None)
+            .free_region_normalized()
+    }
+
+    /// When panels dock, undock, hide or the window resizes, the free part of the scene
+    /// moves: carry the view along (gliding) so what was centred stays centred.
+    pub fn follow_free_region(&mut self, state: &StudioState, screen: Rect, dragging_panel: bool) {
+        if dragging_panel {
+            return;
+        }
+        let settled = Self::settled_free_region(state, screen);
+        let Some(prev) = self.settled_free.replace(settled) else {
+            return;
+        };
+        let moved = (0..2).any(|k| {
+            (prev.0[k] - settled.0[k]).abs() > 1e-3 || (prev.1[k] - settled.1[k]).abs() > 1e-3
+        });
+        if !moved {
+            return;
+        }
+        let aspect = screen.width() / screen.height().max(1.0);
+        let from_cam = self.camera;
+        // Mid-glide, aim from where the glide was going.
+        let mut to = self.camera_glide.as_ref().map_or(self.camera, |g| g.to);
+        to.reframe_region(prev, settled, aspect);
+        if state.chrome.glass.motion {
+            self.camera_glide = Some(CameraGlide {
+                from: from_cam,
+                to,
+                start: Instant::now(),
+            });
+        } else {
+            self.camera = to;
+            self.camera_glide = None;
+        }
+    }
+
+    pub fn handle_camera_action(
+        &mut self,
+        state: &mut StudioState,
+        layout: Option<&StudioLayout>,
+        action: CameraAction,
+    ) {
+        let preset = match action {
+            CameraAction::Iso => CameraPreset::Iso,
+            CameraAction::Xy => CameraPreset::TopXY,
+            CameraAction::Xz => CameraPreset::FrontXZ,
+            CameraAction::Yz => CameraPreset::SideYZ,
+            CameraAction::Fit => CameraPreset::AutoFit,
+        };
+        state.chrome.follow_selected = false;
+        self.frame_camera(state, layout, preset, true);
+    }
+
+    pub fn update_for_frame(
+        &mut self,
+        ctx: &egui::Context,
+        state: &mut StudioState,
+        layout: &StudioLayout,
+        dragging_panel: bool,
+        cached_snapshot: Option<&ParticleSnapshot>,
+        dt: f32,
+    ) {
+        if self.pending_fit {
+            self.pending_fit = false;
+            self.frame_camera(state, Some(layout), CameraPreset::AutoFit, false);
+        }
+        self.follow_free_region(state, layout.screen, dragging_panel);
+        self.animate_camera(state, cached_snapshot, dt);
+        if state.chrome.auto_rotate || state.chrome.follow_selected || self.is_gliding() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Glides, turns (auto-rotate) and follows, once per frame.
+    pub fn animate_camera(
+        &mut self,
+        state: &mut StudioState,
+        cached_snapshot: Option<&ParticleSnapshot>,
+        dt: f32,
+    ) {
+        if let Some(g) = self.camera_glide {
+            let t = (g.start.elapsed().as_secs_f32() / CAMERA_GLIDE.as_secs_f32()).clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - t).powi(3);
+            self.camera = Camera3D::lerp(&g.from, &g.to, eased);
+            if t >= 1.0 {
+                self.camera_glide = None;
+            }
+        }
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        if state.chrome.auto_rotate && is_3d && self.camera_glide.is_none() {
+            self.camera
+                .orbit(-state.chrome.auto_rotate_speed.to_radians() * dt, 0.0);
+        }
+        if state.chrome.follow_selected {
+            let target = state.tool.selected_orig_id.and_then(|oid| {
+                let snap = cached_snapshot?;
+                let idx = snap.orig_ids.iter().position(|&o| o == oid)?;
+                Some(glam::Vec3::from_array(snap.positions[idx]))
+            });
+            match target {
+                Some(p) => {
+                    let box_size = state.sim.effective_config.simulation.size;
+                    let jump = (p - self.camera.target).length();
+                    // A particle wrapping through a periodic boundary jumps across the box:
+                    // cut to it instead of flying through the whole box.
+                    if jump > 0.5 * box_size.width.min(box_size.height) {
+                        self.camera.target = p;
+                    } else {
+                        let k = 1.0 - (-dt * 7.0).exp();
+                        self.camera.target += (p - self.camera.target) * k;
+                    }
+                }
+                None => state.chrome.follow_selected = false,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::i18n::UiLang;
+    use hive_core::builtin_presets;
+
+    #[test]
+    fn animate_camera_glides_rotates_and_follows_particle() {
+        let preset_3d = &builtin_presets()[2]; // 3D water preset
+        let mut state =
+            StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
+        let mut ctrl = CameraController::new(box_arr, is_3d);
+
+        // Trigger a glide to TopXY with motion enabled.
+        state.chrome.glass.motion = true;
+        ctrl.handle_camera_action(&mut state, None, CameraAction::Xy);
+        assert!(ctrl.is_gliding());
+
+        // Fast-forward glide completion.
+        if let Some(ref mut g) = ctrl.camera_glide {
+            g.start = Instant::now() - CAMERA_GLIDE - Duration::from_millis(10);
+        }
+        ctrl.animate_camera(&mut state, None, 0.016);
+        assert!(!ctrl.is_gliding());
+
+        // Auto-rotate orbits the camera yaw in 3D.
+        let yaw_before = ctrl.camera.yaw;
+        state.chrome.auto_rotate = true;
+        state.chrome.auto_rotate_speed = 30.0;
+        ctrl.animate_camera(&mut state, None, 0.5);
+        assert!((ctrl.camera.yaw - yaw_before).abs() > 1e-3);
+
+        // Follow selected particle smoothly tracks position and snaps on periodic wrap.
+        let mut snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 4, 1);
+        snap.positions[1] = [10.0, 12.0, 5.0];
+        state.tool.selected_orig_id = Some(snap.orig_ids[1]);
+        state.chrome.follow_selected = true;
+        ctrl.camera.target = glam::Vec3::new(9.0, 12.0, 5.0);
+        ctrl.animate_camera(&mut state, Some(&snap), 0.1);
+        assert!(ctrl.camera.target.x > 9.0 && ctrl.camera.target.x < 10.0);
+
+        // Periodic wrap jump snaps directly.
+        snap.positions[1] = [100.0, 100.0, 5.0];
+        ctrl.animate_camera(&mut state, Some(&snap), 0.1);
+        assert_eq!(ctrl.camera.target, glam::Vec3::new(100.0, 100.0, 5.0));
+    }
+}
