@@ -9,6 +9,7 @@ use hive_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::history::PlaybackMode;
 use crate::ui::glass::GlassPrefs;
 use crate::ui::i18n::UiLang;
 use crate::ui::panels::PanelPrefs;
@@ -214,6 +215,7 @@ pub struct StudioState {
     pub right_tab: RightTab,
 
     pub paused: bool,
+    pub playback_mode: PlaybackMode,
     pub active_preset_id: Option<String>,
     pub active_file_path: Option<PathBuf>,
     pub base_config: SimulationConfig,
@@ -300,6 +302,7 @@ impl StudioState {
             right_tab: RightTab::Visuals,
 
             paused: false,
+            playback_mode: PlaybackMode::Live,
             active_preset_id: preset_id,
             active_file_path: file_path,
             effective_config: cfg.clone(),
@@ -342,6 +345,89 @@ impl StudioState {
             toasts: Vec::new(),
             next_toast_id: 0,
         })
+    }
+
+    /// Builds a `StudioState` directly from a `SimulationConfig` (used when opening an Extended XYZ trajectory).
+    pub fn from_config(
+        cfg: SimulationConfig,
+        file_path: Option<PathBuf>,
+        seed: u64,
+        lang: UiLang,
+    ) -> Self {
+        let yaml_text = hive_core::serialize_yaml_config(&cfg).unwrap_or_default();
+        let validation = validate_config(&cfg);
+        let has_bonds = !cfg.bond_rules.is_empty();
+        let annealing_enabled = !cfg.annealing.is_empty();
+        let box_min = if cfg.simulation.three_dimensions {
+            cfg.simulation
+                .size
+                .width
+                .min(cfg.simulation.size.height)
+                .min(cfg.simulation.size.depth)
+        } else {
+            cfg.simulation.size.width.min(cfg.simulation.size.height)
+        };
+
+        let visuals = VisualSettingsState {
+            show_bonds: has_bonds,
+            ..Default::default()
+        };
+
+        let analytics = AnalyticsUiState {
+            rdf_r_max: (box_min * 0.45).clamp(8.0, 28.0),
+            ..Default::default()
+        };
+
+        Self {
+            lang,
+            panels: PanelPrefs::default(),
+            left_tab: LeftTab::Presets,
+            right_tab: RightTab::Visuals,
+
+            paused: true,
+            playback_mode: PlaybackMode::Replay,
+            active_preset_id: None,
+            active_file_path: file_path,
+            effective_config: cfg.clone(),
+            base_config: cfg,
+            overrides: RuntimeOverrides::default(),
+            seed,
+            annealing_enabled,
+            annealing_stages_dirty: false,
+
+            active_tool: InteractiveTool::Orbit,
+            brush_radius: (box_min * 0.14).clamp(4.0, 40.0),
+            brush_strength: 25.0,
+            spawn_species_idx: 0,
+            selected_orig_id: None,
+
+            yaml_text,
+            yaml_dirty: false,
+            yaml_parse_error: None,
+            yaml_validation: validation,
+
+            visuals,
+            analytics,
+
+            fps_calibration: false,
+            target_fps: 60.0,
+            fps_smoothed: 60.0,
+            sims_per_sec: 0.0,
+            frame_count: 0,
+            last_frame_time: None,
+
+            appearance: AppearanceState::default(),
+            theme_filter: None,
+            auto_rotate: false,
+            auto_rotate_speed: 12.0,
+            follow_selected: false,
+            help_open: false,
+            glass: GlassPrefs::default(),
+            recording: None,
+
+            toasts: Vec::new(),
+            next_toast_id: 0,
+        }
     }
 
     /// Recomputes `effective_config` from `base_config` + `overrides`.

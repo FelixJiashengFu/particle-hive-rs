@@ -91,8 +91,33 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         "Space",
         play.1,
     ));
-    let e = both("单步推进", "Step one pass");
-    out.push(entry(StudioAction::StepOnce, e.0, group_action, ".", e.1));
+    let e = both("单步推进", "Step forward");
+    out.push(entry(
+        StudioAction::StepOnce,
+        e.0,
+        group_action,
+        ". / →",
+        e.1,
+    ));
+    let e = both("后退一帧", "Step back one frame");
+    out.push(entry(
+        StudioAction::StepBack,
+        e.0,
+        group_action,
+        ", / ←",
+        e.1 + " rewind timeline",
+    ));
+    let e = both(
+        "从当前历史帧恢复实时模拟",
+        "Resume live simulation from here",
+    );
+    out.push(entry(
+        StudioAction::ReturnToLive,
+        e.0,
+        group_action,
+        "",
+        e.1 + " branch live replay",
+    ));
     let e = both("重置模拟", "Reset simulation");
     out.push(entry(StudioAction::ResetSim, e.0, group_action, "R", e.1));
     let e = if state.recording.is_some() {
@@ -290,9 +315,15 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     for (action, zh, en, keys) in [
         (
             StudioAction::OpenYaml,
-            "打开 YAML 配置",
-            "Open YAML configuration",
+            "打开 YAML 配置 / 轨迹",
+            "Open YAML configuration or trajectory",
             "Ctrl O",
+        ),
+        (
+            StudioAction::OpenTrajectory,
+            "打开 Extended XYZ 轨迹",
+            "Open Extended XYZ trajectory",
+            "",
         ),
         (
             StudioAction::SaveYaml,
@@ -309,8 +340,14 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         ),
         (
             StudioAction::ExportXyz,
-            "导出 Extended XYZ",
-            "Export Extended XYZ",
+            "导出当前帧 Extended XYZ",
+            "Export Extended XYZ (current frame)",
+            "",
+        ),
+        (
+            StudioAction::ExportTrajectoryXyz,
+            "导出完整轨迹 Extended XYZ",
+            "Export Trajectory Extended XYZ",
             "",
         ),
         (
@@ -591,9 +628,10 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
     if !*open && shown < 0.01 {
         return;
     }
-    let rows: [(&str, &str, &str); 20] = [
+    let rows: [(&str, &str, &str); 21] = [
         ("Space", "运行 / 暂停", "Play / pause"),
-        (".", "单步推进", "Step one pass"),
+        (",  ←", "后退一帧（历史回放）", "Step back one frame"),
+        (".  →", "单步推进 / 前进一帧", "Step forward / one pass"),
         ("R", "重置模拟", "Reset simulation"),
         ("1 – 8", "切换交互工具", "Switch tool"),
         ("Esc", "取消选中 / 关闭面板", "Clear selection / close"),
@@ -608,7 +646,11 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
             "Workbench / inspector panel",
         ),
         ("T", "浅色 / 深色面板", "Light / dark panels"),
-        ("Ctrl/⌘ O", "打开 YAML", "Open YAML"),
+        (
+            "Ctrl/⌘ O",
+            "打开 YAML / XYZ 轨迹",
+            "Open YAML / XYZ trajectory",
+        ),
         ("Ctrl/⌘ S", "保存 YAML", "Save YAML"),
         ("Ctrl/⌘ ⇧ S", "保存工作室截图", "Save studio screenshot"),
         (
@@ -617,7 +659,11 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
             "Orbit / pan (brush: apply)",
         ),
         ("Scroll", "缩放（画刷：半径）", "Zoom (brush: radius)"),
-        ("Drop .yml", "拖入即加载", "Load a dropped YAML"),
+        (
+            "Drop .yml/.xyz",
+            "拖入加载配置或轨迹",
+            "Load dropped YAML or XYZ",
+        ),
         (
             "Grip",
             "拖动面板把手：停靠任意边缘 / 浮动",

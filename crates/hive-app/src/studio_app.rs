@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use egui::{Key, Modifiers, Pos2, Rect, ViewportCommand};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, ClusterOptions,
+    dbscan_clusters, read_extended_xyz, ClusterOptions,
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
@@ -23,13 +23,14 @@ use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, Studi
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
-    build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
-    SummaryContext,
+    build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_trajectory_xyz,
+    save_xyz, SummaryContext,
 };
+use crate::history::{config_from_trajectory_frame, PlaybackMode, SnapshotHistory};
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
 use crate::ui::appearance_tab::show_appearance_tab;
-use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
+use crate::ui::dock::{self, StudioLayout, Telemetry, TimelineInfo, GAP};
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{preset_text, studio_window_title, UiLang};
 use crate::ui::inspect_overlay::{show_inspector, InspectAction};
@@ -182,6 +183,9 @@ pub struct StudioApp {
     settled_free: Option<([f32; 2], [f32; 2])>,
     analytics: AnalyticsCache,
     cached_snapshot: Option<ParticleSnapshot>,
+    history: SnapshotHistory,
+    last_replay_tick: Instant,
+    replay_temperature: Option<f32>,
     last_stats: GpuStatsOut,
     last_spawn_time: Instant,
     last_analytics_poll: Instant,
@@ -358,6 +362,9 @@ impl StudioApp {
         let mut cam = Camera3D::for_box(box_arr, is_3d);
         cam.apply_preset(CameraPreset::AutoFit, box_arr, is_3d);
 
+        let mut history = SnapshotHistory::default();
+        history.push(snap.clone());
+
         let mut app = Self {
             gpu_sim: Arc::new(Mutex::new(sim)),
             render_state: Some(rs),
@@ -373,6 +380,9 @@ impl StudioApp {
             settled_free: None,
             analytics,
             cached_snapshot: Some(snap),
+            history,
+            last_replay_tick: Instant::now(),
+            replay_temperature: None,
             last_stats: stats,
             last_spawn_time: Instant::now(),
             last_analytics_poll: Instant::now(),
@@ -466,6 +476,10 @@ impl StudioApp {
                 };
                 if let Some((snap, stats)) = snap_stats {
                     self.restart_analytics(&snap, stats);
+                    self.history.clear();
+                    self.history.push(snap.clone());
+                    self.state.playback_mode = PlaybackMode::Live;
+                    self.replay_temperature = None;
                     self.cached_snapshot = Some(snap);
                 }
                 if reset_camera {
@@ -508,8 +522,12 @@ impl StudioApp {
                 let ord = compute_order_metrics(&snap, None);
                 self.analytics.set_order(ord, &snap);
             }
+            self.history.clear();
+            self.history.push(snap.clone());
             self.cached_snapshot = Some(snap);
         }
+        self.state.playback_mode = PlaybackMode::Live;
+        self.replay_temperature = None;
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
         self.state.follow_selected = false;
@@ -522,6 +540,13 @@ impl StudioApp {
     }
 
     fn step_once(&mut self) {
+        if self.state.playback_mode == PlaybackMode::Replay {
+            self.state.paused = true;
+            if let Some(snap) = self.history.step_forward().cloned() {
+                self.apply_historical_frame(snap);
+            }
+            return;
+        }
         if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.step(1);
             self.last_stats = sim.readback_stats();
@@ -532,7 +557,232 @@ impl StudioApp {
                 self.last_stats.sum_virial,
             ));
             self.analytics.msd_tracker.sample(&snap);
+            self.history.push(snap.clone());
             self.cached_snapshot = Some(snap);
+        }
+    }
+
+    /// Restores a historical or trajectory frame onto the GPU and refreshes analytics + inspector.
+    fn apply_historical_frame(&mut self, snap: ParticleSnapshot) {
+        if let Ok(mut sim) = self.gpu_sim.lock() {
+            sim.restore_snapshot(&snap);
+            self.last_stats = sim.readback_stats();
+        }
+        let thermo = compute_thermo(
+            &snap,
+            &self.state.effective_config,
+            self.last_stats.sum_virial,
+        );
+        self.replay_temperature = Some(thermo.temperature);
+        self.refresh_scrub_analytics(&snap);
+        self.cached_snapshot = Some(snap);
+    }
+
+    /// Refreshes per-frame analytics (velocity histogram, density, RDF, order, clusters) on scrub
+    /// without appending out-of-order points to `thermo_history`.
+    fn refresh_scrub_analytics(&mut self, snap: &ParticleSnapshot) {
+        let cfg = &self.state.effective_config;
+        self.analytics.last_sample_step = snap.step;
+        self.analytics.n_particles = snap.len();
+
+        let analytics_visible =
+            self.state.panels.inspector.open && self.state.right_tab == RightTab::Analytics;
+        if analytics_visible {
+            self.analytics.velocity_hist =
+                Some(compute_velocity_histogram(snap, self.analytics_bins_vel()));
+            if snap.len() <= 12_000 {
+                let rdf = compute_rdf(
+                    snap,
+                    cfg,
+                    self.state.analytics.rdf_r_max,
+                    self.state.analytics.rdf_bins,
+                );
+                self.analytics.set_rdf(rdf, snap);
+            }
+            self.analytics.set_density(
+                snap,
+                self.state.analytics.density_axis,
+                self.state.analytics.density_bins,
+            );
+        }
+
+        let need_order = (self.state.analytics.auto_order && analytics_visible)
+            || self.state.visuals.color_mode == ColorModeChoice::Order
+            || self.state.selected_orig_id.is_some();
+        if need_order && snap.len() <= 12_000 {
+            let ord = compute_order_metrics(snap, None);
+            if let Ok(mut sim) = self.gpu_sim.lock() {
+                sim.upload_order_params(&ord.primary_by_orig_id(snap));
+            }
+            self.analytics.set_order(ord, snap);
+        }
+
+        if (self.state.analytics.dbscan_auto && analytics_visible)
+            || self.state.visuals.color_mode == ColorModeChoice::Cluster
+        {
+            self.run_dbscan_on_snapshot(snap);
+        }
+    }
+
+    fn step_back(&mut self) {
+        self.state.paused = true;
+        if self.state.playback_mode == PlaybackMode::Live {
+            // Ensure the current live tip is captured before stepping backward.
+            let tip_snap = self.gpu_sim.lock().ok().and_then(|sim| {
+                let cur_step = sim.step_count();
+                if self.history.last_step() != Some(cur_step) {
+                    Some(sim.readback_snapshot())
+                } else {
+                    None
+                }
+            });
+            if let Some(snap) = tip_snap {
+                self.history.push(snap);
+            }
+        }
+        if let Some(snap) = self.history.step_back().cloned() {
+            self.state.playback_mode = PlaybackMode::Replay;
+            self.apply_historical_frame(snap);
+        }
+    }
+
+    fn seek_to_frame(&mut self, idx: usize) {
+        self.state.paused = true;
+        if let Some(snap) = self.history.set_cursor(idx).cloned() {
+            self.state.playback_mode = PlaybackMode::Replay;
+            self.apply_historical_frame(snap);
+        }
+    }
+
+    fn return_to_live(&mut self) {
+        let lang = self.state.lang;
+        if self.state.playback_mode == PlaybackMode::Live {
+            self.state.paused = false;
+            return;
+        }
+        self.history.truncate_after_cursor();
+        if let Some(snap) = self.history.current().cloned() {
+            if let Ok(mut sim) = self.gpu_sim.lock() {
+                if sim.step_count() != snap.step || sim.particle_count() as usize != snap.len() {
+                    sim.restore_snapshot(&snap);
+                }
+                self.last_stats = sim.readback_stats();
+            }
+            self.analytics.thermo_history.truncate_after_step(snap.step);
+            self.cached_snapshot = Some(snap);
+        }
+        self.state.playback_mode = PlaybackMode::Live;
+        self.replay_temperature = None;
+        self.state.paused = false;
+        self.state.notify(
+            lang.tr(
+                "已从当前帧恢复实时模拟",
+                "Resumed live simulation from frame",
+            ),
+            ToastKind::Info,
+        );
+    }
+
+    fn load_trajectory_from_path(&mut self, path: &Path) {
+        let lang = self.state.lang;
+        let frames = match read_extended_xyz(path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.state.set_status(
+                    format!("{}: {e}", lang.tr("轨迹加载失败", "Trajectory load failed")),
+                    true,
+                );
+                return;
+            }
+        };
+        let frame_count = frames.len();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("trajectory.xyz")
+            .to_string();
+        let cfg = config_from_trajectory_frame(&frames[0], name);
+
+        let mut new_state =
+            StudioState::from_config(cfg, Some(path.to_path_buf()), self.state.seed, lang);
+        self.state.carry_interface_to(&mut new_state);
+        self.state = new_state;
+
+        let first = frames[0].clone();
+        self.history.load_trajectory(frames);
+
+        if let Ok(mut sim) = self.gpu_sim.lock() {
+            sim.update_overrides(&RuntimeOverrides::default());
+            sim.reload_config(&self.state.effective_config, self.state.seed);
+            sim.restore_snapshot(&first);
+            self.last_stats = sim.readback_stats();
+        }
+        self.restart_analytics(&first, self.last_stats);
+        self.replay_temperature = self
+            .analytics
+            .thermo_history
+            .latest()
+            .map(|p| p.temperature);
+        self.cached_snapshot = Some(first);
+        self.frame_camera(CameraPreset::AutoFit, false);
+        self.pending_fit = true;
+
+        self.state.notify(
+            format!(
+                "{}: {} ({} {})",
+                lang.tr("已加载轨迹", "Loaded trajectory"),
+                path.display(),
+                frame_count,
+                lang.tr("帧", "frames")
+            ),
+            ToastKind::Success,
+        );
+    }
+
+    fn handle_open_trajectory_dialog(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
+            .pick_file()
+        {
+            self.load_trajectory_from_path(&path);
+        }
+    }
+
+    fn handle_export_trajectory_xyz(&mut self) {
+        let lang = self.state.lang;
+        let frames = if self.history.is_empty() {
+            if let Ok(sim) = self.gpu_sim.lock() {
+                vec![sim.readback_snapshot()]
+            } else {
+                return;
+            }
+        } else {
+            self.history.frames_vec()
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
+            .set_file_name("trajectory.xyz")
+            .save_file()
+        {
+            match save_trajectory_xyz(&path, &frames, &self.state.effective_config) {
+                Ok(()) => self.state.notify(
+                    format!(
+                        "{}: {} ({} {})",
+                        lang.tr("已导出轨迹", "Exported trajectory"),
+                        path.display(),
+                        frames.len(),
+                        lang.tr("帧", "frames")
+                    ),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!(
+                        "{}: {e}",
+                        lang.tr("轨迹导出失败", "Trajectory export failed")
+                    ),
+                    true,
+                ),
+            }
         }
     }
 
@@ -613,9 +863,22 @@ impl StudioApp {
     fn handle_yaml_open_dialog(&mut self) {
         let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "YAML Config / Extended XYZ",
+                &["yml", "yaml", "xyz", "extxyz"],
+            )
             .add_filter("YAML Config", &["yml", "yaml"])
+            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
             .pick_file()
         {
+            let is_xyz = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("xyz") || e.eq_ignore_ascii_case("extxyz"));
+            if is_xyz {
+                self.load_trajectory_from_path(&path);
+                return;
+            }
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
                     self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
@@ -1107,26 +1370,37 @@ impl StudioApp {
                 .collect()
         });
         if let Some(path) = dropped.into_iter().find(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                e.eq_ignore_ascii_case("yml")
+                    || e.eq_ignore_ascii_case("yaml")
+                    || e.eq_ignore_ascii_case("xyz")
+                    || e.eq_ignore_ascii_case("extxyz")
+            })
         }) {
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.notify(
-                        format!(
-                            "{}: {}",
-                            lang.tr("已拖入加载", "Loaded dropped"),
-                            path.display()
-                        ),
-                        ToastKind::Success,
-                    );
+            let is_xyz = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("xyz") || e.eq_ignore_ascii_case("extxyz"));
+            if is_xyz {
+                self.load_trajectory_from_path(&path);
+            } else {
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
+                        self.state.notify(
+                            format!(
+                                "{}: {}",
+                                lang.tr("已拖入加载", "Loaded dropped"),
+                                path.display()
+                            ),
+                            ToastKind::Success,
+                        );
+                    }
+                    Err(e) => self.state.set_status(
+                        format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
+                        true,
+                    ),
                 }
-                Err(e) => self.state.set_status(
-                    format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
-                    true,
-                ),
             }
         }
 
@@ -1182,7 +1456,9 @@ impl StudioApp {
                 StudioAction::TogglePlay
             } else if plain && i.key_pressed(Key::R) {
                 StudioAction::ResetSim
-            } else if i.key_pressed(Key::Period) {
+            } else if i.key_pressed(Key::Comma) || (plain && i.key_pressed(Key::ArrowLeft)) {
+                StudioAction::StepBack
+            } else if i.key_pressed(Key::Period) || (plain && i.key_pressed(Key::ArrowRight)) {
                 StudioAction::StepOnce
             } else if plain && i.key_pressed(Key::F) {
                 StudioAction::Camera(CameraAction::Fit)
@@ -1206,16 +1482,31 @@ impl StudioApp {
         let lang = self.state.lang;
         match action {
             StudioAction::None => {}
-            StudioAction::TogglePlay => self.state.paused = !self.state.paused,
+            StudioAction::TogglePlay => {
+                if self.state.playback_mode == PlaybackMode::Replay
+                    && self.state.paused
+                    && !self.history.can_step_forward()
+                    && self.history.len() > 1
+                {
+                    self.seek_to_frame(0);
+                }
+                self.state.paused = !self.state.paused;
+                self.last_replay_tick = Instant::now();
+            }
             StudioAction::StepOnce => self.step_once(),
+            StudioAction::StepBack => self.step_back(),
+            StudioAction::SeekFrame(idx) => self.seek_to_frame(idx),
+            StudioAction::ReturnToLive => self.return_to_live(),
             StudioAction::ResetSim => self.reset_simulation(),
             StudioAction::PassesChanged => self.sync_overrides_to_gpu(),
             StudioAction::SelectPreset(p) => self.load_preset(p),
             StudioAction::OpenYaml => self.handle_yaml_open_dialog(),
+            StudioAction::OpenTrajectory => self.handle_open_trajectory_dialog(),
             StudioAction::SaveYaml => self.handle_yaml_save_dialog(),
             StudioAction::SavePng => self.handle_save_png_dialog(),
             StudioAction::SaveStudioScreenshot => self.handle_studio_screenshot(ctx),
             StudioAction::ExportXyz => self.handle_export_xyz(),
+            StudioAction::ExportTrajectoryXyz => self.handle_export_trajectory_xyz(),
             StudioAction::ExportCsv => self.handle_export_csv(),
             StudioAction::ExportJson => self.handle_export_json(),
             StudioAction::Camera(cam) => self.handle_camera_action(cam),
@@ -2031,19 +2322,36 @@ impl eframe::App for StudioApp {
         let mut action = self.process_global_inputs(&ctx);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
-        // 1. Advance the simulation.
+        // 1. Advance the simulation (live GPU stepping or buffered trajectory replay).
         let mut passes_executed = 0u32;
         if !self.state.paused {
-            if self.state.annealing_enabled && self.state.annealing_stages_dirty {
-                self.sync_overrides_to_gpu();
+            match self.state.playback_mode {
+                PlaybackMode::Live => {
+                    if self.state.annealing_enabled && self.state.annealing_stages_dirty {
+                        self.sync_overrides_to_gpu();
+                    }
+                    let passes = self.state.effective_config.simulation.passes_per_frame;
+                    if let Ok(mut sim) = self.gpu_sim.lock() {
+                        sim.step(passes);
+                        passes_executed = passes;
+                        self.last_stats = sim.readback_stats();
+                    }
+                    ctx.request_repaint();
+                }
+                PlaybackMode::Replay => {
+                    if self.last_replay_tick.elapsed() >= Duration::from_millis(33) {
+                        self.last_replay_tick = Instant::now();
+                        if let Some(snap) = self.history.step_forward().cloned() {
+                            self.apply_historical_frame(snap);
+                        } else {
+                            self.state.paused = true;
+                        }
+                    }
+                    if !self.state.paused {
+                        ctx.request_repaint();
+                    }
+                }
             }
-            let passes = self.state.effective_config.simulation.passes_per_frame;
-            if let Ok(mut sim) = self.gpu_sim.lock() {
-                sim.step(passes);
-                passes_executed = passes;
-                self.last_stats = sim.readback_stats();
-            }
-            ctx.request_repaint();
         }
         if self.state.record_frame_timing(passes_executed) {
             self.sync_overrides_to_gpu();
@@ -2059,23 +2367,31 @@ impl eframe::App for StudioApp {
             (0, 0.0, 0)
         };
 
-        // 2. Throttled snapshot readback for the inspector, follow-cam and analytics.
+        // 2. Throttled snapshot readback for the inspector, follow-cam, analytics, and ring buffer.
         let analytics_interval = if cur_count > 20_000 {
             Duration::from_millis(450)
         } else {
             Duration::from_millis(160)
         };
-        let need_inspect_live = self.state.selected_orig_id.is_some()
+        let is_live = self.state.playback_mode == PlaybackMode::Live;
+        let need_inspect_live = is_live
+            && self.state.selected_orig_id.is_some()
             && !self.state.paused
             && self.last_inspect_poll.elapsed() >= Duration::from_millis(50);
-        let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
+        let need_periodic_analytics = is_live
+            && (!self.state.paused || self.state.frame_count == 2)
             && self.last_analytics_poll.elapsed() >= analytics_interval;
-        if need_inspect_live || need_periodic_analytics {
+        let need_history_capture =
+            is_live && !self.state.paused && self.history.should_capture(cur_step);
+        if need_inspect_live || need_periodic_analytics || need_history_capture {
             let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
             if let Some(snap) = snap_opt {
                 if need_periodic_analytics {
                     self.refresh_analytics_from_snapshot(&snap, false);
                     self.last_analytics_poll = Instant::now();
+                }
+                if need_history_capture {
+                    self.history.push(snap.clone());
                 }
                 self.last_inspect_poll = Instant::now();
                 self.cached_snapshot = Some(snap);
@@ -2122,18 +2438,30 @@ impl eframe::App for StudioApp {
             step: cur_step,
             time: cur_time,
             count: cur_count,
-            temperature: self
-                .analytics
-                .thermo_history
-                .latest()
-                .map(|p| p.temperature),
-            energy_drift: if nve {
+            temperature: if self.state.playback_mode == PlaybackMode::Replay {
+                self.replay_temperature
+            } else {
+                self.analytics
+                    .thermo_history
+                    .latest()
+                    .map(|p| p.temperature)
+            },
+            energy_drift: if nve && self.state.playback_mode == PlaybackMode::Live {
                 self.analytics.energy_drift()
             } else {
                 None
             },
+            timeline: TimelineInfo {
+                mode: self.state.playback_mode,
+                frame_index: self.history.cursor(),
+                frame_count: self.history.len(),
+                bytes_used: self.history.bytes_used(),
+                max_bytes: self.history.max_bytes(),
+            },
         };
-        let status_rect = dock::show_status_bar(&ctx, &self.state, &layout, telemetry);
+        let (status_action, status_rect) =
+            dock::show_status_bar(&ctx, &self.state, &layout, telemetry);
+        action = action.or(status_action);
 
         let inspector_anchor = if layout.rail == panels::RailSide::Right {
             Pos2::new(layout.free.left(), layout.free.top() + 48.0)

@@ -11,7 +11,10 @@ pub mod velocity;
 
 pub use bonds::{detect_bonds, BondSegment};
 pub use clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
-pub use export::{write_clusters_csv, write_extended_xyz, write_summary_json, write_thermo_csv};
+pub use export::{
+    read_extended_xyz, read_extended_xyz_from_reader, write_clusters_csv, write_extended_xyz,
+    write_extended_xyz_trajectory, write_summary_json, write_thermo_csv,
+};
 pub use msd::{MsdPoint, MsdTracker};
 pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, OrderKind, OrderMetrics,

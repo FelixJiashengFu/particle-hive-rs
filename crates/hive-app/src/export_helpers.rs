@@ -3,8 +3,9 @@ use std::path::Path;
 use anyhow::Result;
 use hive_analytics::{
     compute_order_metrics, compute_thermo, diffusion_fit, number_density, rdf_shells,
-    structure_factor, thermo_summary, write_clusters_csv, write_extended_xyz, write_summary_json,
-    write_thermo_csv, ClusterResult, MsdPoint, OrderMetrics, RdfResult, ThermoHistory,
+    structure_factor, thermo_summary, write_clusters_csv, write_extended_xyz,
+    write_extended_xyz_trajectory, write_summary_json, write_thermo_csv, ClusterResult, MsdPoint,
+    OrderMetrics, RdfResult, ThermoHistory,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use serde_json::json;
@@ -117,6 +118,14 @@ pub fn save_xyz(
     append: bool,
 ) -> Result<()> {
     write_extended_xyz(path, snapshot, config, append)
+}
+
+pub fn save_trajectory_xyz(
+    path: &Path,
+    snapshots: &[ParticleSnapshot],
+    config: &SimulationConfig,
+) -> Result<()> {
+    write_extended_xyz_trajectory(path, snapshots, config)
 }
 
 pub fn save_thermo_csv(path: &Path, history: &ThermoHistory) -> Result<()> {
