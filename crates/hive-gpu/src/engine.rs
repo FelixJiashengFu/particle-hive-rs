@@ -389,6 +389,11 @@ impl GpuSimulation {
                 thermostat,
                 ThermostatMode::Berendsen | ThermostatMode::NoseHoover | ThermostatMode::Langevin
             );
+        let need_thermostat_stats = integrator == IntegratorMode::VelocityVerlet
+            && matches!(
+                thermostat,
+                ThermostatMode::Berendsen | ThermostatMode::NoseHoover
+            );
         let conv_rate = self.effective_config.simulation.conversion_rate.max(1) as u64;
         let has_rxns = !self.effective_config.reactions.is_empty();
         let can_mutate_species = has_rxns || self.has_convert_to;
@@ -415,6 +420,9 @@ impl GpuSimulation {
             for i in 0..chunk {
                 let dyn_off = i * (stride as u32);
                 let cur_step = self.step_count + i as u64;
+                let final_substep = is_final_substep(remaining, chunk, i);
+                let stats_schedule =
+                    substep_stats_schedule(need_thermostat, need_thermostat_stats, final_substep);
 
                 // 1. Half-step / drift / BAOAB / Minimize
                 {
@@ -460,7 +468,9 @@ impl GpuSimulation {
                 );
 
                 // 5. GPU tree reduction for [sum_v2, sum_ke, sum_pe, sum_virial]
-                self.encode_reduce_stats(&mut encoder, dyn_off);
+                if stats_schedule.reduce_before_thermostat {
+                    self.encode_reduce_stats(&mut encoder, dyn_off);
+                }
 
                 // 6. Optional thermostat scaling + post-thermostat stats reduction
                 if need_thermostat {
@@ -470,17 +480,16 @@ impl GpuSimulation {
                             timestamp_writes: None,
                         });
                         cpass.set_bind_group(0, &self.buffers.bg_reduce, &[dyn_off]);
-                        if matches!(
-                            thermostat,
-                            ThermostatMode::Berendsen | ThermostatMode::NoseHoover
-                        ) {
+                        if stats_schedule.compute_thermostat_scale {
                             cpass.set_pipeline(&self.pipelines.thermostat_compute_scale);
                             cpass.dispatch_workgroups(1, 1, 1);
                         }
                         cpass.set_pipeline(&self.pipelines.thermostat_apply);
                         cpass.dispatch_workgroups(part_wg, 1, 1);
                     }
-                    self.encode_reduce_stats(&mut encoder, dyn_off);
+                    if stats_schedule.reduce_after_thermostat {
+                        self.encode_reduce_stats(&mut encoder, dyn_off);
+                    }
                 }
 
                 // 7. Chemical reactions every `conversion_rate` steps
@@ -1065,6 +1074,161 @@ impl GpuSimulation {
 
                 cpass.set_pipeline(&self.pipelines.clamp_bond_indirect);
                 cpass.dispatch_workgroups(1, 1, 1);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SubstepStatsSchedule {
+    reduce_before_thermostat: bool,
+    compute_thermostat_scale: bool,
+    reduce_after_thermostat: bool,
+}
+
+#[inline]
+fn is_final_substep(remaining: u32, chunk: u32, substep_idx: u32) -> bool {
+    remaining == chunk && substep_idx + 1 == chunk
+}
+
+#[inline]
+fn substep_stats_schedule(
+    need_thermostat: bool,
+    need_thermostat_stats: bool,
+    final_substep: bool,
+) -> SubstepStatsSchedule {
+    SubstepStatsSchedule {
+        reduce_before_thermostat: need_thermostat_stats || (!need_thermostat && final_substep),
+        compute_thermostat_scale: need_thermostat_stats,
+        reduce_after_thermostat: need_thermostat && final_substep,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count_batch_reductions(
+        integrator: IntegratorMode,
+        thermostat: ThermostatMode,
+        passes: u32,
+    ) -> (u32, u32, u32) {
+        let need_thermostat = integrator == IntegratorMode::VelocityVerlet
+            && matches!(
+                thermostat,
+                ThermostatMode::Berendsen | ThermostatMode::NoseHoover | ThermostatMode::Langevin
+            );
+        let need_thermostat_stats = integrator == IntegratorMode::VelocityVerlet
+            && matches!(
+                thermostat,
+                ThermostatMode::Berendsen | ThermostatMode::NoseHoover
+            );
+
+        let mut pre_reductions = 0u32;
+        let mut scale_dispatches = 0u32;
+        let mut post_reductions = 0u32;
+        let mut remaining = passes;
+        while remaining > 0 {
+            let chunk = remaining.min(BATCH_UNIFORM_SLOTS as u32);
+            for i in 0..chunk {
+                let schedule = substep_stats_schedule(
+                    need_thermostat,
+                    need_thermostat_stats,
+                    is_final_substep(remaining, chunk, i),
+                );
+                if schedule.reduce_before_thermostat {
+                    pre_reductions += 1;
+                }
+                if need_thermostat && schedule.compute_thermostat_scale {
+                    scale_dispatches += 1;
+                }
+                if need_thermostat && schedule.reduce_after_thermostat {
+                    post_reductions += 1;
+                }
+            }
+            remaining -= chunk;
+        }
+        (pre_reductions, scale_dispatches, post_reductions)
+    }
+
+    #[test]
+    fn stats_reduction_schedule_counts_across_modes_and_chunks() {
+        let batch_slots = BATCH_UNIFORM_SLOTS as u32;
+        let pass_counts = [0, 1, 8, batch_slots, batch_slots + 1, batch_slots * 2 + 5];
+
+        for &passes in &pass_counts {
+            let expected_final = u32::from(passes > 0);
+
+            // NVE (VelocityVerlet + None)
+            assert_eq!(
+                count_batch_reductions(
+                    IntegratorMode::VelocityVerlet,
+                    ThermostatMode::None,
+                    passes
+                ),
+                (expected_final, 0, 0),
+                "NVE passes={passes}"
+            );
+
+            // Berendsen
+            assert_eq!(
+                count_batch_reductions(
+                    IntegratorMode::VelocityVerlet,
+                    ThermostatMode::Berendsen,
+                    passes
+                ),
+                (passes, passes, expected_final),
+                "Berendsen passes={passes}"
+            );
+
+            // NoseHoover
+            assert_eq!(
+                count_batch_reductions(
+                    IntegratorMode::VelocityVerlet,
+                    ThermostatMode::NoseHoover,
+                    passes
+                ),
+                (passes, passes, expected_final),
+                "NoseHoover passes={passes}"
+            );
+
+            // Langevin thermostat under VelocityVerlet
+            assert_eq!(
+                count_batch_reductions(
+                    IntegratorMode::VelocityVerlet,
+                    ThermostatMode::Langevin,
+                    passes
+                ),
+                (0, 0, expected_final),
+                "Langevin passes={passes}"
+            );
+
+            // Langevin BAOAB integrator (thermostat setting ignored by GPU)
+            for thermostat in [
+                ThermostatMode::None,
+                ThermostatMode::Berendsen,
+                ThermostatMode::NoseHoover,
+                ThermostatMode::Langevin,
+            ] {
+                assert_eq!(
+                    count_batch_reductions(IntegratorMode::Langevin, thermostat, passes),
+                    (expected_final, 0, 0),
+                    "LangevinBAOAB ({thermostat:?}) passes={passes}"
+                );
+            }
+
+            // Minimize integrator (thermostat setting ignored by GPU)
+            for thermostat in [
+                ThermostatMode::None,
+                ThermostatMode::Berendsen,
+                ThermostatMode::NoseHoover,
+                ThermostatMode::Langevin,
+            ] {
+                assert_eq!(
+                    count_batch_reductions(IntegratorMode::Minimize, thermostat, passes),
+                    (expected_final, 0, 0),
+                    "Minimize ({thermostat:?}) passes={passes}"
+                );
             }
         }
     }
