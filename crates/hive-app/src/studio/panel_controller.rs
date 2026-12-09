@@ -108,7 +108,7 @@ impl PanelController {
         &mut self,
         ctx: &egui::Context,
         state: &mut StudioState,
-        analytics: &AnalyticsController,
+        analytics: &mut AnalyticsController,
         layout: &StudioLayout,
         cur_step: u64,
         legend: LegendRange,
@@ -324,7 +324,7 @@ impl PanelController {
         &mut self,
         ctx: &egui::Context,
         state: &mut StudioState,
-        analytics: &AnalyticsController,
+        analytics: &mut AnalyticsController,
         id: PanelId,
         layout: &StudioLayout,
         cur_step: u64,
@@ -591,7 +591,7 @@ impl PanelController {
     fn inspector_contents(
         ui: &mut egui::Ui,
         state: &mut StudioState,
-        analytics: &AnalyticsController,
+        analytics: &mut AnalyticsController,
         legend: LegendRange,
     ) -> (AnalyticsAction, bool) {
         let lang = state.chrome.lang;
@@ -618,7 +618,7 @@ impl PanelController {
                 color_mode_changed = state.visuals.color_mode != prev_mode;
             }
             RightTab::Analytics => {
-                analytics_action = show_analytics_tab(ui, state, &analytics.cache);
+                analytics_action = show_analytics_tab(ui, state, &mut analytics.cache);
             }
             RightTab::Appearance => show_appearance_tab(ui, state),
         }

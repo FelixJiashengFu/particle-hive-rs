@@ -245,13 +245,13 @@ pub fn step_once(
     match sim.step_once_with_snapshot() {
         Ok((stats, snap)) => {
             analytics.last_stats = stats;
-            analytics.cache.thermo_history.push(compute_thermo(
+            analytics.cache.push_thermo(compute_thermo(
                 &snap,
                 &state.sim.effective_config,
                 analytics.last_stats.sum_virial,
             ));
-            analytics.cache.msd_tracker.sample(&snap);
-            analytics.cached_snapshot = Some(Arc::new(snap));
+            analytics.cache.sample_msd(&snap);
+            analytics.set_cached_snapshot(Arc::new(snap));
         }
         Err(err) => sim.report_lock_error(state, &err),
     }
@@ -270,7 +270,7 @@ pub fn cycle_particle(
         .is_none_or(|snap| snap.orig_ids.is_empty())
     {
         match sim.readback_snapshot() {
-            Ok(snap) => analytics.cached_snapshot = Some(Arc::new(snap)),
+            Ok(snap) => analytics.set_cached_snapshot(Arc::new(snap)),
             Err(err) => sim.report_lock_error(state, &err),
         }
     }

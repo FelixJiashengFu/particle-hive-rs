@@ -264,11 +264,11 @@ impl StudioApp {
         action: crate::actions::StudioAction,
         dt: f32,
     ) {
-        let legend = ViewportController::legend_range(&self.state, &self.analytics);
+        let legend = self.analytics.legend_range(&self.state);
         let panel_events = self.panels.show_panels(
             ctx,
             &mut self.state,
-            &self.analytics,
+            &mut self.analytics,
             layout,
             counters.0,
             legend,

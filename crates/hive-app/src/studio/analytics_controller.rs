@@ -17,6 +17,7 @@ use crate::cli::ColorModeChoice;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::analytics_tab::{AnalyticsAction, AnalyticsCache};
 use crate::ui::dock::Telemetry;
+use crate::ui::visuals_tab::LegendRange;
 
 /// The NVE energy-drift readout measures from the first sample at or after this step.
 const ENERGY_REFERENCE_STEP: u64 = 200;
@@ -61,6 +62,9 @@ pub struct AnalyticsController {
     worker: AnalyticsWorker,
     distribution_debouncer: DistributionDebouncer,
     pub cached_snapshot: Option<Arc<ParticleSnapshot>>,
+    /// Bumped whenever `cached_snapshot` changes; keys the cached legend range.
+    snapshot_gen: u64,
+    cached_legend_range: Option<((u64, u64, ColorModeChoice), LegendRange)>,
     /// Latest targeted single-particle GPU readback for the selected particle.
     pub inspected_particle: Option<InspectedParticle>,
     pub last_stats: GpuStatsOut,
@@ -71,12 +75,12 @@ pub struct AnalyticsController {
 impl AnalyticsController {
     pub fn new(state: &StudioState, snap: ParticleSnapshot, stats: GpuStatsOut) -> Self {
         let mut cache = AnalyticsCache::new();
-        cache.thermo_history.push(compute_thermo(
+        cache.push_thermo(compute_thermo(
             &snap,
             &state.sim.effective_config,
             stats.sum_virial,
         ));
-        cache.msd_tracker.reset(&snap);
+        cache.reset_msd(&snap);
         cache.velocity_hist = Some(compute_velocity_histogram(
             &snap,
             state.analytics.velocity_bins,
@@ -105,6 +109,8 @@ impl AnalyticsController {
             worker: AnalyticsWorker::new(),
             distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
             cached_snapshot: Some(Arc::new(snap)),
+            snapshot_gen: 1,
+            cached_legend_range: None,
             inspected_particle: None,
             last_stats: stats,
             last_analytics_poll: Instant::now(),
@@ -133,12 +139,12 @@ impl AnalyticsController {
         self.inspected_particle = None;
         self.distribution_debouncer.clear();
         self.cache.clear_all();
-        self.cache.thermo_history.push(compute_thermo(
+        self.cache.push_thermo(compute_thermo(
             &snap,
             &state.sim.effective_config,
             stats.sum_virial,
         ));
-        self.cache.msd_tracker.reset(&snap);
+        self.cache.reset_msd(&snap);
         self.cache.velocity_hist = Some(compute_velocity_histogram(
             &snap,
             state.analytics.velocity_bins.max(8),
@@ -152,7 +158,60 @@ impl AnalyticsController {
         self.last_stats = stats;
         self.worker
             .reset_for_generation(generation, Arc::clone(&snap));
+        self.set_cached_snapshot(snap);
+    }
+
+    /// Replaces the cached snapshot and invalidates everything derived from it.
+    pub fn set_cached_snapshot(&mut self, snap: Arc<ParticleSnapshot>) {
         self.cached_snapshot = Some(snap);
+        self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
+        self.cached_legend_range = None;
+    }
+
+    /// The live data range of the current colour mode, cached per snapshot, order
+    /// generation and colour mode.
+    pub fn legend_range(&mut self, state: &StudioState) -> LegendRange {
+        let v = &state.visuals;
+        if v.range_lock {
+            return LegendRange::Locked(v.range_min, v.range_max);
+        }
+        let mode = v.color_mode;
+        match mode {
+            ColorModeChoice::Type => return LegendRange::Species,
+            ColorModeChoice::Cluster => return LegendRange::Discrete,
+            _ => {}
+        }
+        let key = (self.snapshot_gen, self.cache.order_gen, mode);
+        if let Some((cached_key, cached_range)) = self.cached_legend_range {
+            if cached_key == key {
+                return cached_range;
+            }
+        }
+        let Some(snap) = &self.cached_snapshot else {
+            return LegendRange::Unknown;
+        };
+        let mag = |a: &[f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let range = match mode {
+            ColorModeChoice::Type => LegendRange::Species,
+            ColorModeChoice::Cluster => LegendRange::Discrete,
+            ColorModeChoice::Speed => legend_range_from_iter(mode, snap.velocities.iter().map(mag)),
+            ColorModeChoice::Force => legend_range_from_iter(mode, snap.forces.iter().map(mag)),
+            ColorModeChoice::Energy => {
+                legend_range_from_iter(mode, snap.potential_energies.iter().copied())
+            }
+            ColorModeChoice::Neighbors => {
+                legend_range_from_iter(mode, snap.local_counts.iter().copied())
+            }
+            ColorModeChoice::Order => match &self.cache.order {
+                Some(o) if snap.is_3d => {
+                    legend_range_from_iter(mode, o.per_particle_q6.iter().copied())
+                }
+                Some(o) => legend_range_from_iter(mode, o.per_particle_psi6.iter().copied()),
+                None => LegendRange::Unknown,
+            },
+        };
+        self.cached_legend_range = Some((key, range));
+        range
     }
 
     fn build_analytics_options(state: &StudioState) -> AnalyticsJobOptions {
@@ -257,7 +316,7 @@ impl AnalyticsController {
                 continue;
             }
             if let Some(snap) = res.snapshot {
-                self.cached_snapshot = Some(snap);
+                self.set_cached_snapshot(snap);
             }
             if let Some((point, step, n_particles)) = res.thermo {
                 // Random starts overlap and relax violently (forces are clipped, so energy is not
@@ -265,12 +324,12 @@ impl AnalyticsController {
                 if self.cache.energy_reference.is_none() && step >= ENERGY_REFERENCE_STEP {
                     self.cache.energy_reference = Some(point.total_energy as f64);
                 }
-                self.cache.thermo_history.push(point);
+                self.cache.push_thermo(point);
                 self.cache.last_sample_step = step;
                 self.cache.n_particles = n_particles;
             }
             if let Some(msd_pt) = res.msd_point {
-                self.cache.msd_tracker.push_sample(msd_pt);
+                self.cache.push_msd_sample(msd_pt);
             }
             if let Some(vh) = res.velocity_hist {
                 self.cache.velocity_hist = Some(vh);
@@ -347,8 +406,7 @@ impl AnalyticsController {
         match action {
             AnalyticsAction::None => {}
             AnalyticsAction::ClearThermo => {
-                self.cache.thermo_history.clear();
-                self.cache.energy_reference = None;
+                self.cache.clear_thermo();
             }
             AnalyticsAction::RefreshDistribution { target, debounced } => {
                 if debounced {
@@ -361,7 +419,7 @@ impl AnalyticsController {
             AnalyticsAction::ResetMsd => {
                 if let Some(snap) = self.cached_snapshot.clone() {
                     if let Some(gen_id) = Self::current_generation(state, sim) {
-                        self.cache.msd_tracker.reset(&snap);
+                        self.cache.reset_msd(&snap);
                         self.worker.reset_msd(gen_id, snap);
                     }
                 }
@@ -460,12 +518,79 @@ impl AnalyticsController {
     }
 }
 
+/// Folds finite `(min, max)` directly over an iterator without intermediate allocations.
+fn finite_min_max(values: impl IntoIterator<Item = f32>) -> Option<(f32, f32)> {
+    let (lo, hi) = values
+        .into_iter()
+        .filter(|x| x.is_finite())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+fn legend_range_from_iter(
+    mode: ColorModeChoice,
+    values: impl IntoIterator<Item = f32>,
+) -> LegendRange {
+    let Some((lo, hi)) = finite_min_max(values) else {
+        return LegendRange::Unknown;
+    };
+    // The shader keeps order parameters on 0..1 when they fit in it.
+    if mode == ColorModeChoice::Order && lo >= 0.0 && hi <= 1.0 {
+        return LegendRange::Auto(0.0, 1.0);
+    }
+    LegendRange::Auto(lo, hi)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::studio::sim_backend::mock::MockSimBackend;
     use crate::ui::i18n::UiLang;
     use hive_core::builtin_presets;
+
+    #[test]
+    fn finite_min_max_handles_finite_non_finite_and_empty() {
+        assert_eq!(finite_min_max([]), None);
+        assert_eq!(
+            finite_min_max([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]),
+            None
+        );
+        assert_eq!(
+            finite_min_max([f32::NAN, -2.5, f32::INFINITY, 4.0, 1.25, f32::NEG_INFINITY]),
+            Some((-2.5, 4.0))
+        );
+        assert_eq!(finite_min_max([3.5]), Some((3.5, 3.5)));
+    }
+
+    #[test]
+    fn legend_range_from_iter_clamps_order_and_handles_non_finite() {
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [0.1, 0.4, 0.85]),
+            LegendRange::Auto(0.0, 1.0)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [0.0, 1.0]),
+            LegendRange::Auto(0.0, 1.0)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [-0.2, 0.8]),
+            LegendRange::Auto(-0.2, 0.8)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [0.2, 1.5]),
+            LegendRange::Auto(0.2, 1.5)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Speed, [0.1, 0.85]),
+            LegendRange::Auto(0.1, 0.85)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Energy, [f32::NAN, f32::INFINITY]),
+            LegendRange::Unknown
+        );
+    }
 
     #[test]
     fn ordinary_unpaused_frame_skips_stats_and_snapshot_readback() {

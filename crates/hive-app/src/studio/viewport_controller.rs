@@ -9,7 +9,6 @@ use hive_gpu::{
 };
 
 use crate::app_state::{InteractiveTool, StudioState};
-use crate::cli::ColorModeChoice;
 use crate::orchestration::{
     backdrop_from_appearance, build_visual_options as build_shared_visual_options,
 };
@@ -17,7 +16,6 @@ use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::ui::glass;
-use crate::ui::visuals_tab::LegendRange;
 
 /// GPU objects of the studio, kept in egui_wgpu's callback resources.
 pub struct StudioGpu {
@@ -123,47 +121,6 @@ impl ViewportController {
             state.tool.selected_orig_id,
             brush_preview,
         )
-    }
-
-    /// The live data range of the current colour mode, from the cached snapshot.
-    pub fn legend_range(state: &StudioState, analytics: &AnalyticsController) -> LegendRange {
-        let v = &state.visuals;
-        if v.range_lock {
-            return LegendRange::Locked(v.range_min, v.range_max);
-        }
-        let Some(snap) = &analytics.cached_snapshot else {
-            return LegendRange::Unknown;
-        };
-        let mag = |a: &[f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-        let values: Vec<f32> = match v.color_mode {
-            ColorModeChoice::Type => return LegendRange::Species,
-            ColorModeChoice::Cluster => return LegendRange::Discrete,
-            ColorModeChoice::Speed => snap.velocities.iter().map(mag).collect(),
-            ColorModeChoice::Force => snap.forces.iter().map(mag).collect(),
-            ColorModeChoice::Energy => snap.potential_energies.clone(),
-            ColorModeChoice::Neighbors => snap.local_counts.clone(),
-            ColorModeChoice::Order => match &analytics.cache.order {
-                Some(o) if snap.is_3d => o.per_particle_q6.clone(),
-                Some(o) => o.per_particle_psi6.clone(),
-                None => return LegendRange::Unknown,
-            },
-        };
-        let (lo, hi) = values
-            .iter()
-            .copied()
-            .filter(|x| x.is_finite())
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
-                (lo.min(x), hi.max(x))
-            });
-        if lo.is_finite() && hi.is_finite() {
-            // The shader keeps order parameters on 0..1 when they fit in it.
-            if v.color_mode == ColorModeChoice::Order && lo >= 0.0 && hi <= 1.0 {
-                return LegendRange::Auto(0.0, 1.0);
-            }
-            LegendRange::Auto(lo, hi)
-        } else {
-            LegendRange::Unknown
-        }
     }
 
     /// Renders the scene offscreen at `size` and writes it to `path`.
