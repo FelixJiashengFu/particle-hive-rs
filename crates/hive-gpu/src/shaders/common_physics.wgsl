@@ -1,5 +1,5 @@
 // Shared physics numeric guard constants and deterministic 32-bit PCG / Box-Muller RNG helpers.
-// Composed into compute shaders by `crates/hive-gpu/src/compute.rs` and kept in parity with
+// `// #include`d by the physics shaders at build time (crates/hive-gpu/build.rs) and kept in parity with
 // `crates/hive-core/src/potentials.rs`.
 
 const R_SAFE_MIN: f32 = 1e-4;

@@ -1,46 +1,329 @@
-//! Parses and validates every WGSL shader with naga, the shader compiler inside wgpu. Runs on
-//! CPU only, so CI catches a broken shader without a GPU adapter.
+//! Parses and validates every composed WGSL shader with naga, the shader compiler inside wgpu,
+//! and verifies that every shared WGSL struct layout (`span` and member `offset`) matches the
+//! corresponding Rust `#[repr(C)]` `Pod` struct. Runs on CPU only, so CI catches broken shaders
+//! and ABI drift without a GPU adapter.
 
+use std::collections::HashSet;
+use std::mem::{offset_of, size_of};
 use std::path::{Path, PathBuf};
+
+use hive_core::gpu_types::{
+    AuxParticleGpu, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu, SpeciesGpu,
+    INDIV_ELECTRIC, INDIV_GRAVITY, INDIV_HARMONIC_TRAP, INDIV_MAGNETIC, INDIV_VORTEX,
+    PAIR_BUCKINGHAM, PAIR_GAUSSIAN, PAIR_HARMONIC, PAIR_LENNARD_JONES, PAIR_MIE, PAIR_MORSE,
+    PAIR_STILLINGER_WEBER, PAIR_TERSOFF_SIMPLE, PAIR_WCA, PAIR_YUKAWA,
+};
+use hive_gpu::glass::{GlassShapeGpu, MAX_GLASS_SHAPES};
+use hive_gpu::types::{
+    BackgroundUniformsGpu, BondInstanceGpu, CameraUniformsGpu, DrawIndirectArgsGpu, ThermoStateGpu,
+    VisualUniformsGpu,
+};
+
+#[allow(dead_code)]
+#[path = "../wgsl_preprocessor.rs"]
+mod wgsl_preprocessor;
 
 fn shader_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders")
 }
 
-fn validate(path: &Path) -> Result<(), String> {
-    let raw_source = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
-    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let source = hive_gpu::compute::compose_compute_shader(file_name, &raw_source);
-    let module = naga::front::wgsl::parse_str(&source)
-        .map_err(|e| e.emit_to_string_with_path(&source, &path.display().to_string()))?;
+fn parse_and_validate(name: &str, source: &str) -> Result<naga::Module, String> {
+    let module = naga::front::wgsl::parse_str(source)
+        .map_err(|e| e.emit_to_string_with_path(source, name))?;
     let mut validator = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
         naga::valid::Capabilities::default(),
     );
     validator
         .validate(&module)
-        .map_err(|e| e.emit_to_string_with_path(&source, &path.display().to_string()))?;
-    Ok(())
+        .map_err(|e| e.emit_to_string_with_path(source, name))?;
+    Ok(module)
 }
 
 #[test]
 fn every_wgsl_shader_parses_and_validates() {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(shader_dir())
+    let mut disk_names: Vec<String> = std::fs::read_dir(shader_dir())
         .expect("shader dir")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "wgsl"))
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().is_file() && e.path().extension().is_some_and(|ext| ext == "wgsl"))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    paths.sort();
-    assert!(
-        paths.len() >= 16,
-        "expected all shaders including common_physics.wgsl, found {}",
-        paths.len()
-    );
-    let failures: Vec<String> = paths
+    disk_names.sort();
+
+    let mut module_names: Vec<String> = hive_gpu::shaders::ALL
         .iter()
-        .filter_map(|p| validate(p).err().map(|e| format!("{}:\n{e}", p.display())))
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    module_names.sort();
+
+    assert_eq!(
+        disk_names.len(),
+        18,
+        "expected 18 shaders on disk (including common_physics.wgsl and pick_particle.wgsl), found {}",
+        disk_names.len()
+    );
+    assert_eq!(
+        disk_names, module_names,
+        "hive_gpu::shaders::ALL must match every top-level WGSL shader on disk"
+    );
+
+    let failures: Vec<String> = hive_gpu::shaders::ALL
+        .iter()
+        .filter_map(|(name, src)| {
+            parse_and_validate(name, src)
+                .err()
+                .map(|e| format!("{name}:\n{e}"))
+        })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+struct ExpectedStructLayout {
+    wgsl_name: &'static str,
+    rust_size: usize,
+    fields: &'static [(&'static str, usize)],
+}
+
+fn expected_gpu_layouts() -> Vec<ExpectedStructLayout> {
+    vec![
+        ExpectedStructLayout {
+            wgsl_name: "SimUniformsGpu",
+            rust_size: size_of::<SimUniformsGpu>(),
+            fields: &[
+                ("grid_cells", offset_of!(SimUniformsGpu, grid_cells)),
+                ("counts", offset_of!(SimUniformsGpu, counts)),
+                ("modes", offset_of!(SimUniformsGpu, modes)),
+                ("flags", offset_of!(SimUniformsGpu, flags)),
+                ("box_size", offset_of!(SimUniformsGpu, box_size)),
+                ("step_params", offset_of!(SimUniformsGpu, step_params)),
+                ("thermo_params", offset_of!(SimUniformsGpu, thermo_params)),
+                ("wall_cutoff", offset_of!(SimUniformsGpu, wall_cutoff)),
+                ("brush_pos", offset_of!(SimUniformsGpu, brush_pos)),
+                ("brush_dir", offset_of!(SimUniformsGpu, brush_dir)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "ParticleGpu",
+            rust_size: size_of::<ParticleGpu>(),
+            fields: &[
+                ("pos_radius", offset_of!(ParticleGpu, pos_radius)),
+                ("vel_inv_mass", offset_of!(ParticleGpu, vel_inv_mass)),
+                ("force_pot", offset_of!(ParticleGpu, force_pot)),
+                ("p_meta", offset_of!(ParticleGpu, meta)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "AuxParticleGpu",
+            rust_size: size_of::<AuxParticleGpu>(),
+            fields: &[(
+                "unwrapped_local",
+                offset_of!(AuxParticleGpu, unwrapped_local),
+            )],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "SpeciesGpu",
+            rust_size: size_of::<SpeciesGpu>(),
+            fields: &[
+                ("color", offset_of!(SpeciesGpu, color)),
+                ("phys", offset_of!(SpeciesGpu, phys)),
+                ("convert_meta", offset_of!(SpeciesGpu, convert_meta)),
+                ("convert_params", offset_of!(SpeciesGpu, convert_params)),
+                ("gravity_vec", offset_of!(SpeciesGpu, gravity_vec)),
+                ("electric_vec", offset_of!(SpeciesGpu, electric_vec)),
+                ("magnetic_vec", offset_of!(SpeciesGpu, magnetic_vec)),
+                ("vortex_params", offset_of!(SpeciesGpu, vortex_params)),
+                ("trap_params", offset_of!(SpeciesGpu, trap_params)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "PairInteractionGpu",
+            rust_size: size_of::<PairInteractionGpu>(),
+            fields: &[
+                ("p_meta", offset_of!(PairInteractionGpu, meta)),
+                ("lj_wca", offset_of!(PairInteractionGpu, lj_wca)),
+                ("morse", offset_of!(PairInteractionGpu, morse)),
+                ("tersoff_a", offset_of!(PairInteractionGpu, tersoff_a)),
+                ("tersoff_b", offset_of!(PairInteractionGpu, tersoff_b)),
+                ("yukawa_harm", offset_of!(PairInteractionGpu, yukawa_harm)),
+                ("harm_gauss", offset_of!(PairInteractionGpu, harm_gauss)),
+                ("mie_gauss", offset_of!(PairInteractionGpu, mie_gauss)),
+                ("buckingham", offset_of!(PairInteractionGpu, buckingham)),
+                ("gaussian", offset_of!(PairInteractionGpu, gaussian)),
+                ("sw_two", offset_of!(PairInteractionGpu, sw_two)),
+                ("sw_three", offset_of!(PairInteractionGpu, sw_three)),
+                ("sw_angle", offset_of!(PairInteractionGpu, sw_angle)),
+                ("bond_params", offset_of!(PairInteractionGpu, bond_params)),
+                ("bond_color", offset_of!(PairInteractionGpu, bond_color)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "ThermoStateGpu",
+            rust_size: size_of::<ThermoStateGpu>(),
+            fields: &[
+                ("state", offset_of!(ThermoStateGpu, state)),
+                ("bounds", offset_of!(ThermoStateGpu, bounds)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "CameraUniformsGpu",
+            rust_size: size_of::<CameraUniformsGpu>(),
+            fields: &[
+                ("view", offset_of!(CameraUniformsGpu, view)),
+                ("proj", offset_of!(CameraUniformsGpu, proj)),
+                ("view_proj", offset_of!(CameraUniformsGpu, view_proj)),
+                ("inv_proj", offset_of!(CameraUniformsGpu, inv_proj)),
+                ("cam_pos", offset_of!(CameraUniformsGpu, cam_pos)),
+                ("cam_right", offset_of!(CameraUniformsGpu, cam_right)),
+                ("cam_up", offset_of!(CameraUniformsGpu, cam_up)),
+                ("cam_forward", offset_of!(CameraUniformsGpu, cam_forward)),
+                ("viewport", offset_of!(CameraUniformsGpu, viewport)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "VisualUniformsGpu",
+            rust_size: size_of::<VisualUniformsGpu>(),
+            fields: &[
+                ("modes", offset_of!(VisualUniformsGpu, modes)),
+                ("select_meta", offset_of!(VisualUniformsGpu, select_meta)),
+                ("range_params", offset_of!(VisualUniformsGpu, range_params)),
+                ("lighting", offset_of!(VisualUniformsGpu, lighting)),
+                ("bg_color", offset_of!(VisualUniformsGpu, bg_color)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "BondInstanceGpu",
+            rust_size: size_of::<BondInstanceGpu>(),
+            fields: &[
+                ("pos_a_rad", offset_of!(BondInstanceGpu, pos_a_rad)),
+                ("pos_b_style", offset_of!(BondInstanceGpu, pos_b_style)),
+                ("color", offset_of!(BondInstanceGpu, color)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "ReactionRuleGpu",
+            rust_size: size_of::<ReactionRuleGpu>(),
+            fields: &[
+                ("types", offset_of!(ReactionRuleGpu, types)),
+                ("params", offset_of!(ReactionRuleGpu, params)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "BackgroundUniforms",
+            rust_size: size_of::<BackgroundUniformsGpu>(),
+            fields: &[
+                ("top", offset_of!(BackgroundUniformsGpu, top)),
+                ("mid", offset_of!(BackgroundUniformsGpu, mid)),
+                ("bottom", offset_of!(BackgroundUniformsGpu, bottom)),
+                ("glow", offset_of!(BackgroundUniformsGpu, glow)),
+                ("params", offset_of!(BackgroundUniformsGpu, params)),
+                ("pattern", offset_of!(BackgroundUniformsGpu, pattern)),
+                (
+                    "pattern_color",
+                    offset_of!(BackgroundUniformsGpu, pattern_color),
+                ),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "Shape",
+            rust_size: size_of::<GlassShapeGpu>(),
+            fields: &[
+                ("rect", offset_of!(GlassShapeGpu, rect)),
+                ("form", offset_of!(GlassShapeGpu, form)),
+                ("optics", offset_of!(GlassShapeGpu, optics)),
+                ("tint", offset_of!(GlassShapeGpu, tint)),
+                ("look", offset_of!(GlassShapeGpu, look)),
+                ("look2", offset_of!(GlassShapeGpu, look2)),
+                ("shadow", offset_of!(GlassShapeGpu, shadow)),
+                ("line", offset_of!(GlassShapeGpu, line)),
+                ("press", offset_of!(GlassShapeGpu, press)),
+                ("extra", offset_of!(GlassShapeGpu, extra)),
+                ("misc", offset_of!(GlassShapeGpu, misc)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "DrawIndirectArgsAtomic",
+            rust_size: size_of::<DrawIndirectArgsGpu>(),
+            fields: &[
+                (
+                    "vertex_count",
+                    offset_of!(DrawIndirectArgsGpu, vertex_count),
+                ),
+                (
+                    "instance_count",
+                    offset_of!(DrawIndirectArgsGpu, instance_count),
+                ),
+                (
+                    "first_vertex",
+                    offset_of!(DrawIndirectArgsGpu, first_vertex),
+                ),
+                (
+                    "first_instance",
+                    offset_of!(DrawIndirectArgsGpu, first_instance),
+                ),
+            ],
+        },
+    ]
+}
+
+#[test]
+fn shared_gpu_structs_match_rust_abi_layout() {
+    let expected = expected_gpu_layouts();
+    let mut verified_structs: HashSet<&str> = HashSet::new();
+
+    for (shader_name, source) in hive_gpu::shaders::ALL {
+        let module = parse_and_validate(shader_name, source)
+            .unwrap_or_else(|e| panic!("failed to validate {shader_name}:\n{e}"));
+
+        for (_, ty) in module.types.iter() {
+            let Some(ty_name) = ty.name.as_deref() else {
+                continue;
+            };
+            let Some(spec) = expected.iter().find(|s| s.wgsl_name == ty_name) else {
+                continue;
+            };
+            let naga::TypeInner::Struct { members, span } = &ty.inner else {
+                panic!("{shader_name}: expected `{ty_name}` to be a WGSL struct");
+            };
+
+            assert_eq!(
+                *span as usize, spec.rust_size,
+                "{shader_name}: WGSL struct `{ty_name}` span ({span}) != Rust size_of ({})",
+                spec.rust_size
+            );
+            assert_eq!(
+                members.len(),
+                spec.fields.len(),
+                "{shader_name}: WGSL struct `{ty_name}` member count ({}) != Rust field count ({})",
+                members.len(),
+                spec.fields.len()
+            );
+
+            for (member, (expected_field, expected_offset)) in
+                members.iter().zip(spec.fields.iter())
+            {
+                assert_eq!(
+                    member.name.as_deref(),
+                    Some(*expected_field),
+                    "{shader_name}: WGSL struct `{ty_name}` field name mismatch"
+                );
+                assert_eq!(
+                    member.offset as usize, *expected_offset,
+                    "{shader_name}: WGSL struct `{ty_name}.{expected_field}` offset ({}) != Rust offset_of ({expected_offset})",
+                    member.offset
+                );
+            }
+
+            verified_structs.insert(spec.wgsl_name);
+        }
+    }
+
+    for spec in &expected {
+        assert!(
+            verified_structs.contains(spec.wgsl_name),
+            "expected WGSL struct `{}` was not found in any composed shader",
+            spec.wgsl_name
+        );
+    }
 }
 
 #[test]
@@ -97,8 +380,7 @@ fn shared_rng_helpers_and_numeric_guards_exist_only_in_common_physics() {
 
 #[test]
 fn glass_shader_declares_the_entry_points_the_compositor_uses() {
-    let source = std::fs::read_to_string(shader_dir().join("glass.wgsl")).unwrap();
-    let module = naga::front::wgsl::parse_str(&source).unwrap();
+    let module = parse_and_validate("glass.wgsl", hive_gpu::shaders::GLASS).unwrap();
     let names: Vec<&str> = module
         .entry_points
         .iter()
@@ -108,9 +390,124 @@ fn glass_shader_declares_the_entry_points_the_compositor_uses() {
         names.contains(&"vs_main") && names.contains(&"fs_main"),
         "{names:?}"
     );
-    // The shape array length in WGSL must match the Rust constant.
-    assert!(source.contains(&format!(
-        "const MAX_SHAPES: u32 = {}u;",
-        hive_gpu::MAX_GLASS_SHAPES
-    )));
+
+    // Verify the `shapes` uniform array length in Naga matches Rust `MAX_GLASS_SHAPES`.
+    let shapes_var = module
+        .global_variables
+        .iter()
+        .map(|(_, gv)| gv)
+        .find(|gv| gv.name.as_deref() == Some("shapes"))
+        .expect("glass.wgsl must declare `shapes` global uniform");
+    match module.types[shapes_var.ty].inner {
+        naga::TypeInner::Array {
+            size: naga::ArraySize::Constant(len),
+            ..
+        } => {
+            assert_eq!(
+                len.get() as usize,
+                MAX_GLASS_SHAPES,
+                "glass.wgsl `shapes` array length must match MAX_GLASS_SHAPES"
+            );
+        }
+        ref other => panic!("expected fixed-size array for `shapes`, got {other:?}"),
+    }
+}
+
+#[test]
+fn generated_constants_match_rust_definitions() {
+    let expected_constants: &[(&str, u32)] = &[
+        ("PAIR_LENNARD_JONES", PAIR_LENNARD_JONES),
+        ("PAIR_MORSE", PAIR_MORSE),
+        ("PAIR_TERSOFF_SIMPLE", PAIR_TERSOFF_SIMPLE),
+        ("PAIR_YUKAWA", PAIR_YUKAWA),
+        ("PAIR_WCA", PAIR_WCA),
+        ("PAIR_BUCKINGHAM", PAIR_BUCKINGHAM),
+        ("PAIR_HARMONIC", PAIR_HARMONIC),
+        ("PAIR_MIE", PAIR_MIE),
+        ("PAIR_GAUSSIAN", PAIR_GAUSSIAN),
+        ("PAIR_STILLINGER_WEBER", PAIR_STILLINGER_WEBER),
+        ("INDIV_GRAVITY", INDIV_GRAVITY),
+        ("INDIV_ELECTRIC", INDIV_ELECTRIC),
+        ("INDIV_MAGNETIC", INDIV_MAGNETIC),
+        ("INDIV_VORTEX", INDIV_VORTEX),
+        ("INDIV_HARMONIC_TRAP", INDIV_HARMONIC_TRAP),
+        ("MAX_GLASS_SHAPES", MAX_GLASS_SHAPES as u32),
+    ];
+
+    for (name, expected_val) in expected_constants {
+        let needle = format!("const {name}: u32 = {expected_val}u;");
+        assert!(
+            hive_gpu::shaders::FORCES_AND_STEP.contains(&needle),
+            "composed forces_and_step.wgsl missing expected constant `{needle}`"
+        );
+    }
+}
+
+#[test]
+fn preprocessor_rejects_missing_cyclic_and_duplicate_symbols() {
+    let tmp = std::env::temp_dir().join(format!("hive_gpu_wgsl_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(tmp.join("common")).unwrap();
+
+    // 1. Missing include target
+    std::fs::write(
+        tmp.join("missing.wgsl"),
+        "// #include \"common/does_not_exist.wgsl\"\n",
+    )
+    .unwrap();
+    let err = wgsl_preprocessor::preprocess_shader("missing.wgsl", &[tmp.as_path()]).unwrap_err();
+    assert!(
+        err.contains("missing.wgsl:1") && err.contains("common/does_not_exist.wgsl"),
+        "unexpected missing-include error: {err}"
+    );
+
+    // 2. Cyclic include
+    std::fs::write(tmp.join("common/a.wgsl"), "// #include \"common/b.wgsl\"\n").unwrap();
+    std::fs::write(tmp.join("common/b.wgsl"), "// #include \"common/a.wgsl\"\n").unwrap();
+    std::fs::write(tmp.join("cycle.wgsl"), "// #include \"common/a.wgsl\"\n").unwrap();
+    let err = wgsl_preprocessor::preprocess_shader("cycle.wgsl", &[tmp.as_path()]).unwrap_err();
+    assert!(
+        err.contains("cyclic") && err.contains("common/a.wgsl") && err.contains("common/b.wgsl"),
+        "unexpected cycle error: {err}"
+    );
+
+    // 3. Duplicate top-level symbol redefinition
+    std::fs::write(tmp.join("common/dup_hdr.wgsl"), "struct Dup { x: f32, };\n").unwrap();
+    std::fs::write(
+        tmp.join("dup.wgsl"),
+        "// #include \"common/dup_hdr.wgsl\"\nstruct Dup { y: f32, };\n",
+    )
+    .unwrap();
+    let err = wgsl_preprocessor::preprocess_shader("dup.wgsl", &[tmp.as_path()]).unwrap_err();
+    assert!(
+        err.contains("duplicate") && err.contains("Dup") && err.contains("dup.wgsl:2"),
+        "unexpected duplicate-symbol error: {err}"
+    );
+
+    // 4. Diamond include deduplicates cleanly
+    std::fs::write(
+        tmp.join("common/leaf.wgsl"),
+        "fn leaf_fn(x: f32) -> f32 { return x; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("common/left.wgsl"),
+        "// #include \"common/leaf.wgsl\"\nfn left_fn(x: f32) -> f32 { return leaf_fn(x); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("common/right.wgsl"),
+        "// #include \"common/leaf.wgsl\"\nfn right_fn(x: f32) -> f32 { return leaf_fn(x); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.join("diamond.wgsl"),
+        "// #include \"common/left.wgsl\"\n// #include \"common/right.wgsl\"\n",
+    )
+    .unwrap();
+    let composed = wgsl_preprocessor::preprocess_shader("diamond.wgsl", &[tmp.as_path()])
+        .expect("diamond include should succeed");
+    assert_eq!(composed.matches("fn leaf_fn").count(), 1);
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

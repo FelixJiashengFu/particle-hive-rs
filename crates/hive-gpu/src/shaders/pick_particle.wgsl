@@ -2,22 +2,13 @@
 // Writes one `(ParticleGpu, AuxParticleGpu)` record plus status metadata into a
 // 96-byte output buffer so live inspection avoids copying all N particles.
 
+// #include "common/sim_types.wgsl"
+
 struct PickParamsGpu {
     target_orig_id: u32,
     particle_count: u32,
     _pad0: u32,
     _pad1: u32,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
 };
 
 struct PickedParticleGpu {

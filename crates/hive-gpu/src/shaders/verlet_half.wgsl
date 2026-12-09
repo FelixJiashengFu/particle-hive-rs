@@ -2,29 +2,8 @@
 // Langevin BAOAB (B-A-O-A), or steepest-descent Minimize.
 // Updates AuxParticleGpu.unwrapped_local.xyz for exact MSD across periodic boundaries.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common_physics.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;

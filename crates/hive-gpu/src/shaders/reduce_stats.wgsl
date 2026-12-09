@@ -1,29 +1,7 @@
 // Workgroup tree reduction for [sum_v2, sum_ke, sum_pe, sum_virial] + GPU thermostat scaling.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct ThermoStateGpu {
-    state: vec4<f32>,  // [nose_hoover_xi, scale, last_target_v2, 0.0]
-    bounds: vec4<f32>, // [metric_min, metric_max, 0.0, 0.0]
-};
+// #include "common/sim_types.wgsl"
+// #include "common_physics.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;

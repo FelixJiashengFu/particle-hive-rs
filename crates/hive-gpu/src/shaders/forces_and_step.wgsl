@@ -1,59 +1,9 @@
 // Evaluates all 9 pairwise potentials, true 3-body Stillinger-Weber, 5 external forces,
 // SoftWall WCA boundaries, and interactive mouse brush; integrates velocities and clamps force/velocity.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
-};
-
-struct SpeciesGpu {
-    color: vec4<f32>,
-    phys: vec4<f32>,
-    convert_meta: vec4<i32>,
-    convert_params: vec4<f32>,
-    gravity_vec: vec4<f32>,
-    electric_vec: vec4<f32>,
-    magnetic_vec: vec4<f32>,
-    vortex_params: vec4<f32>,
-    trap_params: vec4<f32>,
-};
-
-struct PairInteractionGpu {
-    p_meta: vec4<u32>,
-    lj_wca: vec4<f32>,
-    morse: vec4<f32>,
-    tersoff_a: vec4<f32>,
-    tersoff_b: vec4<f32>,
-    yukawa_harm: vec4<f32>,
-    harm_gauss: vec4<f32>,
-    mie_gauss: vec4<f32>,
-    buckingham: vec4<f32>,
-    gaussian: vec4<f32>,
-    sw_two: vec4<f32>,
-    sw_three: vec4<f32>,
-    sw_angle: vec4<f32>,
-    bond_params: vec4<f32>,
-    bond_color: vec4<f32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common/generated_constants.wgsl"
+// #include "common_physics.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read> particles_in: array<ParticleGpu>;
@@ -64,23 +14,6 @@ struct PairInteractionGpu {
 @group(0) @binding(6) var<storage, read> species: array<SpeciesGpu>;
 @group(0) @binding(7) var<storage, read> pair_table: array<PairInteractionGpu>;
 @group(0) @binding(8) var<storage, read_write> virial_out: array<f32>;
-
-const PAIR_LENNARD_JONES: u32 = 1u;
-const PAIR_MORSE: u32 = 2u;
-const PAIR_TERSOFF_SIMPLE: u32 = 4u;
-const PAIR_YUKAWA: u32 = 8u;
-const PAIR_WCA: u32 = 16u;
-const PAIR_BUCKINGHAM: u32 = 32u;
-const PAIR_HARMONIC: u32 = 64u;
-const PAIR_MIE: u32 = 128u;
-const PAIR_GAUSSIAN: u32 = 256u;
-const PAIR_STILLINGER_WEBER: u32 = 512u;
-
-const INDIV_GRAVITY: u32 = 1u;
-const INDIV_ELECTRIC: u32 = 2u;
-const INDIV_MAGNETIC: u32 = 4u;
-const INDIV_VORTEX: u32 = 8u;
-const INDIV_HARMONIC_TRAP: u32 = 16u;
 
 fn min_image(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
     let is_3d = uniforms.counts.z != 0u;
