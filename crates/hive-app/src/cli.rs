@@ -271,6 +271,26 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_json: Option<PathBuf>,
 
+    /// Export per-particle DBSCAN clusters CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_clusters_csv: Option<PathBuf>,
+
+    /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: Option<PathBuf>,
+
+    /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9, default 0.2)
+    #[arg(long, value_name = "FRAC")]
+    pub stats_discard: Option<f64>,
+
+    /// Fraction of MSD time span skipped before fitting diffusion D (0.0..=0.9, default 0.3)
+    #[arg(long, value_name = "FRAC")]
+    pub msd_fit_skip: Option<f64>,
+
+    /// Embed raw curve arrays directly inside summary.json under "curves"
+    #[arg(long, default_value_t = false)]
+    pub include_curves: bool,
+
     /// Render final frame to PNG path
     #[arg(long, value_name = "PATH")]
     pub render_png: Option<PathBuf>,
@@ -481,6 +501,15 @@ mod tests {
             "900",
             "--xyz-every",
             "50",
+            "--out-clusters-csv",
+            "clusters.csv",
+            "--out-dir",
+            "bundle_out",
+            "--stats-discard",
+            "0.25",
+            "--msd-fit-skip",
+            "0.4",
+            "--include-curves",
         ])
         .expect("parse run");
         match cli.command {
@@ -495,6 +524,11 @@ mod tests {
                 assert_eq!(r.width, 1600);
                 assert_eq!(r.height, 900);
                 assert_eq!(r.xyz_every, Some(50));
+                assert_eq!(r.out_clusters_csv, Some(PathBuf::from("clusters.csv")));
+                assert_eq!(r.out_dir, Some(PathBuf::from("bundle_out")));
+                assert_eq!(r.stats_discard, Some(0.25));
+                assert_eq!(r.msd_fit_skip, Some(0.4));
+                assert!(r.include_curves);
             }
             other => panic!("unexpected command: {other:?}"),
         }

@@ -3,6 +3,7 @@ pub mod clustering;
 pub mod export;
 pub mod msd;
 pub mod order;
+pub mod pipeline;
 pub mod rdf;
 mod spatial;
 pub mod stats;
@@ -11,11 +12,25 @@ pub mod velocity;
 
 pub use bonds::{detect_bonds, BondSegment};
 pub use clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
-pub use export::{write_clusters_csv, write_extended_xyz, write_summary_json, write_thermo_csv};
+pub use export::{
+    write_clusters_csv, write_clusters_csv_with_header, write_density_profile_csv,
+    write_density_profile_csv_with_header, write_extended_xyz, write_msd_csv,
+    write_msd_csv_with_header, write_order_history_csv, write_order_history_csv_with_header,
+    write_rdf_csv, write_rdf_csv_with_header, write_structure_factor_csv,
+    write_structure_factor_csv_with_header, write_summary_json, write_thermo_csv,
+    write_thermo_csv_with_header, write_velocity_histogram_csv,
+    write_velocity_histogram_csv_with_header,
+};
 pub use msd::{MsdPoint, MsdTracker};
 pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, OrderKind, OrderMetrics,
     OrderOptions,
+};
+pub use pipeline::{
+    ensemble_of, format_thermo_markdown_table, is_drift_significant, non_canonical_reason,
+    AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    AnalyticsParams, BundleManifest, CachedObservables, DriftSignificance, ExportCaveats,
+    ManifestFileEntry, RunProvenance, ANALYTICS_SCHEMA_VERSION, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 pub use rdf::{compute_rdf, RdfResult};
 pub use stats::{

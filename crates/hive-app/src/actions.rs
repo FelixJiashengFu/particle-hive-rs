@@ -31,6 +31,7 @@ pub enum StudioAction {
     ExportXyz,
     ExportCsv,
     ExportJson,
+    ExportBundle,
     Camera(CameraAction),
     ToggleLanguage,
     ToggleLeft,

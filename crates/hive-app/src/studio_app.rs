@@ -23,8 +23,7 @@ use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, Studi
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
-    build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
-    SummaryContext,
+    build_studio_export_bundle, save_clusters_csv, save_thermo_csv, save_xyz,
 };
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
@@ -568,6 +567,7 @@ impl StudioApp {
                 self.state.analytics.density_axis,
                 self.state.analytics.density_bins,
             );
+            self.analytics.last_heavy_step = Some(snap.step);
         }
 
         let need_order = (self.state.analytics.auto_order && analytics_visible)
@@ -775,6 +775,37 @@ impl StudioApp {
         }
     }
 
+    fn build_and_sync_export_bundle(
+        &mut self,
+        snap: &ParticleSnapshot,
+        include_curves: bool,
+    ) -> hive_analytics::AnalyticsExportBundle {
+        let bundle = build_studio_export_bundle(
+            &self.state,
+            &self.analytics,
+            snap,
+            self.last_stats.sum_virial,
+            "gpu",
+            include_curves,
+        );
+        // Sync refreshed observables back into the interactive cache so the UI matches the export.
+        self.analytics.velocity_hist = Some(bundle.velocity_hist.clone());
+        if let Some(ref rdf) = bundle.rdf {
+            self.analytics.set_rdf(rdf.clone(), snap);
+        }
+        if let Some(ref density) = bundle.density_profile {
+            self.analytics.density = Some(density.clone());
+        }
+        if let Some(ref ord) = bundle.order {
+            self.analytics.set_order(ord.clone(), snap);
+        }
+        if let Some(ref cl) = bundle.clusters {
+            self.analytics.clusters = Some(cl.clone());
+        }
+        self.analytics.last_heavy_step = Some(snap.step);
+        bundle
+    }
+
     fn handle_export_json(&mut self) {
         let lang = self.state.lang;
         if let Some(path) = rfd::FileDialog::new()
@@ -783,30 +814,48 @@ impl StudioApp {
             .save_file()
         {
             let snap = if let Ok(sim) = self.gpu_sim.lock() {
+                self.last_stats = sim.readback_stats();
                 sim.readback_snapshot()
             } else {
                 return;
             };
-            let summary = build_summary_json(&SummaryContext {
-                config: &self.state.effective_config,
-                snapshot: &snap,
-                history: &self.analytics.thermo_history,
-                virial: self.last_stats.sum_virial,
-                order: self.analytics.order.as_ref(),
-                clusters: self.analytics.clusters.as_ref(),
-                backend: "gpu",
-                wall_secs: None,
-                msd: Some(self.analytics.msd_tracker.history()),
-                rdf: self.analytics.rdf.as_ref(),
-                annealing: self.state.annealing_enabled,
-            });
-            match save_summary_json(&path, &summary) {
+            let bundle = self.build_and_sync_export_bundle(&snap, false);
+            match bundle.write_summary_json(&path) {
                 Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                     ToastKind::Success,
                 ),
                 Err(e) => self.state.set_status(
                     format!("{}: {e}", lang.tr("JSON 导出失败", "JSON export failed")),
+                    true,
+                ),
+            }
+        }
+    }
+
+    fn handle_export_bundle(&mut self) {
+        let lang = self.state.lang;
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            let snap = if let Ok(sim) = self.gpu_sim.lock() {
+                self.last_stats = sim.readback_stats();
+                sim.readback_snapshot()
+            } else {
+                return;
+            };
+            let bundle = self.build_and_sync_export_bundle(&snap, false);
+            match bundle.write_bundle_dir(&dir) {
+                Ok(manifest) => self.state.notify(
+                    format!(
+                        "{} ({} {}): {}",
+                        lang.tr("已导出分析包", "Exported analytics bundle"),
+                        manifest.files.len(),
+                        lang.tr("个文件", "files"),
+                        dir.display()
+                    ),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("分析包导出失败", "Bundle export failed")),
                     true,
                 ),
             }
@@ -1218,6 +1267,7 @@ impl StudioApp {
             StudioAction::ExportXyz => self.handle_export_xyz(),
             StudioAction::ExportCsv => self.handle_export_csv(),
             StudioAction::ExportJson => self.handle_export_json(),
+            StudioAction::ExportBundle => self.handle_export_bundle(),
             StudioAction::Camera(cam) => self.handle_camera_action(cam),
             StudioAction::ToggleLanguage => {
                 self.state.lang = self.state.lang.toggle();

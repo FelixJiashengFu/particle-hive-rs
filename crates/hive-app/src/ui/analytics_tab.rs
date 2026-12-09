@@ -5,7 +5,7 @@ use hive_analytics::{
     ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult, RdfShells,
     SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
 };
-use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
+use hive_core::{ParticleSnapshot, SimulationConfig};
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::UiLang;
@@ -36,6 +36,8 @@ pub struct AnalyticsCache {
     pub order_history: Vec<[f64; 2]>,
     /// Particles in the last sampled snapshot (for per-particle quantities).
     pub n_particles: usize,
+    /// Simulation step at which heavy/snapshot observables (`velocity_hist`, `rdf`, `density`, `order`, `clusters`) were last computed.
+    pub last_heavy_step: Option<u64>,
 }
 
 impl Default for AnalyticsCache {
@@ -61,6 +63,7 @@ impl AnalyticsCache {
             density: None,
             order_history: Vec::new(),
             n_particles: 0,
+            last_heavy_step: None,
         }
     }
 
@@ -124,26 +127,14 @@ impl AnalyticsCache {
         self.structure = None;
         self.density = None;
         self.order_history.clear();
+        self.last_heavy_step = None;
     }
 }
 
 /// The ensemble a configuration samples, and whether its energy fluctuations are canonical
 /// enough for a heat capacity: Berendsen damps them, annealing moves the target.
 pub fn ensemble_of(cfg: &SimulationConfig, annealing: bool) -> (Ensemble, bool) {
-    let sim = &cfg.simulation;
-    let nve = sim.integrator == IntegratorMode::VelocityVerlet
-        && sim.thermostat == ThermostatMode::None
-        && !annealing;
-    if nve {
-        return (Ensemble::Nve, true);
-    }
-    let canonical = !annealing
-        && (sim.integrator == IntegratorMode::Langevin
-            || matches!(
-                sim.thermostat,
-                ThermostatMode::Langevin | ThermostatMode::NoseHoover
-            ));
-    (Ensemble::Nvt, canonical)
+    hive_analytics::ensemble_of(cfg, annealing)
 }
 
 /// `value ± error` with as many digits as the error deserves.
@@ -1095,20 +1086,22 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
             .on_hover_text(lang.tr("Markdown 表格，可直接粘贴到笔记或论文草稿", "A Markdown table for notes or drafts"))
             .clicked()
         {
-            let mut md = String::from("| quantity | mean | SEM | σ | drift/t | n | g |\n|---|---|---|---|---|---|---|\n");
-            for (name, st) in [
-                ("T", &sum.temperature),
-                ("KE", &sum.kinetic),
-                ("PE", &sum.potential),
-                ("Etot", &sum.total),
-                ("P", &sum.pressure),
-            ] {
-                md.push_str(&format!(
-                    "| {name} | {:.6} | {:.2e} | {:.4e} | {:.3e} | {} | {:.1} |\n",
-                    st.mean, st.sem, st.std, st.drift, st.n, st.inefficiency
-                ));
-            }
-            md.push_str(&format!("\nC_V/(N k_B) = {cv} ({ens})\n"));
+            let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+            let provenance =
+                crate::export_helpers::provenance_from_studio(state, &export_cfg, "gpu");
+            let caveats = hive_analytics::ExportCaveats {
+                canonical_fluctuations: canonical,
+                non_canonical_reason: hive_analytics::non_canonical_reason(
+                    &state.effective_config,
+                    state.annealing_enabled,
+                ),
+                drift_significant: Some(hive_analytics::DriftSignificance::from_thermo_summary(
+                    &sum,
+                )),
+                omitted_reason: None,
+                omitted_observables: Vec::new(),
+            };
+            let md = hive_analytics::format_thermo_markdown_table(&sum, &provenance, &caveats);
             ui.ctx().copy_text(md);
         }
     });
@@ -1297,6 +1290,7 @@ mod tests {
 
     #[test]
     fn ensembles_and_error_formatting() {
+        use hive_core::{IntegratorMode, ThermostatMode};
         let mut cfg = hive_core::parse_yaml_config(hive_core::builtin_presets()[0].yaml).unwrap();
         cfg.simulation.integrator = IntegratorMode::VelocityVerlet;
         cfg.simulation.thermostat = ThermostatMode::None;

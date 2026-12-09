@@ -305,6 +305,10 @@ pub fn show_top_bar(
                             StudioAction::ExportJson,
                             lang.tr("汇总 JSON (.json)", "Summary JSON (.json)"),
                         ),
+                        (
+                            StudioAction::ExportBundle,
+                            lang.tr("完整分析包（目录）", "Analytics bundle (folder)"),
+                        ),
                     ] {
                         if ui.button(label).clicked() {
                             action = act;

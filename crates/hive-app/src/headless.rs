@@ -2,19 +2,18 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
-    MsdTracker, OrderMetrics, ThermoHistory,
+    compute_order_metrics, compute_thermo, dbscan_clusters, AnalyticsExportConfig,
+    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, ClusterOptions, MsdTracker,
+    OrderMetrics, RunProvenance, ThermoHistory,
 };
-use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
+use hive_core::{CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer, VisualOptions};
 
 use crate::cli::{
     BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs, RunArgs,
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
-use crate::export_helpers::{
-    build_summary_json, save_summary_json, save_thermo_csv, save_xyz, SummaryContext,
-};
+use crate::export_helpers::{save_clusters_csv, save_thermo_csv, save_xyz, APP_VERSION};
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
     match p {
@@ -101,17 +100,53 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         );
     }
 
+    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    if let Some(d) = args.stats_discard {
+        export_cfg.params.stats_discard = d;
+    }
+    if let Some(s) = args.msd_fit_skip {
+        export_cfg.params.msd_fit_skip = s;
+    }
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = args.include_curves;
+
     let mut history = ThermoHistory::new(4096);
     let mut msd = MsdTracker::new();
-    let need_thermo_series = args.out_csv.is_some() || args.out_json.is_some();
+    let mut order_history: Vec<[f64; 2]> = Vec::new();
+    let mut last_order: Option<(u64, OrderMetrics)> = None;
+    let need_analytics_bundle =
+        args.out_json.is_some() || args.out_dir.is_some() || args.out_clusters_csv.is_some();
+    let need_thermo_series =
+        args.out_csv.is_some() || args.out_json.is_some() || args.out_dir.is_some();
+    let need_order_history = args.out_json.is_some() || args.out_dir.is_some();
     let xyz_stride = args.xyz_every.filter(|&k| k > 0);
     let mut last_xyz_step: Option<u64> = None;
+
+    let mut record_order = |snap: &ParticleSnapshot| {
+        if need_order_history && snap.len() <= export_cfg.params.max_heavy_particles {
+            let ord = compute_order_metrics(snap, None);
+            let primary = if snap.is_3d {
+                ord.q6_global as f64
+            } else {
+                ord.psi6_global as f64
+            };
+            if primary.is_finite()
+                && order_history
+                    .last()
+                    .is_none_or(|p| snap.sim_time > p[0] + 1e-12)
+            {
+                order_history.push([snap.sim_time, primary]);
+            }
+            last_order = Some((snap.step, ord));
+        }
+    };
 
     if need_thermo_series || xyz_stride.is_some() {
         let snap0 = sim.snapshot();
         if need_thermo_series {
             history.push(compute_thermo(&snap0, &cfg, sim.virial()));
             msd.sample(&snap0);
+            record_order(&snap0);
         }
         if xyz_stride.is_some() {
             if let Some(xyz_path) = &args.out_xyz {
@@ -143,6 +178,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             if need_thermo_series {
                 history.push(compute_thermo(&snap, &cfg, sim.virial()));
                 msd.sample(&snap);
+                record_order(&snap);
             }
             if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
                 if done_steps.is_multiple_of(k) {
@@ -172,43 +208,71 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         println!("Wrote Thermodynamics CSV: {}", csv_path.display());
     }
 
-    let mut computed_order: Option<OrderMetrics> = None;
-    let mut computed_clusters: Option<ClusterResult> = None;
-
-    if let Some(json_path) = &args.out_json {
-        let ord = compute_order_metrics(&final_snap, None);
-        let cl = dbscan_clusters(
-            &final_snap,
-            &ClusterOptions {
-                species_filter: None,
-                radius: default_cluster_radius(&cfg),
-                min_points: 3,
-            },
+    if need_analytics_bundle {
+        let provenance = RunProvenance::new(
+            APP_VERSION,
+            args.seed,
+            loaded.preset_id.clone(),
+            loaded.file_path.as_ref().map(|p| p.display().to_string()),
+            cfg.simulation.dt,
+            sim.backend_label(),
+            !cfg.annealing.is_empty(),
+            RuntimeOverrides::default(),
+            export_cfg.params.clone(),
         );
-        let rdf = (final_snap.len() <= 20_000).then(|| {
-            let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-                .iter()
-                .cloned()
-                .fold(f32::INFINITY, f32::min);
-            hive_analytics::compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
-        });
-        let summary = build_summary_json(&SummaryContext {
+        let cached_order = last_order
+            .as_ref()
+            .filter(|(step, _)| *step == final_snap.step)
+            .map(|(_, ord)| ord);
+        let cached = CachedObservables {
+            step: cached_order.map(|_| final_snap.step),
+            order: cached_order,
+            ..Default::default()
+        };
+        let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &final_snap,
-            history: &history,
+            thermo_history: &history,
             virial: final_virial,
-            order: Some(&ord),
-            clusters: Some(&cl),
-            backend: sim.backend_label(),
+            msd_history: Some(msd.history()),
+            order_history: Some(&order_history),
             wall_secs: Some(wall_secs),
-            msd: None,
-            rdf: rdf.as_ref(),
-            annealing: !cfg.annealing.is_empty(),
+            export_config: export_cfg,
+            provenance,
+            cached,
+            force_recompute: false,
         });
-        save_summary_json(json_path, &summary)?;
-        println!("Wrote Summary JSON: {}", json_path.display());
-        computed_order = Some(ord);
-        computed_clusters = Some(cl);
+
+        if let Some(json_path) = &args.out_json {
+            bundle.write_summary_json(json_path)?;
+            println!("Wrote Summary JSON: {}", json_path.display());
+        }
+
+        if let Some(clusters_path) = &args.out_clusters_csv {
+            if let Some(ref cl) = bundle.clusters {
+                save_clusters_csv(clusters_path, cl)?;
+                println!("Wrote Clusters CSV: {}", clusters_path.display());
+            } else {
+                println!(
+                    "Skipped Clusters CSV ({}): {}",
+                    clusters_path.display(),
+                    bundle
+                        .caveats
+                        .omitted_reason
+                        .as_deref()
+                        .unwrap_or("clusters not computed")
+                );
+            }
+        }
+
+        if let Some(out_dir) = &args.out_dir {
+            let manifest = bundle.write_bundle_dir(out_dir)?;
+            println!(
+                "Wrote Analytics Bundle ({} files): {}",
+                manifest.files.len(),
+                out_dir.display()
+            );
+        }
     }
 
     if let Some(png_path) = &args.render_png {
@@ -251,7 +315,6 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         .latest()
         .cloned()
         .unwrap_or_else(|| compute_thermo(&final_snap, &cfg, final_virial));
-    let _ = (computed_order, computed_clusters);
     println!(
         "Completed {} steps in {:.3}s | T={:.4} | KE={:.2} | PE={:.2} | Etot={:.2}",
         final_snap.step,
@@ -429,6 +492,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::cli::{ColorModeChoice, ColormapChoice};
 
     #[test]
@@ -441,5 +505,84 @@ mod tests {
             let gpu_c = c.to_gpu();
             assert_eq!(gpu_c.label(), c.label());
         }
+    }
+
+    #[test]
+    fn headless_cmd_run_out_dir_writes_full_bundle_with_diffusion() {
+        let dir = std::env::temp_dir().join("hive_app_headless_bundle_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let clusters_csv = dir.join("extra_clusters.csv");
+
+        let args = RunArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            out_clusters_csv: Some(clusters_csv.clone()),
+            out_dir: Some(dir.clone()),
+            stats_discard: Some(0.15),
+            msd_fit_skip: Some(0.25),
+            include_curves: true,
+            render_png: None,
+            width: 640,
+            height: 480,
+            xyz_every: None,
+        };
+
+        cmd_run(args).expect("headless cmd_run should succeed");
+
+        for file in [
+            "manifest.json",
+            "summary.json",
+            "thermodynamics.csv",
+            "velocity_histogram.csv",
+            "rdf.csv",
+            "structure_factor.csv",
+            "msd.csv",
+            "order_history.csv",
+            "density_profile.csv",
+            "clusters.csv",
+        ] {
+            assert!(
+                dir.join(file).exists(),
+                "expected bundle file {} to exist",
+                file
+            );
+        }
+        assert!(
+            clusters_csv.exists(),
+            "expected --out-clusters-csv to exist"
+        );
+
+        let summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("summary.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            summary["schema_version"],
+            hive_analytics::ANALYTICS_SCHEMA_VERSION
+        );
+        assert_eq!(summary["provenance"]["seed"], 42);
+        assert_eq!(summary["provenance"]["preset_id"], "01_morse_liquids");
+        assert!(
+            summary["statistics"]["diffusion"]["d"].is_number(),
+            "headless summary.json must report non-null statistics.diffusion"
+        );
+        assert!(
+            (summary["statistics"]["equilibration_discard"]
+                .as_f64()
+                .unwrap()
+                - 0.15)
+                .abs()
+                < 1e-6
+        );
+        assert!((summary["statistics"]["msd_fit_skip"].as_f64().unwrap() - 0.25).abs() < 1e-6);
+        assert!(summary["curves"]["rdf"]["r_bins"].is_array());
+        assert!(summary["caveats"]["canonical_fluctuations"].is_boolean());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
