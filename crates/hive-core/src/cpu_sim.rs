@@ -6,6 +6,7 @@ use rayon::prelude::*;
 
 use crate::config::{
     BoundaryMode, IntegratorMode, RuntimeOverrides, SimulationConfig, ThermostatMode,
+    MAX_GRID_CELLS,
 };
 use crate::gpu_types::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SpeciesGpu,
@@ -58,7 +59,12 @@ impl SpatialGrid {
         cfg: &SimulationConfig,
     ) -> Self {
         let (grid_size, cells) = cfg.effective_grid();
-        let total_cells = (cells[0] as usize) * (cells[1] as usize) * (cells[2] as usize);
+        let max_cells = MAX_GRID_CELLS as usize;
+        let total_cells = (cells[0] as usize)
+            .checked_mul(cells[1] as usize)
+            .and_then(|xy| xy.checked_mul(cells[2] as usize))
+            .unwrap_or(max_cells)
+            .clamp(1, max_cells);
         let n = particles.len();
         let is_3d = cfg.simulation.three_dimensions;
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;

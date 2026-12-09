@@ -11,7 +11,7 @@ use hive_analytics::{
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
-    RuntimeOverrides, ThermostatMode,
+    RuntimeOverrides, ThermostatMode, MAX_PASSES_PER_FRAME,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -33,7 +33,7 @@ use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::{preset_text, studio_window_title, UiLang};
 use crate::ui::inspect_overlay::{show_inspector, InspectAction};
-use crate::ui::palette::{show_help, show_palette, PaletteState};
+use crate::ui::palette::{show_help, show_palette, ModalFocusState, PaletteState};
 use crate::ui::panels::{self, DockSide, PanelId};
 use crate::ui::params_tab::show_params_tab;
 use crate::ui::presets_tab::show_presets_tab;
@@ -187,6 +187,7 @@ pub struct StudioApp {
     last_analytics_poll: Instant,
     last_inspect_poll: Instant,
     palette: PaletteState,
+    help_focus: ModalFocusState,
     studio_shot: PendingResult,
 
     gui_args: GuiArgs,
@@ -292,9 +293,13 @@ impl StudioApp {
             state.panels.apply_preset(layout.to_preset());
         }
         let mut palette = PaletteState::default();
+        let mut help_focus = ModalFocusState::default();
         match gui_args.ui_demo {
-            Some(UiDemo::Palette) => palette.open(),
-            Some(UiDemo::Help) => state.help_open = true,
+            Some(UiDemo::Palette) => palette.open(&cc.egui_ctx),
+            Some(UiDemo::Help) => {
+                state.help_open = true;
+                help_focus.on_open(&cc.egui_ctx);
+            }
             Some(UiDemo::Analytics) => state.right_tab = RightTab::Analytics,
             Some(UiDemo::Brush) => state.active_tool = InteractiveTool::Vortex,
             Some(UiDemo::Appearance) => state.right_tab = RightTab::Appearance,
@@ -378,6 +383,7 @@ impl StudioApp {
             last_analytics_poll: Instant::now(),
             last_inspect_poll: Instant::now(),
             palette,
+            help_focus,
             studio_shot: Arc::new(Mutex::new(None)),
             gui_args,
             screenshot_requested: false,
@@ -799,6 +805,8 @@ impl StudioApp {
                 msd: Some(self.analytics.msd_tracker.history()),
                 rdf: self.analytics.rdf.as_ref(),
                 annealing: self.state.annealing_enabled,
+                equilibration_discard: self.state.analytics.stats_discard as f64,
+                msd_fit_skip: self.state.analytics.msd_fit_skip as f64,
             })
             .and_then(|summary| save_summary_json(&path, &summary));
             match result {
@@ -1153,6 +1161,18 @@ impl StudioApp {
         if ctx.egui_wants_keyboard_input() || self.palette.open {
             return StudioAction::None;
         }
+        if self.state.help_open {
+            let close_help = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::Text(t) if t == "?"))
+            });
+            return if close_help {
+                StudioAction::ToggleHelp
+            } else {
+                StudioAction::None
+            };
+        }
         // A focused button takes Space itself (egui clicks it); don't toggle twice.
         let space_taken = ctx.memory(|m| m.focused().is_some());
         ctx.input(|i| {
@@ -1257,12 +1277,27 @@ impl StudioApp {
             StudioAction::ToggleRecording => self.toggle_recording(),
             StudioAction::OpenPalette => {
                 if self.palette.open {
-                    self.palette.close();
+                    self.palette.close(ctx);
                 } else {
-                    self.palette.open();
+                    if self.state.help_open {
+                        self.state.help_open = false;
+                        self.help_focus.on_close(ctx);
+                    }
+                    self.palette.open(ctx);
                 }
             }
-            StudioAction::ToggleHelp => self.state.help_open = !self.state.help_open,
+            StudioAction::ToggleHelp => {
+                if self.state.help_open {
+                    self.state.help_open = false;
+                    self.help_focus.on_close(ctx);
+                } else {
+                    if self.palette.open {
+                        self.palette.close(ctx);
+                    }
+                    self.state.help_open = true;
+                    self.help_focus.on_open(ctx);
+                }
+            }
             StudioAction::ToggleTransparency => {
                 self.state.glass.transparency = !self.state.glass.transparency;
             }
@@ -1497,7 +1532,7 @@ impl StudioApp {
             egui::Margin {
                 left: 14,
                 right: 14,
-                top: 15,
+                top: 26,
                 bottom: 12,
             },
             |ui| {
@@ -2038,7 +2073,12 @@ impl eframe::App for StudioApp {
             if self.state.annealing_enabled && self.state.annealing_stages_dirty {
                 self.sync_overrides_to_gpu();
             }
-            let passes = self.state.effective_config.simulation.passes_per_frame;
+            let passes = self
+                .state
+                .effective_config
+                .simulation
+                .passes_per_frame
+                .clamp(1, MAX_PASSES_PER_FRAME);
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.step(passes);
                 passes_executed = passes;
@@ -2179,18 +2219,31 @@ impl eframe::App for StudioApp {
             &ctx,
             &mut self.state.toasts,
             Pos2::new(status_rect.center().x, status_rect.top() - 10.0),
+            dt,
+            self.state.lang,
+            self.state.toast_prefs,
         );
 
-        // Esc closes an open overlay first; with none open it clears the selection.
+        // Esc closes an open overlay first, then active toasts, then clears the selection.
         let overlay_open = self.palette.open || self.state.help_open;
         let escape = ctx.input(|i| i.key_pressed(Key::Escape));
         let palette_action = show_palette(&ctx, screen, &mut self.palette, &self.state);
         action = action.or(palette_action);
         let lang = self.state.lang;
-        show_help(&ctx, screen, &mut self.state.help_open, lang);
+        show_help(
+            &ctx,
+            screen,
+            &mut self.state.help_open,
+            &mut self.help_focus,
+            lang,
+        );
         if escape && !overlay_open {
-            self.state.selected_orig_id = None;
-            self.state.follow_selected = false;
+            if !self.state.toasts.is_empty() {
+                self.state.toasts.clear();
+            } else {
+                self.state.selected_orig_id = None;
+                self.state.follow_selected = false;
+            }
         }
 
         self.apply_action(&ctx, action);
