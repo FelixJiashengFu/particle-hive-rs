@@ -2,34 +2,8 @@
 // Langevin BAOAB (B-A-O-A), or steepest-descent Minimize.
 // Updates AuxParticleGpu.unwrapped_local.xyz for exact MSD across periodic boundaries.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common/math_rng.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;
@@ -45,24 +19,6 @@ fn apply_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
     let oid = particles[id].p_meta.y;
     let cid = cluster_by_orig[oid];
     particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
-}
-
-fn pcg_hash(input: u32) -> u32 {
-    var state = input * 747796405u + 2891336453u;
-    var word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn rand_f32(seed: u32) -> f32 {
-    return f32(pcg_hash(seed)) / 4294967296.0;
-}
-
-fn rand_normal2(s0: u32, s1: u32) -> vec2<f32> {
-    let u1 = clamp(rand_f32(s0), 1e-6, 0.999999);
-    let u2 = rand_f32(s1);
-    let r = sqrt(-2.0 * log(u1));
-    let ang = 6.28318530718 * u2;
-    return vec2<f32>(r * cos(ang), r * sin(ang));
 }
 
 fn wrap_periodic(x: f32, size: f32) -> f32 {

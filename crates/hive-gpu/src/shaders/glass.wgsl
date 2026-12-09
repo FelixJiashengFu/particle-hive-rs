@@ -15,7 +15,9 @@
 // Colours are sRGB-encoded throughout, as in the kit; the output is converted to linear only
 // when the render target is an sRGB format.
 
-const MAX_SHAPES: u32 = 32u;
+// #include "common/generated_constants.wgsl"
+// #include "common/color_space.wgsl"
+
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 struct Globals {
@@ -40,7 +42,7 @@ struct Shape {
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
-@group(0) @binding(1) var<uniform> shapes: array<Shape, MAX_SHAPES>;
+@group(0) @binding(1) var<uniform> shapes: array<Shape, MAX_GLASS_SHAPES>;
 @group(0) @binding(2) var backdrop_tex: texture_2d<f32>;
 @group(0) @binding(3) var backdrop_samp: sampler;
 
@@ -59,7 +61,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         vec2<f32>(1.0, 0.0),
         vec2<f32>(1.0, 1.0),
     );
-    let s = shapes[min(iid, MAX_SHAPES - 1u)];
+    let s = shapes[min(iid, MAX_GLASS_SHAPES - 1u)];
     let reach = s.rect.zw + vec2<f32>(s.form.w);
     let lo = s.rect.xy - reach;
     let hi = s.rect.xy + reach;
@@ -138,16 +140,14 @@ fn to_target(c: vec4<f32>) -> vec4<f32> {
     // `c` is premultiplied sRGB; an sRGB target wants premultiplied linear.
     if (globals.params.x > 0.5 && c.a > 1e-5) {
         let straight = clamp(c.rgb / c.a, vec3<f32>(0.0), vec3<f32>(1.0));
-        let low = straight / 12.92;
-        let high = pow((straight + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-        return vec4<f32>(select(high, low, straight <= vec3<f32>(0.04045)) * c.a, c.a);
+        return vec4<f32>(srgb_to_linear(straight) * c.a, c.a);
     }
     return c;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let s = shapes[min(in.idx, MAX_SHAPES - 1u)];
+    let s = shapes[min(in.idx, MAX_GLASS_SHAPES - 1u)];
     let unit = max(s.form.z, 1e-3);
     let half = max(s.rect.zw / unit, vec2<f32>(1e-3));
     let radius = clamp(s.form.x / unit, 0.0, min(half.x, half.y));

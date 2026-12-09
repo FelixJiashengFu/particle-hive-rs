@@ -1,5 +1,6 @@
 pub mod config;
 pub mod cpu_sim;
+pub mod gpu_flags;
 pub mod gpu_types;
 pub mod init;
 pub mod potentials;

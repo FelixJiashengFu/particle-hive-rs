@@ -103,35 +103,35 @@ impl ComputePipelines {
 
         let sh_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("spatial_hash_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/spatial_hash.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::SPATIAL_HASH.into()),
         });
         let vh_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("verlet_half_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/verlet_half.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::VERLET_HALF.into()),
         });
         let lc_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("local_count_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/local_count.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::LOCAL_COUNT.into()),
         });
         let fs_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("forces_and_step_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/forces_and_step.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::FORCES_AND_STEP.into()),
         });
         let rd_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("reduce_stats_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/reduce_stats.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::REDUCE_STATS.into()),
         });
         let rx_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("reactions_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/reactions.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::REACTIONS.into()),
         });
         let cb_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("color_and_bonds_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/color_and_bonds.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::COLOR_AND_BONDS.into()),
         });
         let eb_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("extract_bonds_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/extract_bonds.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::EXTRACT_BONDS.into()),
         });
 
         let bgl_spatial_hash = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {

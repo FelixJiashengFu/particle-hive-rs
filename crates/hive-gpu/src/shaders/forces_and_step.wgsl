@@ -1,63 +1,10 @@
 // Evaluates all 9 pairwise potentials, true 3-body Stillinger-Weber, 5 external forces,
 // SoftWall WCA boundaries, and interactive mouse brush; integrates velocities and clamps force/velocity.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
-};
-
-struct SpeciesGpu {
-    color: vec4<f32>,
-    phys: vec4<f32>,
-    convert_meta: vec4<i32>,
-    convert_params: vec4<f32>,
-    gravity_vec: vec4<f32>,
-    electric_vec: vec4<f32>,
-    magnetic_vec: vec4<f32>,
-    vortex_params: vec4<f32>,
-    trap_params: vec4<f32>,
-};
-
-struct PairInteractionGpu {
-    p_meta: vec4<u32>,
-    lj_wca: vec4<f32>,
-    morse: vec4<f32>,
-    tersoff_a: vec4<f32>,
-    tersoff_b: vec4<f32>,
-    yukawa_harm: vec4<f32>,
-    harm_gauss: vec4<f32>,
-    mie_gauss: vec4<f32>,
-    buckingham: vec4<f32>,
-    sw_two: vec4<f32>,
-    sw_three: vec4<f32>,
-    sw_angle: vec4<f32>,
-    bond_params: vec4<f32>,
-    bond_color: vec4<f32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common/generated_constants.wgsl"
+// #include "common/math_rng.wgsl"
+// #include "common/grid_neighbors.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read> particles_in: array<ParticleGpu>;
@@ -69,64 +16,8 @@ struct PairInteractionGpu {
 @group(0) @binding(7) var<storage, read> pair_table: array<PairInteractionGpu>;
 @group(0) @binding(8) var<storage, read_write> virial_out: array<f32>;
 
-const PAIR_LENNARD_JONES: u32 = 1u;
-const PAIR_MORSE: u32 = 2u;
-const PAIR_TERSOFF_SIMPLE: u32 = 4u;
-const PAIR_YUKAWA: u32 = 8u;
-const PAIR_WCA: u32 = 16u;
-const PAIR_BUCKINGHAM: u32 = 32u;
-const PAIR_HARMONIC: u32 = 64u;
-const PAIR_MIE: u32 = 128u;
-const PAIR_GAUSSIAN: u32 = 256u;
-const PAIR_STILLINGER_WEBER: u32 = 512u;
-
-const INDIV_GRAVITY: u32 = 1u;
-const INDIV_ELECTRIC: u32 = 2u;
-const INDIV_MAGNETIC: u32 = 4u;
-const INDIV_VORTEX: u32 = 8u;
-const INDIV_HARMONIC_TRAP: u32 = 16u;
-
-fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
-}
-
 fn min_image(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let is_3d = uniforms.counts.z != 0u;
-    let boundary = uniforms.counts.w;
-    var dr = a - b;
-    if (!is_3d) {
-        dr.z = 0.0;
-    }
-    if (boundary == 0u) {
-        let bx = max(uniforms.box_size.x, 1e-3);
-        let by = max(uniforms.box_size.y, 1e-3);
-        dr.x -= round(dr.x / bx) * bx;
-        dr.y -= round(dr.y / by) * by;
-        if (is_3d) {
-            let bz = max(uniforms.box_size.z, 1e-3);
-            dr.z -= round(dr.z / bz) * bz;
-        }
-    }
-    return dr;
-}
-
-fn pcg_hash(input: u32) -> u32 {
-    var state = input * 747796405u + 2891336453u;
-    var word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn rand_f32(seed: u32) -> f32 {
-    return f32(pcg_hash(seed)) / 4294967296.0;
-}
-
-fn rand_normal2(s0: u32, s1: u32) -> vec2<f32> {
-    let u1 = clamp(rand_f32(s0), 1e-6, 0.999999);
-    let u2 = rand_f32(s1);
-    let r = sqrt(-2.0 * log(u1));
-    let ang = 6.28318530718 * u2;
-    return vec2<f32>(r * cos(ang), r * sin(ang));
+    return min_image_delta(a, b, uniforms.box_size.xyz, uniforms.counts.w, uniforms.counts.z != 0u);
 }
 
 fn tersoff_cutoff(r: f32, cutoff_r: f32, cutoff_d: f32) -> vec2<f32> {
@@ -427,9 +318,11 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     let is_3d = uniforms.counts.z != 0u;
     let boundary = uniforms.counts.w;
     let num_species = max(uniforms.counts.y, 1u);
-    let nx = max(uniforms.grid_cells.x, 1u);
-    let ny = max(uniforms.grid_cells.y, 1u);
-    let nz = max(uniforms.grid_cells.z, 1u);
+    let grid_cells = vec3<u32>(
+        max(uniforms.grid_cells.x, 1u),
+        max(uniforms.grid_cells.y, 1u),
+        max(uniforms.grid_cells.z, 1u),
+    );
     let g = max(uniforms.box_size.w, 1e-3);
     let max_f = max(uniforms.step_params.z, 100.0);
     let sw_enabled = uniforms.flags.y != 0u;
@@ -438,16 +331,8 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     let vel_i = p_i.vel_inv_mass.xyz;
     let type_i = p_i.p_meta.x;
 
-    let cx = clamp(i32(floor(pos_i.x / g)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(pos_i.y / g)), 0, i32(ny) - 1);
-    let cz = select(0, clamp(i32(floor(pos_i.z / g)), 0, i32(nz) - 1), is_3d);
-
-    let dx_min = select(-1, 0, boundary == 0u && nx < 3u);
-    let dx_max = select(1, i32(nx) - 1, boundary == 0u && nx < 3u);
-    let dy_min = select(-1, 0, boundary == 0u && ny < 3u);
-    let dy_max = select(1, i32(ny) - 1, boundary == 0u && ny < 3u);
-    let dz_min = select(0, select(-1, 0, boundary == 0u && nz < 3u), is_3d);
-    let dz_max = select(0, select(1, i32(nz) - 1, boundary == 0u && nz < 3u), is_3d);
+    let cell = grid_cell_coord(pos_i, grid_cells, g, is_3d);
+    let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
     var total_force = vec3<f32>(0.0, 0.0, 0.0);
     var total_pe = 0.0;
@@ -460,23 +345,16 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     var sw_type_j: array<u32, 32>;
     var sw_count = 0u;
 
-    for (var dz = dz_min; dz <= dz_max; dz += 1) {
-        var ncz = cz + dz;
-        if (is_3d) {
-            if (boundary == 0u) { ncz = wrap_i32(ncz, i32(nz)); }
-            else if (ncz < 0 || ncz >= i32(nz)) { continue; }
-        } else {
-            ncz = 0;
-        }
-        for (var dy = dy_min; dy <= dy_max; dy += 1) {
-            var ncy = cy + dy;
-            if (boundary == 0u) { ncy = wrap_i32(ncy, i32(ny)); }
-            else if (ncy < 0 || ncy >= i32(ny)) { continue; }
-            for (var dx = dx_min; dx <= dx_max; dx += 1) {
-                var ncx = cx + dx;
-                if (boundary == 0u) { ncx = wrap_i32(ncx, i32(nx)); }
-                else if (ncx < 0 || ncx >= i32(nx)) { continue; }
-                let cid = (u32(ncz) * ny + u32(ncy)) * nx + u32(ncx);
+    for (var dz = nr.min_off.z; dz <= nr.max_off.z; dz += 1) {
+        let ncz = select(0, grid_resolve_axis(cell.z + dz, grid_cells.z, boundary), is_3d);
+        if (ncz < 0) { continue; }
+        for (var dy = nr.min_off.y; dy <= nr.max_off.y; dy += 1) {
+            let ncy = grid_resolve_axis(cell.y + dy, grid_cells.y, boundary);
+            if (ncy < 0) { continue; }
+            for (var dx = nr.min_off.x; dx <= nr.max_off.x; dx += 1) {
+                let ncx = grid_resolve_axis(cell.x + dx, grid_cells.x, boundary);
+                if (ncx < 0) { continue; }
+                let cid = grid_cell_id(vec3<i32>(ncx, ncy, ncz), grid_cells);
                 let start = cell_offsets[cid];
                 let end = start + cell_counts[cid];
                 for (var j = start; j < end; j += 1u) {
@@ -538,27 +416,18 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
             let sw_cut = entry_ji.sw_two.z * max(entry_ji.sw_two.y, 1e-4);
             let u_vec = -sw_u[a]; // pos_id - pos_j
 
-            let jcx = clamp(i32(floor(pos_j.x / g)), 0, i32(nx) - 1);
-            let jcy = clamp(i32(floor(pos_j.y / g)), 0, i32(ny) - 1);
-            let jcz = select(0, clamp(i32(floor(pos_j.z / g)), 0, i32(nz) - 1), is_3d);
+            let jcell = grid_cell_coord(pos_j, grid_cells, g, is_3d);
 
-            for (var dz = dz_min; dz <= dz_max; dz += 1) {
-                var ncz = jcz + dz;
-                if (is_3d) {
-                    if (boundary == 0u) { ncz = wrap_i32(ncz, i32(nz)); }
-                    else if (ncz < 0 || ncz >= i32(nz)) { continue; }
-                } else {
-                    ncz = 0;
-                }
-                for (var dy = dy_min; dy <= dy_max; dy += 1) {
-                    var ncy = jcy + dy;
-                    if (boundary == 0u) { ncy = wrap_i32(ncy, i32(ny)); }
-                    else if (ncy < 0 || ncy >= i32(ny)) { continue; }
-                    for (var dx = dx_min; dx <= dx_max; dx += 1) {
-                        var ncx = jcx + dx;
-                        if (boundary == 0u) { ncx = wrap_i32(ncx, i32(nx)); }
-                        else if (ncx < 0 || ncx >= i32(nx)) { continue; }
-                        let cid = (u32(ncz) * ny + u32(ncy)) * nx + u32(ncx);
+            for (var dz = nr.min_off.z; dz <= nr.max_off.z; dz += 1) {
+                let ncz = select(0, grid_resolve_axis(jcell.z + dz, grid_cells.z, boundary), is_3d);
+                if (ncz < 0) { continue; }
+                for (var dy = nr.min_off.y; dy <= nr.max_off.y; dy += 1) {
+                    let ncy = grid_resolve_axis(jcell.y + dy, grid_cells.y, boundary);
+                    if (ncy < 0) { continue; }
+                    for (var dx = nr.min_off.x; dx <= nr.max_off.x; dx += 1) {
+                        let ncx = grid_resolve_axis(jcell.x + dx, grid_cells.x, boundary);
+                        if (ncx < 0) { continue; }
+                        let cid = grid_cell_id(vec3<i32>(ncx, ncy, ncz), grid_cells);
                         let start = cell_offsets[cid];
                         let end = start + cell_counts[cid];
                         for (var m = start; m < end; m += 1u) {

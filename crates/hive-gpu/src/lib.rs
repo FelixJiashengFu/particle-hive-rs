@@ -4,6 +4,9 @@ pub mod engine;
 pub mod glass;
 pub mod prefix_sum;
 pub mod renderer;
+#[allow(dead_code)]
+pub(crate) mod shader_data;
+pub mod shaders;
 pub mod types;
 
 pub use camera::{Camera3D, CameraPreset, Ray};
