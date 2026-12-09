@@ -30,7 +30,9 @@ jobs:
             platform: windows-x86_64
             archive_ext: zip
             bin_name: particle-hive-rs.exe
-          - os: ubuntu-latest
+          # Pinned: a binary needs the glibc of the system it was built on or newer, and
+          # `ubuntu-latest` moved to a glibc (2.43) that current LTS distributions lack.
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
             platform: linux-x86_64
             archive_ext: tar.gz
@@ -75,6 +77,21 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release -p hive-app --target ${{ matrix.target }}
+
+      - name: Check the Linux binary runs on glibc 2.39 (Ubuntu 24.04 LTS)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          NEED=$(objdump -T "$BIN" | grep -o 'GLIBC_2\.[0-9]*' | sort -t. -k2 -n -u | tail -1)
+          echo "Highest glibc symbol version required: ${NEED}"
+          MINOR=${NEED#GLIBC_2.}
+          if [ "$MINOR" -gt 39 ]; then
+            echo "::error::The Linux binary needs ${NEED}; it would not run on Ubuntu 24.04 LTS"
+            exit 1
+          fi
+          "$BIN" --version
 
       - name: Package Windows archive
         if: runner.os == 'Windows'
@@ -145,6 +162,11 @@ jobs:
           TAG="${{ inputs.tag }}"
           if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
           export TAG
+          # A version's own notes, when the repository has them, win over the generic template.
+          if [ -f "docs/release-notes/${TAG}.md" ]; then
+            cp "docs/release-notes/${TAG}.md" release-notes.md
+            exit 0
+          fi
           python3 - <<'PY'
           import os, textwrap
           tag = os.environ["TAG"]

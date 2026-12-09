@@ -26,7 +26,7 @@
 | **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-windows-x86_64.zip) |
 | **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-aarch64.tar.gz) |
 | **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.3.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-linux-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.3.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-linux-x86_64.tar.gz) |
 | **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/SHA256SUMS.txt) |
 
 **解压即运行：**
@@ -534,6 +534,7 @@ bond_rules:
 **主题、停靠与统计。** `hive-gpu` 的背景通道新增 `SceneBackground::Styled`：三段渐变、柔光与 13 种程序化图案（网格、亚麻、纸纹、大理石、木纹、水磨石、炭笔、星空、烛光、雨痕、薄雾、落日、留白），并加抖动去色带。`hive-app` 新增 30 款主题（`ui/themes.rs`）及运行时读取的浅色 / 深色调色板、随主题着色的玻璃材质、外观页（`ui/appearance_tab.rs`）、停靠几何与交互（`ui/panels.rs`：四边停靠或悬浮、同侧分屏、边缘调整、落点预览、甩动收起、边缘标签、预设布局），以及空闲区域之间的相机重取景（`Camera3D::reframe_region`）。`hive-analytics` 新增 `stats.rs`：块平均标准误差、漂移检验、热容、MSD 拟合与反常指数、`g(r)` 配位壳与配位数、`S(q)`、密度剖面与分离度。分析页新增统计摘要卡片（可复制为 Markdown 表格）、拟合线与配位壳标记、`S(q)`、密度剖面、$`\psi_6`$/$`q_6`$ 时间曲线与快速跳转标签。命令行：`gui --theme / --layout`、`render --theme`、`themes`。
 
 **问题修复。**
+- *Linux 安装包需要 glibc 2.43*（由最新的构建机编译），在 Ubuntu 24.04 LTS 等当前主流发行版上无法启动；现改在 Ubuntu 24.04 上编译（glibc ≥ 2.39），发布工作流会自动检查这一要求。
 - *`--fresh` 并不“干净”：* 即使加了 `--fresh`，eframe 仍会恢复 egui 自身保存的记忆（滚动位置、弹出层），自动化运行还会覆盖它；现在全新与自动化会话既不读取也不写入。
 - *导出的场景 PNG 与录制帧偏离中心：* 相机取景在面板留出的空白区域内，而没有面板的图片并不需要这样；导出时现在会重新居中。
 - *短历史中启动瞬变仍压扁热力学曲线*（瞬变样本超过 2% 时）；稳健纵轴现在在前 1/4 样本远离其余样本时将其忽略。
