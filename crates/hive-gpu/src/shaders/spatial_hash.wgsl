@@ -11,11 +11,6 @@ struct SimUniformsGpu {
     wall_cutoff: vec4<f32>,
     brush_pos: vec4<f32>,
     brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
 };
 
 struct ParticleGpu {
