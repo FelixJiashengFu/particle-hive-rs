@@ -1108,8 +1108,8 @@ impl CpuSimulation {
         }
 
         // 2. Spontaneous per-species `convertTo` (skip particles claimed by pair reactions)
-        for i in 0..n {
-            if claimed[i] {
+        for (i, &is_claimed) in claimed.iter().enumerate().take(n) {
+            if is_claimed {
                 continue;
             }
             let ti = self.particles[i].meta[0] as usize;
