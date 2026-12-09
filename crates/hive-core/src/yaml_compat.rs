@@ -740,14 +740,15 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     } else {
         1.0
     };
-    let raw_nx = (bx / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
-    let raw_ny = (by / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64;
+    let min_grid = cfg.simulation.min_grid_size.max(1e-3);
+    let raw_nx = (bx / min_grid).ceil().max(1.0) as u64;
+    let raw_ny = (by / min_grid).ceil().max(1.0) as u64;
     let raw_nz = if is_3d {
-        (bz / cfg.simulation.min_grid_size.max(1e-3)).ceil() as u64
+        (bz / min_grid).ceil().max(1.0) as u64
     } else {
         1
     };
-    if raw_nx * raw_ny * raw_nz > MAX_GRID_CELLS as u64 {
+    if raw_nx.saturating_mul(raw_ny).saturating_mul(raw_nz) > MAX_GRID_CELLS as u64 {
         let eff = cfg.effective_grid_size();
         msgs.push(ValidationMessage {
             level: ValidationLevel::Info,

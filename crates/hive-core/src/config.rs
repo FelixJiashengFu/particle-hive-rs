@@ -684,15 +684,49 @@ impl SimulationConfig {
             [nx, ny, nz]
         };
 
+        let total = |c: [u32; 3]| -> u128 { c[0] as u128 * c[1] as u128 * c[2] as u128 };
+        let max_cells = MAX_GRID_CELLS as u128;
+
+        let scale_for_raw = |cell_size: f32| -> f64 {
+            let raw_nx = (bx as f64 / cell_size as f64).ceil().max(1.0);
+            let raw_ny = (by as f64 / cell_size as f64).ceil().max(1.0);
+            let raw_nz = if is_3d {
+                (bz as f64 / cell_size as f64).ceil().max(1.0)
+            } else {
+                1.0
+            };
+            let ratio = (raw_nx * raw_ny * raw_nz) / MAX_GRID_CELLS as f64;
+            let active_dims =
+                (raw_nx > 1.0) as u32 + (raw_ny > 1.0) as u32 + (is_3d && raw_nz > 1.0) as u32;
+            match active_dims {
+                3 => ratio.cbrt(),
+                2 => ratio.sqrt(),
+                _ => ratio,
+            }
+        };
+
         let mut cells = compute_cells(g);
-        let total = |c: [u32; 3]| -> u64 { c[0] as u64 * c[1] as u64 * c[2] as u64 };
-        if total(cells) > MAX_GRID_CELLS as u64 {
-            let ratio = total(cells) as f64 / MAX_GRID_CELLS as f64;
-            let scale = if is_3d { ratio.cbrt() } else { ratio.sqrt() };
-            g = (g as f64 * scale * 1.002) as f32;
+        if total(cells) > max_cells {
+            let scale = scale_for_raw(g);
+            let next_g = (g as f64 * scale * 1.002) as f32;
+            if next_g.is_finite() && next_g > g {
+                g = next_g;
+            } else if !next_g.is_finite() {
+                g = f32::MAX;
+            }
             cells = compute_cells(g);
-            while total(cells) > MAX_GRID_CELLS as u64 {
-                g *= 1.02;
+            while total(cells) > max_cells {
+                let step_scale = scale_for_raw(g).max(1.02);
+                let candidate = (g as f64 * step_scale) as f32;
+                if !candidate.is_finite() || candidate <= g {
+                    g = f32::MAX;
+                    cells = compute_cells(g);
+                    if total(cells) > max_cells {
+                        cells = [1, 1, 1];
+                    }
+                    break;
+                }
+                g = candidate;
                 cells = compute_cells(g);
             }
         }
