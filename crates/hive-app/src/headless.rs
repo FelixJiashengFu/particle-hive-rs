@@ -1,19 +1,25 @@
+use std::fs;
+use std::path::Path;
 use std::time::Instant;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
-    MsdTracker, OrderMetrics, ThermoHistory,
+    compute_order_metrics, compute_thermo, dbscan_clusters, density_profile, synthesize,
+    thermo_summary, ClusterOptions, ClusterResult, DensityProfile, DiffusionFit, Ensemble,
+    MsdTracker, OrderMetrics, ResearchSynthesisReport, SynthesisInput, SynthesisProvenance,
+    SynthesisThresholds, ThermoHistory, ThermoPoint, ThermoSummary,
 };
 use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer, VisualOptions};
 
 use crate::cli::{
-    BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs, RunArgs,
+    BackendChoice, BenchArgs, CameraPresetChoice, ColorModeChoice, RenderArgs, ReportFormat,
+    RunArgs, SynthesizeArgs,
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::export_helpers::{
-    build_summary_json, save_summary_json, save_thermo_csv, save_xyz, SummaryContext,
+    build_summary_and_report, save_summary_json, save_synthesis_json, save_synthesis_markdown,
+    save_thermo_csv, save_xyz, SummaryContext, EXPORT_DENSITY_BINS,
 };
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
@@ -103,14 +109,21 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
 
     let mut history = ThermoHistory::new(4096);
     let mut msd = MsdTracker::new();
-    let need_thermo_series = args.out_csv.is_some() || args.out_json.is_some();
+    let need_summary = args.out_json.is_some() || args.out_report.is_some();
+    let need_thermo_series = args.out_csv.is_some() || need_summary;
     let xyz_stride = args.xyz_every.filter(|&k| k > 0);
     let mut last_xyz_step: Option<u64> = None;
+    let energy_ref_step = 200u64.min(args.steps / 5);
+    let mut energy_reference: Option<f64> = None;
 
     if need_thermo_series || xyz_stride.is_some() {
         let snap0 = sim.snapshot();
         if need_thermo_series {
-            history.push(compute_thermo(&snap0, &cfg, sim.virial()));
+            let pt0 = compute_thermo(&snap0, &cfg, sim.virial());
+            if energy_reference.is_none() && snap0.step >= energy_ref_step {
+                energy_reference = Some(pt0.total_energy as f64);
+            }
+            history.push(pt0);
             msd.sample(&snap0);
         }
         if xyz_stride.is_some() {
@@ -141,7 +154,11 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if need_snap {
             let snap = sim.snapshot();
             if need_thermo_series {
-                history.push(compute_thermo(&snap, &cfg, sim.virial()));
+                let pt = compute_thermo(&snap, &cfg, sim.virial());
+                if energy_reference.is_none() && snap.step >= energy_ref_step {
+                    energy_reference = Some(pt.total_energy as f64);
+                }
+                history.push(pt);
                 msd.sample(&snap);
             }
             if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
@@ -156,6 +173,28 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let final_snap = sim.snapshot();
     let final_virial = sim.virial();
     let wall_secs = t0.elapsed().as_secs_f64();
+
+    if need_thermo_series
+        && history
+            .latest()
+            .is_none_or(|latest| latest.step != final_snap.step)
+    {
+        let pt = compute_thermo(&final_snap, &cfg, final_virial);
+        if energy_reference.is_none() {
+            energy_reference = Some(pt.total_energy as f64);
+        }
+        history.push(pt);
+        msd.sample(&final_snap);
+    }
+
+    let energy_drift = energy_reference.and_then(|e0| {
+        let e = history.latest()?.total_energy as f64;
+        if e.is_finite() && e0.is_finite() && e0.abs() >= 1e-6 {
+            Some((e - e0) / e0.abs())
+        } else {
+            None
+        }
+    });
 
     if let Some(xyz_path) = &args.out_xyz {
         if last_xyz_step != Some(final_snap.step) {
@@ -175,7 +214,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let mut computed_order: Option<OrderMetrics> = None;
     let mut computed_clusters: Option<ClusterResult> = None;
 
-    if let Some(json_path) = &args.out_json {
+    if need_summary {
         let ord = compute_order_metrics(&final_snap, None);
         let cl = dbscan_clusters(
             &final_snap,
@@ -192,7 +231,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 .fold(f32::INFINITY, f32::min);
             hive_analytics::compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
         });
-        let summary = build_summary_json(&SummaryContext {
+        let dens = density_profile(&final_snap, 0, EXPORT_DENSITY_BINS);
+        let (summary, report) = build_summary_and_report(&SummaryContext {
             config: &cfg,
             snapshot: &final_snap,
             history: &history,
@@ -201,12 +241,23 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             clusters: Some(&cl),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
-            msd: None,
+            msd: Some(msd.history()),
             rdf: rdf.as_ref(),
+            density_profile: dens.as_ref(),
+            energy_drift,
             annealing: !cfg.annealing.is_empty(),
         });
-        save_summary_json(json_path, &summary)?;
-        println!("Wrote Summary JSON: {}", json_path.display());
+        if let Some(json_path) = &args.out_json {
+            save_summary_json(json_path, &summary)?;
+            println!("Wrote Summary JSON: {}", json_path.display());
+        }
+        if let Some(report_path) = &args.out_report {
+            match args.report_format {
+                ReportFormat::Md => save_synthesis_markdown(report_path, &report)?,
+                ReportFormat::Json => save_synthesis_json(report_path, &report)?,
+            }
+            println!("Wrote Synthesis Report: {}", report_path.display());
+        }
         computed_order = Some(ord);
         computed_clusters = Some(cl);
     }
@@ -262,6 +313,192 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         latest.total_energy
     );
     Ok(())
+}
+
+/// Executes the `synthesize` subcommand on an exported summary JSON or thermo CSV file.
+pub fn cmd_synthesize(args: SynthesizeArgs) -> Result<()> {
+    let raw = fs::read_to_string(&args.input)
+        .with_context(|| format!("failed to read {}", args.input.display()))?;
+    let trimmed = raw.trim_start();
+    let is_json = args
+        .input
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        || trimmed.starts_with('{');
+
+    let report = if is_json {
+        synthesize_from_summary_json(&args.input, &raw)?
+    } else {
+        synthesize_from_thermo_csv(&args.input, &raw, args.discard)?
+    };
+
+    if let Some(out_path) = &args.out {
+        match args.format {
+            ReportFormat::Md => save_synthesis_markdown(out_path, &report)?,
+            ReportFormat::Json => save_synthesis_json(out_path, &report)?,
+        }
+        println!("Wrote Synthesis Report: {}", out_path.display());
+    } else {
+        match args.format {
+            ReportFormat::Md => print!("{}", report.to_markdown()),
+            ReportFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+        }
+    }
+    Ok(())
+}
+
+fn synthesize_from_summary_json(path: &Path, raw: &str) -> Result<ResearchSynthesisReport> {
+    let v: serde_json::Value = serde_json::from_str(raw)
+        .with_context(|| format!("failed to parse JSON from {}", path.display()))?;
+
+    let stats = v.get("statistics");
+    let ensemble = stats
+        .and_then(|s| s.get("ensemble"))
+        .and_then(|e| serde_json::from_value::<Ensemble>(e.clone()).ok())
+        .unwrap_or(Ensemble::Nvt);
+    let canonical = stats
+        .and_then(|s| s.get("canonical_fluctuations"))
+        .and_then(|b| b.as_bool())
+        .unwrap_or(ensemble == Ensemble::Nve);
+    let discard = stats
+        .and_then(|s| s.get("equilibration_discard"))
+        .and_then(|d| d.as_f64())
+        .unwrap_or(0.2);
+
+    let thermo: Option<ThermoSummary> = stats
+        .and_then(|s| s.get("thermo"))
+        .filter(|x| !x.is_null())
+        .and_then(|x| serde_json::from_value(x.clone()).ok());
+    let diffusion: Option<DiffusionFit> = stats
+        .and_then(|s| s.get("diffusion"))
+        .filter(|x| !x.is_null())
+        .and_then(|x| serde_json::from_value(x.clone()).ok());
+    let sq_peak = stats
+        .and_then(|s| s.get("structure_factor_peak"))
+        .and_then(|p| Some((p.get("q")?.as_f64()?, p.get("s")?.as_f64()?)));
+    let density: Option<DensityProfile> = v
+        .get("density_profile")
+        .filter(|x| !x.is_null())
+        .and_then(|x| serde_json::from_value(x.clone()).ok());
+    let energy_drift = v.get("energy_drift").and_then(|x| x.as_f64());
+
+    let order = v.get("order_parameters").map(|o| OrderMetrics {
+        psi4_global: o.get("psi4_global").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        psi6_global: o.get("psi6_global").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        q4_global: o.get("q4_global").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        q6_global: o.get("q6_global").and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+        per_particle_psi4: Vec::new(),
+        per_particle_psi6: Vec::new(),
+        per_particle_q4: Vec::new(),
+        per_particle_q6: Vec::new(),
+    });
+
+    let provenance = SynthesisProvenance {
+        simulation_name: v
+            .get("name")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Imported Run")
+            .to_string(),
+        backend: v
+            .get("backend")
+            .and_then(|x| x.as_str())
+            .unwrap_or("unknown")
+            .to_string(),
+        step: v.get("step").and_then(|x| x.as_u64()).unwrap_or(0),
+        sim_time: v.get("sim_time").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        particle_count: v
+            .get("particle_count")
+            .and_then(|x| x.as_u64())
+            .unwrap_or(0) as usize,
+        is_3d: v.get("is_3d").and_then(|x| x.as_bool()).unwrap_or(false),
+        ensemble,
+        canonical_fluctuations: canonical,
+        equilibration_discard: discard,
+        source: path.display().to_string(),
+    };
+
+    Ok(synthesize(&SynthesisInput {
+        provenance,
+        thermo_summary: thermo.as_ref(),
+        diffusion: diffusion.as_ref(),
+        structure_factor_peak: sq_peak,
+        order: order.as_ref(),
+        density_profile: density.as_ref(),
+        energy_drift,
+        thresholds: SynthesisThresholds::default(),
+    }))
+}
+
+fn synthesize_from_thermo_csv(
+    path: &Path,
+    raw: &str,
+    discard: f64,
+) -> Result<ResearchSynthesisReport> {
+    let mut points = Vec::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || (idx == 0 && line.starts_with("step,")) {
+            continue;
+        }
+        let cols: Vec<&str> = line.split(',').collect();
+        if cols.len() < 8 {
+            continue;
+        }
+        let step: u64 = cols[0].trim().parse().unwrap_or(idx as u64);
+        let time: f64 = cols[1].trim().parse().unwrap_or(0.0);
+        let ke: f32 = cols[2].trim().parse().unwrap_or(0.0);
+        let pe: f32 = cols[3].trim().parse().unwrap_or(0.0);
+        let etot: f32 = cols[4].trim().parse().unwrap_or(0.0);
+        let temp: f32 = cols[5].trim().parse().unwrap_or(0.0);
+        let msqv: f32 = cols[6].trim().parse().unwrap_or(0.0);
+        let pressure: f32 = cols[7].trim().parse().unwrap_or(0.0);
+        points.push(ThermoPoint {
+            step,
+            time,
+            kinetic_energy: ke,
+            potential_energy: pe,
+            total_energy: etot,
+            temperature: temp,
+            msqv,
+            pressure,
+            per_species_msqv: Vec::new(),
+        });
+    }
+
+    if points.is_empty() {
+        bail!("no valid thermodynamic rows found in {}", path.display());
+    }
+
+    let last = points.last().unwrap();
+    let thermo = thermo_summary(&points, 1, false, Ensemble::Nvt, discard);
+    let provenance = SynthesisProvenance {
+        simulation_name: path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Thermo CSV")
+            .to_string(),
+        backend: "csv".to_string(),
+        step: last.step,
+        sim_time: last.time,
+        particle_count: 0,
+        is_3d: false,
+        ensemble: Ensemble::Nvt,
+        canonical_fluctuations: true,
+        equilibration_discard: discard,
+        source: path.display().to_string(),
+    };
+
+    Ok(synthesize(&SynthesisInput {
+        provenance,
+        thermo_summary: thermo.as_ref(),
+        diffusion: None,
+        structure_factor_peak: None,
+        order: None,
+        density_profile: None,
+        energy_drift: None,
+        thresholds: SynthesisThresholds::default(),
+    }))
 }
 
 /// Executes the `bench` subcommand across one or more particle counts.
@@ -429,6 +666,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::cli::{ColorModeChoice, ColormapChoice};
 
     #[test]
@@ -441,5 +679,85 @@ mod tests {
             let gpu_c = c.to_gpu();
             assert_eq!(gpu_c.label(), c.label());
         }
+    }
+
+    #[test]
+    fn headless_run_exports_synthesis_and_offline_synthesize_reproduces_it() {
+        let dir = std::env::temp_dir().join(format!("hive_headless_synth_{}", std::process::id()));
+        let json_path = dir.join("summary.json");
+        let csv_path = dir.join("thermo.csv");
+        let report_path = dir.join("report.md");
+        let resynth_md = dir.join("resynth.md");
+        let resynth_json = dir.join("resynth.json");
+        let csv_report = dir.join("csv_report.md");
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            steps: 120,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: Some(csv_path.clone()),
+            out_json: Some(json_path.clone()),
+            out_report: Some(report_path.clone()),
+            report_format: ReportFormat::Md,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+        })
+        .expect("headless run");
+
+        let summary_raw = fs::read_to_string(&json_path).expect("read summary json");
+        let summary: serde_json::Value =
+            serde_json::from_str(&summary_raw).expect("parse summary json");
+        assert!(summary["statistics"]["diffusion"].is_object());
+        assert!(summary["density_profile"].is_object());
+        assert!(summary["energy_drift"].is_number());
+        assert_eq!(
+            summary["synthesis"]["schema_version"],
+            hive_analytics::SYNTHESIS_SCHEMA_VERSION
+        );
+        let run_md = fs::read_to_string(&report_path).expect("read report md");
+        assert!(run_md.contains("# Research Synthesis Report:"));
+        assert!(run_md.contains("## Diagnostic Criteria"));
+
+        cmd_synthesize(SynthesizeArgs {
+            input: json_path.clone(),
+            out: Some(resynth_md.clone()),
+            format: ReportFormat::Md,
+            discard: 0.2,
+        })
+        .expect("synthesize from json -> md");
+        let offline_md = fs::read_to_string(&resynth_md).expect("read resynth md");
+        assert!(offline_md.contains("## Diagnostic Criteria"));
+
+        cmd_synthesize(SynthesizeArgs {
+            input: json_path.clone(),
+            out: Some(resynth_json.clone()),
+            format: ReportFormat::Json,
+            discard: 0.2,
+        })
+        .expect("synthesize from json -> json");
+        let offline_report: ResearchSynthesisReport =
+            serde_json::from_str(&fs::read_to_string(&resynth_json).unwrap())
+                .expect("parse offline report");
+        let run_report: ResearchSynthesisReport =
+            serde_json::from_value(summary["synthesis"].clone()).expect("parse embedded report");
+        assert_eq!(offline_report.overall_verdict, run_report.overall_verdict);
+        assert_eq!(offline_report.criteria, run_report.criteria);
+
+        cmd_synthesize(SynthesizeArgs {
+            input: csv_path.clone(),
+            out: Some(csv_report.clone()),
+            format: ReportFormat::Md,
+            discard: 0.2,
+        })
+        .expect("synthesize from csv -> md");
+        let csv_md = fs::read_to_string(&csv_report).expect("read csv report");
+        assert!(csv_md.contains("## Thermodynamic Summary"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

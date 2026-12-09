@@ -742,7 +742,7 @@ pub fn show_status_bar(
                     ui.label(mono(format!("T {temp:.3}")));
                 }
                 if let Some(drift) = t.energy_drift {
-                    let col = if drift.abs() < 0.01 {
+                    let col = if hive_analytics::is_nve_energy_conserved(drift) {
                         emerald()
                     } else {
                         amber()

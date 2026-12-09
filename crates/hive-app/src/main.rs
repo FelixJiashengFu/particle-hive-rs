@@ -37,6 +37,7 @@ fn main() -> anyhow::Result<()> {
             StudioApp::launch(loaded, gui_args, lang)
         }
         Some(Command::Run(args)) => headless::cmd_run(args),
+        Some(Command::Synthesize(args)) => headless::cmd_synthesize(args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),

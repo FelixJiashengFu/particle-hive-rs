@@ -2,9 +2,12 @@ use std::path::Path;
 
 use anyhow::Result;
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, diffusion_fit, number_density, rdf_shells,
-    structure_factor, thermo_summary, write_clusters_csv, write_extended_xyz, write_summary_json,
-    write_thermo_csv, ClusterResult, MsdPoint, OrderMetrics, RdfResult, ThermoHistory,
+    compute_order_metrics, compute_thermo, density_profile, diffusion_fit, ensemble_of,
+    number_density, rdf_shells, structure_factor, synthesize, thermo_summary, write_clusters_csv,
+    write_extended_xyz, write_summary_json, write_synthesis_json, write_synthesis_markdown,
+    write_thermo_csv, ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult,
+    ResearchSynthesisReport, SynthesisInput, SynthesisProvenance, SynthesisThresholds,
+    ThermoHistory,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use serde_json::json;
@@ -23,6 +26,10 @@ pub struct SummaryContext<'a> {
     pub msd: Option<&'a [MsdPoint]>,
     /// `g(r)` for the shell analysis and `S(q)`.
     pub rdf: Option<&'a RdfResult>,
+    /// Slab density profile along one axis (computed on demand when `None`).
+    pub density_profile: Option<&'a DensityProfile>,
+    /// Relative NVE total energy drift `(E - E_0) / |E_0|`, when tracked.
+    pub energy_drift: Option<f64>,
     /// An annealing schedule ran (fluctuations are then not canonical).
     pub annealing: bool,
 }
@@ -30,8 +37,13 @@ pub struct SummaryContext<'a> {
 /// Share of the history treated as equilibration in exported statistics.
 pub const EXPORT_DISCARD: f64 = 0.2;
 
-/// Builds a rich structured JSON summary combining config metadata, thermodynamics, order metrics, and clustering.
-pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
+/// Default slab count for exported density profiles when computed on demand.
+pub const EXPORT_DENSITY_BINS: usize = 32;
+
+/// Builds both the structured summary JSON and the typed [`ResearchSynthesisReport`].
+pub fn build_summary_and_report(
+    ctx: &SummaryContext<'_>,
+) -> (serde_json::Value, ResearchSynthesisReport) {
     let latest_thermo = ctx
         .history
         .latest()
@@ -44,7 +56,7 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .unwrap_or_else(|| compute_order_metrics(ctx.snapshot, None));
 
     let is_3d = ctx.snapshot.is_3d;
-    let (ensemble, canonical) = crate::ui::analytics_tab::ensemble_of(ctx.config, ctx.annealing);
+    let (ensemble, canonical) = ensemble_of(ctx.config, ctx.annealing);
     let thermo_stats = thermo_summary(
         ctx.history.points(),
         ctx.snapshot.len(),
@@ -61,8 +73,34 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .rdf
         .and_then(|r| structure_factor(&r.r_bins, &r.total_gr, rho, is_3d, 140))
         .and_then(|sq| sq.peak);
+    let computed_density = ctx
+        .density_profile
+        .cloned()
+        .or_else(|| density_profile(ctx.snapshot, 0, EXPORT_DENSITY_BINS));
 
-    json!({
+    let report = synthesize(&SynthesisInput {
+        provenance: SynthesisProvenance {
+            simulation_name: ctx.config.name.clone(),
+            backend: ctx.backend.to_string(),
+            step: ctx.snapshot.step,
+            sim_time: ctx.snapshot.sim_time,
+            particle_count: ctx.snapshot.len(),
+            is_3d,
+            ensemble,
+            canonical_fluctuations: canonical,
+            equilibration_discard: EXPORT_DISCARD,
+            source: "simulation".to_string(),
+        },
+        thermo_summary: thermo_stats.as_ref(),
+        diffusion: diffusion.as_ref(),
+        structure_factor_peak: sq_peak,
+        order: Some(&computed_order),
+        density_profile: computed_density.as_ref(),
+        energy_drift: ctx.energy_drift,
+        thresholds: SynthesisThresholds::default(),
+    });
+
+    let summary = json!({
         "name": ctx.config.name,
         "backend": ctx.backend,
         "step": ctx.snapshot.step,
@@ -100,6 +138,9 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
             "rdf_shells": shells,
             "structure_factor_peak": sq_peak.map(|(q, s)| json!({"q": q, "s": s})),
         },
+        "density_profile": computed_density,
+        "energy_drift": ctx.energy_drift,
+        "synthesis": report,
         "clusters": ctx.clusters.map(|c| json!({
             "num_clusters": c.num_clusters,
             "noise_count": c.noise_count,
@@ -107,7 +148,14 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
             "largest_cluster": c.largest_cluster,
             "size_histogram": c.size_histogram,
         })),
-    })
+    });
+
+    (summary, report)
+}
+
+/// Builds a rich structured JSON summary combining config metadata, thermodynamics, order metrics, and clustering.
+pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
+    build_summary_and_report(ctx).0
 }
 
 pub fn save_xyz(
@@ -129,6 +177,14 @@ pub fn save_clusters_csv(path: &Path, result: &ClusterResult) -> Result<()> {
 
 pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
     write_summary_json(path, summary)
+}
+
+pub fn save_synthesis_json(path: &Path, report: &ResearchSynthesisReport) -> Result<()> {
+    write_synthesis_json(path, report)
+}
+
+pub fn save_synthesis_markdown(path: &Path, report: &ResearchSynthesisReport) -> Result<()> {
+    write_synthesis_markdown(path, report)
 }
 
 #[cfg(test)]
@@ -153,11 +209,19 @@ mod tests {
             wall_secs: Some(0.12),
             msd: None,
             rdf: None,
+            density_profile: None,
+            energy_drift: Some(0.001),
             annealing: false,
         });
         assert_eq!(val["backend"], "cpu");
         assert_eq!(val["particle_count"], cfg.simulation.count);
         assert!(val["thermodynamics"]["temperature"].is_number());
         assert!(val["order_parameters"]["psi6_global"].is_number());
+        assert!(val["density_profile"].is_object());
+        assert_eq!(val["energy_drift"], 0.001);
+        assert_eq!(
+            val["synthesis"]["schema_version"],
+            hive_analytics::SYNTHESIS_SCHEMA_VERSION
+        );
     }
 }

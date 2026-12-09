@@ -143,12 +143,21 @@ pub struct Cli {
     pub gui: GuiArgs,
 }
 
+/// Output format for research synthesis reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ReportFormat {
+    Md,
+    Json,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Launch the interactive Scientific Studio GUI (default when no subcommand is given)
     Gui(GuiArgs),
-    /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
+    /// Run a headless simulation and optionally export XYZ, CSV, JSON, PNG, or synthesis report
     Run(RunArgs),
+    /// Synthesize a deterministic research report from an existing summary JSON or thermo CSV
+    Synthesize(SynthesizeArgs),
     /// Benchmark GPU or CPU simulation throughput across particle counts
     Bench(BenchArgs),
     /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline
@@ -271,6 +280,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_json: Option<PathBuf>,
 
+    /// Export deterministic research synthesis report path
+    #[arg(long, value_name = "PATH")]
+    pub out_report: Option<PathBuf>,
+
+    /// Format of the synthesis report written to `--out-report` (`md` or `json`)
+    #[arg(long, value_enum, default_value_t = ReportFormat::Md)]
+    pub report_format: ReportFormat,
+
     /// Render final frame to PNG path
     #[arg(long, value_name = "PATH")]
     pub render_png: Option<PathBuf>,
@@ -391,6 +408,25 @@ pub struct ValidateArgs {
     /// One or more YAML simulation files to parse and validate
     #[arg(value_name = "CONFIG_YML", required = true)]
     pub configs: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct SynthesizeArgs {
+    /// Input summary JSON or thermodynamics CSV file from a previous run
+    #[arg(value_name = "INPUT")]
+    pub input: PathBuf,
+
+    /// Optional output file path (prints to stdout when omitted)
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
+
+    /// Output format (`md` or `json`)
+    #[arg(long, value_enum, default_value_t = ReportFormat::Md)]
+    pub format: ReportFormat,
+
+    /// Equilibration fraction to discard when synthesizing from a raw thermo CSV
+    #[arg(long, default_value_t = 0.2)]
+    pub discard: f64,
 }
 
 #[cfg(test)]
@@ -614,5 +650,48 @@ mod tests {
 
         let cli2 = Cli::try_parse_from(["particle-hive-rs", "presets"]).expect("parse presets");
         assert!(matches!(cli2.command, Some(Command::Presets)));
+    }
+
+    #[test]
+    fn parse_run_report_and_synthesize_subcommand() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "01_morse_liquids",
+            "--steps",
+            "500",
+            "--out-json",
+            "summary.json",
+            "--out-report",
+            "report.md",
+            "--report-format",
+            "json",
+        ])
+        .expect("parse run with report");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.out_report, Some(PathBuf::from("report.md")));
+                assert_eq!(r.report_format, ReportFormat::Json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli2 = Cli::try_parse_from([
+            "particle-hive-rs",
+            "synthesize",
+            "input_summary.json",
+            "--out",
+            "report.md",
+        ])
+        .expect("parse synthesize");
+        match cli2.command {
+            Some(Command::Synthesize(s)) => {
+                assert_eq!(s.input, PathBuf::from("input_summary.json"));
+                assert_eq!(s.out, Some(PathBuf::from("report.md")));
+                assert_eq!(s.format, ReportFormat::Md);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

@@ -23,10 +23,12 @@ use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, Studi
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
-    build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
-    SummaryContext,
+    build_summary_json, save_clusters_csv, save_summary_json, save_synthesis_json,
+    save_synthesis_markdown, save_thermo_csv, save_xyz, SummaryContext,
 };
-use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
+use crate::ui::analytics_tab::{
+    build_live_synthesis, show_analytics_tab, AnalyticsAction, AnalyticsCache,
+};
 use crate::ui::annealing_tab::show_annealing_tab;
 use crate::ui::appearance_tab::show_appearance_tab;
 use crate::ui::dock::{self, StudioLayout, Telemetry, GAP};
@@ -798,6 +800,8 @@ impl StudioApp {
                 wall_secs: None,
                 msd: Some(self.analytics.msd_tracker.history()),
                 rdf: self.analytics.rdf.as_ref(),
+                density_profile: self.analytics.density.as_ref(),
+                energy_drift: self.analytics.energy_drift(),
                 annealing: self.state.annealing_enabled,
             });
             match save_summary_json(&path, &summary) {
@@ -1706,6 +1710,42 @@ impl StudioApp {
                 }
             }
             AnalyticsAction::SaveClustersCsv => self.handle_export_clusters_csv(),
+            AnalyticsAction::ExportReport => self.handle_export_synthesis_report(),
+        }
+    }
+
+    fn handle_export_synthesis_report(&mut self) {
+        let lang = self.state.lang;
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Markdown", &["md"])
+            .add_filter("JSON", &["json"])
+            .set_file_name("synthesis_report.md")
+            .save_file()
+        {
+            let (report, _) = build_live_synthesis(&self.state, &self.analytics);
+            let is_json = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+            let res = if is_json {
+                save_synthesis_json(&path, &report)
+            } else {
+                save_synthesis_markdown(&path, &report)
+            };
+            match res {
+                Ok(()) => self.state.notify(
+                    format!(
+                        "{}: {}",
+                        lang.tr("已导出报告", "Exported report"),
+                        path.display()
+                    ),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("报告导出失败", "Report export failed")),
+                    true,
+                ),
+            }
         }
     }
 

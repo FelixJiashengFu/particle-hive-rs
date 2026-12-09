@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use hive_core::{BoundaryMode, ParticleSnapshot, SimulationConfig};
 
 use crate::clustering::ClusterResult;
+use crate::synthesis::ResearchSynthesisReport;
 use crate::thermo::ThermoHistory;
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {
@@ -188,6 +189,29 @@ pub fn write_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()
     let mut w = BufWriter::new(file);
     serde_json::to_writer_pretty(&mut w, summary)?;
     writeln!(w)?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Writes a typed, versioned [`ResearchSynthesisReport`] as pretty-printed JSON to `path`.
+pub fn write_synthesis_json(path: &Path, report: &ResearchSynthesisReport) -> Result<()> {
+    ensure_parent_dir(path)?;
+    let file =
+        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
+    let mut w = BufWriter::new(file);
+    serde_json::to_writer_pretty(&mut w, report)?;
+    writeln!(w)?;
+    w.flush()?;
+    Ok(())
+}
+
+/// Writes a deterministic Markdown research report generated from [`ResearchSynthesisReport`] to `path`.
+pub fn write_synthesis_markdown(path: &Path, report: &ResearchSynthesisReport) -> Result<()> {
+    ensure_parent_dir(path)?;
+    let file =
+        File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
+    let mut w = BufWriter::new(file);
+    w.write_all(report.to_markdown().as_bytes())?;
     w.flush()?;
     Ok(())
 }

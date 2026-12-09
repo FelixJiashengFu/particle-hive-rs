@@ -1,17 +1,21 @@
-use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
+use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Stroke, Ui};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, VLine};
+pub use hive_analytics::ensemble_of;
 use hive_analytics::{
-    density_profile, diffusion_fit, number_density, rdf_shells, structure_factor, thermo_summary,
-    ClusterResult, DensityProfile, Ensemble, MsdTracker, OrderMetrics, RdfResult, RdfShells,
-    SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
+    classify_transport_regime, density_profile, diffusion_fit, is_drift_significant,
+    is_phase_separated, number_density, rdf_shells, structure_factor, synthesize, thermo_summary,
+    ClusterResult, CriterionId, CriterionStatus, DensityProfile, Ensemble, MsdTracker,
+    OrderMetrics, PhysicalStateVerdict, RdfResult, RdfShells, ResearchSynthesisReport, SeriesStats,
+    StructureFactor, SynthesisInput, SynthesisProvenance, SynthesisThresholds, ThermoHistory,
+    ThermoSummary, VelocityHistogram, HANSEN_VERLET_3D_THRESHOLD,
 };
-use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
+use hive_core::ParticleSnapshot;
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose,
-    section_header, strong, text_muted, text_primary, text_secondary, wash,
+    rose_dim, section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
 
 /// Cached analytics results displayed in the right-hand Analytics panel.
@@ -127,25 +131,6 @@ impl AnalyticsCache {
     }
 }
 
-/// The ensemble a configuration samples, and whether its energy fluctuations are canonical
-/// enough for a heat capacity: Berendsen damps them, annealing moves the target.
-pub fn ensemble_of(cfg: &SimulationConfig, annealing: bool) -> (Ensemble, bool) {
-    let sim = &cfg.simulation;
-    let nve = sim.integrator == IntegratorMode::VelocityVerlet
-        && sim.thermostat == ThermostatMode::None
-        && !annealing;
-    if nve {
-        return (Ensemble::Nve, true);
-    }
-    let canonical = !annealing
-        && (sim.integrator == IntegratorMode::Langevin
-            || matches!(
-                sim.thermostat,
-                ThermostatMode::Langevin | ThermostatMode::NoseHoover
-            ));
-    (Ensemble::Nvt, canonical)
-}
-
 /// `value ± error` with as many digits as the error deserves.
 pub fn format_pm(value: f64, err: f64) -> String {
     if !value.is_finite() {
@@ -246,6 +231,7 @@ pub enum AnalyticsAction {
     ComputeOrder,
     ComputeClusters,
     SaveClustersCsv,
+    ExportReport,
 }
 
 /// Series colours that stay apart whatever the accent (KE must not take the accent: on an
@@ -301,7 +287,312 @@ const PAIR_PALETTE: [Color32; 6] = [
     Color32::from_rgb(251, 146, 60),
 ];
 
-/// Renders all 5 scientific analytics plots & interactive DBSCAN controls.
+/// Builds the live deterministic synthesis report from the current `AnalyticsCache` and `StudioState`.
+pub fn build_live_synthesis(
+    state: &StudioState,
+    cache: &AnalyticsCache,
+) -> (ResearchSynthesisReport, Option<ThermoSummary>) {
+    let is_3d = state.effective_config.simulation.three_dimensions;
+    let (ensemble, canonical) = ensemble_of(&state.effective_config, state.annealing_enabled);
+    let thermo = thermo_summary(
+        cache.thermo_history.points(),
+        cache.n_particles.max(1),
+        is_3d,
+        ensemble,
+        state.analytics.stats_discard as f64,
+    );
+    let diffusion = diffusion_fit(
+        cache.msd_tracker.history(),
+        is_3d,
+        state.analytics.msd_fit_skip as f64,
+    );
+    let latest_time = cache.thermo_history.latest().map(|p| p.time).unwrap_or(0.0);
+    let report = synthesize(&SynthesisInput {
+        provenance: SynthesisProvenance {
+            simulation_name: state.effective_config.name.clone(),
+            backend: "gpu".to_string(),
+            step: cache.last_sample_step,
+            sim_time: latest_time,
+            particle_count: cache.n_particles,
+            is_3d,
+            ensemble,
+            canonical_fluctuations: canonical,
+            equilibration_discard: state.analytics.stats_discard as f64,
+            source: "gui".to_string(),
+        },
+        thermo_summary: thermo.as_ref(),
+        diffusion: diffusion.as_ref(),
+        structure_factor_peak: cache.structure.as_ref().and_then(|s| s.peak),
+        order: cache.order.as_ref(),
+        density_profile: cache.density.as_ref(),
+        energy_drift: cache.energy_drift(),
+        thresholds: SynthesisThresholds::default(),
+    });
+    (report, thermo)
+}
+
+fn criterion_jump_section(id: CriterionId) -> u8 {
+    match id {
+        CriterionId::Equilibration => 1,      // Stats
+        CriterionId::Freezing => 6,           // S(q)
+        CriterionId::Transport => 4,          // Order·MSD
+        CriterionId::PhaseSeparation => 7,    // Density
+        CriterionId::HeatCapacity => 1,       // Stats
+        CriterionId::EnergyConservation => 0, // Thermo
+    }
+}
+
+fn criterion_label(id: CriterionId, lang: UiLang) -> &'static str {
+    match id {
+        CriterionId::Equilibration => lang.tr("热力学平衡", "Equilibration"),
+        CriterionId::Freezing => lang.tr("结晶判据 S(q*)", "Freezing S(q*)"),
+        CriterionId::Transport => lang.tr("输运机制 α", "Transport α"),
+        CriterionId::PhaseSeparation => lang.tr("相分离度", "Segregation"),
+        CriterionId::HeatCapacity => lang.tr("热容正则性", "Heat Capacity"),
+        CriterionId::EnergyConservation => lang.tr("能量漂移", "Energy Drift"),
+    }
+}
+
+fn criterion_detail_localized(c: &hive_analytics::CriterionVerdict, lang: UiLang) -> String {
+    if lang == UiLang::En {
+        return c.detail.clone();
+    }
+    match (c.id, c.status) {
+        (CriterionId::Equilibration, CriterionStatus::Pass) => "噪声范围内 (< 3σ)".to_string(),
+        (CriterionId::Equilibration, CriterionStatus::Warn) => c.measured.map_or_else(
+            || "存在显著漂移".to_string(),
+            |s| format!("显著漂移 ({s:.1}σ)"),
+        ),
+        (CriterionId::Equilibration, _) => "需 ≥ 4 个样本".to_string(),
+        (CriterionId::Freezing, CriterionStatus::Pass) => match (c.measured, c.threshold) {
+            (Some(s), Some(th)) => format!("{s:.2} (< {th:.1} 流体)"),
+            _ => "流体".to_string(),
+        },
+        (CriterionId::Freezing, CriterionStatus::Warn) => match (c.measured, c.threshold) {
+            (Some(s), Some(th)) => format!("{s:.2} (> {th:.1} 结晶)"),
+            _ => "结晶倾向".to_string(),
+        },
+        (CriterionId::Freezing, _) => "等待 g(r) / S(q)".to_string(),
+        (CriterionId::Transport, CriterionStatus::InsufficientData) => "等待 MSD 拟合".to_string(),
+        (CriterionId::Transport, _) => {
+            let reg = classify_transport_regime(c.measured).label_zh();
+            c.measured
+                .map_or_else(|| reg.to_string(), |a| format!("{a:.2} {reg}"))
+        }
+        (CriterionId::PhaseSeparation, CriterionStatus::Pass) => {
+            if c.detail.starts_with("Single") {
+                "单一物种".to_string()
+            } else {
+                c.measured
+                    .map_or_else(|| "均匀混合".to_string(), |s| format!("{s:.2} 均匀混合"))
+            }
+        }
+        (CriterionId::PhaseSeparation, CriterionStatus::Warn) => c
+            .measured
+            .map_or_else(|| "发生相分离".to_string(), |s| format!("{s:.2} 相分离")),
+        (CriterionId::PhaseSeparation, _) => "等待密度剖面".to_string(),
+        (CriterionId::HeatCapacity, CriterionStatus::Pass) => c
+            .measured
+            .map_or_else(|| "正则涨落".to_string(), |cv| format!("C_V {cv:.2} 正则")),
+        (CriterionId::HeatCapacity, CriterionStatus::Warn) => c.measured.map_or_else(
+            || "非正则涨落".to_string(),
+            |cv| format!("C_V {cv:.2} 非正则"),
+        ),
+        (CriterionId::HeatCapacity, _) => "涨落样本不足".to_string(),
+        (CriterionId::EnergyConservation, CriterionStatus::Pass) => {
+            if c.measured.is_none() {
+                "不适用 (NVT)".to_string()
+            } else {
+                c.detail.clone()
+            }
+        }
+        (CriterionId::EnergyConservation, CriterionStatus::Fail) => c.detail.clone(),
+        (CriterionId::EnergyConservation, _) => "等待 NVE 参考点".to_string(),
+    }
+}
+
+/// Renders the pinned Executive Synthesis card at the top of the Analytics tab.
+fn executive_synthesis_card(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    report: &ResearchSynthesisReport,
+    thermo: Option<&ThermoSummary>,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.lang;
+    let frame = card_frame(false).stroke(Stroke::new(1.0, accent().gamma_multiply(0.55)));
+    frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+
+        // Top accent bar echoing the approved Executive Synthesis mockup.
+        let top_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), 2.0),
+        );
+        ui.painter()
+            .rect_filled(top_rect, 1.0, accent().gamma_multiply(0.9));
+        ui.add_space(5.0);
+
+        // Header row: title on the left, Copy MD & Export on the right.
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(lang.tr("综合诊断 · SYNTHESIS", "EXECUTIVE SYNTHESIS"))
+                    .size(10.5)
+                    .strong()
+                    .extra_letter_spacing(0.6)
+                    .color(accent()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button(lang.tr("导出", "Export"))
+                    .on_hover_text(lang.tr(
+                        "将确定性研究报告保存为 Markdown 或 JSON 文件",
+                        "Save deterministic research report as Markdown or JSON",
+                    ))
+                    .clicked()
+                {
+                    *action = AnalyticsAction::ExportReport;
+                }
+                if ui
+                    .small_button(lang.tr("复制 MD", "Copy MD"))
+                    .on_hover_text(lang.tr(
+                        "复制包含总诊断、判据表与热力学摘要的 Markdown 报告",
+                        "Copy formatted Markdown report with verdict, diagnostic table, and thermo summary",
+                    ))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(report.to_markdown());
+                }
+            });
+        });
+
+        ui.add_space(3.0);
+
+        // Overall physical verdict + ensemble badge.
+        let verdict_text = match lang {
+            UiLang::Zh => report.overall_verdict.label_zh(),
+            UiLang::En => report.overall_verdict.label_en(),
+        };
+        let verdict_color = match report.overall_verdict {
+            PhysicalStateVerdict::EquilibratedFluid => strong(),
+            PhysicalStateVerdict::CrystallineSolid
+            | PhysicalStateVerdict::SupercooledOrCaged
+            | PhysicalStateVerdict::PhaseSeparated
+            | PhysicalStateVerdict::Equilibrating => amber(),
+            PhysicalStateVerdict::InsufficientData => text_muted(),
+        };
+        let (ens_label, ens_fg, ens_bg) = match (
+            report.provenance.ensemble,
+            report.provenance.canonical_fluctuations,
+        ) {
+            (Ensemble::Nve, _) => (
+                lang.tr("NVE 微正则", "NVE Microcanonical"),
+                accent(),
+                accent_dim(),
+            ),
+            (Ensemble::Nvt, true) => (
+                lang.tr("NVT 正则", "NVT Canonical"),
+                emerald(),
+                emerald_dim(),
+            ),
+            (Ensemble::Nvt, false) => (
+                lang.tr("NVT 非正则", "NVT Non-canonical"),
+                amber(),
+                amber_dim(),
+            ),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(verdict_text)
+                    .size(16.0)
+                    .strong()
+                    .color(verdict_color),
+            );
+            pill_badge(ui, ens_label, ens_fg, ens_bg);
+        });
+
+        // Concise subtitle: T ± SEM · X/Y checks passed.
+        let subtitle = if let Some(t) = thermo {
+            let t_str = format_pm(t.temperature.mean, t.temperature.sem);
+            match lang {
+                UiLang::Zh => format!(
+                    "T = {t_str} · 通过 {}/{} 项判据",
+                    report.checks_passed, report.checks_total
+                ),
+                UiLang::En => format!(
+                    "T = {t_str} · {}/{} checks passed",
+                    report.checks_passed, report.checks_total
+                ),
+            }
+        } else {
+            match lang {
+                UiLang::Zh => format!(
+                    "通过 {}/{} 项判据",
+                    report.checks_passed, report.checks_total
+                ),
+                UiLang::En => format!(
+                    "{}/{} checks passed",
+                    report.checks_passed, report.checks_total
+                ),
+            }
+        };
+        ui.label(
+            RichText::new(subtitle)
+                .size(11.0)
+                .monospace()
+                .color(text_secondary()),
+        );
+
+        ui.add_space(3.0);
+        ui.separator();
+        ui.add_space(2.0);
+
+        // Six jump-linked diagnostic rows.
+        for c in &report.criteria {
+            let label = criterion_label(c.id, lang);
+            let detail = criterion_detail_localized(c, lang);
+            let value_color = match c.status {
+                CriterionStatus::Pass if c.measured.is_none() => text_muted(),
+                CriterionStatus::Pass => emerald(),
+                CriterionStatus::Warn => amber(),
+                CriterionStatus::Fail => rose(),
+                CriterionStatus::InsufficientData => text_muted(),
+            };
+            let target_section = criterion_jump_section(c.id);
+
+            let row_resp = ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(11.0).color(text_secondary()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let btn = egui::Button::new(
+                        RichText::new(format!("{detail} →"))
+                            .size(11.0)
+                            .monospace()
+                            .color(value_color),
+                    )
+                    .fill(if c.status == CriterionStatus::Fail {
+                        rose_dim()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(6);
+                    if ui.add(btn).clicked() {
+                        state.analytics.jump_to = Some(target_section);
+                    }
+                });
+            });
+            if row_resp
+                .response
+                .interact(egui::Sense::click())
+                .clicked()
+            {
+                state.analytics.jump_to = Some(target_section);
+            }
+        }
+    });
+}
+
+/// Renders the Executive Synthesis card, section quick-jump chips, and all 8 analytics panels.
 pub fn show_analytics_tab(
     ui: &mut Ui,
     state: &mut StudioState,
@@ -309,6 +600,10 @@ pub fn show_analytics_tab(
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
     let lang = state.lang;
+
+    let (report, live_thermo) = build_live_synthesis(state, cache);
+    executive_synthesis_card(ui, state, &report, live_thermo.as_ref(), &mut action);
+    ui.add_space(4.0);
 
     // Quick jumps: the tab is long.
     ui.horizontal_wrapped(|ui| {
@@ -748,11 +1043,10 @@ pub fn show_analytics_tab(
                 ));
             });
             if let Some(f) = fit {
-                let regime = match f.alpha {
-                    Some(a) if a > 1.6 => lang.tr("弹道", "ballistic"),
-                    Some(a) if a > 0.8 => lang.tr("扩散", "diffusive"),
-                    Some(_) => lang.tr("亚扩散 / 笼蔽", "sub-diffusive / caged"),
-                    None => "—",
+                let transport = classify_transport_regime(f.alpha);
+                let regime = match lang {
+                    UiLang::Zh => transport.label_zh(),
+                    UiLang::En => transport.label_en(),
                 };
                 let txt = match lang {
                     UiLang::Zh => format!(
@@ -1018,7 +1312,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
                     );
                     ui.label(RichText::new(format_short(st.std)).size(11.0).monospace());
                     // Three standard errors of the slope: a trend, not noise.
-                    let significant = st.drift.abs() > 3.0 * st.drift_err;
+                    let significant = is_drift_significant(st);
                     ui.label(
                         RichText::new(format_short(st.drift))
                             .size(11.0)
@@ -1139,10 +1433,14 @@ fn structure_section(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
             .monospace()
             .color(text_secondary()),
         )
-        .on_hover_text(lang.tr(
-            "由 g(r) 经傅里叶变换（Lorch 窗）得到；S(q*) 超过约 2.8（3D）是 Hansen–Verlet 结晶判据",
-            "Fourier transform of g(r) with a Lorch window; S(q*) above ~2.8 in 3D is the Hansen–Verlet freezing criterion",
-        ));
+        .on_hover_text(match lang {
+            UiLang::Zh => format!(
+                "由 g(r) 经傅里叶变换（Lorch 窗）得到；S(q*) 超过约 {HANSEN_VERLET_3D_THRESHOLD:.1}（3D）是 Hansen–Verlet 结晶判据"
+            ),
+            UiLang::En => format!(
+                "Fourier transform of g(r) with a Lorch window; S(q*) above ~{HANSEN_VERLET_3D_THRESHOLD:.1} in 3D is the Hansen–Verlet freezing criterion"
+            ),
+        });
     }
     let pts: Vec<[f64; 2]> = sq.q.iter().zip(&sq.s).map(|(&q, &s)| [q, s]).collect();
     let peak = sq.peak;
@@ -1202,7 +1500,7 @@ fn density_section(
     };
     if d.per_species.len() > 1 {
         let seg = d.segregation;
-        let (fg, bg) = if seg > 0.5 {
+        let (fg, bg) = if is_phase_separated(seg) {
             (amber(), amber_dim())
         } else {
             (emerald(), emerald_dim())
@@ -1298,17 +1596,62 @@ mod tests {
     #[test]
     fn ensembles_and_error_formatting() {
         let mut cfg = hive_core::parse_yaml_config(hive_core::builtin_presets()[0].yaml).unwrap();
-        cfg.simulation.integrator = IntegratorMode::VelocityVerlet;
-        cfg.simulation.thermostat = ThermostatMode::None;
+        cfg.simulation.integrator = hive_core::IntegratorMode::VelocityVerlet;
+        cfg.simulation.thermostat = hive_core::ThermostatMode::None;
         assert_eq!(ensemble_of(&cfg, false), (Ensemble::Nve, true));
         assert_eq!(ensemble_of(&cfg, true), (Ensemble::Nvt, false));
-        cfg.simulation.thermostat = ThermostatMode::Berendsen;
+        cfg.simulation.thermostat = hive_core::ThermostatMode::Berendsen;
         assert_eq!(ensemble_of(&cfg, false), (Ensemble::Nvt, false));
-        cfg.simulation.thermostat = ThermostatMode::Langevin;
+        cfg.simulation.thermostat = hive_core::ThermostatMode::Langevin;
         assert_eq!(ensemble_of(&cfg, false), (Ensemble::Nvt, true));
         assert_eq!(format_pm(1.23456, 0.012), "1.235 ± 0.012");
         assert_eq!(format_pm(-18000.0, 30.0), "-18000 ± 30");
         assert!(format_pm(3.0e7, 1.0e4).contains('e'));
         assert_eq!(format_pm(f64::NAN, 1.0), "—");
+    }
+
+    #[test]
+    fn executive_synthesis_card_renders_in_en_and_zh_without_panicking() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::En,
+        )
+        .expect("init studio state");
+        let mut cache = AnalyticsCache::new();
+        let sim = hive_core::CpuSimulation::new(&state.effective_config, 42);
+        let snap = sim.snapshot();
+        cache.n_particles = snap.len();
+        cache.set_density(&snap, 0, 16);
+        for i in 0..8 {
+            cache.thermo_history.push(hive_analytics::ThermoPoint {
+                step: i * 10,
+                time: i as f64 * 0.5,
+                kinetic_energy: 500.0,
+                potential_energy: -1000.0,
+                total_energy: -500.0,
+                temperature: 1.4,
+                msqv: 2.8,
+                pressure: 1.1,
+                per_species_msqv: Vec::new(),
+            });
+        }
+
+        let ctx = egui::Context::default();
+        for lang in [UiLang::En, UiLang::Zh] {
+            state.lang = lang;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let action = show_analytics_tab(ui, &mut state, &cache);
+                assert_eq!(action, AnalyticsAction::None);
+            });
+            out.textures_delta.clear();
+        }
+
+        let (report, _) = build_live_synthesis(&state, &cache);
+        assert_eq!(report.criteria.len(), 6);
+        assert!(report.to_markdown().contains("## Diagnostic Criteria"));
     }
 }
