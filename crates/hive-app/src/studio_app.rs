@@ -13,7 +13,8 @@ use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::automation::{apply_startup_overrides, AutomationController};
 use crate::studio::camera_controller::{CameraController, FollowSources};
 use crate::studio::input::{
-    apply_action, apply_panel_events, process_global_inputs, sync_overrides_to_gpu,
+    apply_action, apply_panel_events, invalid_config_message, process_global_inputs,
+    sync_overrides_to_gpu,
 };
 use crate::studio::io_worker::IoWorker;
 use crate::studio::panel_controller::PanelController;
@@ -136,6 +137,9 @@ impl StudioApp {
         ));
 
         let mut state = StudioState::from_yaml(yaml, preset_id, file_path, 42, lang)?;
+        if !state.yaml_can_apply() {
+            anyhow::bail!(invalid_config_message(&state));
+        }
         if let Some(prefs) = &saved {
             prefs.apply_to(&mut state);
         }

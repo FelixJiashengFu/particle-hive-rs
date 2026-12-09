@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use egui::{Key, Modifiers, ViewportCommand};
 use hive_analytics::compute_thermo;
-use hive_core::{ParticleSnapshot, PresetInfo, RuntimeOverrides};
+use hive_core::{ParticleSnapshot, PresetInfo, RuntimeOverrides, ValidationLevel};
 use hive_gpu::{CameraPreset, GpuStatsOut};
 
 use crate::actions::{CameraAction, StudioAction};
@@ -70,10 +70,21 @@ pub fn reload_simulation_from_yaml(
     preset_id: Option<String>,
     file_path: Option<PathBuf>,
     reset_camera: bool,
-) {
+) -> bool {
     let lang = state.chrome.lang;
     match StudioState::from_yaml(yaml, preset_id, file_path, state.sim.seed, lang) {
         Ok(mut new_state) => {
+            if !new_state.yaml_can_apply() {
+                state.set_status(
+                    format!(
+                        "{}: {}",
+                        lang.tr("YAML 加载失败", "Failed to load YAML"),
+                        invalid_config_message(&new_state)
+                    ),
+                    true,
+                );
+                return false;
+            }
             state.carry_interface_to(&mut new_state);
             *state = new_state;
             match sim.reload_config(
@@ -88,14 +99,32 @@ pub fn reload_simulation_from_yaml(
                 camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
                 camera.pending_fit = true;
             }
+            true
         }
         Err(err) => {
             state.set_status(
                 format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
                 true,
             );
+            false
         }
     }
+}
+
+/// One-line summary of a config's error-level validation messages.
+pub fn invalid_config_message(state: &StudioState) -> String {
+    let errors: Vec<&str> = state
+        .yaml
+        .validation
+        .iter()
+        .filter(|m| m.level == ValidationLevel::Error)
+        .map(|m| m.message.as_str())
+        .collect();
+    format!(
+        "Invalid simulation config ({} error(s)): {}",
+        errors.len(),
+        errors.join("; ")
+    )
 }
 
 /// Restarts analytics on a freshly (re)initialised simulation and moves the worker to the
@@ -288,7 +317,7 @@ pub fn process_global_inputs(
     }) {
         match read_yaml_file_bounded(&path) {
             Ok(text) => {
-                reload_simulation_from_yaml(
+                if reload_simulation_from_yaml(
                     state,
                     sim,
                     camera,
@@ -298,15 +327,16 @@ pub fn process_global_inputs(
                     None,
                     Some(path.clone()),
                     true,
-                );
-                state.notify(
-                    format!(
-                        "{}: {}",
-                        lang.tr("已拖入加载", "Loaded dropped"),
-                        path.display()
-                    ),
-                    ToastKind::Success,
-                );
+                ) {
+                    state.notify(
+                        format!(
+                            "{}: {}",
+                            lang.tr("已拖入加载", "Loaded dropped"),
+                            path.display()
+                        ),
+                        ToastKind::Success,
+                    );
+                }
             }
             Err(e) => state.set_status(
                 format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
@@ -649,10 +679,10 @@ pub fn apply_panel_events(
     if events.sync_overrides {
         sync_overrides_to_gpu(state, sim);
     }
-    if events.hot_reload_yaml {
+    if events.hot_reload_yaml && state.yaml_can_apply() {
         let yaml = state.yaml.text.clone();
         let file = state.sim.active_file_path.clone();
-        reload_simulation_from_yaml(
+        let reloaded = reload_simulation_from_yaml(
             state,
             sim,
             camera,
@@ -663,12 +693,14 @@ pub fn apply_panel_events(
             file,
             false,
         );
-        let msg = state
-            .chrome
-            .lang
-            .tr("YAML 配置已热重载", "Hot-reloaded YAML configuration")
-            .to_string();
-        state.notify(msg, ToastKind::Success);
+        if reloaded {
+            let msg = state
+                .chrome
+                .lang
+                .tr("YAML 配置已热重载", "Hot-reloaded YAML configuration")
+                .to_string();
+            state.notify(msg, ToastKind::Success);
+        }
     }
     if events.open_yaml_dialog {
         io.open_dialog(DialogKind::OpenYaml, ctx);

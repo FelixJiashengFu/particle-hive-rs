@@ -292,7 +292,7 @@ impl StudioState {
         let validation = validate_config(&cfg);
         let has_bonds = !cfg.bond_rules.is_empty();
         let annealing_enabled = !cfg.annealing.is_empty();
-        let box_min = if cfg.simulation.three_dimensions {
+        let raw_box_min = if cfg.simulation.three_dimensions {
             cfg.simulation
                 .size
                 .width
@@ -300,6 +300,11 @@ impl StudioState {
                 .min(cfg.simulation.size.depth)
         } else {
             cfg.simulation.size.width.min(cfg.simulation.size.height)
+        };
+        let box_min = if raw_box_min.is_finite() {
+            raw_box_min
+        } else {
+            16.0
         };
 
         let visuals = VisualSettingsState {

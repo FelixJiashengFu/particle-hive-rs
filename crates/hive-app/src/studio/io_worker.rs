@@ -189,7 +189,7 @@ impl IoWorker {
         match kind {
             DialogKind::OpenYaml => match read_yaml_file_bounded(&path) {
                 Ok(text) => {
-                    reload_simulation_from_yaml(
+                    if reload_simulation_from_yaml(
                         state,
                         sim,
                         camera,
@@ -199,11 +199,12 @@ impl IoWorker {
                         None,
                         Some(path.clone()),
                         true,
-                    );
-                    state.notify(
-                        format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
-                        ToastKind::Success,
-                    );
+                    ) {
+                        state.notify(
+                            format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
+                            ToastKind::Success,
+                        );
+                    }
                 }
                 Err(e) => {
                     state.set_status(format!("{}: {e}", lang.tr("打开失败", "Open failed")), true)
