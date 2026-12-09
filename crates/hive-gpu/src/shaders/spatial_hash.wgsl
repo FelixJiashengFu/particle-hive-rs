@@ -41,7 +41,7 @@ struct AuxParticleGpu {
 fn wrap_coord(x: f32, size: f32) -> f32 {
     let s = max(size, 1e-3);
     let w = x - floor(x / s) * s;
-    return clamp(w, 0.0, s - 1e-6);
+    return clamp(w, 0.0, max(s - 1e-6, 0.0));
 }
 
 fn cell_index_for_pos(pos: vec3<f32>) -> u32 {
@@ -50,24 +50,29 @@ fn cell_index_for_pos(pos: vec3<f32>) -> u32 {
     let nz = max(uniforms.grid_cells.z, 1u);
     let is_3d = uniforms.counts.z != 0u;
     let boundary = uniforms.counts.w;
-    let g = max(uniforms.box_size.w, 1e-3);
+    let bx = max(uniforms.box_size.x, 1e-3);
+    let by = max(uniforms.box_size.y, 1e-3);
+    let bz = select(1.0, max(uniforms.box_size.z, 1e-3), is_3d);
+    let cell_x = bx / f32(nx);
+    let cell_y = by / f32(ny);
+    let cell_z = bz / f32(nz);
 
     var px = pos.x;
     var py = pos.y;
     var pz = pos.z;
     if (boundary == 0u) {
-        px = wrap_coord(px, uniforms.box_size.x);
-        py = wrap_coord(py, uniforms.box_size.y);
+        px = wrap_coord(px, bx);
+        py = wrap_coord(py, by);
         if (is_3d) {
-            pz = wrap_coord(pz, uniforms.box_size.z);
+            pz = wrap_coord(pz, bz);
         }
     }
 
-    let cx = clamp(i32(floor(px / g)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(py / g)), 0, i32(ny) - 1);
+    let cx = clamp(i32(floor(px / cell_x)), 0, i32(nx) - 1);
+    let cy = clamp(i32(floor(py / cell_y)), 0, i32(ny) - 1);
     var cz = 0;
     if (is_3d) {
-        cz = clamp(i32(floor(pz / g)), 0, i32(nz) - 1);
+        cz = clamp(i32(floor(pz / cell_z)), 0, i32(nz) - 1);
     }
     return (u32(cz) * ny + u32(cy)) * nx + u32(cx);
 }

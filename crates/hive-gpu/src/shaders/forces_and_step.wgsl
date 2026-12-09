@@ -91,6 +91,38 @@ fn wrap_i32(v: i32, n: i32) -> i32 {
     return select(m + n, m, m >= 0);
 }
 
+fn wrap_coord(x: f32, size: f32) -> f32 {
+    let s = max(size, 1e-3);
+    let w = x - floor(x / s) * s;
+    return clamp(w, 0.0, max(s - 1e-6, 0.0));
+}
+
+fn cell_coords_for_pos(
+    pos: vec3<f32>,
+    box_size: vec3<f32>,
+    cell_size: vec3<f32>,
+    nx: u32,
+    ny: u32,
+    nz: u32,
+    is_3d: bool,
+    boundary: u32,
+) -> vec3<i32> {
+    var px = pos.x;
+    var py = pos.y;
+    var pz = pos.z;
+    if (boundary == 0u) {
+        px = wrap_coord(px, box_size.x);
+        py = wrap_coord(py, box_size.y);
+        if (is_3d) {
+            pz = wrap_coord(pz, box_size.z);
+        }
+    }
+    let cx = clamp(i32(floor(px / cell_size.x)), 0, i32(nx) - 1);
+    let cy = clamp(i32(floor(py / cell_size.y)), 0, i32(ny) - 1);
+    let cz = select(0, clamp(i32(floor(pz / cell_size.z)), 0, i32(nz) - 1), is_3d);
+    return vec3<i32>(cx, cy, cz);
+}
+
 fn min_image(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
     let is_3d = uniforms.counts.z != 0u;
     let boundary = uniforms.counts.w;
@@ -430,7 +462,11 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     let nx = max(uniforms.grid_cells.x, 1u);
     let ny = max(uniforms.grid_cells.y, 1u);
     let nz = max(uniforms.grid_cells.z, 1u);
-    let g = max(uniforms.box_size.w, 1e-3);
+    let bx = max(uniforms.box_size.x, 1e-3);
+    let by = max(uniforms.box_size.y, 1e-3);
+    let bz = select(1.0, max(uniforms.box_size.z, 1e-3), is_3d);
+    let box_dims = vec3<f32>(bx, by, bz);
+    let cell_dims = vec3<f32>(bx / f32(nx), by / f32(ny), bz / f32(nz));
     let max_f = max(uniforms.step_params.z, 100.0);
     let sw_enabled = uniforms.flags.y != 0u;
 
@@ -438,9 +474,10 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     let vel_i = p_i.vel_inv_mass.xyz;
     let type_i = p_i.p_meta.x;
 
-    let cx = clamp(i32(floor(pos_i.x / g)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(pos_i.y / g)), 0, i32(ny) - 1);
-    let cz = select(0, clamp(i32(floor(pos_i.z / g)), 0, i32(nz) - 1), is_3d);
+    let c_i = cell_coords_for_pos(pos_i, box_dims, cell_dims, nx, ny, nz, is_3d, boundary);
+    let cx = c_i.x;
+    let cy = c_i.y;
+    let cz = c_i.z;
 
     let dx_min = select(-1, 0, boundary == 0u && nx < 3u);
     let dx_max = select(1, i32(nx) - 1, boundary == 0u && nx < 3u);
@@ -538,9 +575,10 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
             let sw_cut = entry_ji.sw_two.z * max(entry_ji.sw_two.y, 1e-4);
             let u_vec = -sw_u[a]; // pos_id - pos_j
 
-            let jcx = clamp(i32(floor(pos_j.x / g)), 0, i32(nx) - 1);
-            let jcy = clamp(i32(floor(pos_j.y / g)), 0, i32(ny) - 1);
-            let jcz = select(0, clamp(i32(floor(pos_j.z / g)), 0, i32(nz) - 1), is_3d);
+            let c_j = cell_coords_for_pos(pos_j, box_dims, cell_dims, nx, ny, nz, is_3d, boundary);
+            let jcx = c_j.x;
+            let jcy = c_j.y;
+            let jcz = c_j.z;
 
             for (var dz = dz_min; dz <= dz_max; dz += 1) {
                 var ncz = jcz + dz;

@@ -67,6 +67,12 @@ fn wrap_i32(v: i32, n: i32) -> i32 {
     return select(m + n, m, m >= 0);
 }
 
+fn wrap_coord(x: f32, size: f32) -> f32 {
+    let s = max(size, 1e-3);
+    let w = x - floor(x / s) * s;
+    return clamp(w, 0.0, max(s - 1e-6, 0.0));
+}
+
 @compute @workgroup_size(64, 1, 1)
 fn zero_claims(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
@@ -94,14 +100,26 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
     let nx = max(uniforms.grid_cells.x, 1u);
     let ny = max(uniforms.grid_cells.y, 1u);
     let nz = max(uniforms.grid_cells.z, 1u);
-    let g = max(uniforms.box_size.w, 1e-3);
     let bx = max(uniforms.box_size.x, 1e-3);
     let by = max(uniforms.box_size.y, 1e-3);
-    let bz = max(uniforms.box_size.z, 1e-3);
+    let bz = select(1.0, max(uniforms.box_size.z, 1e-3), is_3d);
+    let cell_x = bx / f32(nx);
+    let cell_y = by / f32(ny);
+    let cell_z = bz / f32(nz);
 
-    let cx = clamp(i32(floor(pi.pos_radius.x / g)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(pi.pos_radius.y / g)), 0, i32(ny) - 1);
-    let cz = select(0, clamp(i32(floor(pi.pos_radius.z / g)), 0, i32(nz) - 1), is_3d);
+    var px = pi.pos_radius.x;
+    var py = pi.pos_radius.y;
+    var pz = pi.pos_radius.z;
+    if (boundary == 0u) {
+        px = wrap_coord(px, bx);
+        py = wrap_coord(py, by);
+        if (is_3d) {
+            pz = wrap_coord(pz, bz);
+        }
+    }
+    let cx = clamp(i32(floor(px / cell_x)), 0, i32(nx) - 1);
+    let cy = clamp(i32(floor(py / cell_y)), 0, i32(ny) - 1);
+    let cz = select(0, clamp(i32(floor(pz / cell_z)), 0, i32(nz) - 1), is_3d);
 
     let dx_min = select(-1, 0, boundary == 0u && nx < 3u);
     let dx_max = select(1, i32(nx) - 1, boundary == 0u && nx < 3u);

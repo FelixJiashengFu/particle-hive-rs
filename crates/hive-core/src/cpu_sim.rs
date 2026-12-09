@@ -43,9 +43,56 @@ fn box_muller_3d(seed_base: u64) -> Vec3 {
     Vec3::new(g0, g1, g2)
 }
 
+#[inline]
+fn wrap_coord(x: f32, size: f32) -> f32 {
+    let s = size.max(1e-3);
+    let w = x - (x / s).floor() * s;
+    w.clamp(0.0, (s - 1e-6).max(0.0))
+}
+
+#[inline]
+fn pos_to_cell_coords(
+    pos: [f32; 4],
+    box_size: [f32; 3],
+    cell_size: [f32; 3],
+    cells: [u32; 3],
+    is_3d: bool,
+    is_pbc: bool,
+) -> [i32; 3] {
+    let px = if is_pbc {
+        wrap_coord(pos[0], box_size[0])
+    } else {
+        pos[0]
+    };
+    let py = if is_pbc {
+        wrap_coord(pos[1], box_size[1])
+    } else {
+        pos[1]
+    };
+    let pz = if is_3d {
+        if is_pbc {
+            wrap_coord(pos[2], box_size[2])
+        } else {
+            pos[2]
+        }
+    } else {
+        0.0
+    };
+
+    let cx = ((px / cell_size[0]).floor() as i32).clamp(0, cells[0] as i32 - 1);
+    let cy = ((py / cell_size[1]).floor() as i32).clamp(0, cells[1] as i32 - 1);
+    let cz = if is_3d {
+        ((pz / cell_size[2]).floor() as i32).clamp(0, cells[2] as i32 - 1)
+    } else {
+        0
+    };
+    [cx, cy, cz]
+}
+
 /// Spatial grid partitioning sorted particle buffers by grid cell.
 struct SpatialGrid {
-    grid_size: f32,
+    box_size: [f32; 3],
+    cell_size: [f32; 3],
     cells: [u32; 3],
     cell_starts: Vec<u32>,
     cell_ends: Vec<u32>,
@@ -57,17 +104,19 @@ impl SpatialGrid {
         aux: &mut Vec<AuxParticleGpu>,
         cfg: &SimulationConfig,
     ) -> Self {
-        let (grid_size, cells) = cfg.effective_grid();
+        let (cell_size, cells) = cfg.effective_grid();
         let total_cells = (cells[0] as usize) * (cells[1] as usize) * (cells[2] as usize);
         let n = particles.len();
         let is_3d = cfg.simulation.three_dimensions;
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
+        let box_arr = cfg.simulation.size.as_array(is_3d);
+        let box_size = [box_arr[0], box_arr[1], if is_3d { box_arr[2] } else { 1.0 }];
 
         let mut keys = Vec::with_capacity(n);
         let mut counts = vec![0u32; total_cells];
 
         for p in particles.iter() {
-            let cid = pos_to_cell_id(p.pos_radius, grid_size, cells, is_3d, is_pbc);
+            let cid = pos_to_cell_id(p.pos_radius, box_size, cell_size, cells, is_3d, is_pbc);
             keys.push(cid);
             counts[cid] += 1;
         }
@@ -97,7 +146,8 @@ impl SpatialGrid {
         *aux = sorted_a;
 
         Self {
-            grid_size,
+            box_size,
+            cell_size,
             cells,
             cell_starts,
             cell_ends,
@@ -106,34 +156,14 @@ impl SpatialGrid {
 
     #[inline]
     fn cell_coords(&self, pos: [f32; 4], is_3d: bool, is_pbc: bool) -> [i32; 3] {
-        let cx = (pos[0] / self.grid_size).floor() as i32;
-        let cy = (pos[1] / self.grid_size).floor() as i32;
-        let cz = if is_3d {
-            (pos[2] / self.grid_size).floor() as i32
-        } else {
-            0
-        };
-        if is_pbc {
-            [
-                cx.rem_euclid(self.cells[0] as i32),
-                cy.rem_euclid(self.cells[1] as i32),
-                if is_3d {
-                    cz.rem_euclid(self.cells[2] as i32)
-                } else {
-                    0
-                },
-            ]
-        } else {
-            [
-                cx.clamp(0, self.cells[0] as i32 - 1),
-                cy.clamp(0, self.cells[1] as i32 - 1),
-                if is_3d {
-                    cz.clamp(0, self.cells[2] as i32 - 1)
-                } else {
-                    0
-                },
-            ]
-        }
+        pos_to_cell_coords(
+            pos,
+            self.box_size,
+            self.cell_size,
+            self.cells,
+            is_3d,
+            is_pbc,
+        )
     }
 
     #[inline]
@@ -189,42 +219,18 @@ impl SpatialGrid {
 }
 
 #[inline]
-fn pos_to_cell_id(
+pub(crate) fn pos_to_cell_id(
     pos: [f32; 4],
-    grid_size: f32,
+    box_size: [f32; 3],
+    cell_size: [f32; 3],
     cells: [u32; 3],
     is_3d: bool,
     is_pbc: bool,
 ) -> usize {
-    let cx = (pos[0] / grid_size).floor() as i32;
-    let cy = (pos[1] / grid_size).floor() as i32;
-    let cz = if is_3d {
-        (pos[2] / grid_size).floor() as i32
-    } else {
-        0
-    };
-    let (ix, iy, iz) = if is_pbc {
-        (
-            cx.rem_euclid(cells[0] as i32) as usize,
-            cy.rem_euclid(cells[1] as i32) as usize,
-            if is_3d {
-                cz.rem_euclid(cells[2] as i32) as usize
-            } else {
-                0
-            },
-        )
-    } else {
-        (
-            cx.clamp(0, cells[0] as i32 - 1) as usize,
-            cy.clamp(0, cells[1] as i32 - 1) as usize,
-            if is_3d {
-                cz.clamp(0, cells[2] as i32 - 1) as usize
-            } else {
-                0
-            },
-        )
-    };
-    ix + iy * (cells[0] as usize) + iz * (cells[0] as usize) * (cells[1] as usize)
+    let [cx, cy, cz] = pos_to_cell_coords(pos, box_size, cell_size, cells, is_3d, is_pbc);
+    (cx as usize)
+        + (cy as usize) * (cells[0] as usize)
+        + (cz as usize) * (cells[0] as usize) * (cells[1] as usize)
 }
 
 #[inline]
@@ -263,12 +269,21 @@ pub struct CpuSimulation {
 impl CpuSimulation {
     pub fn new(config: &SimulationConfig, seed: u64) -> Self {
         let init = init_particles(config, seed);
+        Self::from_particles(config, init.particles, init.aux, seed)
+    }
+
+    pub fn from_particles(
+        config: &SimulationConfig,
+        particles: Vec<ParticleGpu>,
+        aux: Vec<AuxParticleGpu>,
+        seed: u64,
+    ) -> Self {
         let mut sim = Self {
             base_config: config.clone(),
             effective_config: config.clone(),
             overrides: RuntimeOverrides::default(),
-            particles: init.particles,
-            aux: init.aux,
+            particles,
+            aux,
             species_gpu: config.to_gpu_species(),
             pair_table: config.to_gpu_pair_table(),
             reactions_gpu: config.to_gpu_reactions(),

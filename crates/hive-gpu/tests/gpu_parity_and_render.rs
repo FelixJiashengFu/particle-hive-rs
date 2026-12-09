@@ -551,3 +551,438 @@ fn headless_render_to_png_produces_valid_non_black_image() {
 
     let _ = std::fs::remove_file(&out_path);
 }
+
+#[test]
+fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
+    use hive_core::{AuxParticleGpu, ParticleGpu, SimUniformsGpu, SimulationConfig};
+    use wgpu::util::DeviceExt;
+
+    // Borrow headless device/queue from a minimal GpuSimulation
+    let base_cfg = SimulationConfig::default();
+    let gpu = GpuSimulation::new_headless(&base_cfg, 1).expect("GPU headless init");
+    let device = gpu.device().clone();
+    let queue = gpu.queue().clone();
+
+    let shader_src = include_str!("../src/shaders/spatial_hash.wgsl");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("spatial_hash_parity_test"),
+        source: wgpu::ShaderSource::Wgsl(shader_src.into()),
+    });
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("spatial_hash_parity_bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    });
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("spatial_hash_parity_pl"),
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    let make_pipe = |entry: &str| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    };
+    let pipe_zero = make_pipe("zero_cells");
+    let pipe_count = make_pipe("count_cells");
+    let pipe_scatter = make_pipe("scatter_particles");
+
+    let cases: &[([f32; 3], f32, bool)] = &[
+        ([160.0, 113.0, 1.0], 12.0, false),
+        ([24.0, 29.0, 33.0], 4.5, true),
+        ([37.3, 19.7, 51.1], 6.4, true),
+    ];
+
+    for &(dims, min_grid, is_3d) in cases {
+        let mut cfg = SimulationConfig::default();
+        cfg.simulation.three_dimensions = is_3d;
+        cfg.simulation.boundary = BoundaryMode::Periodic;
+        cfg.simulation.size.width = dims[0];
+        cfg.simulation.size.height = dims[1];
+        cfg.simulation.size.depth = dims[2];
+        cfg.simulation.min_grid_size = min_grid;
+
+        let (cell_size, cells) = cfg.effective_grid();
+        let total_cells = (cells[0] * cells[1] * cells[2]) as usize;
+
+        let axis_samples = |len: f32, cw: f32, n: u32| -> Vec<f32> {
+            let mut v = vec![
+                -1e-3,
+                -1e-7,
+                0.0,
+                1e-4,
+                cw - 1e-3,
+                cw + 1e-3,
+                len - cw - 1e-3,
+                len - cw + 1e-3,
+                len - 1e-3,
+                len - 1e-5,
+                len,
+                len + 1e-3,
+            ];
+            if n >= 2 {
+                v.push((n - 1) as f32 * cw - 5e-4);
+                v.push((n - 1) as f32 * cw + 5e-4);
+            }
+            v
+        };
+        let xs = axis_samples(dims[0], cell_size[0], cells[0]);
+        let ys = axis_samples(dims[1], cell_size[1], cells[1]);
+        let zs = if is_3d {
+            axis_samples(dims[2], cell_size[2], cells[2])
+        } else {
+            vec![0.0]
+        };
+
+        let mut test_coords = Vec::new();
+        for (ix, &x) in xs.iter().enumerate() {
+            for (iy, &y) in ys.iter().enumerate() {
+                let z = zs[(ix + iy) % zs.len()];
+                test_coords.push([x, y, z]);
+            }
+        }
+        if is_3d {
+            for &z in &zs {
+                test_coords.push([xs[0], ys[0], z]);
+                test_coords.push([dims[0] - 1e-3, dims[1] - 1e-3, z]);
+            }
+        }
+
+        cfg.simulation.count = test_coords.len() as u32;
+        let uniforms: SimUniformsGpu = cfg.to_gpu_uniforms(0, 0);
+        let n_particles = test_coords.len();
+        let particles_src: Vec<ParticleGpu> = test_coords
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| ParticleGpu {
+                pos_radius: [p[0], p[1], p[2], 1.0],
+                vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+                force_pot: [0.0; 4],
+                meta: [0, i as u32, u32::MAX, 0],
+            })
+            .collect();
+        let aux_src = vec![AuxParticleGpu::default(); n_particles];
+
+        let u_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let p_src_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&particles_src),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let a_src_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&aux_src),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let cell_counts_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (total_cells * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let cell_offsets_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (total_cells * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let cell_cursor_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (total_cells * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let p_dst_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (n_particles * std::mem::size_of::<ParticleGpu>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let a_dst_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (n_particles * std::mem::size_of::<AuxParticleGpu>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: u_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: p_src_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: a_src_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: cell_counts_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: cell_offsets_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: cell_cursor_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: p_dst_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: a_dst_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let counts_read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (total_cells * 4) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // 1) zero_cells + count_cells
+        let mut enc = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &bg, &[]);
+            pass.set_pipeline(&pipe_zero);
+            pass.dispatch_workgroups((total_cells as u32).div_ceil(64), 1, 1);
+            pass.set_pipeline(&pipe_count);
+            pass.dispatch_workgroups((n_particles as u32).div_ceil(64), 1, 1);
+        }
+        enc.copy_buffer_to_buffer(
+            &cell_counts_buf,
+            0,
+            &counts_read,
+            0,
+            (total_cells * 4) as u64,
+        );
+        queue.submit(Some(enc.finish()));
+        let slice = counts_read.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let counts: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
+        counts_read.unmap();
+
+        let mut offsets = vec![0u32; total_cells];
+        let mut running = 0u32;
+        for c in 0..total_cells {
+            offsets[c] = running;
+            running += counts[c];
+        }
+        assert_eq!(running as usize, n_particles);
+        queue.write_buffer(&cell_offsets_buf, 0, bytemuck::cast_slice(&offsets));
+
+        // 2) scatter_particles
+        let p_dst_read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (n_particles * std::mem::size_of::<ParticleGpu>()) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc2 = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc2.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &bg, &[]);
+            pass.set_pipeline(&pipe_scatter);
+            pass.dispatch_workgroups((n_particles as u32).div_ceil(64), 1, 1);
+        }
+        enc2.copy_buffer_to_buffer(
+            &p_dst_buf,
+            0,
+            &p_dst_read,
+            0,
+            (n_particles * std::mem::size_of::<ParticleGpu>()) as u64,
+        );
+        queue.submit(Some(enc2.finish()));
+        let p_slice = p_dst_read.slice(..);
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        p_slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx2.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        rx2.recv().unwrap().unwrap();
+        let scattered: Vec<ParticleGpu> =
+            bytemuck::cast_slice(&p_slice.get_mapped_range().unwrap()).to_vec();
+        p_dst_read.unmap();
+
+        let mut gpu_cell_of = vec![usize::MAX; n_particles];
+        for c in 0..total_cells {
+            let start = offsets[c] as usize;
+            let end = start + counts[c] as usize;
+            for p in &scattered[start..end] {
+                gpu_cell_of[p.meta[1] as usize] = c;
+            }
+        }
+
+        for (i, &pos) in test_coords.iter().enumerate() {
+            let cpu_cid = cfg.cell_index_for_pos(pos);
+            let gpu_cid = gpu_cell_of[i];
+            assert_eq!(
+                cpu_cid, gpu_cid,
+                "CPU/GPU cell binning mismatch for box={dims:?} is_3d={is_3d} pos={pos:?}: cpu={cpu_cid} gpu={gpu_cid}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gpu_vs_cpu_parity_non_divisible_periodic_2d_and_3d() {
+    // Non-divisible 2D Morse periodic box (matches 01_morse_liquids geometry 160x160 / minGridSize=12.0)
+    let morse_2d_yaml = r#"
+simulation:
+  count: 96
+  minGridSize: 12.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.8
+  size: { width: 160, height: 160, depth: 160 }
+particles:
+  A: { color: "38bdf8", radius: 1.35, distribution: 1 }
+interactions:
+  morse:
+    A-A: { De: 1.5, a: 0.5, re: 3.5 }
+"#;
+    compare_gpu_vs_cpu_parity(morse_2d_yaml, 25, 101, 5e-3, 5e-3);
+
+    // Non-divisible 3D Stillinger-Weber periodic box (matches 06_stillinger_weber_3d geometry 24^3 / minGridSize=4.5)
+    let sw_3d_yaml = r#"
+simulation:
+  count: 48
+  minGridSize: 4.5
+  dT: 0.001
+  maxVelocity: 20.0
+  maxForce: 15000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.5
+  size: { width: 24, height: 29, depth: 33 }
+particles:
+  Si: { color: "f59e0b", radius: 0.9, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    compare_gpu_vs_cpu_parity(sw_3d_yaml, 20, 202, 5e-3, 5e-3);
+}

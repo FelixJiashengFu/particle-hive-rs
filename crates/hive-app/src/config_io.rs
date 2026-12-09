@@ -165,7 +165,8 @@ pub fn cmd_validate(configs: &[PathBuf]) -> Result<()> {
             .count();
         total_errors += errs;
 
-        let (eff_grid, cells) = cfg.effective_grid();
+        let eff_grid = cfg.effective_grid_size();
+        let cells = cfg.effective_grid_cells();
         let dim = if cfg.simulation.three_dimensions {
             "3D"
         } else {
