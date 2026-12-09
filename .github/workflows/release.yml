@@ -12,7 +12,7 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -49,16 +49,40 @@ jobs:
             bin_name: particle-hive-rs
 
     steps:
+      - name: Validate release tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "${TAG//[[:space:]]/}" ]; then
+            TAG="${REF_NAME:-}"
+          fi
+          case "$TAG" in
+            *..* | */* | *\\* | *$'\n'* | *$'\r'*)
+              echo "::error::Invalid release tag '${TAG}': path separators, '..' segments, and line breaks are not allowed."
+              exit 1
+              ;;
+          esac
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag '${TAG}': expected semantic version tag matching ${TAG_REGEX}."
+            exit 1
+          fi
+          printf 'TAG=%s\n' "$TAG" >> "$GITHUB_ENV"
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           targets: ${{ matrix.target }}
 
       - name: Cache Cargo registry and target
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.platform }}
 
@@ -97,10 +121,21 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $tag = "${{ inputs.tag }}"
-          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Validated TAG environment variable is missing."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+            throw "RUNNER_TEMP environment variable is missing."
+          }
           $pkgName = "particle-hive-rs-$tag-${{ matrix.platform }}"
-          $stage = Join-Path $env:RUNNER_TEMP $pkgName
+          $runnerTempFull = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $runnerTempPrefix = $runnerTempFull.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+          $stage = [System.IO.Path]::GetFullPath((Join-Path $runnerTempFull $pkgName))
+          if (-not $stage.StartsWith($runnerTempPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to use staging path outside RUNNER_TEMP: $stage"
+          }
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
@@ -115,20 +150,33 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::Validated TAG environment variable is missing."
+            exit 1
+          fi
+          if [ -z "${RUNNER_TEMP:-}" ]; then
+            echo "::error::RUNNER_TEMP environment variable is missing."
+            exit 1
+          fi
           PKG_NAME="particle-hive-rs-${TAG}-${{ matrix.platform }}"
-          STAGE="${RUNNER_TEMP}/${PKG_NAME}"
+          STAGE="$(python3 -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          stage = os.path.realpath(os.path.join(base, sys.argv[2]))
+          if os.path.commonpath([base, stage]) != base or stage == base:
+              sys.exit(f"Refusing to use staging path outside RUNNER_TEMP: {stage}")
+          print(stage)
+          ' "$RUNNER_TEMP" "$PKG_NAME")"
           rm -rf "$STAGE"
           mkdir -p "$STAGE" dist
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
           cp -R presets "${STAGE}/presets"
           cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
-          tar -C "${RUNNER_TEMP}" -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          tar -C "$(dirname "$STAGE")" -czf "dist/${PKG_NAME}.tar.gz" "$(basename "$STAGE")"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asset-${{ matrix.platform }}
           path: dist/*
@@ -137,13 +185,39 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
+      - name: Validate release tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "${TAG//[[:space:]]/}" ]; then
+            TAG="${REF_NAME:-}"
+          fi
+          case "$TAG" in
+            *..* | */* | *\\* | *$'\n'* | *$'\r'*)
+              echo "::error::Invalid release tag '${TAG}': path separators, '..' segments, and line breaks are not allowed."
+              exit 1
+              ;;
+          esac
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag '${TAG}': expected semantic version tag matching ${TAG_REGEX}."
+            exit 1
+          fi
+          printf 'TAG=%s\n' "$TAG" >> "$GITHUB_ENV"
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Download all release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: asset-*
           merge-multiple: true
@@ -159,12 +233,22 @@ jobs:
       - name: Write bilingual release notes
         shell: bash
         run: |
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
-          export TAG
+          set -euo pipefail
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::Validated TAG environment variable is missing."
+            exit 1
+          fi
+          NOTES_PATH="$(python3 -c '
+          import os, sys
+          notes_dir = os.path.realpath("docs/release-notes")
+          candidate = os.path.realpath(os.path.join(notes_dir, f"{sys.argv[1]}.md"))
+          if os.path.commonpath([notes_dir, candidate]) != notes_dir or candidate == notes_dir:
+              sys.exit(f"Refusing to read release notes outside docs/release-notes: {candidate}")
+          print(candidate)
+          ' "$TAG")"
           # A version's own notes, when the repository has them, win over the generic template.
-          if [ -f "docs/release-notes/${TAG}.md" ]; then
-            cp "docs/release-notes/${TAG}.md" release-notes.md
+          if [ -f "$NOTES_PATH" ]; then
+            cp "$NOTES_PATH" release-notes.md
             exit 0
           fi
           python3 - <<'PY'
@@ -223,12 +307,15 @@ jobs:
           PY
 
       - name: Create or update GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          TAG="${{ inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::Validated TAG environment variable is missing."
+            exit 1
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
             gh release edit "$TAG" --title "particle-hive-rs ${TAG}" --notes-file release-notes.md

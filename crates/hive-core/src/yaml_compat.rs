@@ -6,7 +6,7 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::config::{
     split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
     PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
-    ThreeBodyForceRule, MAX_GRID_CELLS,
+    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PASSES_PER_FRAME,
 };
 
 /// Maximum allowed YAML input size (1 MiB) to prevent memory exhaustion on untrusted configs.
@@ -960,6 +960,18 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
             message: format!(
                 "`simulation.dT = {}` is large; steep potentials may become unstable.",
                 cfg.simulation.dt
+            ),
+        });
+    }
+
+    if cfg.simulation.passes_per_frame == 0
+        || cfg.simulation.passes_per_frame > MAX_PASSES_PER_FRAME
+    {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`simulation.passesPerFrame` must be in 1..={MAX_PASSES_PER_FRAME}, got {}.",
+                cfg.simulation.passes_per_frame
             ),
         });
     }
