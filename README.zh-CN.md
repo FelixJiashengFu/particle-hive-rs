@@ -19,29 +19,29 @@
 
 ## ⬇️ Release 下载与快速启动
 
-可直接从 [**GitHub Releases (v0.3.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
+可直接从 [**GitHub Releases (v0.3.1)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.3.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.3.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/SHA256SUMS.txt) |
 
 **解压即运行：**
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.3.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.3.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.3.1-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.3.1-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # macOS / Linux
-tar -xzf particle-hive-rs-v0.3.0-<platform>.tar.gz
-cd particle-hive-rs-v0.3.0-<platform>
+tar -xzf particle-hive-rs-v0.3.1-<platform>.tar.gz
+cd particle-hive-rs-v0.3.1-<platform>
 ./particle-hive-rs
 ```
 
@@ -368,9 +368,12 @@ cargo build --release -p hive-app
 # sudo apt-get install mesa-vulkan-drivers）
 cargo test --workspace
 
-# 无需 GPU、CI 中处处运行的检查：naga 校验全部 WGSL 着色器，以及玻璃/相机单元测试
+# 无需 GPU、CI 在 Linux/Windows/macOS 均运行的检查：WGSL 着色器校验与全部 hive-gpu CPU 单元测试
 cargo test -p hive-gpu --test wgsl_validation
-cargo test -p hive-gpu --lib -- glass camera
+cargo test -p hive-gpu --lib
+
+# GPU 集成测试套件（CI 在 Ubuntu 24.04 上通过 Mesa lavapipe 运行）
+cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --test prefix_sum
 ```
 
 ---
