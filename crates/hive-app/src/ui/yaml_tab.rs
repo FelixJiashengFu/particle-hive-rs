@@ -1,4 +1,4 @@
-use egui::{Key, Modifiers, RichText, ScrollArea, TextEdit, Ui};
+use egui::{Key, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui};
 use hive_core::{serialize_yaml_config, ValidationLevel};
 
 use crate::app_state::StudioState;
@@ -15,6 +15,60 @@ pub enum YamlAction {
     OpenFileDialog,
     SaveFileDialog,
     RevertToActive,
+}
+
+fn validation_status_summary(
+    state: &StudioState,
+    err_count: usize,
+    warn_count: usize,
+) -> (String, bool) {
+    let lang = state.lang;
+    if let Some(err) = &state.yaml_parse_error {
+        let summary = match lang {
+            UiLang::Zh => format!("语法错误：{err}"),
+            UiLang::En => format!("SYNTAX ERROR: {err}"),
+        };
+        return (summary, true);
+    }
+    if err_count > 0 {
+        let first_err = state
+            .yaml_validation
+            .iter()
+            .find(|m| m.level == ValidationLevel::Error)
+            .map(|m| m.message.as_str());
+        let mut summary = match lang {
+            UiLang::Zh => format!("{err_count} 个错误"),
+            UiLang::En => format!("{err_count} ERROR(S)"),
+        };
+        if warn_count > 0 {
+            match lang {
+                UiLang::Zh => summary.push_str(&format!("，{warn_count} 个警告")),
+                UiLang::En => summary.push_str(&format!(", {warn_count} WARN")),
+            }
+        }
+        if let Some(msg) = first_err {
+            match lang {
+                UiLang::Zh => summary.push_str(&format!("：{msg}")),
+                UiLang::En => summary.push_str(&format!(": {msg}")),
+            }
+        }
+        return (summary, true);
+    }
+
+    let mut summary = lang.tr("配置有效", "VALID YAML").to_string();
+    if warn_count > 0 {
+        match lang {
+            UiLang::Zh => summary.push_str(&format!("，{warn_count} 个警告")),
+            UiLang::En => summary.push_str(&format!(", {warn_count} WARN")),
+        }
+    }
+    if state.yaml_dirty {
+        match lang {
+            UiLang::Zh => summary.push_str("，已修改"),
+            UiLang::En => summary.push_str(", MODIFIED"),
+        }
+    }
+    (summary, false)
 }
 
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
@@ -97,6 +151,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         .iter()
         .filter(|m| m.level == ValidationLevel::Warning)
         .count();
+    let (status_summary, is_alert) = validation_status_summary(state, err_count, warn_count);
 
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -158,6 +213,29 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                 );
             }
         }
+
+        // Stable AccessKit live region summarizing validation state without moving focus.
+        let status_id = ui.make_persistent_id("yaml_validation_status");
+        let cache_id = status_id.with("last_summary");
+        let cached_label = ui.ctx().data_mut(|d| {
+            let entry = d.get_temp_mut_or_default::<String>(cache_id);
+            if *entry != status_summary {
+                *entry = status_summary;
+            }
+            entry.clone()
+        });
+        let status_resp = ui.interact(ui.min_rect(), status_id, Sense::hover());
+        ui.ctx().accesskit_node_builder(status_resp.id, |node| {
+            if is_alert {
+                node.set_role(egui::accesskit::Role::Alert);
+                node.set_live(egui::accesskit::Live::Assertive);
+            } else {
+                node.set_role(egui::accesskit::Role::Status);
+                node.set_live(egui::accesskit::Live::Polite);
+            }
+            node.set_live_atomic();
+            node.set_label(cached_label);
+        });
     });
 
     ui.add_space(4.0);
@@ -179,4 +257,84 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         });
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hive_core::{builtin_presets, ValidationMessage};
+
+    #[test]
+    fn yaml_validation_banner_emits_accesskit_status_and_alert() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        // 1. Valid YAML -> Role::Status, Live::Polite
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_yaml_tab(ui, &mut state);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let (valid_id, valid_node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("status live node");
+        assert_eq!(valid_node.live(), Some(egui::accesskit::Live::Polite));
+        assert!(valid_node.is_live_atomic());
+        assert_eq!(valid_node.label(), Some("VALID YAML"));
+
+        // 2. Parse error -> Role::Alert, Live::Assertive on the same stable node ID
+        state.yaml_text = "simulation: [unclosed".into();
+        state.revalidate_yaml_buffer();
+        let mut out_err = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_yaml_tab(ui, &mut state);
+        });
+        out_err.textures_delta.clear();
+        let update_err = out_err
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let (err_id, err_node) = update_err
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Alert)
+            .expect("alert live node");
+        assert_eq!(err_id, valid_id, "live region node ID must remain stable");
+        assert_eq!(err_node.live(), Some(egui::accesskit::Live::Assertive));
+        assert!(err_node.is_live_atomic());
+        assert!(err_node
+            .label()
+            .unwrap_or_default()
+            .starts_with("SYNTAX ERROR:"));
+
+        // 3. Semantic validation error -> Role::Alert, Live::Assertive
+        state.yaml_parse_error = None;
+        state.yaml_validation = vec![ValidationMessage {
+            level: ValidationLevel::Error,
+            message: "dt must be positive".into(),
+        }];
+        let mut out_val = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_yaml_tab(ui, &mut state);
+        });
+        out_val.textures_delta.clear();
+        let update_val = out_val
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+        let (val_id, val_node) = update_val
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Alert)
+            .expect("validation alert node");
+        assert_eq!(val_id, valid_id);
+        assert_eq!(val_node.live(), Some(egui::accesskit::Live::Assertive));
+        assert_eq!(val_node.label(), Some("1 ERROR(S): dt must be positive"));
+    }
 }

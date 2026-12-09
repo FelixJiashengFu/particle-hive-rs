@@ -2,7 +2,7 @@
 
 # particle-hive-rs
 
-🌐 **English** | [简体中文](README.zh-CN.md) | [Architecture Guide](docs/ARCHITECTURE.md) | [⬇️ Download v0.3.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+🌐 **English** | [简体中文](README.zh-CN.md) | [Architecture Guide](docs/ARCHITECTURE.md) | [⬇️ Download v0.3.1 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 
 [![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-hive-rs?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 [![CI](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml)
@@ -19,29 +19,29 @@
 
 ## ⬇️ Release Download & Quickstart
 
-Download a prebuilt archive from [**GitHub Releases (v0.3.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
+Download a prebuilt archive from [**GitHub Releases (v0.3.1)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.3.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.3.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/SHA256SUMS.txt) |
 
 **Unzip & Launch:**
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.3.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.3.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.3.1-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.3.1-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # macOS / Linux
-tar -xzf particle-hive-rs-v0.3.0-<platform>.tar.gz
-cd particle-hive-rs-v0.3.0-<platform>
+tar -xzf particle-hive-rs-v0.3.1-<platform>.tar.gz
+cd particle-hive-rs-v0.3.1-<platform>
 ./particle-hive-rs
 ```
 
@@ -368,9 +368,12 @@ cargo build --release -p hive-app
 # Mesa's lavapipe works: `sudo apt-get install mesa-vulkan-drivers`)
 cargo test --workspace
 
-# GPU-free checks CI runs everywhere: every WGSL shader validated by naga, glass/camera unit tests
+# GPU-free checks CI runs on Linux, Windows, and macOS: WGSL validation + all hive-gpu CPU unit tests
 cargo test -p hive-gpu --test wgsl_validation
-cargo test -p hive-gpu --lib -- glass camera
+cargo test -p hive-gpu --lib
+
+# GPU integration test suite (run in CI on Ubuntu 24.04 with Mesa lavapipe)
+cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --test prefix_sum
 ```
 
 ---
