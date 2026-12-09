@@ -19,8 +19,12 @@ pub struct AnalyticsCache {
     pub rdf: Option<RdfResult>,
     pub msd_tracker: MsdTracker,
     pub order: Option<OrderMetrics>,
+    /// `orig_id`s of the snapshot `order` was computed on, in its index order.
+    pub order_orig_ids: Vec<u32>,
     pub clusters: Option<ClusterResult>,
     pub last_sample_step: u64,
+    /// Total energy at the first sample after the last reset (for the NVE drift readout).
+    pub energy_reference: Option<f64>,
 }
 
 impl Default for AnalyticsCache {
@@ -37,9 +41,28 @@ impl AnalyticsCache {
             rdf: None,
             msd_tracker: MsdTracker::new(),
             order: None,
+            order_orig_ids: Vec::new(),
             clusters: None,
             last_sample_step: 0,
+            energy_reference: None,
         }
+    }
+
+    /// Stores order metrics with the ids of the snapshot they belong to.
+    pub fn set_order(&mut self, order: OrderMetrics, snapshot: &hive_core::ParticleSnapshot) {
+        self.order = Some(order);
+        self.order_orig_ids = snapshot.orig_ids.clone();
+    }
+
+    /// Relative drift of the total energy since the reference sample, if there is one and the
+    /// reference is not too close to zero to divide by.
+    pub fn energy_drift(&self) -> Option<f64> {
+        let e0 = self.energy_reference?;
+        let e = self.thermo_history.latest()?.total_energy as f64;
+        if !e.is_finite() || !e0.is_finite() || e0.abs() < 1e-6 {
+            return None;
+        }
+        Some((e - e0) / e0.abs())
     }
 
     pub fn clear_all(&mut self) {
@@ -48,9 +71,31 @@ impl AnalyticsCache {
         self.rdf = None;
         self.msd_tracker.clear();
         self.order = None;
+        self.order_orig_ids.clear();
         self.clusters = None;
         self.last_sample_step = 0;
+        self.energy_reference = None;
     }
+}
+
+/// A y-range for plotted values that ignores rare huge spikes: the 2nd–98th percentile, padded
+/// by 8 %, used only when the full range is more than 20 times wider than that (otherwise
+/// `None`: the plot's own automatic bounds are fine).
+pub fn robust_range(values: &[f64]) -> Option<(f64, f64)> {
+    let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    if v.len() < 8 {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+    let (lo, hi) = (at(0.02), at(0.98));
+    let full = v[v.len() - 1] - v[0];
+    let core = (hi - lo).max(1e-9);
+    if full <= core * 20.0 {
+        return None;
+    }
+    let pad = core * 0.08;
+    Some((lo - pad, hi + pad))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,11 +159,43 @@ pub fn show_analytics_tab(
                 );
             }
 
+            ui.checkbox(
+                &mut state.analytics.robust_y,
+                lang.tr("忽略初始尖峰（稳健纵轴）", "Ignore start-up spikes (robust y-axis)"),
+            )
+            .on_hover_text(lang.tr(
+                "随机初始构型中重叠的粒子会让第一个样本的能量高出许多个数量级；纵轴改用 2%–98% 分位范围",
+                "Overlapping particles in a random start can put the first sample many orders of magnitude off; the y-axis then spans the 2nd–98th percentile",
+            ));
             let pts = cache.thermo_history.points();
+            let robust = if state.analytics.robust_y {
+                let mut shown: Vec<f64> = Vec::new();
+                for p in pts {
+                    let a = &state.analytics;
+                    for (on, v) in [
+                        (a.show_ke, p.kinetic_energy),
+                        (a.show_pe, p.potential_energy),
+                        (a.show_tot, p.total_energy),
+                        (a.show_temp, p.temperature),
+                        (a.show_msqv, p.msqv),
+                        (a.show_pressure, p.pressure),
+                    ] {
+                        if on {
+                            shown.push(v as f64);
+                        }
+                    }
+                }
+                robust_range(&shown)
+            } else {
+                None
+            };
             Plot::new("thermo_plot")
                 .height(150.0)
                 .legend(Legend::default())
                 .show(ui, |plot_ui| {
+                    if let Some((lo, hi)) = robust {
+                        plot_ui.set_plot_bounds_y(lo..=hi);
+                    }
                     if state.analytics.show_ke {
                         let series: Vec<[f64; 2]> = pts
                             .iter()
@@ -539,4 +616,21 @@ pub fn show_analytics_tab(
         });
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn robust_range_ignores_a_start_up_spike_only() {
+        let mut energies: Vec<f64> = (0..200)
+            .map(|i| -18_000.0 + (i as f64).sin() * 50.0)
+            .collect();
+        assert_eq!(robust_range(&energies), None, "no spike, no override");
+        energies[0] = 2.9e20;
+        let (lo, hi) = robust_range(&energies).expect("spike detected");
+        assert!(lo > -18_200.0 && hi < -17_800.0, "{lo}..{hi}");
+        assert_eq!(robust_range(&[1.0, f64::NAN]), None);
+    }
 }

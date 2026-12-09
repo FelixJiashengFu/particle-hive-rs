@@ -216,6 +216,28 @@ pub struct BrushPreview {
     pub strength: f32,
 }
 
+/// What the scene is drawn on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum SceneBackground {
+    /// One flat colour: `VisualOptions::background_color`.
+    #[default]
+    Solid,
+    /// A vertical gradient from `top` to `VisualOptions::background_color`, with a soft radial
+    /// glow (`glow` rgb, `glow[3]` = strength) near the upper middle. Gives liquid glass panels
+    /// something to bend even where there are no particles.
+    Gradient { top: [f32; 3], glow: [f32; 4] },
+}
+
+impl SceneBackground {
+    /// The studio's default backdrop: deep navy fading to near-black with a faint teal glow.
+    pub fn studio() -> Self {
+        Self::Gradient {
+            top: [0.075, 0.105, 0.17],
+            glow: [0.16, 0.42, 0.62, 0.22],
+        }
+    }
+}
+
 /// Visual configuration passed to `SceneRenderer::render_to_offscreen` and `render_to_png`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisualOptions {
@@ -232,6 +254,7 @@ pub struct VisualOptions {
     pub ambient: f32,
     pub fog_strength: f32,
     pub background_color: [f32; 4],
+    pub background: SceneBackground,
     pub selected_orig_id: Option<u32>,
     pub brush_preview: Option<BrushPreview>,
     pub color_range_min: Option<f32>,
@@ -254,6 +277,7 @@ impl Default for VisualOptions {
             ambient: 0.24,
             fog_strength: 0.16,
             background_color: [0.035, 0.045, 0.068, 1.0],
+            background: SceneBackground::Solid,
             selected_orig_id: None,
             brush_preview: None,
             color_range_min: None,
@@ -336,4 +360,18 @@ pub struct ThermoStateGpu {
     pub state: [f32; 4],
     /// `[metric_min, metric_max, 0, 0]` (reserved / debug)
     pub bounds: [f32; 4],
+}
+
+/// 64-byte uniform of the scene backdrop pass (`background.wgsl`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct BackgroundUniformsGpu {
+    /// `[r, g, b, gradient (0/1)]` sRGB colour at the top.
+    pub top: [f32; 4],
+    /// `[r, g, b, 1]` sRGB colour at the bottom (the solid colour).
+    pub bottom: [f32; 4],
+    /// `[r, g, b, strength]` radial glow.
+    pub glow: [f32; 4],
+    /// `[aspect, glow_x, glow_y, glow_radius]` in uv units.
+    pub params: [f32; 4],
 }

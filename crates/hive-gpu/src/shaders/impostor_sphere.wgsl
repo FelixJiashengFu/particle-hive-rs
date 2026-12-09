@@ -102,7 +102,9 @@ fn vs_main(
         return out;
     }
 
-    let expand = r * 1.45;
+    let is_selected = visual.select_meta.y != 0u && p.p_meta.y == visual.select_meta.x;
+    // The selected particle's quad also covers its halo ring (drawn here on the GPU).
+    let expand = r * select(1.45, 1.95, is_selected);
     let z_quad = min(center_view.z, -near - 0.02);
     let pos_view = vec3<f32>(center_view.xy + corner * expand, z_quad);
 
@@ -111,7 +113,7 @@ fn vs_main(
     out.center_view = center_view;
     out.color = final_col;
     out.radius = r;
-    out.selected = select(0.0, 1.0, visual.select_meta.y != 0u && p.p_meta.y == visual.select_meta.x);
+    out.selected = select(0.0, 1.0, is_selected);
     return out;
 }
 
@@ -134,13 +136,23 @@ fn fs_main(in: VsOut) -> FsOut {
     let b = dot(oc, ray_dir);
     let c = dot(oc, oc) - in.radius * in.radius;
     let disc = b * b - c;
-    if (disc < 0.0) {
-        discard;
-    }
-
-    let t = -b - sqrt(disc);
-    if (t <= 0.0) {
-        discard;
+    let t = -b - sqrt(max(disc, 0.0));
+    if (disc < 0.0 || t <= 0.0) {
+        if (in.selected < 0.5 || disc >= 0.0) {
+            discard;
+        }
+        // Selection halo: a ring around the sphere's silhouette, at the depth of its centre.
+        // The ray passes the centre at distance sqrt(r^2 - disc).
+        let d = sqrt(max(in.radius * in.radius - disc, 0.0)) / in.radius;
+        let band = smoothstep(1.28, 1.36, d) * (1.0 - smoothstep(1.52, 1.6, d));
+        if (band <= 0.01) {
+            discard;
+        }
+        let clip_c = camera.proj * vec4<f32>(in.center_view, 1.0);
+        var halo: FsOut;
+        halo.color = vec4<f32>(0.25, 0.95, 1.0, 0.95 * band);
+        halo.depth = clamp(clip_c.z / clip_c.w, 0.0, 1.0);
+        return halo;
     }
 
     let hit_view = ray_origin + t * ray_dir;

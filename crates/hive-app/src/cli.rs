@@ -177,9 +177,27 @@ pub struct GuiArgs {
     #[arg(long, value_name = "PATH")]
     pub screenshot: Option<PathBuf>,
 
-    /// Interface display language (`zh` or `en`); defaults to OS locale detection
+    /// Interface display language (`zh` or `en`); defaults to the last session's, then the OS locale
     #[arg(long, value_enum)]
     pub lang: Option<LangChoice>,
+
+    /// Ignore (and do not overwrite) the interface preferences saved by earlier sessions
+    #[arg(long)]
+    pub fresh: bool,
+
+    /// Open a part of the interface at startup (for screenshots and QA)
+    #[arg(long, value_enum, hide = true)]
+    pub ui_demo: Option<UiDemo>,
+}
+
+/// Interface states `--ui-demo` can open at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum UiDemo {
+    Palette,
+    Help,
+    Analytics,
+    Brush,
+    Inspect,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -305,6 +323,26 @@ pub struct RenderArgs {
     /// Optional camera preset override (`iso`, `xy`, `xz`, `yz`)
     #[arg(long, value_enum)]
     pub camera: Option<CameraPresetChoice>,
+
+    /// Scene backdrop: one flat colour, or the studio's gradient with a soft glow
+    #[arg(long, value_enum, default_value_t = BackdropChoice::Solid)]
+    pub backdrop: BackdropChoice,
+}
+
+/// Backdrop of headless renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum BackdropChoice {
+    Solid,
+    Gradient,
+}
+
+impl BackdropChoice {
+    pub fn to_gpu(self) -> hive_gpu::SceneBackground {
+        match self {
+            Self::Solid => hive_gpu::SceneBackground::Solid,
+            Self::Gradient => hive_gpu::SceneBackground::studio(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Args)]
@@ -482,6 +520,36 @@ mod tests {
                 assert_eq!(r.color_mode, ColorModeChoice::Order);
                 assert_eq!(r.colormap, ColormapChoice::Viridis);
                 assert!(r.bonds);
+                assert_eq!(r.backdrop, BackdropChoice::Solid);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "render",
+            "--preset",
+            "07",
+            "--out",
+            "x.png",
+            "--backdrop",
+            "gradient",
+        ])
+        .expect("parse render backdrop");
+        match cli.command {
+            Some(Command::Render(r)) => assert_eq!(r.backdrop, BackdropChoice::Gradient),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_gui_fresh_and_hidden_demo() {
+        let cli =
+            Cli::try_parse_from(["particle-hive-rs", "gui", "--fresh", "--ui-demo", "palette"])
+                .expect("parse gui flags");
+        match cli.command {
+            Some(Command::Gui(g)) => {
+                assert!(g.fresh);
+                assert_eq!(g.ui_demo, Some(UiDemo::Palette));
             }
             other => panic!("unexpected command: {other:?}"),
         }

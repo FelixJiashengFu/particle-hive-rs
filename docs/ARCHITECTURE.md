@@ -1,6 +1,6 @@
 # Architecture Guide / 架构设计文档
 
-> 🌐 [English README](../README.md) | [简体中文 README](../README.zh-CN.md) | **Architecture Guide** | [⬇️ v0.2.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+> 🌐 [English README](../README.md) | [简体中文 README](../README.zh-CN.md) | **Architecture Guide** | [⬇️ v0.3.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 >
 > **particle-hive-rs** — 基于 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台。  
 > **particle-hive-rs** — A next-generation GPU force-field & molecular dynamics interactive simulator in Rust (`wgpu 30` + `egui 0.38`).
@@ -196,3 +196,30 @@ Because GPU spatial hashing reorders particle buffers every step, cross-step tra
    - `Periodic` small boxes with `nx < 3` clamp neighbor offsets to `0..nx` so neighbor cells are never double-counted.
    - Universal spatial-grid `DBSCAN` supports `species_filter: None` (all species) or any configured species rather than hardcoding `"monomer"`.
    - `Buckingham` transitions smoothly to a $`C^1`$ quadratic repulsive wall below $`r_{\min}`$ to prevent short-range `exp-6` collapse.
+
+---
+
+## 7. 液态玻璃合成器 / Liquid Glass Compositor (v0.3.0)
+
+### 中文说明
+v0.3.0 起，仿真画面铺满整个窗口，所有界面（Dock、工具栏、侧栏卡片、状态栏、检视卡片、命令面板、通知）都悬浮其上，由 [`glass.rs`](../crates/hive-gpu/src/glass.rs) 中的 `GlassCompositor` 在 GPU 上绘制为液态玻璃。着色器 [`glass.wgsl`](../crates/hive-gpu/src/shaders/glass.wgsl) 移植自 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)（MIT）`engine.ts` 中的透镜着色器：
+
+1. **背景 mip 链**：`prepare` 将离屏场景（`Rgba8Unorm`）复制到 `glass_backdrop` 的第 0 级，再由 [`glass_downsample.wgsl`](../crates/hive-gpu/src/shaders/glass_downsample.wgsl)（双滤波：中心 ×4 + 四角双线性）逐级生成至多 8 级 mip，使任意宽度的磨砂采样代价相同。
+2. **实例化玻璃**：每帧最多 `MAX_GLASS_SHAPES = 32` 个圆角矩形，打包为 `GlassShapeGpu`（11 × `vec4`，176 B）上传至 uniform 数组；每个形状一个包含投影余量的四边形，整帧只需一次 `draw(0..6, 0..n)`。
+3. **着色流程**（设计单位 du：组件库按 120 单位高的透镜设计；`unit` = 较短边 / 120，夹在 16–96 pt）：圆角矩形 SDF → 斜面高度场 `sqrt(1 − (1 − t)²)` 与有限差分法线 → 边缘弯折 `−dir · refract · edge^1.6` 与 RGB 色散 → 中心放大 → 32 采样黄金角高斯磨砂 → 饱和度 → 顶部反射 → 着色覆盖 → 三层内阴影 → 棚拍式边缘光与 `(1 − n_z)^6` 菲涅尔 → 边缘映射周围画面 → 按压高光 → 暖色焦散 → 描边 → 双层投影。全程使用 sRGB 编码值（与组件库一致），sRGB 渲染目标时在输出端转换为线性预乘颜色。
+4. **与 egui 的配合**：egui 侧（[`ui/glass.rs`](../crates/hive-app/src/ui/glass.rs)）的控件把本帧需要的玻璃记录进 `GlassLayer`（以 pt 为单位，透镜 z 序高于面板）；`ScenePaintCallback` 在 `prepare` 中渲染场景并准备玻璃，在 `paint` 中先 blit 场景、再画玻璃——位于所有 egui 图层之下，文字与控件仍由 egui 清晰绘制在上层。
+5. **动效**：标签页与工具栏透镜使用组件库的弹簧（`slide` ω = 14、ζ = 0.75；拉伸 `hoverX` ω = 17、ζ = 0.42），按压高光沿用 `LIGHT`（暗色页面强度 0.16 量级）。“减弱动态效果”使所有弹簧直接到位。
+
+### English Summary
+From v0.3.0 the scene fills the window and every piece of interface floats over it as liquid glass drawn by `GlassCompositor` ([`glass.rs`](../crates/hive-gpu/src/glass.rs), [`glass.wgsl`](../crates/hive-gpu/src/shaders/glass.wgsl)), a WGSL port of the lens shader of Liquid Glass UI (MIT). Each frame copies the offscreen scene into an 8-level mip chain (dual-filter downsample), uploads up to 32 rounded rectangles as `GlassShapeGpu` (11 × `vec4`, 176 B) and draws them with one instanced call inside the `egui_wgpu` paint callback, under every egui layer. The fragment shader follows the kit: rounded-box SDF, bevel height field and normal, rim bend with RGB split, centre magnify, 32-tap golden-angle frost over the mip chain, saturation, top reflection, tint cover, three inner shading bands, studio rim light with `(1 − n_z)^6` fresnel, rim mirror of the surroundings, press light, warm caustic, rim line and a two-layer drop shadow, all on sRGB-encoded values with a linear-premultiplied conversion for sRGB targets. egui widgets record their glass into a per-frame `GlassLayer` (points, lenses above panels) and keep drawing text and controls on top. Lens motion uses the kit's springs (`slide` ω 14 ζ 0.75, stretch `hoverX` ω 17 ζ 0.42).
+
+```mermaid
+flowchart LR
+    Scene["render_to_offscreen (Rgba8Unorm)"] --> Copy["copy → glass_backdrop mip 0"]
+    Copy --> Down["glass_downsample.wgsl × (mips − 1)"]
+    Down --> Paint["paint: blit scene, then glass.wgsl (instanced, ≤ 32 shapes)"]
+    Layer["egui widgets → GlassLayer (pt → px)"] --> Paint
+    Paint --> Egui["egui meshes: text & controls on top"]
+```
+
+Verification: [`tests/wgsl_validation.rs`](../crates/hive-gpu/tests/wgsl_validation.rs) validates every WGSL shader with naga on CPU (run in CI); [`tests/glass_compositor.rs`](../crates/hive-gpu/tests/glass_compositor.rs) renders glass over real simulations and checks that frost lowers luma variance, dark glass stays dark, the shadow darkens what lies below, pixels beyond the shadow are untouched, a press lightens the lens, an opacity of 0 draws nothing and the selection halo appears.

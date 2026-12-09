@@ -8,6 +8,9 @@ use rand_distr::StandardNormal;
 use crate::config::SimulationConfig;
 use crate::gpu_types::{AuxParticleGpu, ParticleGpu};
 
+/// A placed particle's position and radius.
+type PlacedSite = ([f32; 3], f32);
+
 pub struct InitializedParticles {
     pub particles: Vec<ParticleGpu>,
     pub aux: Vec<AuxParticleGpu>,
@@ -69,7 +72,8 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
         .map(|s| s.def.radius.max(0.0))
         .fold(0.5f32, f32::max);
     let cell_spacing = (max_radius * 2.0).max(0.5);
-    let mut occupied: HashMap<(i32, i32, i32), Vec<[f32; 3]>> = HashMap::new();
+    // Placed positions with their radii, bucketed by cell, for the anti-overlap check.
+    let mut occupied: HashMap<(i32, i32, i32), Vec<PlacedSite>> = HashMap::new();
 
     let mut particles = Vec::with_capacity(count);
     let mut aux = Vec::with_capacity(count);
@@ -87,9 +91,6 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
         } else {
             0.0
         };
-
-        let min_sep = (radius * 1.1).max(0.35);
-        let min_sep2 = min_sep * min_sep;
 
         let mut chosen = [
             rng.gen_range(margin_x..(box_arr[0] - margin_x).max(margin_x + 1e-3)),
@@ -131,11 +132,14 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
                     for dy in -1..=1 {
                         for dz in dz_range.clone() {
                             if let Some(pts) = occupied.get(&(cx + dx, cy + dy, cz + dz)) {
-                                for p in pts {
+                                for (p, other_radius) in pts {
+                                    // The larger of the two radii sets the separation: a small
+                                    // particle must not land inside a large one placed before it.
+                                    let min_sep = (radius.max(*other_radius) * 1.1).max(0.35);
                                     let ddx = candidate[0] - p[0];
                                     let ddy = candidate[1] - p[1];
                                     let ddz = candidate[2] - p[2];
-                                    if ddx * ddx + ddy * ddy + ddz * ddz < min_sep2 {
+                                    if ddx * ddx + ddy * ddy + ddz * ddz < min_sep * min_sep {
                                         ok = false;
                                         break 'check;
                                     }
@@ -156,7 +160,10 @@ pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedPartic
             } else {
                 0
             };
-            occupied.entry((cx, cy, cz)).or_default().push(chosen);
+            occupied
+                .entry((cx, cy, cz))
+                .or_default()
+                .push((chosen, radius));
         }
 
         particles.push(ParticleGpu {

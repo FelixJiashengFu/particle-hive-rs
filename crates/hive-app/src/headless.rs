@@ -381,6 +381,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         show_bonds: args.bonds,
         show_box: true,
         fog_strength: if is_3d { 0.14 } else { 0.0 },
+        background: args.backdrop.to_gpu(),
         ..Default::default()
     };
 

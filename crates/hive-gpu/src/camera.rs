@@ -113,6 +113,49 @@ impl Camera3D {
         }
     }
 
+    /// Moves and shrinks the current framing so the scene sits in a sub-rectangle of the
+    /// viewport: `center` and `size` in normalised viewport coordinates (0..1, y down). Used
+    /// after a fit when floating glass panels cover part of a full-window viewport.
+    pub fn frame_in_region(&mut self, center: [f32; 2], size: [f32; 2], aspect: f32) {
+        let aspect = aspect.max(1e-3);
+        let sx = size[0].clamp(0.05, 1.0);
+        let sy = size[1].clamp(0.05, 1.0);
+        // A fit frames the box in the full height; across, it spans about one height.
+        let needed_across = (1.0 / aspect).min(1.0);
+        let factor = (1.0 / sy).max(needed_across / sx).max(1.0);
+        self.zoom(factor);
+        self.pan_screen(center[0] - 0.5, center[1] - 0.5, aspect);
+    }
+
+    /// Interpolates between two cameras (`t` in 0..=1), turning the shorter way round.
+    pub fn lerp(a: &Self, b: &Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let tau = std::f32::consts::TAU;
+        let mut dyaw = (b.yaw - a.yaw) % tau;
+        if dyaw > std::f32::consts::PI {
+            dyaw -= tau;
+        } else if dyaw < -std::f32::consts::PI {
+            dyaw += tau;
+        }
+        let mix = |x: f32, y: f32| x + (y - x) * t;
+        Self {
+            target: a.target.lerp(b.target, t),
+            yaw: a.yaw + dyaw * t,
+            pitch: mix(a.pitch, b.pitch),
+            // Zoom feels even when the distance moves geometrically.
+            distance: (a.distance.max(1e-3).ln()
+                + (b.distance.max(1e-3).ln() - a.distance.max(1e-3).ln()) * t)
+                .exp(),
+            fov_y_rad: mix(a.fov_y_rad, b.fov_y_rad),
+            orthographic: if t < 0.5 {
+                a.orthographic
+            } else {
+                b.orthographic
+            },
+            ortho_half_height: mix(a.ortho_half_height, b.ortho_half_height),
+        }
+    }
+
     /// Orbits the camera by `delta_yaw` and `delta_pitch` radians.
     pub fn orbit(&mut self, delta_yaw: f32, delta_pitch: f32) {
         self.yaw += delta_yaw;
@@ -356,6 +399,44 @@ fn orthographic_rh_z01(left: f32, right: f32, bottom: f32, top: f32, near: f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_in_region_centres_the_box_in_the_free_space() {
+        let box_size = [48.0, 48.0, 48.0];
+        let aspect = 1480.0 / 920.0;
+        let mut cam = Camera3D::for_box(box_size, true);
+        let fitted = cam;
+        // Free space between two glass sidebars, below the top dock.
+        let center = [0.5 + 0.0068, 0.53];
+        let size = [0.48, 0.9];
+        cam.frame_in_region(center, size, aspect);
+        let vp = cam.proj_matrix(aspect) * cam.view_matrix();
+        let clip = vp * glam::Vec4::new(24.0, 24.0, 24.0, 1.0);
+        let ndc = clip.truncate() / clip.w;
+        let screen = [(ndc.x + 1.0) * 0.5, (1.0 - ndc.y) * 0.5];
+        assert!((screen[0] - center[0]).abs() < 0.02, "{screen:?}");
+        assert!((screen[1] - center[1]).abs() < 0.02, "{screen:?}");
+        assert!(
+            cam.distance > fitted.distance,
+            "zoomed out to fit the smaller region"
+        );
+    }
+
+    #[test]
+    fn lerp_hits_both_ends_and_turns_the_short_way() {
+        let mut a = Camera3D::default();
+        let mut b = Camera3D::default();
+        a.yaw = 3.0;
+        b.yaw = -3.0;
+        b.distance = 400.0;
+        let start = Camera3D::lerp(&a, &b, 0.0);
+        let end = Camera3D::lerp(&a, &b, 1.0);
+        assert!((start.yaw - 3.0).abs() < 1e-5);
+        assert!((end.distance - 400.0).abs() < 1e-2);
+        // 3.0 -> -3.0 the short way crosses ±π, so the yaw keeps growing past 3.0.
+        let mid = Camera3D::lerp(&a, &b, 0.5);
+        assert!(mid.yaw > 3.0, "{}", mid.yaw);
+    }
 
     #[test]
     fn perspective_depth_range_is_zero_to_one() {

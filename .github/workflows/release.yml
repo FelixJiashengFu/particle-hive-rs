@@ -88,7 +88,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
           Copy-Item -Recurse "presets" "$stage\presets"
-          Copy-Item "README.md", "README.zh-CN.md", "LICENSE" "$stage\"
+          Copy-Item "README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md" "$stage\"
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           $zipPath = "dist\$pkgName.zip"
           Compress-Archive -Path $stage -DestinationPath $zipPath -Force
@@ -107,7 +107,7 @@ jobs:
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
           cp -R presets "${STAGE}/presets"
-          cp README.md README.zh-CN.md LICENSE "${STAGE}/"
+          cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
           tar -C "${RUNNER_TEMP}" -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
 
       - name: Upload build artifact
@@ -158,7 +158,7 @@ jobs:
 
           ## Downloads & Quickstart / 下载与快速启动
 
-          Each archive contains the `particle-hive-rs` executable, all 10 curated `presets/*.yml`, `README.md`, `README.zh-CN.md`, and `LICENSE`.
+          Each archive contains the `particle-hive-rs` executable, all 10 curated `presets/*.yml`, `README.md`, `README.zh-CN.md`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
 
           | Platform | Architecture | Archive |
           | --- | --- | --- |

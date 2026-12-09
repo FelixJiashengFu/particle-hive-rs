@@ -99,6 +99,7 @@ pub fn show_presets_tab(
 
     ScrollArea::vertical()
         .id_salt("presets_scroll")
+        .auto_shrink([false, false])
         .show(ui, |ui| {
             for meta in preset_meta_cache() {
                 let is_active = active_preset_id == Some(meta.preset.id);
@@ -109,12 +110,7 @@ pub fn show_presets_tab(
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(title)
-                                    .strong()
-                                    .size(13.0)
-                                    .color(if is_active { ACCENT_CYAN } else { TEXT_PRIMARY }),
-                            );
+                            // Badges take the right; the title gets what is left, truncated.
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -131,6 +127,24 @@ pub fn show_presets_tab(
                                             ACCENT_AMBER_DIM,
                                         );
                                     }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(title).strong().size(13.5).color(
+                                                        if is_active {
+                                                            ACCENT_CYAN
+                                                        } else {
+                                                            TEXT_PRIMARY
+                                                        },
+                                                    ),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(title);
+                                        },
+                                    );
                                 },
                             );
                         });

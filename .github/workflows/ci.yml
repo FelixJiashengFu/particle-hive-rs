@@ -58,6 +58,11 @@ jobs:
       - name: Run hive-analytics tests
         run: cargo test -p hive-analytics
 
+      - name: Validate WGSL shaders and run GPU-free hive-gpu unit tests
+        run: |
+          cargo test -p hive-gpu --test wgsl_validation
+          cargo test -p hive-gpu --lib -- glass camera
+
       - name: Run hive-app unit tests
         run: cargo test -p hive-app
 

@@ -8,7 +8,10 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::Camera3D;
 use crate::engine::GpuSimulation;
-use crate::types::{BrushMode, CameraUniformsGpu, LineVertexGpu, VisualOptions, VisualUniformsGpu};
+use crate::types::{
+    BackgroundUniformsGpu, BrushMode, CameraUniformsGpu, LineVertexGpu, SceneBackground,
+    VisualOptions, VisualUniformsGpu,
+};
 
 const OFFSCREEN_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const OFFSCREEN_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -29,6 +32,7 @@ pub struct SceneRenderer {
     camera_buf: wgpu::Buffer,
     visual_buf: wgpu::Buffer,
     blit_params_buf: wgpu::Buffer,
+    background_buf: wgpu::Buffer,
 
     line_vbuf: wgpu::Buffer,
     line_vbuf_cap: usize,
@@ -42,11 +46,13 @@ pub struct SceneRenderer {
     bond_pipeline: wgpu::RenderPipeline,
     lines_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
+    background_pipeline: wgpu::RenderPipeline,
 
     bg_sphere: Option<wgpu::BindGroup>,
     bg_bonds: Option<wgpu::BindGroup>,
     bg_lines: wgpu::BindGroup,
     bg_blit: wgpu::BindGroup,
+    bg_background: wgpu::BindGroup,
 
     bound_sim_id: u64,
     bound_sim_gen: u64,
@@ -54,6 +60,10 @@ pub struct SceneRenderer {
     trail_sim_id: u64,
     last_trail_step: u64,
     trails: HashMap<u32, VecDeque<[f32; 3]>>,
+    /// Snapshot behind the trails, and what it was read at: `(sim id, buffer generation, step,
+    /// particle count)`. Read back again only when one of those changes, so a paused simulation
+    /// costs no GPU readback per frame.
+    overlay_snapshot: Option<((u64, u64, u64, u32), ParticleSnapshot)>,
 }
 
 impl SceneRenderer {
@@ -97,6 +107,12 @@ impl SceneRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
+        let background_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("background_uniforms"),
+            contents: bytemuck::bytes_of(&BackgroundUniformsGpu::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
         let line_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lines_vertex_buffer"),
             size: (INITIAL_LINE_VERTEX_CAP * std::mem::size_of::<LineVertexGpu>()) as u64,
@@ -125,6 +141,10 @@ impl SceneRenderer {
         let bgl_lines = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bgl_render_lines"),
             entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+        });
+        let bgl_background = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_background"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
         });
         let bgl_blit = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bgl_blit"),
@@ -161,6 +181,10 @@ impl SceneRenderer {
             label: Some("lines_wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/lines.wgsl").into()),
         });
+        let background_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("background_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/background.wgsl").into()),
+        });
         let blit_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blit_wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
@@ -179,6 +203,11 @@ impl SceneRenderer {
         let pl_lines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pl_lines"),
             bind_group_layouts: &[Some(&bgl_lines)],
+            immediate_size: 0,
+        });
+        let pl_background = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_background"),
+            bind_group_layouts: &[Some(&bgl_background)],
             immediate_size: 0,
         });
         let pl_blit = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -290,6 +319,42 @@ impl SceneRenderer {
             cache: None,
         });
 
+        let background_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("background_pipeline"),
+            layout: Some(&pl_background),
+            vertex: wgpu::VertexState {
+                module: &background_mod,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: OFFSCREEN_DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &background_mod,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: OFFSCREEN_COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let blit_target = [Some(wgpu::ColorTargetState {
             format: target_format,
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -331,6 +396,14 @@ impl SceneRenderer {
         });
 
         let bg_blit = create_blit_bg(device, &bgl_blit, &color_view, &sampler, &blit_params_buf);
+        let bg_background = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_background"),
+            layout: &bgl_background,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: background_buf.as_entire_binding(),
+            }],
+        });
 
         Self {
             target_format,
@@ -344,6 +417,7 @@ impl SceneRenderer {
             camera_buf,
             visual_buf,
             blit_params_buf,
+            background_buf,
             line_vbuf,
             line_vbuf_cap: INITIAL_LINE_VERTEX_CAP,
             line_vertex_count: 0,
@@ -354,15 +428,18 @@ impl SceneRenderer {
             bond_pipeline,
             lines_pipeline,
             blit_pipeline,
+            background_pipeline,
             bg_sphere: None,
             bg_bonds: None,
             bg_lines,
             bg_blit,
+            bg_background,
             bound_sim_id: 0,
             bound_sim_gen: 0,
             trail_sim_id: 0,
             last_trail_step: u64::MAX,
             trails: HashMap::new(),
+            overlay_snapshot: None,
         }
     }
 
@@ -372,6 +449,12 @@ impl SceneRenderer {
 
     pub fn offscreen_size(&self) -> [u32; 2] {
         [self.width, self.height]
+    }
+
+    /// The offscreen scene colour texture (`Rgba8Unorm`, sRGB-encoded values, `COPY_SRC`), as
+    /// the last [`Self::render_to_offscreen`] left it: the backdrop of the liquid glass.
+    pub fn color_texture(&self) -> &wgpu::Texture {
+        &self.color_tex
     }
 
     fn ensure_offscreen_size(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -474,20 +557,32 @@ impl SceneRenderer {
             }
         }
 
-        // Optional selected highlight or particle trails
-        let need_snap = visual.selected_orig_id.is_some()
-            || (visual.show_trails && sim.particle_count() <= 8192);
-        if need_snap && sim.particle_count() > 0 {
-            let snap = sim.readback_snapshot();
-            if let Some(sel_id) = visual.selected_orig_id {
-                push_selected_ring(&mut verts, &snap, sel_id, visual, camera);
+        // Particle trails. (The selection halo is drawn by the sphere shader on the GPU, so a
+        // selected particle no longer costs a full readback every frame.)
+        if visual.show_trails && sim.particle_count() > 0 && sim.particle_count() <= 8192 {
+            let key = (
+                sim.id(),
+                sim.buffer_generation(),
+                sim.step_count(),
+                sim.particle_count(),
+            );
+            let stale = self
+                .overlay_snapshot
+                .as_ref()
+                .is_none_or(|(k, _)| *k != key);
+            if stale {
+                self.overlay_snapshot = Some((key, sim.readback_snapshot()));
             }
-            if visual.show_trails && sim.particle_count() <= 8192 {
+            if let Some((_, snap)) = self.overlay_snapshot.take() {
                 self.update_and_push_trails(&mut verts, sim.id(), &snap, visual.trail_length);
+                self.overlay_snapshot = Some((key, snap));
             }
-        } else if !visual.show_trails && !self.trails.is_empty() {
-            self.trails.clear();
-            self.last_trail_step = u64::MAX;
+        } else {
+            self.overlay_snapshot = None;
+            if !self.trails.is_empty() {
+                self.trails.clear();
+                self.last_trail_step = u64::MAX;
+            }
         }
 
         self.line_vertex_count = verts.len() as u32;
@@ -619,6 +714,9 @@ impl SceneRenderer {
         };
         queue.write_buffer(&self.visual_buf, 0, bytemuck::bytes_of(&vis_u));
 
+        let bg_u = background_uniforms(visual, self.width, self.height);
+        queue.write_buffer(&self.background_buf, 0, bytemuck::bytes_of(&bg_u));
+
         sim.encode_color_and_bonds(encoder, visual, camera.distance);
         self.rebuild_overlay_lines(device, queue, sim, camera, visual);
 
@@ -651,6 +749,10 @@ impl SceneRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+
+        rpass.set_pipeline(&self.background_pipeline);
+        rpass.set_bind_group(0, &self.bg_background, &[]);
+        rpass.draw(0..3, 0..1);
 
         let n_particles = sim.particle_count();
         if n_particles > 0 {
@@ -1008,32 +1110,22 @@ fn push_brush_ring(
     }
 }
 
-fn push_selected_ring(
-    verts: &mut Vec<LineVertexGpu>,
-    snap: &ParticleSnapshot,
-    selected_orig_id: u32,
-    visual: &VisualOptions,
-    camera: &Camera3D,
-) {
-    let Some(idx) = snap.orig_ids.iter().position(|&id| id == selected_orig_id) else {
-        return;
-    };
-    let pos = Vec3::from_array(snap.positions[idx]);
-    let tid = snap.types[idx] as usize;
-    let raw_r = snap.species_radii.get(tid).copied().unwrap_or(1.0);
-    let r = if raw_r <= 0.0 {
-        0.55
-    } else {
-        raw_r * visual.sphere_scale.max(0.05) * 1.45
-    };
-    let (_, right, up, _) = camera.basis();
-    let col = [0.25, 0.95, 1.0, 0.95];
-    let segs = 36;
-    for i in 0..segs {
-        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
-        let a1 = ((i + 1) as f32 / segs as f32) * std::f32::consts::TAU;
-        let p0 = pos + (right * a0.cos() + up * a0.sin()) * r;
-        let p1 = pos + (right * a1.cos() + up * a1.sin()) * r;
-        push_line(verts, p0.to_array(), p1.to_array(), col);
+/// Uniforms of the backdrop pass for `visual.background`.
+fn background_uniforms(visual: &VisualOptions, width: u32, height: u32) -> BackgroundUniformsGpu {
+    let bottom = visual.background_color;
+    let aspect = width.max(1) as f32 / height.max(1) as f32;
+    match visual.background {
+        SceneBackground::Solid => BackgroundUniformsGpu {
+            top: [bottom[0], bottom[1], bottom[2], 0.0],
+            bottom: [bottom[0], bottom[1], bottom[2], 1.0],
+            glow: [0.0; 4],
+            params: [aspect, 0.5, 0.3, 0.5],
+        },
+        SceneBackground::Gradient { top, glow } => BackgroundUniformsGpu {
+            top: [top[0], top[1], top[2], 1.0],
+            bottom: [bottom[0], bottom[1], bottom[2], 1.0],
+            glow,
+            params: [aspect, 0.5, 0.32, 0.55],
+        },
     }
 }

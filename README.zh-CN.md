@@ -2,7 +2,7 @@
 
 # particle-hive-rs
 
-🌐 [English](README.md) | **简体中文** | [架构设计文档](docs/ARCHITECTURE.md) | [⬇️ 下载 v0.2.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+🌐 [English](README.md) | **简体中文** | [架构设计文档](docs/ARCHITECTURE.md) | [⬇️ 下载 v0.3.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 
 [![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-hive-rs?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
 [![CI](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml)
@@ -11,35 +11,37 @@
 **基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**  
 **Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**
 
-> **v0.2.0 新特性——实时中英双语工作室界面：** 顶部工具栏 **`中文 / EN`** 一键切换；自动检测系统语言（Windows 调用 `GetUserDefaultUILanguage`，其他平台读取 `LC_ALL` / `LC_MESSAGES` / `LANG`）；支持 `--lang zh|en` 命令行覆盖；跨平台 CJK 字体回退（微软雅黑 / 苹方 / Noto Sans CJK 等），汉字不再显示为方框；并新增自定义应用图标，同时嵌入为运行时窗口图标与 Windows `.exe` 资源。
+> **v0.3.0 新特性——液态玻璃工作室（Liquid Glass Studio）：** 整个界面重构为悬浮在全窗口仿真画面之上的**液态玻璃**。玻璃着色器移植自 [Liquid Glass UI](https://liquidglass.onemorethink.dev/docs)（MIT）的透镜着色器（WGSL 版）：边缘折射与 RGB 色散、基于实时场景 mip 链的磨砂、边缘高光与菲涅尔、内阴影、暖色焦散、映出相邻粒子的玻璃边缘，以及柔和投影——全部由一次实例化绘制完成。标签页与工具栏的选中项是一枚**随弹簧滑动的玻璃透镜**；另有**命令面板**（`Ctrl/⌘ K`）、**快捷键一览**（`F1`）、**玻璃通知**、可拖拽调宽的侧栏卡片、偏好自动保存、“降低透明度 / 减弱动态效果”、相机**自动旋转**、**跟随粒子**、相机平滑过渡、实时**色标图例**（可锁定范围）、**渐变背景**、**PNG 帧序列录制**、NVE **能量漂移**读数，以及一批问题修复（见 [v0.3.0 更新说明](#v030-更新说明)）。
+>
+> *v0.2.0：* 实时中英双语界面、系统语言自动检测、`--lang zh|en`、CJK 字体回退与自定义应用图标。
 
 ---
 
 ## ⬇️ Release 下载与快速启动
 
-可直接从 [**GitHub Releases (v0.2.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
+可直接从 [**GitHub Releases (v0.3.0)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.2.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.2.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.2.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.2.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/particle-hive-rs-v0.2.0-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.2.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan) | [`particle-hive-rs-v0.3.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/particle-hive-rs-v0.3.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.0/SHA256SUMS.txt) |
 
 **解压即运行：**
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.2.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.2.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.3.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.3.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # macOS / Linux
-tar -xzf particle-hive-rs-v0.2.0-<platform>.tar.gz
-cd particle-hive-rs-v0.2.0-<platform>
+tar -xzf particle-hive-rs-v0.3.0-<platform>.tar.gz
+cd particle-hive-rs-v0.3.0-<platform>
 ./particle-hive-rs
 ```
 
@@ -49,16 +51,25 @@ cd particle-hive-rs-v0.2.0-<platform>
 
 ## 展示画廊
 
-### Pro Scientific Studio 实时交互界面（`03_water_hexagonal_ice`，RTX 2080）
+### 液态玻璃工作室（v0.3.0）
 
-![particle-hive-rs 中文科研工作室界面](docs/assets/studio_gui_zh.png)
+![particle-hive-rs 中文液态玻璃工作室](docs/assets/studio_gui_zh.png)
 
-*上图：在 NVIDIA GeForce RTX 2080 上以简体中文界面（`--lang zh`）运行 5-位点 TIP5P 3D 水分子退火仿真，展示暗色科研工作台、视角空间解析光线追踪球体、实线共价 O–H 键与虚线氢键、预设卡片以及实时参数与光学面板。*
+*仿真画面铺满整个窗口；顶部 Dock、左侧工具栏、两侧卡片、相机胶囊与状态栏都以深色磨砂玻璃悬浮其上，折射并映出下方与周围的粒子（`03_water_hexagonal_ice`，`--lang zh`，右侧为统计分析卡片）。本节截图在 Mesa 软件光栅器（`llvmpipe`）上录制，因此帧率读数只有个位数；在桌面 GPU 上界面以显示器刷新率运行。*
 
 <details>
-<summary><b>英文界面（<code>--lang en</code> 或点击工具栏 <code>中文 / EN</code> 切换）</b></summary>
+<summary><b>英文界面与命令面板（<code>--lang en</code>，<code>Ctrl/⌘ K</code>）</b></summary>
 
-![particle-hive-rs English Studio](docs/assets/studio_gui.png)
+![particle-hive-rs English Liquid Glass Studio](docs/assets/studio_gui.png)
+
+</details>
+
+<details>
+<summary><b>粒子检视卡片、画刷浮层</b></summary>
+
+![检视卡片](docs/assets/studio_inspect.png)
+
+![画刷浮层](docs/assets/studio_brush.png)
 
 </details>
 
@@ -94,6 +105,7 @@ cd particle-hive-rs-v0.2.0-<platform>
 | **着色与科学色表** | 基础物种/属性着色 | **7 种着色模式**（`Type`、`Speed`、`Force`、`PotentialEnergy`、`Neighbors`、`Cluster`、`OrderParam`）× **6 种科学色表**（`Inferno`、`Viridis`、`Plasma`、`Magma`、`Turbo`、`Coolwarm`） |
 | **统计物理与聚类** | 硬编码 `"monomer"` 聚类目标 | 实时 $`E_k, E_p, E_{\text{tot}}, T, \langle v^2 \rangle, P`$ ；速率直方图 + 2D/3D Maxwell–Boltzmann；MIC $`g(r)`$ ；MSD 与 $`D`$ ；**2D ψ₄/ψ₆ 与 3D Steinhardt q₄/q₆**；**通用空间网格 DBSCAN** |
 | **界面语言** | 仅英文界面 | **实时中英双语界面**：工具栏一键切换、自动检测系统语言、`--lang zh\|en` 命令行覆盖、跨平台 CJK 字体回退 |
+| **交互界面** | 视口加侧边面板 | **悬浮于全窗口场景之上的液态玻璃**（移植 Liquid Glass UI 着色器）：弹簧透镜标签页与工具栏、命令面板、玻璃通知、粒子检视卡片、偏好保存、降低透明度 / 减弱动态效果 |
 | **配置与导出** | YAML 场景 + `!param` 滑块 | **100% 兼容 `0ffz/particle-hive` YAML**（支持 UTF-8 BOM 与多语言注释）+ 实时 YAML 热重载 + **Extended XYZ / CSV / JSON / PNG** |
 
 ---
@@ -318,8 +330,13 @@ cd particle-hive-rs
 # 编译发行版二进制文件
 cargo build --release -p hive-app
 
-# 运行全工作区测试（共 46 项测试；hive-gpu 集成测试需要 GPU 适配器）
+# 运行全工作区测试（hive-gpu 集成测试需要 GPU 适配器；Mesa lavapipe 亦可：
+# sudo apt-get install mesa-vulkan-drivers）
 cargo test --workspace
+
+# 无需 GPU、CI 中处处运行的检查：naga 校验全部 WGSL 着色器，以及玻璃/相机单元测试
+cargo test -p hive-gpu --test wgsl_validation
+cargo test -p hive-gpu --lib -- glass camera
 ```
 
 ---
@@ -342,14 +359,22 @@ cargo test --workspace
 
 # 自动化截图并优雅退出（用于无人工值守 / QA 验收）
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
+
+# 忽略（并保留）之前会话保存的界面偏好
+./target/release/particle-hive-rs gui --fresh
 ```
 
-**快捷键与视口交互：**
-- `Space`：播放 / 暂停；`.`：单步前进 1 pass；`R`：重置仿真；`Esc`：取消选中粒子。
-- 数字键 `1`–`8` 切换工具：`1` Orbit（视角旋转）、`2` Inspect（点选粒子弹出实时 HUD）、`3` Attract、`4` Repel、`5` Vortex、`6` Heat、`7` Freeze、`8` Spawn。
-- **3D 视口控制**：左键拖拽旋转（Orbit），右键/中键平移（Pan），滚轮缩放；激活笔刷工具时，滚轮直接调节笔刷半径，右键旋转视角。
-- **拖拽热加载**：将任意 `.yml` / `.yaml` 文件拖入窗口即可立即加载运行。
-- **界面语言**：点击顶部工具栏 **`中文 / EN`** 按钮，即可在简体中文与英文之间实时切换所有面板、曲线与 HUD 标签，窗口标题同步切换。
+**快捷键与视口交互**（在工作室中按 `F1` 即可查看）：
+- `Space` 运行 / 暂停 · `.` 单步 · `R` 重置 · `Esc` 取消选中或关闭浮层。
+- `1`–`8` 切换工具（`1` Orbit、`2` Inspect、`3` Attract、`4` Repel、`5` Vortex、`6` Heat、`7` Freeze、`8` Spawn），也可在玻璃工具栏上点选。
+- `Ctrl/⌘ K` 命令面板——中英文模糊搜索预设、工具、着色模式与各项操作。
+- `F` 将相机取景到玻璃卡片之间的空白区域 · `A` 自动旋转（转台） · `G` 相机跟随选中粒子 · `[` / `]` 隐藏或显示左 / 右侧卡片。
+- `Ctrl/⌘ O` 打开 YAML · `Ctrl/⌘ S` 保存 YAML · `Ctrl/⌘ Shift S` 保存含玻璃界面的整窗截图。
+- **3D 视口**：左键拖拽旋转，右键/中键平移，滚轮缩放；画刷工具下滚轮调节画刷半径、右键旋转视角。相机预设视角平滑过渡。
+- **侧栏卡片**拖动内侧边缘即可调宽；布局、颜色与玻璃设置在会话之间自动保存（`--fresh` 忽略）。
+- **录制**：点击 Dock 中的 ● 按钮，将场景 PNG 帧序列写入所选文件夹；可用 `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4` 合成视频。
+- **拖拽热加载**：将任意 `.yml` / `.yaml` 文件拖入窗口即可立即加载。
+- **界面语言**：点击 **`中文 / EN`** 按钮实时切换全部卡片、曲线与标签，窗口标题同步切换。
 
 ### 2. 无头命令行模式 (CLI)
 
@@ -456,7 +481,26 @@ bond_rules:
 
 ---
 
+## v0.3.0 更新说明
+
+**液态玻璃界面。** `hive-gpu` 新增 `GlassCompositor`（`glass.rs`、`shaders/glass.wgsl`、`shaders/glass_downsample.wgsl`）：先把场景复制进 8 级 mip 链，再在 `egui_wgpu` 绘制回调中以一次实例化绘制画出本帧全部玻璃（最多 32 个圆角矩形），位于所有 egui 图层之下。着色流程沿用 Liquid Glass UI 的 `engine.ts`：圆角矩形 SDF、斜面高度场与法线、边缘弯折与 RGB 色散、中心放大、32 采样黄金角磨砂、顶部反射、三层内阴影、棚拍式边缘光与菲涅尔、暖色焦散、边缘描线、边缘映射周围画面、双层投影与按压高光。文字与控件仍由 egui 绘制在玻璃之上，保持清晰。弹簧参数取自该组件库（`slide` ω 14 ζ 0.75，`hoverX` ω 17 ζ 0.42）。
+
+**新功能。** 命令面板（`Ctrl/⌘ K`）· 快捷键一览（`F1`）· 玻璃通知取代状态胶囊 · 透镜标签页与玻璃工具栏（附画刷浮层）· 带“跟随”按钮的粒子检视卡片 · 相机自动旋转（`A`）、跟随粒子（`G`），预设视角平滑过渡并自动取景到空白区域 · 实时色标图例（“物种类型”模式下列出物种，其余模式显示真实数据范围）及“锁定色标范围” · 可编辑颜色的渐变场景背景（亦可 `render --backdrop gradient`）· PNG 帧序列录制 · 状态栏 NVE 能量漂移读数 · 可调宽侧栏卡片 · 界面偏好跨会话保存（`--fresh` 忽略）· 玻璃设置：磨砂、着色浓度、折射、边缘映射、磨砂采样数、降低透明度、减弱动态效果 · 新快捷键 `Ctrl/⌘ O`、`Ctrl/⌘ S`、`Ctrl/⌘ Shift S`、`F`、`[`、`]`。
+
+**问题修复。**
+- *初始重叠：* 初始化器的防重叠检查只用了新粒子自身的半径，小粒子可能生成在先前放置的大粒子内部；现改用两者中较大的半径（回归测试 `hive-core/tests/init_overlap.rs`）。因此相同随机种子得到的初始构型与 v0.2 不同。
+- *逐帧 GPU 阻塞：* 选中粒子后，渲染器为画选中圆环每帧回读整个粒子缓冲；现在光环由球体着色器在 GPU 上直接绘制，轨迹快照仅在步数变化时回读，检视卡片以 20 Hz 轮询而非每帧回读。
+- *热力学曲线被首个样本压扁：* `03_water_hexagonal_ice` 等预设的随机初始构型势能约为 10²⁰，导致之后的曲线全被压平；现在纵轴忽略此类启动尖峰（2%–98% 分位范围，可关闭）。
+- *检视卡片序参量：* 之前按快照下标查询旧快照上计算的序参量，生成新粒子后会错位；现改为按 `orig_id` 查询。
+- *色标图例：* 之前始终显示 `min (0.0) / max (1.0)`；现显示实时数据范围（“物种类型”模式下显示物种列表）。
+- *重置：* 重置时同步刷新速率直方图与序参量，暂停状态下重置不再显示过期分布。
+- *空格键：* 按钮获得键盘焦点时不再重复切换播放状态。
+- CI 新增无需 GPU 的着色器校验（naga）与玻璃/相机单元测试。
+
+---
+
 ## 开源许可与致敬
 
 - 本项目基于 **MIT License** 开源，详见 [LICENSE](LICENSE)（Copyright © 2026 FelixJiashengFu）。
+- 液态玻璃着色移植自 Bilal Abdullah Gürşen 的 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)（MIT，[文档](https://liquidglass.onemorethink.dev/docs)），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 致敬 [0ffz/particle-hive](https://github.com/0ffz/particle-hive) 开创性的 YAML 驱动力场沙盒架构与丰富物理场景生态；本项目在保持 YAML 完全兼容的基础上，使用纯 Rust、`wgpu 30`、`egui 0.38` 与多级 WGSL 计算管线对其物理引擎、真三体相互作用、3D 光线追踪渲染及科研统计分析进行了全面重构与拓展。
