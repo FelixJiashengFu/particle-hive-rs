@@ -880,6 +880,72 @@ bond_rules:
 }
 
 #[test]
+fn requires_local_count_is_restricted_to_tersoff_simple() {
+    let sw_cfg = parse_yaml_config(find_preset("stillinger_weber").unwrap().yaml).unwrap();
+    assert!(sw_cfg.has_stillinger_weber());
+    assert!(
+        !sw_cfg.requires_local_count(),
+        "Stillinger-Weber alone should not require local_count"
+    );
+    assert_eq!(sw_cfg.to_gpu_uniforms(0, 0).flags[2], 0);
+
+    let tersoff_cfg = parse_yaml_config(find_preset("tersoff").unwrap().yaml).unwrap();
+    assert!(
+        tersoff_cfg.requires_local_count(),
+        "TersoffSimple preset must require local_count"
+    );
+    assert_eq!(tersoff_cfg.to_gpu_uniforms(0, 0).flags[2], 1);
+
+    let mixed_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 5.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  size:
+    width: 20
+    height: 20
+    depth: 20
+particles:
+  Si:
+    color: "f59e0b"
+    radius: 0.95
+    distribution: 1
+interactions:
+  tersoff_simple:
+    Si-Si:
+      A: 1830.8
+      B: 471.18
+      lambda1: 2.4799
+      lambda2: 1.7322
+      beta: 0.1
+      n: 0.78734
+      R: 2.85
+      D: 0.15
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    let mixed_cfg = parse_yaml_config(mixed_yaml).unwrap();
+    assert!(mixed_cfg.has_stillinger_weber());
+    assert!(
+        mixed_cfg.requires_local_count(),
+        "Mixed TersoffSimple + Stillinger-Weber config must require local_count"
+    );
+    assert_eq!(mixed_cfg.to_gpu_uniforms(0, 0).flags[2], 1);
+}
+
+#[test]
 fn particle_and_species_limit_validation_and_allocation_guards() {
     use hive_core::{
         ensure_valid_config, try_init_particles, ParticleDef, SpeciesSpec, MAX_PARTICLE_COUNT,

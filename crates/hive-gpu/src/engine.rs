@@ -589,7 +589,7 @@ impl GpuSimulation {
                 // 2. Spatial hash + multi-level Blelloch prefix sum + scatter
                 self.encode_spatial_hash(&mut encoder, dyn_off);
 
-                // 3. Optional local coordination count (Tersoff / SW)
+                // 3. Optional local coordination count (Tersoff)
                 if need_local {
                     let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("local_count"),
