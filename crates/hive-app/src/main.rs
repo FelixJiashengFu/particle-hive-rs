@@ -1,4 +1,5 @@
 mod actions;
+mod analytics_worker;
 mod app_state;
 mod cli;
 mod config_io;

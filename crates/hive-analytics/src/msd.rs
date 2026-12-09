@@ -139,6 +139,12 @@ impl MsdTracker {
         self.history.last()
     }
 
+    /// Appends a precomputed [`MsdPoint`] (for example from a background analytics worker)
+    /// while respecting the tracker's history capacity.
+    pub fn push_sample(&mut self, pt: MsdPoint) {
+        self.push_point(pt);
+    }
+
     fn push_point(&mut self, pt: MsdPoint) {
         self.history.push(pt);
         if self.history.len() > self.capacity {

@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use egui::{Key, Modifiers, Pos2, Rect, ViewportCommand};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, ClusterOptions,
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
@@ -15,10 +14,14 @@ use hive_core::{
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
-    GlassShape, GpuSimulation, GpuStatsOut, SceneRenderer, VisualOptions,
+    GlassShape, GpuSimulation, GpuStatsOut, InspectedParticle, SceneRenderer, VisualOptions,
 };
 
 use crate::actions::{CameraAction, StudioAction};
+use crate::analytics_worker::{
+    AnalyticsJob, AnalyticsJobOptions, AnalyticsWorker, DistributionDebouncer, TargetedFlags,
+    SLIDER_DEBOUNCE_WINDOW,
+};
 use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs};
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
@@ -181,7 +184,10 @@ pub struct StudioApp {
     /// the camera glides so the scene keeps its place in it.
     settled_free: Option<([f32; 2], [f32; 2])>,
     analytics: AnalyticsCache,
-    cached_snapshot: Option<ParticleSnapshot>,
+    analytics_worker: AnalyticsWorker,
+    distribution_debouncer: DistributionDebouncer,
+    cached_snapshot: Option<Arc<ParticleSnapshot>>,
+    inspected_particle: Option<InspectedParticle>,
     last_stats: GpuStatsOut,
     last_spawn_time: Instant,
     last_analytics_poll: Instant,
@@ -313,8 +319,9 @@ impl StudioApp {
             &state.effective_config,
             state.seed,
         )?;
-        let snap = sim.readback_snapshot();
+        let snap = Arc::new(sim.readback_snapshot());
         let stats = sim.readback_stats();
+        let initial_gen = sim.buffer_generation();
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);
         }
@@ -355,6 +362,9 @@ impl StudioApp {
             }
         }
 
+        let analytics_worker = AnalyticsWorker::new();
+        analytics_worker.reset_for_generation(initial_gen, Arc::clone(&snap));
+
         let mut cam = Camera3D::for_box(box_arr, is_3d);
         cam.apply_preset(CameraPreset::AutoFit, box_arr, is_3d);
 
@@ -372,7 +382,10 @@ impl StudioApp {
             pixels_per_point: cc.egui_ctx.pixels_per_point(),
             settled_free: None,
             analytics,
+            analytics_worker,
+            distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
             cached_snapshot: Some(snap),
+            inspected_particle: None,
             last_stats: stats,
             last_spawn_time: Instant::now(),
             last_analytics_poll: Instant::now(),
@@ -460,12 +473,20 @@ impl StudioApp {
                 let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
                     sim.update_overrides(&RuntimeOverrides::default());
                     sim.reload_config(&self.state.effective_config, self.state.seed);
-                    Some((sim.readback_snapshot(), sim.readback_stats()))
+                    Some((
+                        Arc::new(sim.readback_snapshot()),
+                        sim.readback_stats(),
+                        sim.buffer_generation(),
+                    ))
                 } else {
                     None
                 };
-                if let Some((snap, stats)) = snap_stats {
+                self.inspected_particle = None;
+                self.distribution_debouncer.clear();
+                if let Some((snap, stats, gen_id)) = snap_stats {
                     self.restart_analytics(&snap, stats);
+                    self.analytics_worker
+                        .reset_for_generation(gen_id, Arc::clone(&snap));
                     self.cached_snapshot = Some(snap);
                 }
                 if reset_camera {
@@ -498,15 +519,25 @@ impl StudioApp {
         let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.update_overrides(&ov);
             sim.reload_config(&cfg, self.state.seed);
-            Some((sim.readback_snapshot(), sim.readback_stats()))
+            Some((
+                Arc::new(sim.readback_snapshot()),
+                sim.readback_stats(),
+                sim.buffer_generation(),
+            ))
         } else {
             None
         };
-        if let Some((snap, stats)) = snap_stats {
+        self.inspected_particle = None;
+        self.distribution_debouncer.clear();
+        if let Some((snap, stats, gen_id)) = snap_stats {
             self.restart_analytics(&snap, stats);
+            self.analytics_worker
+                .reset_for_generation(gen_id, Arc::clone(&snap));
             if self.state.analytics.auto_order && snap.len() <= 12_000 {
-                let ord = compute_order_metrics(&snap, None);
-                self.analytics.set_order(ord, &snap);
+                self.dispatch_targeted_analytics(TargetedFlags {
+                    order: true,
+                    ..Default::default()
+                });
             }
             self.cached_snapshot = Some(snap);
         }
@@ -525,7 +556,7 @@ impl StudioApp {
         if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.step(1);
             self.last_stats = sim.readback_stats();
-            let snap = sim.readback_snapshot();
+            let snap = Arc::new(sim.readback_snapshot());
             self.analytics.thermo_history.push(compute_thermo(
                 &snap,
                 &self.state.effective_config,
@@ -536,78 +567,143 @@ impl StudioApp {
         }
     }
 
-    fn refresh_analytics_from_snapshot(&mut self, snap: &ParticleSnapshot, force_heavy: bool) {
-        let cfg = &self.state.effective_config;
-        let point = compute_thermo(snap, cfg, self.last_stats.sum_virial);
-        // Random starts overlap and relax violently (forces are clipped, so energy is not
-        // conserved then): the NVE drift is measured from the first sample after that.
-        if self.analytics.energy_reference.is_none() && snap.step >= ENERGY_REFERENCE_STEP {
-            self.analytics.energy_reference = Some(point.total_energy as f64);
-        }
-        self.analytics.thermo_history.push(point);
-        self.analytics.msd_tracker.sample(snap);
-        self.analytics.last_sample_step = snap.step;
-        self.analytics.n_particles = snap.len();
+    fn current_buffer_generation(&self) -> u64 {
+        self.gpu_sim
+            .lock()
+            .map(|sim| sim.buffer_generation())
+            .unwrap_or(0)
+    }
 
+    fn build_analytics_options(&self) -> AnalyticsJobOptions {
         let analytics_visible =
             self.state.panels.inspector.open && self.state.right_tab == RightTab::Analytics;
-        if analytics_visible || force_heavy {
-            self.analytics.velocity_hist =
-                Some(compute_velocity_histogram(snap, self.analytics_bins_vel()));
-            if snap.len() <= 12_000 || force_heavy {
-                let rdf = compute_rdf(
-                    snap,
-                    cfg,
-                    self.state.analytics.rdf_r_max,
-                    self.state.analytics.rdf_bins,
-                );
-                self.analytics.set_rdf(rdf, snap);
-            }
-            self.analytics.set_density(
-                snap,
-                self.state.analytics.density_axis,
-                self.state.analytics.density_bins,
-            );
-        }
-
         let need_order = (self.state.analytics.auto_order && analytics_visible)
             || self.state.visuals.color_mode == ColorModeChoice::Order
             || self.state.selected_orig_id.is_some();
-        if need_order && (snap.len() <= 12_000 || force_heavy) {
-            let ord = compute_order_metrics(snap, None);
-            if let Ok(mut sim) = self.gpu_sim.lock() {
-                sim.upload_order_params(&ord.primary_by_orig_id(snap));
+        AnalyticsJobOptions {
+            analytics_visible,
+            velocity_bins: self.state.analytics.velocity_bins.max(8),
+            rdf_r_max: self.state.analytics.rdf_r_max,
+            rdf_bins: self.state.analytics.rdf_bins,
+            density_axis: self.state.analytics.density_axis,
+            density_bins: self.state.analytics.density_bins,
+            need_order,
+            dbscan_auto: self.state.analytics.dbscan_auto,
+            dbscan_species: self.state.analytics.dbscan_species,
+            dbscan_radius: self.state.analytics.dbscan_radius,
+            dbscan_min_points: self.state.analytics.dbscan_min_points,
+        }
+    }
+
+    fn dispatch_targeted_analytics(&self, targets: TargetedFlags) {
+        if targets.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.cached_snapshot.clone() else {
+            return;
+        };
+        let buffer_generation = self.current_buffer_generation();
+        self.analytics_worker.submit(AnalyticsJob::Targeted {
+            buffer_generation,
+            snapshot,
+            config: self.state.effective_config.clone(),
+            options: self.build_analytics_options(),
+            targets,
+        });
+    }
+
+    /// Polls non-blocking GPU readbacks, drains completed background analytics results
+    /// (discarding any stale generations), and flushes debounced slider refreshes.
+    fn poll_async_readbacks_and_worker(&mut self) {
+        let (raw_snap, live_particle, current_gen) = if let Ok(mut sim) = self.gpu_sim.lock() {
+            let raw = sim.poll_snapshot_readback();
+            let live = sim.poll_particle_readback();
+            (raw, live, sim.buffer_generation())
+        } else {
+            (None, None, 0)
+        };
+
+        if let Some(lp) = live_particle {
+            if lp.buffer_generation == current_gen
+                && Some(lp.orig_id) == self.state.selected_orig_id
+            {
+                self.inspected_particle = Some(lp);
             }
-            self.analytics.set_order(ord, snap);
         }
 
-        if self.state.analytics.dbscan_auto && (analytics_visible || force_heavy) {
-            self.run_dbscan_on_snapshot(snap);
+        if let Some(raw) = raw_snap {
+            if raw.buffer_generation == current_gen {
+                self.last_stats = raw.stats;
+                self.analytics_worker.submit(AnalyticsJob::FullSnapshot {
+                    buffer_generation: raw.buffer_generation,
+                    step: raw.step,
+                    sim_time: raw.sim_time,
+                    stats: raw.stats,
+                    particles: raw.particles,
+                    aux: raw.aux,
+                    config: self.state.effective_config.clone(),
+                    options: self.build_analytics_options(),
+                    extra_targets: TargetedFlags::default(),
+                });
+            }
         }
-    }
 
-    fn analytics_bins_vel(&self) -> usize {
-        self.state.analytics.velocity_bins.max(8)
-    }
-
-    fn run_dbscan_on_snapshot(&mut self, snap: &ParticleSnapshot) {
-        let filter = self
-            .state
-            .analytics
-            .dbscan_species
-            .map(|idx| vec![idx as u32]);
-        let res = dbscan_clusters(
-            snap,
-            &ClusterOptions {
-                species_filter: filter,
-                radius: self.state.analytics.dbscan_radius,
-                min_points: self.state.analytics.dbscan_min_points,
-            },
-        );
-        if let Ok(mut sim) = self.gpu_sim.lock() {
-            sim.upload_clusters(&res.assignments_by_orig_id);
+        while let Some(res) = self.analytics_worker.try_recv() {
+            if res.buffer_generation != current_gen {
+                continue;
+            }
+            if let Some(snap) = res.snapshot {
+                self.cached_snapshot = Some(snap);
+            }
+            if let Some((point, step, n_particles)) = res.thermo {
+                // Random starts overlap and relax violently (forces are clipped, so energy is not
+                // conserved then): the NVE drift is measured from the first sample after that.
+                if self.analytics.energy_reference.is_none() && step >= ENERGY_REFERENCE_STEP {
+                    self.analytics.energy_reference = Some(point.total_energy as f64);
+                }
+                self.analytics.thermo_history.push(point);
+                self.analytics.last_sample_step = step;
+                self.analytics.n_particles = n_particles;
+            }
+            if let Some(msd_pt) = res.msd_point {
+                self.analytics.msd_tracker.push_sample(msd_pt);
+            }
+            if let Some(vh) = res.velocity_hist {
+                self.analytics.velocity_hist = Some(vh);
+            }
+            if let Some(bundle) = res.rdf {
+                self.analytics
+                    .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
+            }
+            if let Some(density) = res.density {
+                self.analytics.density = density;
+            }
+            if let Some(ord_res) = res.order {
+                if let Ok(mut sim) = self.gpu_sim.lock() {
+                    if sim.buffer_generation() == res.buffer_generation {
+                        sim.upload_order_params(&ord_res.primary_by_orig_id);
+                    }
+                }
+                self.analytics.set_order_precomputed(
+                    ord_res.order,
+                    ord_res.orig_ids,
+                    ord_res.sim_time,
+                    ord_res.is_3d,
+                );
+            }
+            if let Some(clusters) = res.clusters {
+                if let Ok(mut sim) = self.gpu_sim.lock() {
+                    if sim.buffer_generation() == res.buffer_generation {
+                        sim.upload_clusters(&clusters.assignments_by_orig_id);
+                    }
+                }
+                self.analytics.clusters = Some(clusters);
+            }
         }
-        self.analytics.clusters = Some(res);
+
+        if let Some(targets) = self.distribution_debouncer.poll_ready(Instant::now()) {
+            self.dispatch_targeted_analytics(targets);
+        }
     }
 
     fn handle_yaml_open_dialog(&mut self) {
@@ -1003,6 +1099,10 @@ impl StudioApp {
         }
         if self.state.follow_selected {
             let target = self.state.selected_orig_id.and_then(|oid| {
+                if let Some(lp) = self.inspected_particle.filter(|p| p.orig_id == oid) {
+                    let p = lp.particle.pos_radius;
+                    return Some(glam::Vec3::new(p[0], p[1], p[2]));
+                }
                 let snap = self.cached_snapshot.as_ref()?;
                 let idx = snap.orig_ids.iter().position(|&o| o == oid)?;
                 Some(glam::Vec3::from_array(snap.positions[idx]))
@@ -1313,20 +1413,17 @@ impl StudioApp {
         }
     }
 
-    /// Order and cluster colouring need their data computed before the first frame shows them.
+    /// Order and cluster colouring need their data computed asynchronously on the worker.
     fn on_color_mode_changed(&mut self) {
-        let Some(snap) = self.cached_snapshot.clone() else {
-            return;
-        };
         match self.state.visuals.color_mode {
-            ColorModeChoice::Order => {
-                let ord = compute_order_metrics(&snap, None);
-                if let Ok(mut sim) = self.gpu_sim.lock() {
-                    sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-                }
-                self.analytics.set_order(ord, &snap);
-            }
-            ColorModeChoice::Cluster => self.run_dbscan_on_snapshot(&snap),
+            ColorModeChoice::Order => self.dispatch_targeted_analytics(TargetedFlags {
+                order: true,
+                ..Default::default()
+            }),
+            ColorModeChoice::Cluster => self.dispatch_targeted_analytics(TargetedFlags {
+                clusters: true,
+                ..Default::default()
+            }),
             _ => {}
         }
     }
@@ -1673,37 +1770,32 @@ impl StudioApp {
                 self.analytics.thermo_history.clear();
                 self.analytics.energy_reference = None;
             }
-            AnalyticsAction::RefreshDistributions => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
-                    self.refresh_analytics_from_snapshot(&snap, true);
-                    self.cached_snapshot = Some(snap);
+            AnalyticsAction::RefreshDistribution { target, debounced } => {
+                if debounced {
+                    self.distribution_debouncer.schedule(target, Instant::now());
+                } else {
+                    let targets = self.distribution_debouncer.flush_now(target);
+                    self.dispatch_targeted_analytics(targets);
                 }
             }
             AnalyticsAction::ResetMsd => {
-                if let Ok(sim) = self.gpu_sim.lock() {
-                    let snap = sim.readback_snapshot();
+                if let Some(snap) = self.cached_snapshot.clone() {
+                    let gen_id = self.current_buffer_generation();
                     self.analytics.msd_tracker.reset(&snap);
-                    self.cached_snapshot = Some(snap);
+                    self.analytics_worker.reset_msd(gen_id, snap);
                 }
             }
             AnalyticsAction::ComputeOrder => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
-                    let ord = compute_order_metrics(&snap, None);
-                    if let Ok(mut sim) = self.gpu_sim.lock() {
-                        sim.upload_order_params(&ord.primary_by_orig_id(&snap));
-                    }
-                    self.analytics.set_order(ord, &snap);
-                    self.cached_snapshot = Some(snap);
-                }
+                self.dispatch_targeted_analytics(TargetedFlags {
+                    order: true,
+                    ..Default::default()
+                });
             }
             AnalyticsAction::ComputeClusters => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
-                    self.run_dbscan_on_snapshot(&snap);
-                    self.cached_snapshot = Some(snap);
-                }
+                self.dispatch_targeted_analytics(TargetedFlags {
+                    clusters: true,
+                    ..Default::default()
+                });
             }
             AnalyticsAction::SaveClustersCsv => self.handle_export_clusters_csv(),
         }
@@ -1900,20 +1992,26 @@ impl StudioApp {
                     ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                     ((pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
                 ];
-                let snap = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap {
+                if let Some(snap) = self.cached_snapshot.as_ref() {
                     let picked = self.camera.pick_particle(
                         uv,
                         aspect,
-                        &snap,
+                        snap,
                         self.state.visuals.sphere_scale,
                         self.state.visuals.show_hidden_sites,
                     );
                     if picked != self.state.selected_orig_id {
                         self.state.follow_selected = false;
+                        self.inspected_particle = None;
                     }
                     self.state.selected_orig_id = picked;
-                    self.cached_snapshot = Some(snap);
+                    if let Some(oid) = picked {
+                        if let Ok(mut sim) = self.gpu_sim.lock() {
+                            if sim.request_particle_readback(oid) {
+                                self.last_inspect_poll = Instant::now();
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2031,6 +2129,9 @@ impl eframe::App for StudioApp {
         let mut action = self.process_global_inputs(&ctx);
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
+        // 0. Poll non-blocking GPU staging rings and background analytics worker results.
+        self.poll_async_readbacks_and_worker();
+
         // 1. Advance the simulation.
         let mut passes_executed = 0u32;
         if !self.state.paused {
@@ -2041,7 +2142,6 @@ impl eframe::App for StudioApp {
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.step(passes);
                 passes_executed = passes;
-                self.last_stats = sim.readback_stats();
             }
             ctx.request_repaint();
         }
@@ -2059,7 +2159,7 @@ impl eframe::App for StudioApp {
             (0, 0.0, 0)
         };
 
-        // 2. Throttled snapshot readback for the inspector, follow-cam and analytics.
+        // 2. Non-blocking targeted inspection (20 Hz) and periodic snapshot readback requests.
         let analytics_interval = if cur_count > 20_000 {
             Duration::from_millis(450)
         } else {
@@ -2071,15 +2171,26 @@ impl eframe::App for StudioApp {
         let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
             && self.last_analytics_poll.elapsed() >= analytics_interval;
         if need_inspect_live || need_periodic_analytics {
-            let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-            if let Some(snap) = snap_opt {
-                if need_periodic_analytics {
-                    self.refresh_analytics_from_snapshot(&snap, false);
+            if let Ok(mut sim) = self.gpu_sim.lock() {
+                if need_inspect_live {
+                    if let Some(oid) = self.state.selected_orig_id {
+                        if sim.request_particle_readback(oid) {
+                            self.last_inspect_poll = Instant::now();
+                        }
+                    }
+                }
+                if need_periodic_analytics && sim.request_snapshot_readback() {
                     self.last_analytics_poll = Instant::now();
                 }
-                self.last_inspect_poll = Instant::now();
-                self.cached_snapshot = Some(snap);
             }
+        }
+        let async_pending = self.analytics_worker.is_busy()
+            || self.distribution_debouncer.has_pending()
+            || self.gpu_sim.lock().is_ok_and(|sim| {
+                sim.has_inflight_snapshot_readback() || sim.has_inflight_particle_readback()
+            });
+        if async_pending {
+            ctx.request_repaint();
         }
 
         // 3. Layout and the floating glass chrome.
@@ -2144,7 +2255,8 @@ impl eframe::App for StudioApp {
             &ctx,
             inspector_anchor,
             &self.state,
-            self.cached_snapshot.as_ref(),
+            self.inspected_particle.as_ref(),
+            self.cached_snapshot.as_deref(),
             self.analytics.order.as_ref(),
             &self.analytics.order_orig_ids,
             self.analytics.clusters.as_ref(),
@@ -2153,6 +2265,7 @@ impl eframe::App for StudioApp {
             InspectAction::Close => {
                 self.state.selected_orig_id = None;
                 self.state.follow_selected = false;
+                self.inspected_particle = None;
             }
             InspectAction::ToggleFollow => action = action.or(StudioAction::ToggleFollow),
         }
@@ -2190,6 +2303,7 @@ impl eframe::App for StudioApp {
         if escape && !overlay_open {
             self.state.selected_orig_id = None;
             self.state.follow_selected = false;
+            self.inspected_particle = None;
         }
 
         self.apply_action(&ctx, action);
