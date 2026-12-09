@@ -32,11 +32,9 @@ fn rand_normal2(s0: u32, s1: u32) -> vec2<f32> {
 }
 
 fn wrap_i32(v: i32, n: i32) -> i32 {
-    var r = v;
-    if (r < 0) {
-        r += n;
-    } else if (r >= n) {
-        r -= n;
+    let nu = u32(n);
+    if (v < 0) {
+        return n - 1 - i32(u32(-(v + 1)) % nu);
     }
-    return r;
+    return i32(u32(v) % nu);
 }

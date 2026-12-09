@@ -42,7 +42,7 @@ pub fn compose_compute_shader(file_name: &str, body: &str) -> String {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
-pub struct PadSimUniform(pub SimUniformsGpu, pub [u32; 4]);
+pub struct PadSimUniform(pub SimUniformsGpu, pub [u32; 24]);
 
 fn bgl_uniform(binding: u32, dynamic: bool, min_size: Option<u64>) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -1006,5 +1006,16 @@ impl GpuBuffers {
             &self.cell_offsets,
             self.total_cells,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_sim_uniform_preserves_256_byte_alignment() {
+        assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 160);
+        assert_eq!(std::mem::size_of::<PadSimUniform>(), 256);
     }
 }

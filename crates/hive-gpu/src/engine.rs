@@ -16,6 +16,28 @@ use crate::types::{
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Requests a headless wgpu adapter, preferring a high-performance hardware GPU
+/// and falling back to a software adapter (such as Mesa Lavapipe or Windows WARP)
+/// when no hardware adapter is available.
+pub fn request_headless_adapter(
+    instance: &wgpu::Instance,
+) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .or_else(|_| {
+        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: true,
+            ..Default::default()
+        }))
+    })
+}
+
 /// High-throughput WebGPU/wgpu particle molecular dynamics simulation engine.
 pub struct GpuSimulation {
     id: u64,
@@ -111,16 +133,12 @@ impl GpuSimulation {
         Ok(sim)
     }
 
-    /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter.
+    /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter,
+    /// falling back to a software adapter when no hardware GPU is available.
     pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .context("No suitable GPU adapter found for hive-gpu")?;
+        let adapter = request_headless_adapter(&instance)
+            .context("No suitable GPU or software fallback adapter found for hive-gpu")?;
 
         let adapter_name = adapter.get_info().name;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
