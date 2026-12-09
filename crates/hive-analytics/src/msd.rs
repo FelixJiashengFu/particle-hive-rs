@@ -137,6 +137,10 @@ impl MsdTracker {
         pt
     }
 
+    pub fn origin_time(&self) -> f64 {
+        self.t0
+    }
+
     pub fn history(&self) -> &[MsdPoint] {
         &self.history
     }

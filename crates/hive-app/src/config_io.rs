@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use hive_core::{
-    builtin_presets, ensure_valid_config, find_preset, parse_yaml_config, validate_config,
-    SimulationConfig, ValidationLevel, MAX_YAML_BYTES,
+    builtin_presets, find_preset, parse_yaml_config, validate_config, SimulationConfig,
+    ValidationLevel, MAX_YAML_BYTES,
 };
 
 /// Reads a YAML file from disk while enforcing `MAX_YAML_BYTES`, safely handling non-regular files.
@@ -35,6 +35,22 @@ pub struct LoadedConfig {
     pub file_path: Option<PathBuf>,
 }
 
+fn ensure_valid_config(cfg: &SimulationConfig, source_label: &str) -> Result<()> {
+    let errors: Vec<String> = validate_config(cfg)
+        .into_iter()
+        .filter(|m| m.level == ValidationLevel::Error)
+        .map(|m| m.message)
+        .collect();
+    if !errors.is_empty() {
+        bail!(
+            "Invalid simulation config `{source_label}` ({} error(s)):\n  - {}",
+            errors.len(),
+            errors.join("\n  - ")
+        );
+    }
+    Ok(())
+}
+
 /// Resolves a YAML configuration from an explicit file path, a preset query, or a default preset ID.
 pub fn load_config_source(
     file: Option<&Path>,
@@ -45,8 +61,7 @@ pub fn load_config_source(
         let yaml_text = read_yaml_file_bounded(path)?;
         let config = parse_yaml_config(&yaml_text)
             .with_context(|| format!("Failed to parse YAML config `{}`", path.display()))?;
-        ensure_valid_config(&config)
-            .with_context(|| format!("Invalid YAML config `{}`", path.display()))?;
+        ensure_valid_config(&config, &path.display().to_string())?;
         return Ok(LoadedConfig {
             config,
             yaml_text,
@@ -65,8 +80,7 @@ pub fn load_config_source(
         };
         let config = parse_yaml_config(p.yaml)
             .with_context(|| format!("Failed to parse built-in preset `{}`", p.id))?;
-        ensure_valid_config(&config)
-            .with_context(|| format!("Invalid built-in preset `{}`", p.id))?;
+        ensure_valid_config(&config, p.id)?;
         return Ok(LoadedConfig {
             config,
             yaml_text: p.yaml.to_string(),
@@ -78,8 +92,7 @@ pub fn load_config_source(
     let fallback = find_preset(default_preset).unwrap_or(&builtin_presets()[0]);
     let config = parse_yaml_config(fallback.yaml)
         .with_context(|| format!("Failed to parse built-in preset `{}`", fallback.id))?;
-    ensure_valid_config(&config)
-        .with_context(|| format!("Invalid built-in preset `{}`", fallback.id))?;
+    ensure_valid_config(&config, fallback.id)?;
     Ok(LoadedConfig {
         config,
         yaml_text: fallback.yaml.to_string(),
@@ -342,6 +355,47 @@ mod tests {
         assert!(cmd_validate(std::slice::from_ref(&over_species)).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_config_source_rejects_non_finite_yaml_values() {
+        let cases = [
+            (
+                "inf",
+                "simulation:\n  count: 1\n  size:\n    width: .inf\n    height: 100.0\nparticles:\n  A:\n    mass: 1.0\n",
+                "simulation.size.width",
+            ),
+            (
+                "neg_inf",
+                "simulation:\n  count: 1\n  dT: -.inf\n  size:\n    width: 100.0\n    height: 100.0\nparticles:\n  A:\n    mass: 1.0\n",
+                "simulation.dT",
+            ),
+            (
+                "nan",
+                "simulation:\n  count: 1\n  dT: .nan\n  size:\n    width: .nan\n    height: 100.0\nparticles:\n  A:\n    mass: .nan\n",
+                "particles.A.mass",
+            ),
+        ];
+
+        for (tag, yaml, expected_field) in cases {
+            let tmp = std::env::temp_dir().join(format!("hive_app_nonfinite_{tag}.yml"));
+            std::fs::write(&tmp, yaml).expect("write nonfinite yaml");
+
+            let err = load_config_source(Some(&tmp), None, "01_morse_liquids")
+                .err()
+                .unwrap_or_else(|| panic!("expected load_config_source error for `{tag}`"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(expected_field),
+                "expected error for `{tag}` to mention `{expected_field}`, got: {msg}"
+            );
+            assert!(
+                cmd_validate(std::slice::from_ref(&tmp)).is_err(),
+                "expected cmd_validate to fail cleanly for `{tag}`"
+            );
+
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     #[test]

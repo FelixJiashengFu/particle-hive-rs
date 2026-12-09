@@ -972,6 +972,128 @@ fn particle_and_species_limit_validation_and_allocation_guards() {
 }
 
 #[test]
+fn validate_config_rejects_non_finite_floats_without_panicking() {
+    for literal in [".inf", "-.inf", ".nan"] {
+        let yaml = format!(
+            r#"
+simulation:
+  count: 4
+  dT: {literal}
+  minGridSize: {literal}
+  maxVelocity: {literal}
+  maxForce: {literal}
+  initTemperature: {literal}
+  threeDimensions: true
+  size:
+    width: {literal}
+    height: {literal}
+    depth: {literal}
+particles:
+  A:
+    color: "ffffff"
+    radius: {literal}
+    distribution: {literal}
+    mass: {literal}
+    charge: {literal}
+    convertTo:
+      type: A
+      chance: {literal}
+interactions:
+  morse:
+    A-A: {{ De: {literal}, a: 1.5, re: 2.5 }}
+  gravity:
+    global: {{ force: {literal} }}
+annealing:
+  - name: "bad"
+    duration_steps: 10
+    start_target_v2: {literal}
+    end_target_v2: {literal}
+    strength: {literal}
+reactions:
+  - reactants: ["A", "A"]
+    products: ["A", "A"]
+    cutoff: {literal}
+    probability: {literal}
+    energy_barrier: {literal}
+bond_rules:
+  - pair: "A-A"
+    cutoff: {literal}
+    radius: {literal}
+"#
+        );
+
+        let cfg = parse_yaml_config(&yaml)
+            .unwrap_or_else(|e| panic!("YAML with `{literal}` should parse: {e:#}"));
+        let msgs = validate_config(&cfg);
+        let error_msgs: Vec<&str> = msgs
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .map(|m| m.message.as_str())
+            .collect();
+
+        for expected in [
+            "simulation.dT",
+            "simulation.minGridSize",
+            "simulation.size.width",
+            "simulation.size.height",
+            "simulation.size.depth",
+            "simulation.maxVelocity",
+            "simulation.maxForce",
+            "simulation.initTemperature",
+            "particles.A.mass",
+            "particles.A.radius",
+            "particles.A.distribution",
+            "particles.A.charge",
+            "particles.A.convertTo.chance",
+            "interactions.morse.A-A.De",
+            "interactions.gravity.global.force",
+            "annealing[0].start_target_v2",
+            "annealing[0].end_target_v2",
+            "annealing[0].strength",
+            "reactions[0].cutoff",
+            "reactions[0].probability",
+            "reactions[0].energy_barrier",
+            "bond_rules[0].cutoff",
+            "bond_rules[0].radius",
+        ] {
+            assert!(
+                error_msgs.iter().any(|m| m.contains(expected)),
+                "Missing validation error for `{expected}` with `{literal}`; got: {error_msgs:?}"
+            );
+        }
+
+        // effective_grid must also never panic or loop forever on non-finite configs
+        let (eff_g, cells) = cfg.effective_grid();
+        assert!(eff_g.is_finite());
+        assert_eq!(cells, [1, 1, 1]);
+    }
+}
+
+#[test]
+fn init_particles_defensively_handles_non_finite_configs_without_panicking() {
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let mut cfg = parse_yaml_config(find_preset("morse_liquids").unwrap().yaml).unwrap();
+        cfg.simulation.count = 8;
+        cfg.simulation.three_dimensions = true;
+        cfg.simulation.size.width = bad;
+        cfg.simulation.size.height = bad;
+        cfg.simulation.size.depth = bad;
+        cfg.simulation.init_temperature = Some(bad);
+        for sp in &mut cfg.particles {
+            sp.def.mass = bad;
+            sp.def.radius = bad;
+            sp.def.distribution = bad;
+        }
+        let init = hive_core::init_particles(&cfg, 42);
+        assert_eq!(init.particles.len(), 8);
+        for p in &init.particles {
+            assert!(p.pos_radius.iter().all(|v| v.is_finite()));
+            assert!(p.vel_inv_mass.iter().all(|v| v.is_finite()));
+        }
+    }
+}
+
+#[test]
 fn multi_triplet_stillinger_weber_reflection_matches_exact_scope() {
     use hive_core::{ParticleDef, SimulationConfig, SpeciesSpec, ThreeBodyForceRule};
     use std::collections::BTreeMap;
