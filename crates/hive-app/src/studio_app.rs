@@ -23,8 +23,9 @@ use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, Studi
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
-    build_summary_json, save_clusters_csv, save_summary_json, save_thermo_csv, save_xyz,
-    SummaryContext,
+    build_summary_json, save_clusters_csv, save_density_profile_csv, save_msd_csv,
+    save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_summary_json,
+    save_thermo_csv, save_velocity_csv, save_xyz, SummaryContext,
 };
 use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsAction, AnalyticsCache};
 use crate::ui::annealing_tab::show_annealing_tab;
@@ -742,7 +743,19 @@ impl StudioApp {
             } else {
                 return;
             };
-            match save_xyz(&path, &snap, &self.state.effective_config, false) {
+            let order_ref = self
+                .analytics
+                .order
+                .as_ref()
+                .filter(|_| self.analytics.order_orig_ids == snap.orig_ids);
+            match save_xyz(
+                &path,
+                &snap,
+                &self.state.effective_config,
+                order_ref,
+                self.analytics.clusters.as_ref(),
+                false,
+            ) {
                 Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                     ToastKind::Success,
@@ -762,7 +775,8 @@ impl StudioApp {
             .set_file_name("thermodynamics.csv")
             .save_file()
         {
-            match save_thermo_csv(&path, &self.analytics.thermo_history) {
+            let species_names = self.state.effective_config.species_names();
+            match save_thermo_csv(&path, &self.analytics.thermo_history, &species_names) {
                 Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                     ToastKind::Success,
@@ -832,6 +846,152 @@ impl StudioApp {
                     format!(
                         "{}: {e}",
                         lang.tr("聚类 CSV 导出失败", "Clusters CSV failed")
+                    ),
+                    true,
+                ),
+            }
+        }
+    }
+
+    fn handle_export_speeds_csv(&mut self) {
+        let lang = self.state.lang;
+        let Some(vh) = &self.analytics.velocity_hist else {
+            return;
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("speeds.csv")
+            .save_file()
+        {
+            match save_velocity_csv(&path, vh) {
+                Ok(()) => self.state.notify(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("速率 CSV 导出失败", "Speeds CSV failed")),
+                    true,
+                ),
+            }
+        }
+    }
+
+    fn handle_export_rdf_csv(&mut self) {
+        let lang = self.state.lang;
+        let Some(rdf) = &self.analytics.rdf else {
+            return;
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("rdf.csv")
+            .save_file()
+        {
+            match save_rdf_csv(&path, rdf) {
+                Ok(()) => self.state.notify(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("g(r) CSV 导出失败", "RDF CSV failed")),
+                    true,
+                ),
+            }
+        }
+    }
+
+    fn handle_export_msd_csv(&mut self) {
+        let lang = self.state.lang;
+        let history = self.analytics.msd_tracker.history();
+        if history.is_empty() {
+            return;
+        }
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("msd.csv")
+            .save_file()
+        {
+            match save_msd_csv(&path, history) {
+                Ok(()) => self.state.notify(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("MSD CSV 导出失败", "MSD CSV failed")),
+                    true,
+                ),
+            }
+        }
+    }
+
+    fn handle_export_order_history_csv(&mut self) {
+        let lang = self.state.lang;
+        if self.analytics.order_history.is_empty() {
+            return;
+        }
+        let is_3d = self.state.effective_config.simulation.three_dimensions;
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("order_history.csv")
+            .save_file()
+        {
+            match save_order_history_csv(&path, &self.analytics.order_history, is_3d) {
+                Ok(()) => self.state.notify(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!(
+                        "{}: {e}",
+                        lang.tr("序参量 CSV 导出失败", "Order history CSV failed")
+                    ),
+                    true,
+                ),
+            }
+        }
+    }
+
+    fn handle_export_sq_csv(&mut self) {
+        let lang = self.state.lang;
+        let Some(sq) = &self.analytics.structure else {
+            return;
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("structure_factor.csv")
+            .save_file()
+        {
+            match save_structure_factor_csv(&path, sq) {
+                Ok(()) => self.state.notify(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!("{}: {e}", lang.tr("S(q) CSV 导出失败", "S(q) CSV failed")),
+                    true,
+                ),
+            }
+        }
+    }
+
+    fn handle_export_density_csv(&mut self) {
+        let lang = self.state.lang;
+        let Some(profile) = &self.analytics.density else {
+            return;
+        };
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("density_profile.csv")
+            .save_file()
+        {
+            match save_density_profile_csv(&path, profile) {
+                Ok(()) => self.state.notify(
+                    format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                    ToastKind::Success,
+                ),
+                Err(e) => self.state.set_status(
+                    format!(
+                        "{}: {e}",
+                        lang.tr("密度剖面 CSV 导出失败", "Density CSV failed")
                     ),
                     true,
                 ),
@@ -1705,7 +1865,14 @@ impl StudioApp {
                     self.cached_snapshot = Some(snap);
                 }
             }
+            AnalyticsAction::SaveThermoCsv => self.handle_export_csv(),
+            AnalyticsAction::SaveSpeedsCsv => self.handle_export_speeds_csv(),
+            AnalyticsAction::SaveRdfCsv => self.handle_export_rdf_csv(),
+            AnalyticsAction::SaveMsdCsv => self.handle_export_msd_csv(),
+            AnalyticsAction::SaveOrderHistoryCsv => self.handle_export_order_history_csv(),
             AnalyticsAction::SaveClustersCsv => self.handle_export_clusters_csv(),
+            AnalyticsAction::SaveStructureFactorCsv => self.handle_export_sq_csv(),
+            AnalyticsAction::SaveDensityProfileCsv => self.handle_export_density_csv(),
         }
     }
 

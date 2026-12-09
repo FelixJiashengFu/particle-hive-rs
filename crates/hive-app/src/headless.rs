@@ -2,8 +2,9 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
-    MsdTracker, OrderMetrics, ThermoHistory,
+    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
+    dbscan_clusters, density_profile, number_density, structure_factor, ClusterOptions,
+    DensityProfile, MsdTracker, StructureFactor, ThermoHistory,
 };
 use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer, VisualOptions};
@@ -13,7 +14,9 @@ use crate::cli::{
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::export_helpers::{
-    build_summary_json, save_summary_json, save_thermo_csv, save_xyz, SummaryContext,
+    build_summary_json, save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_summary_json, save_thermo_csv, save_velocity_csv, save_xyz,
+    SummaryContext,
 };
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
@@ -103,7 +106,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
 
     let mut history = ThermoHistory::new(4096);
     let mut msd = MsdTracker::new();
-    let need_thermo_series = args.out_csv.is_some() || args.out_json.is_some();
+    let need_thermo_series =
+        args.out_csv.is_some() || args.out_json.is_some() || args.out_msd.is_some();
     let xyz_stride = args.xyz_every.filter(|&k| k > 0);
     let mut last_xyz_step: Option<u64> = None;
 
@@ -115,7 +119,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         }
         if xyz_stride.is_some() {
             if let Some(xyz_path) = &args.out_xyz {
-                save_xyz(xyz_path, &snap0, &cfg, false)?;
+                save_xyz(xyz_path, &snap0, &cfg, None, None, false)?;
                 last_xyz_step = Some(0);
             }
         }
@@ -146,7 +150,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             }
             if let (Some(k), Some(xyz_path)) = (xyz_stride, &args.out_xyz) {
                 if done_steps.is_multiple_of(k) {
-                    save_xyz(xyz_path, &snap, &cfg, last_xyz_step.is_some())?;
+                    save_xyz(xyz_path, &snap, &cfg, None, None, last_xyz_step.is_some())?;
                     last_xyz_step = Some(done_steps);
                 }
             }
@@ -157,9 +161,49 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let final_virial = sim.virial();
     let wall_secs = t0.elapsed().as_secs_f64();
 
+    let need_order = args.out_json.is_some() || (args.out_xyz.is_some() && xyz_stride.is_none());
+    let computed_order = need_order.then(|| compute_order_metrics(&final_snap, None));
+
+    let need_clusters = args.out_json.is_some()
+        || args.out_clusters.is_some()
+        || (args.out_xyz.is_some() && xyz_stride.is_none());
+    let computed_clusters = need_clusters.then(|| {
+        dbscan_clusters(
+            &final_snap,
+            &ClusterOptions {
+                species_filter: None,
+                radius: default_cluster_radius(&cfg),
+                min_points: 3,
+            },
+        )
+    });
+
+    let need_rdf = args.out_rdf.is_some()
+        || args.out_sq.is_some()
+        || (args.out_json.is_some() && final_snap.len() <= 20_000);
+    let computed_rdf = need_rdf.then(|| {
+        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
+            .iter()
+            .cloned()
+            .fold(f32::INFINITY, f32::min);
+        compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
+    });
+
     if let Some(xyz_path) = &args.out_xyz {
         if last_xyz_step != Some(final_snap.step) {
-            save_xyz(xyz_path, &final_snap, &cfg, last_xyz_step.is_some())?;
+            let (ord_ref, cl_ref) = if xyz_stride.is_none() {
+                (computed_order.as_ref(), computed_clusters.as_ref())
+            } else {
+                (None, None)
+            };
+            save_xyz(
+                xyz_path,
+                &final_snap,
+                &cfg,
+                ord_ref,
+                cl_ref,
+                last_xyz_step.is_some(),
+            )?;
         }
         println!("Wrote Extended XYZ: {}", xyz_path.display());
     }
@@ -168,47 +212,82 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if history.is_empty() {
             history.push(compute_thermo(&final_snap, &cfg, final_virial));
         }
-        save_thermo_csv(csv_path, &history)?;
+        save_thermo_csv(csv_path, &history, &cfg.species_names())?;
         println!("Wrote Thermodynamics CSV: {}", csv_path.display());
     }
 
-    let mut computed_order: Option<OrderMetrics> = None;
-    let mut computed_clusters: Option<ClusterResult> = None;
+    if let Some(speeds_path) = &args.out_speeds {
+        let vh = compute_velocity_histogram(&final_snap, 32);
+        save_velocity_csv(speeds_path, &vh)?;
+        println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
+    }
+
+    if let Some(rdf_path) = &args.out_rdf {
+        if let Some(rdf) = &computed_rdf {
+            save_rdf_csv(rdf_path, rdf)?;
+            println!("Wrote RDF CSV: {}", rdf_path.display());
+        }
+    }
+
+    if let Some(msd_path) = &args.out_msd {
+        if msd.history().is_empty() {
+            msd.sample(&final_snap);
+        }
+        save_msd_csv(msd_path, msd.history())?;
+        println!("Wrote MSD CSV: {}", msd_path.display());
+    }
+
+    if let Some(clusters_path) = &args.out_clusters {
+        if let Some(cl) = &computed_clusters {
+            save_clusters_csv(clusters_path, cl)?;
+            println!("Wrote Clusters CSV: {}", clusters_path.display());
+        }
+    }
+
+    if let Some(sq_path) = &args.out_sq {
+        let rho = number_density(&final_snap);
+        let sq = computed_rdf
+            .as_ref()
+            .and_then(|rdf| {
+                structure_factor(&rdf.r_bins, &rdf.total_gr, rho, final_snap.is_3d, 140)
+            })
+            .unwrap_or(StructureFactor {
+                q: Vec::new(),
+                s: Vec::new(),
+                peak: None,
+            });
+        save_structure_factor_csv(sq_path, &sq)?;
+        println!("Wrote Structure Factor CSV: {}", sq_path.display());
+    }
+
+    if let Some(density_path) = &args.out_density {
+        let prof = density_profile(&final_snap, 0, 48).unwrap_or(DensityProfile {
+            axis: 0,
+            centers: Vec::new(),
+            total: Vec::new(),
+            per_species: Vec::new(),
+            segregation: 0.0,
+        });
+        save_density_profile_csv(density_path, &prof)?;
+        println!("Wrote Density Profile CSV: {}", density_path.display());
+    }
 
     if let Some(json_path) = &args.out_json {
-        let ord = compute_order_metrics(&final_snap, None);
-        let cl = dbscan_clusters(
-            &final_snap,
-            &ClusterOptions {
-                species_filter: None,
-                radius: default_cluster_radius(&cfg),
-                min_points: 3,
-            },
-        );
-        let rdf = (final_snap.len() <= 20_000).then(|| {
-            let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-                .iter()
-                .cloned()
-                .fold(f32::INFINITY, f32::min);
-            hive_analytics::compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
-        });
         let summary = build_summary_json(&SummaryContext {
             config: &cfg,
             snapshot: &final_snap,
             history: &history,
             virial: final_virial,
-            order: Some(&ord),
-            clusters: Some(&cl),
+            order: computed_order.as_ref(),
+            clusters: computed_clusters.as_ref(),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
-            msd: None,
-            rdf: rdf.as_ref(),
+            msd: Some(msd.history()),
+            rdf: computed_rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
         });
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
-        computed_order = Some(ord);
-        computed_clusters = Some(cl);
     }
 
     if let Some(png_path) = &args.render_png {
