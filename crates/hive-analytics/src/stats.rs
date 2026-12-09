@@ -370,7 +370,9 @@ pub fn bessel_j0(x: f64) -> f64 {
 pub struct StructureFactor {
     pub q: Vec<f64>,
     pub s: Vec<f64>,
-    /// The main peak (`q*`, `S(q*)`), skipping the unreliable small-q end.
+    /// Tallest interior local maximum (`q*`, `S(q*)`) at or above the physical low-`q` floor
+    /// (`2 * q_min`, falling back to index `1` if the grid stays below that floor), or `None`
+    /// when no interior local maximum exists.
     pub peak: Option<(f64, f64)>,
 }
 
@@ -425,9 +427,22 @@ pub fn structure_factor(
         q.push(qq);
         s.push(1.0 + pref * rho * sum);
     }
-    // The main peak: the largest value beyond the first sixth of the q range.
-    let start = q_points / 6;
-    let peak = (start..q_points)
+    // Anchor the low-q search floor to the physical resolution limit (2 * q_min) so fine radial
+    // grids do not push the search past the first liquid peak, and pick the tallest interior
+    // local maximum.
+    let q_floor = 2.0 * q_min;
+    let start = q
+        .iter()
+        .position(|&qq| qq >= q_floor)
+        .filter(|&i| i < q_points - 1)
+        .map_or(1, |i| i.max(1));
+    let peak = (start..q_points - 1)
+        .filter(|&i| {
+            s[i].is_finite()
+                && s[i] >= s[i - 1]
+                && s[i] >= s[i + 1]
+                && (s[i] > s[i - 1] || s[i] > s[i + 1])
+        })
         .max_by(|&a, &b| s[a].total_cmp(&s[b]))
         .map(|i| (q[i], s[i]));
     Some(StructureFactor { q, s, peak })
@@ -753,12 +768,8 @@ mod tests {
 
     #[test]
     fn structure_factor_of_an_ideal_gas_is_flat_and_of_a_liquid_has_a_peak() {
-        let r: Vec<f32> = (0..300).map(|i| 0.025 + i as f32 * 0.05).collect();
-        for is_3d in [true, false] {
-            let flat = structure_factor(&r, &vec![1.0; r.len()], 0.8, is_3d, 64).unwrap();
-            assert!(flat.s.iter().all(|s| (s - 1.0).abs() < 1e-9));
-            let liquid: Vec<f32> = r
-                .iter()
+        let synthetic_liquid = |r: &[f32]| -> Vec<f32> {
+            r.iter()
                 .map(|&x| {
                     let x = x as f64;
                     if x < 0.9 {
@@ -768,13 +779,70 @@ mod tests {
                             as f32
                     }
                 })
-                .collect();
+                .collect()
+        };
+
+        let r: Vec<f32> = (0..300).map(|i| 0.025 + i as f32 * 0.05).collect();
+        let liquid = synthetic_liquid(&r);
+        let expected_q_star = 2.0 * PI / 1.05;
+        for is_3d in [true, false] {
+            let flat = structure_factor(&r, &vec![1.0; r.len()], 0.8, is_3d, 64).unwrap();
+            assert!(flat.s.iter().all(|s| (s - 1.0).abs() < 1e-9));
+            assert_eq!(flat.peak, None, "{is_3d}: ideal gas should have no peak");
+
             let sq = structure_factor(&r, &liquid, 0.8, is_3d, 160).unwrap();
             let (q_star, s_star) = sq.peak.unwrap();
             // The first peak sits near 2π / (nearest-neighbour distance ≈ 1.05).
-            assert!(q_star > 4.5 && q_star < 8.5, "{is_3d}: q* {q_star}");
+            assert!(
+                (q_star - expected_q_star).abs() < 0.75,
+                "{is_3d}: q* {q_star} not near {expected_q_star}"
+            );
             assert!(s_star > 1.3, "{is_3d}: S(q*) {s_star}");
         }
+
+        // Fine radial grid (r_max = 8.0, bins = 120, q_points = 140) where q_max = 40.0
+        // previously pushed q[q_points / 6] past the first peak.
+        let bins = 120;
+        let r_max = 8.0_f32;
+        let dr = r_max / bins as f32;
+        let fine_r: Vec<f32> = (0..bins).map(|i| (i as f32 + 0.5) * dr).collect();
+        let fine_liquid = synthetic_liquid(&fine_r);
+        for is_3d in [true, false] {
+            let sq = structure_factor(&fine_r, &fine_liquid, 0.8, is_3d, 140).unwrap();
+            let (q_star, s_star) = sq.peak.unwrap();
+            let q_first = *sq.q.first().unwrap();
+            let q_last = *sq.q.last().unwrap();
+            assert!(
+                q_star > q_first && q_star < q_last,
+                "{is_3d}: q* {q_star} clamped to boundary [{q_first}, {q_last}]"
+            );
+            assert!(
+                (q_star - expected_q_star).abs() < 0.75,
+                "{is_3d}: fine-grid q* {q_star} not near {expected_q_star}"
+            );
+            assert!(s_star > 1.3, "{is_3d}: fine-grid S(q*) {s_star}");
+        }
+    }
+
+    #[test]
+    fn structure_factor_falls_back_to_first_interior_index_when_q_range_is_narrow() {
+        // Small r_max so q_min = 2π / 0.25 ≈ 25.13 and 2 * q_min > q_max (= 40.0).
+        let bins = 32;
+        let r_max = 0.25_f32;
+        let dr = r_max / bins as f32;
+        let r: Vec<f32> = (0..bins).map(|i| (i as f32 + 0.5) * dr).collect();
+        let g: Vec<f32> = r
+            .iter()
+            .map(|&x| (1.0 + (32.0 * x as f64).sin()) as f32)
+            .collect();
+        let sq = structure_factor(&r, &g, 1.0, true, 32).unwrap();
+        let q_first = *sq.q.first().unwrap();
+        let q_last = *sq.q.last().unwrap();
+        assert!(2.0 * q_first >= q_last);
+        let (q_star, _) = sq
+            .peak
+            .expect("fallback to start = 1 should find interior peak");
+        assert!(q_star > q_first && q_star < q_last);
     }
 
     #[test]
