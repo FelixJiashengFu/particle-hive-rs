@@ -89,8 +89,8 @@ pub fn series_stats(t: &[f64], y: &[f64], discard: f64) -> Option<SeriesStats> {
 }
 
 /// Flyvbjerg–Petersen blocking: halve the series repeatedly and take the largest error
-/// estimate among levels that still have at least 32 blocks, requiring at least two such
-/// levels so at least one blocked level is evaluated (shorter series step down to 16, then 8).
+/// estimate among levels that still meet a block-count threshold with at least two
+/// qualifying levels (trying 32, 16, then 8 blocks; very short series fall back to 8).
 pub fn blocked_sem(y: &[f64]) -> f64 {
     let mut estimates: Vec<(usize, f64)> = Vec::new();
     let mut level: Vec<f64> = y.to_vec();
@@ -119,6 +119,7 @@ pub fn blocked_sem(y: &[f64]) -> f64 {
     };
     max_with(32, 2)
         .or_else(|| max_with(16, 2))
+        .or_else(|| max_with(8, 2))
         .or_else(|| max_with(8, 1))
         .unwrap_or(0.0)
 }
@@ -626,6 +627,33 @@ mod tests {
         let s = series_stats(&t, &white, 0.0).unwrap();
         assert!(s.inefficiency < 1.6, "{}", s.inefficiency);
         assert!(s.drift.abs() < 3.0 * s.drift_err, "noise is not a trend");
+    }
+
+    #[test]
+    fn blocking_evaluates_blocked_level_for_32_to_63_samples() {
+        for n in [32usize, 41, 48, 63] {
+            let y = ar1(n, 0.9, 17);
+            let t: Vec<f64> = (0..n).map(|i| i as f64).collect();
+            let s = series_stats(&t, &y, 0.0).unwrap();
+            assert_eq!(s.n, n);
+            assert!(
+                s.inefficiency > 1.2,
+                "n={n}: expected multi-level blocking to detect correlation, got inefficiency={}",
+                s.inefficiency
+            );
+        }
+        // Boundary checks: n < 8 returns 0.0; n = 8..15 evaluates level 0; n = 16..31 uses threshold 8.
+        assert_eq!(blocked_sem(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), 0.0);
+        let y10 = ar1(10, 0.9, 17);
+        assert!(blocked_sem(&y10) > 0.0);
+        let y24 = ar1(24, 0.9, 17);
+        let t24: Vec<f64> = (0..24).map(|i| i as f64).collect();
+        let s24 = series_stats(&t24, &y24, 0.0).unwrap();
+        assert!(s24.inefficiency > 1.2, "n=24: {}", s24.inefficiency);
+        let y64 = ar1(64, 0.9, 17);
+        let t64: Vec<f64> = (0..64).map(|i| i as f64).collect();
+        let s64 = series_stats(&t64, &y64, 0.0).unwrap();
+        assert!(s64.inefficiency > 1.2, "n=64: {}", s64.inefficiency);
     }
 
     #[test]
