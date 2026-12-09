@@ -191,14 +191,9 @@ mod tests {
     #[test]
     fn order_lookup_uses_ids_not_indices() {
         let order = OrderMetrics {
-            psi4_global: 0.0,
-            psi6_global: 0.0,
-            q4_global: 0.0,
-            q6_global: 0.0,
             per_particle_psi4: vec![0.1, 0.2, 0.3],
             per_particle_psi6: vec![0.4, 0.5, 0.6],
-            per_particle_q4: Vec::new(),
-            per_particle_q6: Vec::new(),
+            ..Default::default()
         };
         // Computed on a snapshot holding particles 0, 1 and 5 (2..=4 were spawned later).
         let ids = [0, 1, 5];

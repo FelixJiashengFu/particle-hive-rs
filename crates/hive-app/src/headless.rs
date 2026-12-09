@@ -176,7 +176,23 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let mut computed_clusters: Option<ClusterResult> = None;
 
     if let Some(json_path) = &args.out_json {
-        let ord = compute_order_metrics(&final_snap, None);
+        let rdf = (final_snap.len() <= 20_000).then(|| {
+            let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
+                .iter()
+                .cloned()
+                .fold(f32::INFINITY, f32::min);
+            hive_analytics::compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
+        });
+        let rdf_cutoff = rdf
+            .as_ref()
+            .and_then(|r| {
+                let rho = hive_analytics::number_density(&final_snap);
+                hive_analytics::rdf_shells(&r.r_bins, &r.total_gr, rho, final_snap.is_3d)
+            })
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0);
+        let ord = compute_order_metrics(&final_snap, rdf_cutoff);
         let cl = dbscan_clusters(
             &final_snap,
             &ClusterOptions {
@@ -185,13 +201,6 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 min_points: 3,
             },
         );
-        let rdf = (final_snap.len() <= 20_000).then(|| {
-            let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-                .iter()
-                .cloned()
-                .fold(f32::INFINITY, f32::min);
-            hive_analytics::compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
-        });
         let summary = build_summary_json(&SummaryContext {
             config: &cfg,
             snapshot: &final_snap,
@@ -374,7 +383,26 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         }
         ColorModeChoice::Order => {
             let snap = sim.readback_snapshot();
-            let ord = compute_order_metrics(&snap, None);
+            let rdf_cutoff = (snap.len() <= 20_000)
+                .then(|| {
+                    let box_min = snap.box_size[..if snap.is_3d { 3 } else { 2 }]
+                        .iter()
+                        .cloned()
+                        .fold(f32::INFINITY, f32::min);
+                    let rdf = hive_analytics::compute_rdf(
+                        &snap,
+                        &cfg,
+                        (box_min * 0.45).clamp(4.0, 28.0),
+                        120,
+                    );
+                    let rho = hive_analytics::number_density(&snap);
+                    hive_analytics::rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snap.is_3d)
+                })
+                .flatten()
+                .and_then(|sh| sh.first_min_r)
+                .map(|r| r as f32)
+                .filter(|r| r.is_finite() && *r > 0.0);
+            let ord = compute_order_metrics(&snap, rdf_cutoff);
             sim.upload_order_params(&ord.primary_by_orig_id(&snap));
         }
         _ => {}

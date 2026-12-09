@@ -95,6 +95,14 @@ impl AnalyticsCache {
         self.rdf = Some(rdf);
     }
 
+    /// Returns the RDF first-shell minimum radius for order-parameter neighbor cutoff, if available.
+    pub fn rdf_order_cutoff(&self) -> Option<f32> {
+        self.shells
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0)
+    }
+
     pub fn set_density(&mut self, snapshot: &ParticleSnapshot, axis: usize, bins: usize) {
         self.density = density_profile(snapshot, axis, bins);
     }
@@ -677,6 +685,16 @@ pub fn show_analytics_tab(
                             }
                         };
                         ui.label(RichText::new(txt).size(11.5).monospace().color(accent()));
+                        let diag = format!(
+                            "{}: q4={:.3} q6={:.3} | r_c={:.2} | qual={:.0}% | <nb>={:.1}",
+                            lang.tr("局部", "local"),
+                            ord.q4_local_mean,
+                            ord.q6_local_mean,
+                            ord.cutoff_used,
+                            ord.qualified_fraction * 100.0,
+                            ord.mean_neighbors,
+                        );
+                        ui.label(RichText::new(diag).size(10.5).monospace().color(text_muted()));
                     } else {
                         let txt = match lang {
                             UiLang::Zh => {
@@ -693,6 +711,16 @@ pub fn show_analytics_tab(
                             }
                         };
                         ui.label(RichText::new(txt).size(11.5).monospace().color(accent()));
+                        let diag = format!(
+                            "{}: ψ4={:.3} ψ6={:.3} | r_c={:.2} | qual={:.0}% | <nb>={:.1}",
+                            lang.tr("局部", "local"),
+                            ord.psi4_local_mean,
+                            ord.psi6_local_mean,
+                            ord.cutoff_used,
+                            ord.qualified_fraction * 100.0,
+                            ord.mean_neighbors,
+                        );
+                        ui.label(RichText::new(diag).size(10.5).monospace().color(text_muted()));
                     }
                 } else {
                     ui.label(

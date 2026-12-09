@@ -350,7 +350,7 @@ impl StudioApp {
             );
             analytics.set_rdf(rdf, &snap);
             if state.analytics.auto_order {
-                let ord = compute_order_metrics(&snap, None);
+                let ord = compute_order_metrics(&snap, analytics.rdf_order_cutoff());
                 analytics.set_order(ord, &snap);
             }
         }
@@ -505,7 +505,7 @@ impl StudioApp {
         if let Some((snap, stats)) = snap_stats {
             self.restart_analytics(&snap, stats);
             if self.state.analytics.auto_order && snap.len() <= 12_000 {
-                let ord = compute_order_metrics(&snap, None);
+                let ord = compute_order_metrics(&snap, self.analytics.rdf_order_cutoff());
                 self.analytics.set_order(ord, &snap);
             }
             self.cached_snapshot = Some(snap);
@@ -574,7 +574,7 @@ impl StudioApp {
             || self.state.visuals.color_mode == ColorModeChoice::Order
             || self.state.selected_orig_id.is_some();
         if need_order && (snap.len() <= 12_000 || force_heavy) {
-            let ord = compute_order_metrics(snap, None);
+            let ord = compute_order_metrics(snap, self.analytics.rdf_order_cutoff());
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.upload_order_params(&ord.primary_by_orig_id(snap));
             }
@@ -1320,7 +1320,7 @@ impl StudioApp {
         };
         match self.state.visuals.color_mode {
             ColorModeChoice::Order => {
-                let ord = compute_order_metrics(&snap, None);
+                let ord = compute_order_metrics(&snap, self.analytics.rdf_order_cutoff());
                 if let Ok(mut sim) = self.gpu_sim.lock() {
                     sim.upload_order_params(&ord.primary_by_orig_id(&snap));
                 }
@@ -1690,7 +1690,7 @@ impl StudioApp {
             AnalyticsAction::ComputeOrder => {
                 let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
                 if let Some(snap) = snap_opt {
-                    let ord = compute_order_metrics(&snap, None);
+                    let ord = compute_order_metrics(&snap, self.analytics.rdf_order_cutoff());
                     if let Ok(mut sim) = self.gpu_sim.lock() {
                         sim.upload_order_params(&ord.primary_by_orig_id(&snap));
                     }

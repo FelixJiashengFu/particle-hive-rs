@@ -38,11 +38,6 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .cloned()
         .unwrap_or_else(|| compute_thermo(ctx.snapshot, ctx.config, ctx.virial));
 
-    let computed_order = ctx
-        .order
-        .cloned()
-        .unwrap_or_else(|| compute_order_metrics(ctx.snapshot, None));
-
     let is_3d = ctx.snapshot.is_3d;
     let (ensemble, canonical) = crate::ui::analytics_tab::ensemble_of(ctx.config, ctx.annealing);
     let thermo_stats = thermo_summary(
@@ -61,6 +56,14 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .rdf
         .and_then(|r| structure_factor(&r.r_bins, &r.total_gr, rho, is_3d, 140))
         .and_then(|sq| sq.peak);
+
+    let computed_order = ctx.order.cloned().unwrap_or_else(|| {
+        let rdf_cutoff = shells
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0);
+        compute_order_metrics(ctx.snapshot, rdf_cutoff)
+    });
 
     json!({
         "name": ctx.config.name,
@@ -89,6 +92,13 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
             "psi6_global": computed_order.psi6_global,
             "q4_global": computed_order.q4_global,
             "q6_global": computed_order.q6_global,
+            "psi4_local_mean": computed_order.psi4_local_mean,
+            "psi6_local_mean": computed_order.psi6_local_mean,
+            "q4_local_mean": computed_order.q4_local_mean,
+            "q6_local_mean": computed_order.q6_local_mean,
+            "cutoff_used": computed_order.cutoff_used,
+            "qualified_fraction": computed_order.qualified_fraction,
+            "mean_neighbors": computed_order.mean_neighbors,
         },
         "statistics": {
             "equilibration_discard": EXPORT_DISCARD,
@@ -159,5 +169,12 @@ mod tests {
         assert_eq!(val["particle_count"], cfg.simulation.count);
         assert!(val["thermodynamics"]["temperature"].is_number());
         assert!(val["order_parameters"]["psi6_global"].is_number());
+        assert!(val["order_parameters"]["psi4_local_mean"].is_number());
+        assert!(val["order_parameters"]["psi6_local_mean"].is_number());
+        assert!(val["order_parameters"]["q4_local_mean"].is_number());
+        assert!(val["order_parameters"]["q6_local_mean"].is_number());
+        assert!(val["order_parameters"]["cutoff_used"].is_number());
+        assert!(val["order_parameters"]["qualified_fraction"].is_number());
+        assert!(val["order_parameters"]["mean_neighbors"].is_number());
     }
 }
