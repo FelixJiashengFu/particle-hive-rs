@@ -11,11 +11,6 @@ struct SimUniformsGpu {
     wall_cutoff: vec4<f32>,
     brush_pos: vec4<f32>,
     brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
 };
 
 struct VisualUniformsGpu {
@@ -43,6 +38,7 @@ struct PairInteractionGpu {
     harm_gauss: vec4<f32>,
     mie_gauss: vec4<f32>,
     buckingham: vec4<f32>,
+    gaussian: vec4<f32>,
     sw_two: vec4<f32>,
     sw_three: vec4<f32>,
     sw_angle: vec4<f32>,
@@ -73,8 +69,11 @@ struct DrawIndirectArgsAtomic {
 @group(0) @binding(7) var<storage, read_write> bond_indirect: DrawIndirectArgsAtomic;
 
 fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
+    let nu = u32(n);
+    if (v < 0) {
+        return n - 1 - i32(u32(-(v + 1)) % nu);
+    }
+    return i32(u32(v) % nu);
 }
 
 @compute @workgroup_size(1, 1, 1)

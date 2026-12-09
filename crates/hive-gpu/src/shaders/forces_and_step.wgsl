@@ -12,11 +12,6 @@ struct SimUniformsGpu {
     wall_cutoff: vec4<f32>,
     brush_pos: vec4<f32>,
     brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
 };
 
 struct ParticleGpu {
@@ -52,6 +47,7 @@ struct PairInteractionGpu {
     harm_gauss: vec4<f32>,
     mie_gauss: vec4<f32>,
     buckingham: vec4<f32>,
+    gaussian: vec4<f32>,
     sw_two: vec4<f32>,
     sw_three: vec4<f32>,
     sw_angle: vec4<f32>,
@@ -87,8 +83,11 @@ const INDIV_VORTEX: u32 = 8u;
 const INDIV_HARMONIC_TRAP: u32 = 16u;
 
 fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
+    let nu = u32(n);
+    if (v < 0) {
+        return n - 1 - i32(u32(-(v + 1)) % nu);
+    }
+    return i32(u32(v) % nu);
 }
 
 fn min_image(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
@@ -338,7 +337,7 @@ fn eval_pairwise(entry: PairInteractionGpu, r: f32, local_count: f32, max_f_pair
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_BUCKINGHAM) != 0u) {
-        let vf = eval_buckingham(r, entry.buckingham.x, entry.buckingham.y, entry.buckingham.z, entry.sw_angle.z);
+        let vf = eval_buckingham(r, entry.buckingham.x, entry.buckingham.y, entry.buckingham.z, entry.buckingham.w);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
@@ -353,7 +352,7 @@ fn eval_pairwise(entry: PairInteractionGpu, r: f32, local_count: f32, max_f_pair
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
     if ((flags & PAIR_GAUSSIAN) != 0u) {
-        let vf = eval_gaussian(r, entry.harm_gauss.z, entry.harm_gauss.w, entry.buckingham.w);
+        let vf = eval_gaussian(r, entry.gaussian.x, entry.gaussian.y, entry.gaussian.z);
         total_v += vf.x;
         total_f += clamp(vf.y, -max_f_pair, max_f_pair);
     }
