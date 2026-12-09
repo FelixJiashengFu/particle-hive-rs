@@ -1,6 +1,6 @@
 use std::f64::consts::PI;
 
-use hive_core::{ParticleSnapshot, SimulationConfig};
+use hive_core::{ParticleSnapshot, SimulationConfig, MAX_SPECIES_COUNT};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -36,18 +36,61 @@ pub fn compute_rdf(
         };
     }
 
-    let max_type = snapshot
-        .types
-        .iter()
-        .copied()
-        .max()
-        .map_or(0, |t| t as usize + 1);
+    let max_type = match snapshot.types.iter().copied().max() {
+        Some(t) => match (t as usize).checked_add(1) {
+            Some(v) => v,
+            None => {
+                return RdfResult {
+                    r_bins: Vec::new(),
+                    total_gr: Vec::new(),
+                    pair_gr: Vec::new(),
+                };
+            }
+        },
+        None => 0,
+    };
     let num_species = snapshot
         .species_names
         .len()
         .max(config.species_count())
         .max(max_type)
         .max(1);
+
+    if num_species > MAX_SPECIES_COUNT {
+        return RdfResult {
+            r_bins: Vec::new(),
+            total_gr: Vec::new(),
+            pair_gr: Vec::new(),
+        };
+    }
+
+    let Some(num_pairs) = num_species
+        .checked_add(1)
+        .and_then(|s| num_species.checked_mul(s))
+        .map(|p| p / 2)
+    else {
+        return RdfResult {
+            r_bins: Vec::new(),
+            total_gr: Vec::new(),
+            pair_gr: Vec::new(),
+        };
+    };
+    if num_pairs.checked_mul(bins).is_none() {
+        return RdfResult {
+            r_bins: Vec::new(),
+            total_gr: Vec::new(),
+            pair_gr: Vec::new(),
+        };
+    }
+    let mut probe_bins: Vec<u64> = Vec::new();
+    if probe_bins.try_reserve_exact(bins).is_err() {
+        return RdfResult {
+            r_bins: Vec::new(),
+            total_gr: Vec::new(),
+            pair_gr: Vec::new(),
+        };
+    }
+    drop(probe_bins);
 
     let species_names: Vec<String> = (0..num_species)
         .map(|i| {
@@ -87,7 +130,6 @@ pub fn compute_rdf(
         }
     }
 
-    let num_pairs = num_species * (num_species + 1) / 2;
     let pair_slot = |a: usize, b: usize| -> usize {
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
         lo * num_species - (lo * (lo.saturating_sub(1))) / 2 + (hi - lo)

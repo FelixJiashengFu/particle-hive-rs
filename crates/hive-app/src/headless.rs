@@ -5,7 +5,7 @@ use hive_analytics::{
     compute_order_metrics, compute_thermo, dbscan_clusters, ClusterOptions, ClusterResult,
     MsdTracker, OrderMetrics, ThermoHistory,
 };
-use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
+use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer, VisualOptions};
 
 use crate::cli::{
@@ -78,12 +78,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         "01_morse_liquids",
     )?;
     let cfg = loaded.config;
+    ensure_valid_config(&cfg)?;
 
     let mut sim = match args.backend {
         BackendChoice::Gpu => {
             SimBackend::Gpu(Box::new(GpuSimulation::new_headless(&cfg, args.seed)?))
         }
-        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::new(&cfg, args.seed))),
+        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::try_new(&cfg, args.seed)?)),
     };
 
     if let SimBackend::Gpu(ref gs) = sim {
@@ -283,6 +284,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
 
     for &count in &args.counts {
         let cfg = scale_benchmark_config(&base_cfg, count);
+        ensure_valid_config(&cfg)?;
         match args.backend {
             BackendChoice::Gpu => {
                 let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
@@ -310,7 +312,7 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 );
             }
             BackendChoice::Cpu => {
-                let mut sim = CpuSimulation::new(&cfg, args.seed);
+                let mut sim = CpuSimulation::try_new(&cfg, args.seed)?;
                 sim.step(2);
 
                 let t0 = Instant::now();
@@ -347,6 +349,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         "03_water_hexagonal_ice",
     )?;
     let cfg = loaded.config;
+    ensure_valid_config(&cfg)?;
     let is_3d = cfg.simulation.three_dimensions;
     let box_arr = cfg.simulation.size.as_array(is_3d);
 

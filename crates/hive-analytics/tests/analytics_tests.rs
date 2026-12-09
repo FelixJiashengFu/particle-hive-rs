@@ -732,3 +732,55 @@ fn test_edge_cases_empty_and_small_counts() {
         assert!(pt.msd.is_finite() && pt.diffusion_coeff.is_finite());
     }
 }
+
+#[test]
+fn test_compute_rdf_enforces_species_limit() {
+    use hive_core::{ParticleDef, SpeciesSpec, MAX_SPECIES_COUNT};
+
+    let base_positions = vec![[2.0, 2.0, 0.0], [4.0, 2.0, 0.0], [6.0, 2.0, 0.0]];
+
+    // At MAX_SPECIES_COUNT: succeeds cleanly
+    let mut cfg_at = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    cfg_at.particles = (0..MAX_SPECIES_COUNT)
+        .map(|i| SpeciesSpec {
+            name: format!("S{i}"),
+            def: ParticleDef::default(),
+        })
+        .collect();
+    let snap_at = make_snapshot_from_positions(
+        base_positions.clone(),
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    let rdf_at = compute_rdf(&snap_at, &cfg_at, 6.0, 12);
+    assert_eq!(rdf_at.r_bins.len(), 12);
+    assert_eq!(
+        rdf_at.pair_gr.len(),
+        MAX_SPECIES_COUNT * (MAX_SPECIES_COUNT + 1) / 2
+    );
+
+    // Above MAX_SPECIES_COUNT via config: returns empty without OOM
+    let mut cfg_over = cfg_at.clone();
+    cfg_over.particles.push(SpeciesSpec {
+        name: "Overflow".into(),
+        def: ParticleDef::default(),
+    });
+    let rdf_over = compute_rdf(&snap_at, &cfg_over, 6.0, 12);
+    assert!(rdf_over.r_bins.is_empty());
+    assert!(rdf_over.total_gr.is_empty());
+    assert!(rdf_over.pair_gr.is_empty());
+
+    // Above MAX_SPECIES_COUNT via adversarial snapshot.types: returns empty without OOM
+    let mut snap_bad_types = make_snapshot_from_positions(
+        base_positions,
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    snap_bad_types.types[0] = 5000;
+    let cfg_small = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let rdf_bad = compute_rdf(&snap_bad_types, &cfg_small, 6.0, 12);
+    assert!(rdf_bad.r_bins.is_empty());
+    assert!(rdf_bad.pair_gr.is_empty());
+}

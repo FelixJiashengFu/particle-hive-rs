@@ -6,7 +6,7 @@ use serde_yaml_ng::{Mapping, Value};
 use crate::config::{
     split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
     PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
-    ThreeBodyForceRule, MAX_GRID_CELLS,
+    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -615,6 +615,26 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         });
     }
 
+    if cfg.simulation.count > MAX_PARTICLE_COUNT {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`simulation.count` ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+                cfg.simulation.count
+            ),
+        });
+    }
+
+    if cfg.particles.len() > MAX_SPECIES_COUNT {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: format!(
+                "`particles` defines {} species, exceeding the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+                cfg.particles.len()
+            ),
+        });
+    }
+
     if cfg.simulation.dt <= 0.0 {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
@@ -747,7 +767,7 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     } else {
         1
     };
-    if raw_nx * raw_ny * raw_nz > MAX_GRID_CELLS as u64 {
+    if raw_nx.saturating_mul(raw_ny).saturating_mul(raw_nz) > MAX_GRID_CELLS as u64 {
         let eff = cfg.effective_grid_size();
         msgs.push(ValidationMessage {
             level: ValidationLevel::Info,
@@ -759,4 +779,21 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
     }
 
     msgs
+}
+
+/// Returns `Ok(())` if `validate_config(cfg)` emits no `ValidationLevel::Error` diagnostics,
+/// or an error listing all blocking validation errors.
+pub fn ensure_valid_config(cfg: &SimulationConfig) -> Result<()> {
+    let errors: Vec<String> = validate_config(cfg)
+        .into_iter()
+        .filter(|m| m.level == ValidationLevel::Error)
+        .map(|m| m.message)
+        .collect();
+    if !errors.is_empty() {
+        anyhow::bail!(
+            "Configuration validation failed:\n  - {}",
+            errors.join("\n  - ")
+        );
+    }
+    Ok(())
 }

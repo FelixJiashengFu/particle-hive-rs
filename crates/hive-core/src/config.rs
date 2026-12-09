@@ -12,6 +12,12 @@ use crate::gpu_types::{
 /// Maximum spatial-hash cell count supported by the multi-level GPU prefix sum.
 pub const MAX_GRID_CELLS: u32 = 262_144;
 
+/// Maximum number of particles allowed by default in a simulation configuration.
+pub const MAX_PARTICLE_COUNT: u32 = 1_000_000;
+
+/// Maximum number of distinct particle species allowed by default in a simulation configuration.
+pub const MAX_SPECIES_COUNT: usize = 256;
+
 fn default_box_dim() -> f32 {
     1000.0
 }
@@ -1320,11 +1326,29 @@ impl SimulationConfig {
     }
 
     pub fn to_gpu_pair_table(&self) -> Vec<PairInteractionGpu> {
+        self.try_to_gpu_pair_table()
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Builds the `n * n` GPU pairwise interaction table with species-limit and overflow guards.
+    pub fn try_to_gpu_pair_table(&self) -> anyhow::Result<Vec<PairInteractionGpu>> {
         let n = self.particles.len();
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let mut table = vec![PairInteractionGpu::default(); n * n];
+        if n > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "Species count ({n}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT})."
+            );
+        }
+        let total = n
+            .checked_mul(n)
+            .ok_or_else(|| anyhow::anyhow!("Pair table size overflow for {n} species."))?;
+        let mut table = Vec::new();
+        table.try_reserve_exact(total).map_err(|e| {
+            anyhow::anyhow!("Failed to allocate pair table for {n} species ({total} entries): {e}")
+        })?;
+        table.resize(total, PairInteractionGpu::default());
 
         for rule in &self.pairwise {
             let Some(a) = self.species_index(&rule.pair[0]) else {
@@ -1493,7 +1517,7 @@ impl SimulationConfig {
             }
         }
 
-        table
+        Ok(table)
     }
 
     pub fn to_gpu_reactions(&self) -> Vec<ReactionRuleGpu> {

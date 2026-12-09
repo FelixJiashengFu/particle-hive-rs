@@ -12,15 +12,17 @@ pub use config::{
     ForceKind, IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
     ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings, SimSettingsOverrides,
     SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule, MAX_GRID_CELLS,
+    MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
 };
 pub use cpu_sim::CpuSimulation;
 pub use gpu_types::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
     SpeciesGpu,
 };
-pub use init::{init_particles, InitializedParticles};
+pub use init::{init_particles, try_init_particles, InitializedParticles};
 pub use presets::{builtin_presets, find_preset, PresetInfo};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
-    parse_yaml_config, serialize_yaml_config, validate_config, ValidationLevel, ValidationMessage,
+    ensure_valid_config, parse_yaml_config, serialize_yaml_config, validate_config,
+    ValidationLevel, ValidationMessage,
 };

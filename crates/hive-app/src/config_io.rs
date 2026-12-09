@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use hive_core::{
-    builtin_presets, find_preset, parse_yaml_config, validate_config, SimulationConfig,
-    ValidationLevel,
+    builtin_presets, ensure_valid_config, find_preset, parse_yaml_config, validate_config,
+    SimulationConfig, ValidationLevel,
 };
 
 /// Loaded simulation configuration along with its source metadata and raw YAML text.
@@ -25,6 +25,8 @@ pub fn load_config_source(
             .with_context(|| format!("Failed to read YAML config `{}`", path.display()))?;
         let config = parse_yaml_config(&yaml_text)
             .with_context(|| format!("Failed to parse YAML config `{}`", path.display()))?;
+        ensure_valid_config(&config)
+            .with_context(|| format!("Invalid YAML config `{}`", path.display()))?;
         return Ok(LoadedConfig {
             config,
             yaml_text,
@@ -43,6 +45,8 @@ pub fn load_config_source(
         };
         let config = parse_yaml_config(p.yaml)
             .with_context(|| format!("Failed to parse built-in preset `{}`", p.id))?;
+        ensure_valid_config(&config)
+            .with_context(|| format!("Invalid built-in preset `{}`", p.id))?;
         return Ok(LoadedConfig {
             config,
             yaml_text: p.yaml.to_string(),
@@ -54,6 +58,8 @@ pub fn load_config_source(
     let fallback = find_preset(default_preset).unwrap_or(&builtin_presets()[0]);
     let config = parse_yaml_config(fallback.yaml)
         .with_context(|| format!("Failed to parse built-in preset `{}`", fallback.id))?;
+    ensure_valid_config(&config)
+        .with_context(|| format!("Invalid built-in preset `{}`", fallback.id))?;
     Ok(LoadedConfig {
         config,
         yaml_text: fallback.yaml.to_string(),
@@ -257,5 +263,64 @@ mod tests {
         .expect("write invalid yaml");
         assert!(cmd_validate(std::slice::from_ref(&tmp)).is_err());
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn load_config_source_and_validate_enforce_particle_and_species_limits() {
+        use hive_core::{MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
+
+        let dir = std::env::temp_dir().join(format!("hive_app_limits_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Particle count at limit -> accepted
+        let at_particles = dir.join("at_particles.yml");
+        std::fs::write(
+            &at_particles,
+            format!(
+                "simulation:\n  count: {MAX_PARTICLE_COUNT}\nparticles:\n  A:\n    mass: 1.0\n"
+            ),
+        )
+        .unwrap();
+        assert!(load_config_source(Some(&at_particles), None, "01_morse_liquids").is_ok());
+        assert!(cmd_validate(std::slice::from_ref(&at_particles)).is_ok());
+
+        // Particle count above limit -> rejected
+        let over_particles = dir.join("over_particles.yml");
+        std::fs::write(
+            &over_particles,
+            format!(
+                "simulation:\n  count: {}\nparticles:\n  A:\n    mass: 1.0\n",
+                MAX_PARTICLE_COUNT + 1
+            ),
+        )
+        .unwrap();
+        let err = load_config_source(Some(&over_particles), None, "01_morse_liquids")
+            .err()
+            .expect("oversized particle count must fail");
+        assert!(format!("{err:#}").contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(cmd_validate(std::slice::from_ref(&over_particles)).is_err());
+
+        // Species count at limit -> accepted
+        let mut at_species_yaml = String::from("simulation:\n  count: 10\nparticles:\n");
+        for i in 0..MAX_SPECIES_COUNT {
+            at_species_yaml.push_str(&format!("  S{i}:\n    mass: 1.0\n"));
+        }
+        let at_species = dir.join("at_species.yml");
+        std::fs::write(&at_species, &at_species_yaml).unwrap();
+        assert!(load_config_source(Some(&at_species), None, "01_morse_liquids").is_ok());
+        assert!(cmd_validate(std::slice::from_ref(&at_species)).is_ok());
+
+        // Species count above limit -> rejected
+        let mut over_species_yaml = at_species_yaml;
+        over_species_yaml.push_str("  Overflow:\n    mass: 1.0\n");
+        let over_species = dir.join("over_species.yml");
+        std::fs::write(&over_species, &over_species_yaml).unwrap();
+        let err = load_config_source(Some(&over_species), None, "01_morse_liquids")
+            .err()
+            .expect("oversized species count must fail");
+        assert!(format!("{err:#}").contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(cmd_validate(std::slice::from_ref(&over_species)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

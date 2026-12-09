@@ -10,8 +10,8 @@ use hive_analytics::{
     dbscan_clusters, ClusterOptions,
 };
 use hive_core::{
-    parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
-    RuntimeOverrides, ThermostatMode,
+    serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo, RuntimeOverrides,
+    ThermostatMode,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, GlassCompositor, GlassFrame,
@@ -451,26 +451,40 @@ impl StudioApp {
         preset_id: Option<String>,
         file_path: Option<PathBuf>,
         reset_camera: bool,
-    ) {
+    ) -> bool {
         let lang = self.state.lang;
         match StudioState::from_yaml(yaml, preset_id, file_path, self.state.seed, lang) {
             Ok(mut new_state) => {
-                self.state.carry_interface_to(&mut new_state);
-                self.state = new_state;
-                let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
+                let reload_res = if let Ok(mut sim) = self.gpu_sim.lock() {
                     sim.update_overrides(&RuntimeOverrides::default());
-                    sim.reload_config(&self.state.effective_config, self.state.seed);
-                    Some((sim.readback_snapshot(), sim.readback_stats()))
+                    match sim.reload_config(&new_state.effective_config, new_state.seed) {
+                        Ok(()) => Ok(Some((sim.readback_snapshot(), sim.readback_stats()))),
+                        Err(err) => Err(err),
+                    }
                 } else {
-                    None
+                    Ok(None)
                 };
-                if let Some((snap, stats)) = snap_stats {
-                    self.restart_analytics(&snap, stats);
-                    self.cached_snapshot = Some(snap);
-                }
-                if reset_camera {
-                    self.frame_camera(CameraPreset::AutoFit, false);
-                    self.pending_fit = true;
+                match reload_res {
+                    Ok(snap_stats) => {
+                        self.state.carry_interface_to(&mut new_state);
+                        self.state = new_state;
+                        if let Some((snap, stats)) = snap_stats {
+                            self.restart_analytics(&snap, stats);
+                            self.cached_snapshot = Some(snap);
+                        }
+                        if reset_camera {
+                            self.frame_camera(CameraPreset::AutoFit, false);
+                            self.pending_fit = true;
+                        }
+                        true
+                    }
+                    Err(err) => {
+                        self.state.set_status(
+                            format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
+                            true,
+                        );
+                        false
+                    }
                 }
             }
             Err(err) => {
@@ -478,18 +492,20 @@ impl StudioApp {
                     format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
                     true,
                 );
+                false
             }
         }
     }
 
     fn load_preset(&mut self, preset: &'static PresetInfo) {
-        self.reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true);
-        let lang = self.state.lang;
-        let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
-        self.state.notify(
-            format!("{}: {title}", lang.tr("已载入", "Loaded")),
-            ToastKind::Success,
-        );
+        if self.reload_simulation_from_yaml(preset.yaml, Some(preset.id.to_string()), None, true) {
+            let lang = self.state.lang;
+            let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
+            self.state.notify(
+                format!("{}: {title}", lang.tr("已载入", "Loaded")),
+                ToastKind::Success,
+            );
+        }
     }
 
     fn reset_simulation(&mut self) {
@@ -497,8 +513,17 @@ impl StudioApp {
         let ov = self.effective_overrides_for_gpu(0);
         let snap_stats = if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.update_overrides(&ov);
-            sim.reload_config(&cfg, self.state.seed);
-            Some((sim.readback_snapshot(), sim.readback_stats()))
+            match sim.reload_config(&cfg, self.state.seed) {
+                Ok(()) => Some((sim.readback_snapshot(), sim.readback_stats())),
+                Err(err) => {
+                    let lang = self.state.lang;
+                    self.state.set_status(
+                        format!("{}: {err}", lang.tr("重置失败", "Reset failed")),
+                        true,
+                    );
+                    None
+                }
+            }
         } else {
             None
         };
@@ -618,11 +643,12 @@ impl StudioApp {
         {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.notify(
-                        format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
-                        ToastKind::Success,
-                    );
+                    if self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true) {
+                        self.state.notify(
+                            format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
+                            ToastKind::Success,
+                        );
+                    }
                 }
                 Err(e) => self
                     .state
@@ -1113,15 +1139,16 @@ impl StudioApp {
         }) {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
-                    self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true);
-                    self.state.notify(
-                        format!(
-                            "{}: {}",
-                            lang.tr("已拖入加载", "Loaded dropped"),
-                            path.display()
-                        ),
-                        ToastKind::Success,
-                    );
+                    if self.reload_simulation_from_yaml(&text, None, Some(path.clone()), true) {
+                        self.state.notify(
+                            format!(
+                                "{}: {}",
+                                lang.tr("已拖入加载", "Loaded dropped"),
+                                path.display()
+                            ),
+                            ToastKind::Success,
+                        );
+                    }
                 }
                 Err(e) => self.state.set_status(
                     format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
@@ -1372,8 +1399,7 @@ impl StudioApp {
                 YamlAction::ApplyHotReload => {
                     let yaml = self.state.yaml_text.clone();
                     let file = self.state.active_file_path.clone();
-                    if parse_yaml_config(&yaml).is_ok() {
-                        self.reload_simulation_from_yaml(&yaml, None, file, false);
+                    if self.reload_simulation_from_yaml(&yaml, None, file, false) {
                         self.state.notify(
                             lang.tr("YAML 配置已热重载", "Hot-reloaded YAML configuration"),
                             ToastKind::Success,
