@@ -5,8 +5,8 @@ use hive_core::{builtin_presets, parse_yaml_config, PresetInfo};
 
 use crate::ui::i18n::{preset_text, UiLang};
 use crate::ui::theme::{
-    accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge,
-    section_header, strong, text_muted, text_primary, text_secondary,
+    accent, accent_dim, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim,
+    pill_badge, section_header, strong, text_muted, text_primary, text_secondary,
 };
 
 struct PresetCardMeta {
@@ -184,15 +184,15 @@ pub fn show_presets_tab(
                                     } else {
                                         lang.tr("载入预设", "Load Preset")
                                     };
-                                    if ui
-                                        .small_button(
-                                            RichText::new(btn_label).color(if is_active {
-                                                strong()
-                                            } else {
-                                                accent()
-                                            }),
-                                        )
-                                        .clicked()
+                                    if compact_button(
+                                        ui,
+                                        RichText::new(btn_label).color(if is_active {
+                                            strong()
+                                        } else {
+                                            accent()
+                                        }),
+                                    )
+                                    .clicked()
                                     {
                                         chosen = Some(meta.preset);
                                     }
