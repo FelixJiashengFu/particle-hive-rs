@@ -232,6 +232,8 @@ impl PanelController {
                 state.chrome.follow_selected = false;
             }
             InspectAction::ToggleFollow => action = action.or(StudioAction::ToggleFollow),
+            InspectAction::PrevParticle => action = action.or(StudioAction::CycleParticle(-1)),
+            InspectAction::NextParticle => action = action.or(StudioAction::CycleParticle(1)),
         }
         show_toasts(
             ctx,
@@ -331,6 +333,7 @@ impl PanelController {
         out: &mut PanelEvents,
     ) {
         let frame = *layout.frame(id);
+        let shares_edge = state.chrome.panels.shares_edge();
         if frame.shown <= 0.003 {
             return;
         }
@@ -370,7 +373,7 @@ impl PanelController {
                         out.color_mode_changed |= color_mode_changed;
                     }
                 }
-                panels::chrome(ui, id, rect, frame.side, zh)
+                panels::chrome(ui, id, rect, frame.side, shares_edge, zh)
             },
         )
         .inner;
@@ -402,6 +405,18 @@ impl PanelController {
     ) {
         let lang = state.chrome.lang;
         let screen = layout.screen;
+        if let Some((dw, dh)) = ev.resize_step {
+            state.chrome.panels.resize_step(id, dw, dh);
+        }
+        if ev.reset_size {
+            state.chrome.panels.reset_panel_size(id);
+        }
+        if let Some(ds) = ev.split_step {
+            state.chrome.panels.adjust_split(ds);
+        }
+        if ev.reset_split {
+            state.chrome.panels.reset_split();
+        }
         if let Some(p) = ev.drag_started {
             let place = *state.chrome.panels.get(id);
             let size = panels::float_rect(screen, &place, id).size();

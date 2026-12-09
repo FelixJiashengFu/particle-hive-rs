@@ -368,6 +368,7 @@ impl eframe::App for StudioApp {
             &mut self.analytics,
             self.panels.layout.as_ref(),
             self.palette.open,
+            self.panels.front_panel,
         );
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
         // Poll non-blocking GPU staging rings and background analytics worker results.

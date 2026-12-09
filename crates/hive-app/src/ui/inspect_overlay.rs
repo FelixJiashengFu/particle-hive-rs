@@ -17,6 +17,8 @@ pub enum InspectAction {
     None,
     Close,
     ToggleFollow,
+    PrevParticle,
+    NextParticle,
 }
 
 /// The order parameter of particle `orig_id`, looked up by id: the metrics were computed on an
@@ -134,7 +136,7 @@ pub fn show_inspector(
         egui::Margin::symmetric(14, 10),
         1.0,
         |ui| {
-            ui.set_width(268.0);
+            ui.set_width(292.0);
             ui.horizontal(|ui| {
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot.center(), 5.5, swatch);
@@ -165,6 +167,24 @@ pub fn show_inspector(
                     .clicked()
                     {
                         action = InspectAction::ToggleFollow;
+                    }
+                    let next_tip = lang.tr("下一个粒子 (N)", "Next particle (N)");
+                    if glass::icon_button(ui, 24.0, false, next_tip, |p, r, c| {
+                        icons::paint(p, Icon::ChevronRight, r, c)
+                    })
+                    .on_hover_text(next_tip)
+                    .clicked()
+                    {
+                        action = InspectAction::NextParticle;
+                    }
+                    let prev_tip = lang.tr("上一个粒子 (Shift+N)", "Previous particle (Shift+N)");
+                    if glass::icon_button(ui, 24.0, false, prev_tip, |p, r, c| {
+                        icons::paint(p, Icon::ChevronLeft, r, c)
+                    })
+                    .on_hover_text(prev_tip)
+                    .clicked()
+                    {
+                        action = InspectAction::PrevParticle;
                     }
                 });
             });

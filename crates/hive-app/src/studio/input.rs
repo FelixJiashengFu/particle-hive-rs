@@ -200,6 +200,67 @@ pub fn step_once(
     }
 }
 
+/// Selects the previous/next particle (wrapping) and queues a live readback for it.
+pub fn cycle_particle(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+    delta: i8,
+) {
+    if analytics
+        .cached_snapshot
+        .as_ref()
+        .is_none_or(|snap| snap.orig_ids.is_empty())
+    {
+        match sim.readback_snapshot() {
+            Ok(snap) => analytics.cached_snapshot = Some(Arc::new(snap)),
+            Err(err) => sim.report_lock_error(state, &err),
+        }
+    }
+    let next = analytics
+        .cached_snapshot
+        .as_ref()
+        .and_then(|snap| cycle_particle_id(&snap.orig_ids, state.tool.selected_orig_id, delta));
+    if next != state.tool.selected_orig_id {
+        state.chrome.follow_selected = false;
+        analytics.inspected_particle = None;
+    }
+    state.tool.selected_orig_id = next;
+    if let Some(oid) = next {
+        analytics.request_particle_readback(state, sim, oid);
+    }
+}
+
+/// The panel that keyboard resize steps act on: the front panel if open, else the other one.
+fn active_resize_panel(state: &StudioState, front_panel: PanelId) -> Option<PanelId> {
+    if state.chrome.panels.get(front_panel).open {
+        Some(front_panel)
+    } else if state.chrome.panels.get(front_panel.other()).open {
+        Some(front_panel.other())
+    } else {
+        None
+    }
+}
+
+/// Steps through `orig_ids` with wrap-around from `current`.
+fn cycle_particle_id(orig_ids: &[u32], current: Option<u32>, delta: i8) -> Option<u32> {
+    if orig_ids.is_empty() || delta == 0 {
+        return current.filter(|id| orig_ids.contains(id));
+    }
+    let len = orig_ids.len() as isize;
+    let next_idx = match current.and_then(|id| orig_ids.iter().position(|&o| o == id)) {
+        Some(idx) => (idx as isize + delta as isize).rem_euclid(len) as usize,
+        None => {
+            if delta > 0 {
+                0
+            } else {
+                orig_ids.len() - 1
+            }
+        }
+    };
+    orig_ids.get(next_idx).copied()
+}
+
 /// Drag-and-drop and keyboard shortcuts.
 #[allow(clippy::too_many_arguments)]
 pub fn process_global_inputs(
@@ -210,6 +271,7 @@ pub fn process_global_inputs(
     analytics: &mut AnalyticsController,
     layout: Option<&StudioLayout>,
     palette_open: bool,
+    front_panel: PanelId,
 ) -> StudioAction {
     let lang = state.chrome.lang;
     let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -289,8 +351,68 @@ pub fn process_global_inputs(
     }
     // A focused button takes Space itself (egui clicks it); don't toggle twice.
     let space_taken = ctx.memory(|m| m.focused().is_some());
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let resize_target = active_resize_panel(state, front_panel);
     ctx.input(|i| {
         let plain = i.modifiers.is_none();
+        let shift_only = i.modifiers.shift_only();
+        let alt_only =
+            i.modifiers.alt && !i.modifiers.ctrl && !i.modifiers.shift && !i.modifiers.mac_cmd;
+        let no_cmd_alt = !i.modifiers.ctrl && !i.modifiers.alt && !i.modifiers.mac_cmd;
+        if alt_only {
+            if i.key_pressed(Key::ArrowLeft) {
+                return resize_target.map_or(StudioAction::None, |id| {
+                    StudioAction::ResizePanel(id, -1, 0)
+                });
+            } else if i.key_pressed(Key::ArrowRight) {
+                return resize_target
+                    .map_or(StudioAction::None, |id| StudioAction::ResizePanel(id, 1, 0));
+            } else if i.key_pressed(Key::ArrowUp) {
+                return resize_target
+                    .map_or(StudioAction::None, |id| StudioAction::ResizePanel(id, 0, 1));
+            } else if i.key_pressed(Key::ArrowDown) {
+                return resize_target.map_or(StudioAction::None, |id| {
+                    StudioAction::ResizePanel(id, 0, -1)
+                });
+            } else if i.key_pressed(Key::Comma) {
+                return StudioAction::AdjustSplit(-1);
+            } else if i.key_pressed(Key::Period) {
+                return StudioAction::AdjustSplit(1);
+            }
+        }
+        if shift_only {
+            if i.key_pressed(Key::ArrowLeft) {
+                return StudioAction::Camera(CameraAction::PanStep(-1, 0));
+            } else if i.key_pressed(Key::ArrowRight) {
+                return StudioAction::Camera(CameraAction::PanStep(1, 0));
+            } else if i.key_pressed(Key::ArrowUp) {
+                return StudioAction::Camera(CameraAction::PanStep(0, 1));
+            } else if i.key_pressed(Key::ArrowDown) {
+                return StudioAction::Camera(CameraAction::PanStep(0, -1));
+            } else if i.key_pressed(Key::N) {
+                return StudioAction::CycleParticle(-1);
+            }
+        }
+        if plain {
+            let arrow = if i.key_pressed(Key::ArrowLeft) {
+                Some((-1, 0))
+            } else if i.key_pressed(Key::ArrowRight) {
+                Some((1, 0))
+            } else if i.key_pressed(Key::ArrowUp) {
+                Some((0, 1))
+            } else if i.key_pressed(Key::ArrowDown) {
+                Some((0, -1))
+            } else {
+                None
+            };
+            if let Some((dx, dy)) = arrow {
+                return StudioAction::Camera(if is_3d {
+                    CameraAction::OrbitStep(dx, dy)
+                } else {
+                    CameraAction::PanStep(dx, dy)
+                });
+            }
+        }
         let tool_keys = [
             (Key::Num1, InteractiveTool::Orbit),
             (Key::Num2, InteractiveTool::Inspect),
@@ -317,7 +439,7 @@ pub fn process_global_inputs(
             StudioAction::TogglePlay
         } else if plain && i.key_pressed(Key::R) {
             StudioAction::ResetSim
-        } else if i.key_pressed(Key::Period) {
+        } else if plain && i.key_pressed(Key::Period) {
             StudioAction::StepOnce
         } else if plain && i.key_pressed(Key::F) {
             StudioAction::Camera(CameraAction::Fit)
@@ -327,6 +449,12 @@ pub fn process_global_inputs(
             StudioAction::ToggleFollow
         } else if plain && i.key_pressed(Key::T) {
             StudioAction::ToggleTone
+        } else if plain && i.key_pressed(Key::N) {
+            StudioAction::CycleParticle(1)
+        } else if no_cmd_alt && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
+            StudioAction::Camera(CameraAction::ZoomStep(1))
+        } else if no_cmd_alt && i.key_pressed(Key::Minus) {
+            StudioAction::Camera(CameraAction::ZoomStep(-1))
         } else if i.key_pressed(Key::OpenBracket) {
             StudioAction::ToggleLeft
         } else if i.key_pressed(Key::CloseBracket) {
@@ -356,6 +484,7 @@ pub fn apply_action(
         StudioAction::None => {}
         StudioAction::TogglePlay => state.sim.paused = !state.sim.paused,
         StudioAction::StepOnce => step_once(state, sim, analytics),
+        StudioAction::CycleParticle(delta) => cycle_particle(state, sim, analytics, delta),
         StudioAction::ResetSim => reset_simulation(state, sim, analytics),
         StudioAction::PassesChanged => sync_overrides_to_gpu(state, sim),
         StudioAction::SelectPreset(p) => {
@@ -487,6 +616,18 @@ pub fn apply_action(
             }
             panels.front_panel = id;
         }
+        StudioAction::ResizePanel(id, dw, dh) => {
+            state.chrome.panels.resize_step(id, dw, dh);
+        }
+        StudioAction::ResetPanelSize(id) => {
+            state.chrome.panels.reset_panel_size(id);
+        }
+        StudioAction::AdjustSplit(delta) => {
+            state.chrome.panels.adjust_split(delta);
+        }
+        StudioAction::ResetSplit => {
+            state.chrome.panels.reset_split();
+        }
     }
 }
 
@@ -595,6 +736,20 @@ mod tests {
             palette,
             help_focus,
         )
+    }
+
+    #[test]
+    fn cycle_particle_id_wraps_forward_and_backward() {
+        let ids = [10, 20, 30];
+        assert_eq!(cycle_particle_id(&[], None, 1), None);
+        assert_eq!(cycle_particle_id(&ids, None, 1), Some(10));
+        assert_eq!(cycle_particle_id(&ids, None, -1), Some(30));
+        assert_eq!(cycle_particle_id(&ids, Some(10), 1), Some(20));
+        assert_eq!(cycle_particle_id(&ids, Some(30), 1), Some(10));
+        assert_eq!(cycle_particle_id(&ids, Some(10), -1), Some(30));
+        // Stale id not in snapshot resets cleanly to first/last.
+        assert_eq!(cycle_particle_id(&ids, Some(999), 1), Some(10));
+        assert_eq!(cycle_particle_id(&ids, Some(999), -1), Some(30));
     }
 
     #[test]

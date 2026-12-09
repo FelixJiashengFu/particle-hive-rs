@@ -206,10 +206,86 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         (CameraAction::Xy, "相机：XY 俯视", "Camera: XY top", ""),
         (CameraAction::Xz, "相机：XZ 正视", "Camera: XZ front", ""),
         (CameraAction::Yz, "相机：YZ 侧视", "Camera: YZ side", ""),
+        (
+            CameraAction::OrbitStep(-1, 0),
+            "相机：向左旋转",
+            "Camera: orbit left",
+            "←",
+        ),
+        (
+            CameraAction::OrbitStep(1, 0),
+            "相机：向右旋转",
+            "Camera: orbit right",
+            "→",
+        ),
+        (
+            CameraAction::OrbitStep(0, 1),
+            "相机：向上旋转",
+            "Camera: orbit up",
+            "↑",
+        ),
+        (
+            CameraAction::OrbitStep(0, -1),
+            "相机：向下旋转",
+            "Camera: orbit down",
+            "↓",
+        ),
+        (
+            CameraAction::PanStep(-1, 0),
+            "相机：向左平移",
+            "Camera: pan left",
+            "⇧ ←",
+        ),
+        (
+            CameraAction::PanStep(1, 0),
+            "相机：向右平移",
+            "Camera: pan right",
+            "⇧ →",
+        ),
+        (
+            CameraAction::PanStep(0, 1),
+            "相机：向上平移",
+            "Camera: pan up",
+            "⇧ ↑",
+        ),
+        (
+            CameraAction::PanStep(0, -1),
+            "相机：向下平移",
+            "Camera: pan down",
+            "⇧ ↓",
+        ),
+        (
+            CameraAction::ZoomStep(1),
+            "相机：放大",
+            "Camera: zoom in",
+            "+",
+        ),
+        (
+            CameraAction::ZoomStep(-1),
+            "相机：缩小",
+            "Camera: zoom out",
+            "-",
+        ),
     ] {
         let e = both(zh, en);
         out.push(entry(StudioAction::Camera(cam), e.0, group_view, keys, e.1));
     }
+    let e = both("选择下一个粒子", "Select next particle");
+    out.push(entry(
+        StudioAction::CycleParticle(1),
+        e.0,
+        group_view,
+        "N",
+        e.1 + " inspect cycle",
+    ));
+    let e = both("选择上一个粒子", "Select previous particle");
+    out.push(entry(
+        StudioAction::CycleParticle(-1),
+        e.0,
+        group_view,
+        "⇧ N",
+        e.1 + " inspect cycle",
+    ));
     let e = both("切换自动旋转", "Toggle auto-rotate");
     out.push(entry(
         StudioAction::ToggleAutoRotate,
@@ -279,6 +355,75 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
                 ),
             ));
         }
+        for (act, zh, en, keys) in [
+            (
+                StudioAction::ResizePanel(id, 1, 0),
+                "加宽",
+                "widen",
+                "Alt →",
+            ),
+            (
+                StudioAction::ResizePanel(id, -1, 0),
+                "变窄",
+                "narrow",
+                "Alt ←",
+            ),
+            (
+                StudioAction::ResizePanel(id, 0, 1),
+                "加高",
+                "taller",
+                "Alt ↑",
+            ),
+            (
+                StudioAction::ResizePanel(id, 0, -1),
+                "变矮",
+                "shorter",
+                "Alt ↓",
+            ),
+            (
+                StudioAction::ResetPanelSize(id),
+                "重置尺寸",
+                "reset size",
+                "",
+            ),
+        ] {
+            let title = format!("{}: {}", id.label(lang == UiLang::Zh), lang.tr(zh, en));
+            let alias = format!(
+                "{} {} resize panel 调整 尺寸",
+                id.label(lang != UiLang::Zh),
+                other.tr(zh, en)
+            );
+            out.push(entry(act, title, group_layout, keys, alias));
+        }
+    }
+    for (act, zh, en, keys) in [
+        (
+            StudioAction::AdjustSplit(-1),
+            "分割比例：减小工作台占比",
+            "Split: decrease workbench share",
+            "Alt ,",
+        ),
+        (
+            StudioAction::AdjustSplit(1),
+            "分割比例：增大工作台占比",
+            "Split: increase workbench share",
+            "Alt .",
+        ),
+        (
+            StudioAction::ResetSplit,
+            "分割比例：重置 (50/50)",
+            "Split: reset (50/50)",
+            "",
+        ),
+    ] {
+        let e = both(zh, en);
+        out.push(entry(
+            act,
+            e.0,
+            group_layout,
+            keys,
+            e.1 + " divider resize 分隔",
+        ));
     }
     let e = both("外观：主题与背景", "Appearance: themes & backdrop");
     out.push(entry(
@@ -687,7 +832,7 @@ pub fn show_help(
         // Prevent egui's built-in focus navigation from shifting focus before `trap_modal_focus`.
         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     }
-    let rows: [(&str, &str, &str); 20] = [
+    let rows: &[(&str, &str, &str)] = &[
         ("Space", "运行 / 暂停", "Play / pause"),
         (".", "单步推进", "Step one pass"),
         ("R", "重置模拟", "Reset simulation"),
@@ -696,12 +841,30 @@ pub fn show_help(
         ("Ctrl/⌘ K", "命令面板", "Command palette"),
         ("F1  ?", "快捷键一览", "This sheet"),
         ("F", "相机自适应取景", "Fit camera"),
+        (
+            "← → ↑ ↓",
+            "旋转相机（2D 下平移）",
+            "Orbit camera (pan in 2D)",
+        ),
+        ("⇧ ← → ↑ ↓", "平移相机", "Pan camera"),
+        ("+   -", "缩放相机", "Zoom camera"),
+        (
+            "N  /  ⇧ N",
+            "切换下一个 / 上一个粒子",
+            "Next / previous particle",
+        ),
         ("A", "自动旋转", "Auto-rotate"),
         ("G", "跟随选中粒子", "Follow selected particle"),
         (
             "[   ]",
             "工作台 / 检视器面板",
             "Workbench / inspector panel",
+        ),
+        ("Alt ← → ↑ ↓", "调整活动面板尺寸", "Resize active panel"),
+        (
+            "Alt ,  /  .",
+            "调整共享边缘分割比例",
+            "Adjust shared split ratio",
         ),
         ("T", "浅色 / 深色面板", "Light / dark panels"),
         ("Ctrl/⌘ O", "打开 YAML", "Open YAML"),
@@ -725,8 +888,8 @@ pub fn show_help(
             "Flick a panel to an edge: put it away",
         ),
     ];
-    let width = 520.0_f32.min(screen.width() - 40.0);
-    let height = 70.0 + rows.len() as f32 * 24.0;
+    let width = 540.0_f32.min(screen.width() - 40.0);
+    let height = (70.0 + rows.len() as f32 * 24.0).min(screen.height() - 40.0);
     let rect = Rect::from_center_size(
         screen.center() + Vec2::new(0.0, (1.0 - shown) * 16.0),
         Vec2::new(width, height),
@@ -766,19 +929,25 @@ pub fn show_help(
                 });
             });
             ui.add_space(8.0);
-            egui::Grid::new("shortcut_grid")
-                .num_columns(2)
-                .spacing([22.0, 6.0])
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for (keys, zh, en) in rows {
-                        ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
-                        ui.label(
-                            RichText::new(lang.tr(zh, en))
-                                .size(13.0)
-                                .color(text_primary()),
-                        );
-                        ui.end_row();
-                    }
+                    egui::Grid::new("shortcut_grid")
+                        .num_columns(2)
+                        .spacing([22.0, 6.0])
+                        .show(ui, |ui| {
+                            for &(keys, zh, en) in rows {
+                                ui.label(
+                                    RichText::new(keys).monospace().size(12.0).color(accent()),
+                                );
+                                ui.label(
+                                    RichText::new(lang.tr(zh, en))
+                                        .size(13.0)
+                                        .color(text_primary()),
+                                );
+                                ui.end_row();
+                            }
+                        });
                 });
         },
     );
@@ -836,6 +1005,36 @@ mod tests {
         assert!(search(&all, "vortex")
             .iter()
             .any(|e| matches!(e.action, StudioAction::SetTool(InteractiveTool::Vortex))));
+    }
+
+    #[test]
+    fn palette_includes_step_camera_particle_and_panel_actions_bilingually() {
+        let preset = &builtin_presets()[0];
+        for lang in [UiLang::En, UiLang::Zh] {
+            let state =
+                StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
+            let all = entries(&state);
+            assert!(search(&all, "orbit left").iter().any(|e| matches!(
+                e.action,
+                StudioAction::Camera(CameraAction::OrbitStep(-1, 0))
+            )));
+            assert!(search(&all, "向左平移")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::PanStep(-1, 0)))));
+            assert!(search(&all, "zoom in")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::ZoomStep(1)))));
+            assert!(search(&all, "下一个粒子")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::CycleParticle(1))));
+            assert!(search(&all, "widen").iter().any(|e| matches!(
+                e.action,
+                StudioAction::ResizePanel(PanelId::Workbench, 1, 0)
+            )));
+            assert!(search(&all, "分割比例")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::AdjustSplit(1))));
+        }
     }
 
     #[test]

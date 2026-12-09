@@ -151,12 +151,29 @@ impl CameraController {
         layout: Option<&StudioLayout>,
         action: CameraAction,
     ) {
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let aspect = layout.map_or(16.0 / 9.0, |l| {
+            (l.screen.width() / l.screen.height().max(1.0)).max(1e-3)
+        });
+        if apply_camera_step(
+            &mut self.camera,
+            action,
+            is_3d,
+            aspect,
+            &mut state.chrome.follow_selected,
+        ) {
+            self.camera_glide = None;
+            return;
+        }
         let preset = match action {
             CameraAction::Iso => CameraPreset::Iso,
             CameraAction::Xy => CameraPreset::TopXY,
             CameraAction::Xz => CameraPreset::FrontXZ,
             CameraAction::Yz => CameraPreset::SideYZ,
             CameraAction::Fit => CameraPreset::AutoFit,
+            CameraAction::OrbitStep(..)
+            | CameraAction::PanStep(..)
+            | CameraAction::ZoomStep(..) => unreachable!(),
         };
         state.chrome.follow_selected = false;
         self.frame_camera(state, layout, preset, true);
@@ -233,12 +250,135 @@ impl CameraController {
     }
 }
 
+/// Discrete orbit step in radians (15 degrees).
+const CAMERA_ORBIT_STEP_RAD: f32 = std::f32::consts::PI / 12.0;
+/// Discrete screen-space pan step (fraction of viewport).
+const CAMERA_PAN_STEP_NORM: f32 = 0.08;
+/// Discrete multiplicative zoom step factor.
+const CAMERA_ZOOM_STEP_FACTOR: f32 = 1.15;
+
+/// Applies an incremental camera step (`OrbitStep`, `PanStep`, `ZoomStep`).
+/// Returns `true` if `action` was handled as a discrete step, or `false` for view presets.
+pub fn apply_camera_step(
+    camera: &mut Camera3D,
+    action: CameraAction,
+    is_3d: bool,
+    aspect: f32,
+    follow_selected: &mut bool,
+) -> bool {
+    match action {
+        CameraAction::OrbitStep(yaw_steps, pitch_steps) => {
+            if is_3d {
+                camera.orbit(
+                    f32::from(yaw_steps) * CAMERA_ORBIT_STEP_RAD,
+                    f32::from(pitch_steps) * CAMERA_ORBIT_STEP_RAD,
+                );
+            }
+            true
+        }
+        CameraAction::PanStep(right_steps, up_steps) => {
+            *follow_selected = false;
+            camera.pan_screen(
+                -f32::from(right_steps) * CAMERA_PAN_STEP_NORM,
+                f32::from(up_steps) * CAMERA_PAN_STEP_NORM,
+                aspect,
+            );
+            true
+        }
+        CameraAction::ZoomStep(steps) => {
+            if steps != 0 {
+                camera.zoom(CAMERA_ZOOM_STEP_FACTOR.powi(-i32::from(steps)));
+            }
+            true
+        }
+        CameraAction::Iso
+        | CameraAction::Xy
+        | CameraAction::Xz
+        | CameraAction::Yz
+        | CameraAction::Fit => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::studio::sim_backend::mock::MockSimBackend;
     use crate::ui::i18n::UiLang;
     use hive_core::builtin_presets;
+
+    #[test]
+    fn apply_camera_step_updates_camera_and_follow_flag() {
+        let mut cam = Camera3D::for_box([100.0, 100.0, 100.0], true);
+        let initial = cam;
+        let mut follow = true;
+
+        assert!(!apply_camera_step(
+            &mut cam,
+            CameraAction::Fit,
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!(follow);
+
+        // Orbit in 3D changes yaw/pitch and preserves follow_selected.
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::OrbitStep(1, 1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!((cam.yaw - (initial.yaw + CAMERA_ORBIT_STEP_RAD)).abs() < 1e-5);
+        assert!((cam.pitch - (initial.pitch + CAMERA_ORBIT_STEP_RAD)).abs() < 1e-5);
+        assert!(follow);
+
+        // Orbit in 2D is a no-op so the 2D plane never tilts.
+        let mut cam_2d = Camera3D::for_box([100.0, 100.0, 0.0], false);
+        let yaw_2d = cam_2d.yaw;
+        let pitch_2d = cam_2d.pitch;
+        assert!(apply_camera_step(
+            &mut cam_2d,
+            CameraAction::OrbitStep(2, 2),
+            false,
+            1.5,
+            &mut follow
+        ));
+        assert_eq!(cam_2d.yaw, yaw_2d);
+        assert_eq!(cam_2d.pitch, pitch_2d);
+
+        // Zoom in decreases distance, zoom out restores it, and preserves follow_selected.
+        let dist_before = cam.distance;
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::ZoomStep(1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!(cam.distance < dist_before);
+        assert!(follow);
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::ZoomStep(-1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert!((cam.distance - dist_before).abs() < 1e-3);
+
+        // Pan moves target and clears follow_selected.
+        let target_before = cam.target;
+        assert!(apply_camera_step(
+            &mut cam,
+            CameraAction::PanStep(1, 1),
+            true,
+            1.5,
+            &mut follow
+        ));
+        assert_ne!(cam.target, target_before);
+        assert!(!follow);
+    }
 
     #[test]
     fn animate_camera_glides_rotates_and_follows_particle() {
