@@ -6,7 +6,8 @@ use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode};
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::theme::{
-    amber, amber_dim, pill_badge, section_header, text_muted, text_primary, text_secondary,
+    amber, amber_dim, compact_button, pill_badge, section_header, text_muted, text_primary,
+    text_secondary,
 };
 
 fn override_badge_and_reset<T: PartialEq>(
@@ -18,8 +19,7 @@ fn override_badge_and_reset<T: PartialEq>(
     let mut changed = false;
     if overridden {
         pill_badge(ui, "(*)", amber(), amber_dim());
-        if ui
-            .small_button(lang.tr("重置", "Reset"))
+        if compact_button(ui, lang.tr("重置", "Reset"))
             .on_hover_text(lang.tr("恢复 YAML 中的默认值", "Restore default value from YAML"))
             .clicked()
         {
