@@ -49,6 +49,30 @@ jobs:
             bin_name: particle-hive-rs
 
     steps:
+      - name: Validate release tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "${TAG//[[:space:]]/}" ]; then
+            TAG="${REF_NAME:-}"
+          fi
+          case "$TAG" in
+            *..* | */* | *\\* | *$'\n'* | *$'\r'*)
+              echo "::error::Invalid release tag '${TAG}': path separators, '..' segments, and line breaks are not allowed."
+              exit 1
+              ;;
+          esac
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag '${TAG}': expected semantic version tag matching ${TAG_REGEX}."
+            exit 1
+          fi
+          printf 'TAG=%s\n' "$TAG" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -96,18 +120,22 @@ jobs:
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
-          $tag = $env:INPUT_TAG
-          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = $env:REF_NAME }
-          if ($tag -cnotmatch '\Av[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*\z') {
-            Write-Host "::error::Invalid release tag: '$tag'. Expected format matching ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$"
-            exit 1
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:TAG
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Validated TAG environment variable is missing."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+            throw "RUNNER_TEMP environment variable is missing."
           }
           $pkgName = "particle-hive-rs-$tag-${{ matrix.platform }}"
-          $stage = Join-Path $env:RUNNER_TEMP $pkgName
+          $runnerTempFull = [System.IO.Path]::GetFullPath($env:RUNNER_TEMP)
+          $runnerTempPrefix = $runnerTempFull.TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+          $stage = [System.IO.Path]::GetFullPath((Join-Path $runnerTempFull $pkgName))
+          if (-not $stage.StartsWith($runnerTempPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to use staging path outside RUNNER_TEMP: $stage"
+          }
           if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
@@ -120,27 +148,32 @@ jobs:
       - name: Package Unix archive
         if: runner.os != 'Windows'
         shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${INPUT_TAG:-}"
-          if [ -z "$TAG" ]; then TAG="${REF_NAME:-}"; fi
-          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$'
-          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
-            echo "::error::Invalid release tag: '${TAG}'. Expected format matching ${TAG_REGEX}" >&2
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::Validated TAG environment variable is missing."
+            exit 1
+          fi
+          if [ -z "${RUNNER_TEMP:-}" ]; then
+            echo "::error::RUNNER_TEMP environment variable is missing."
             exit 1
           fi
           PKG_NAME="particle-hive-rs-${TAG}-${{ matrix.platform }}"
-          STAGE="${RUNNER_TEMP}/${PKG_NAME}"
+          STAGE="$(python3 -c '
+          import os, sys
+          base = os.path.realpath(sys.argv[1])
+          stage = os.path.realpath(os.path.join(base, sys.argv[2]))
+          if os.path.commonpath([base, stage]) != base or stage == base:
+              sys.exit(f"Refusing to use staging path outside RUNNER_TEMP: {stage}")
+          print(stage)
+          ' "$RUNNER_TEMP" "$PKG_NAME")"
           rm -rf "$STAGE"
           mkdir -p "$STAGE" dist
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
           cp -R presets "${STAGE}/presets"
           cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
-          tar -C "${RUNNER_TEMP}" -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          tar -C "$(dirname "$STAGE")" -czf "dist/${PKG_NAME}.tar.gz" "$(basename "$STAGE")"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -156,6 +189,30 @@ jobs:
       contents: write
 
     steps:
+      - name: Validate release tag
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-}"
+          if [ -z "${TAG//[[:space:]]/}" ]; then
+            TAG="${REF_NAME:-}"
+          fi
+          case "$TAG" in
+            *..* | */* | *\\* | *$'\n'* | *$'\r'*)
+              echo "::error::Invalid release tag '${TAG}': path separators, '..' segments, and line breaks are not allowed."
+              exit 1
+              ;;
+          esac
+          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
+            echo "::error::Invalid release tag '${TAG}': expected semantic version tag matching ${TAG_REGEX}."
+            exit 1
+          fi
+          printf 'TAG=%s\n' "$TAG" >> "$GITHUB_ENV"
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -175,22 +232,23 @@ jobs:
 
       - name: Write bilingual release notes
         shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${INPUT_TAG:-}"
-          if [ -z "$TAG" ]; then TAG="${REF_NAME:-}"; fi
-          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$'
-          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
-            echo "::error::Invalid release tag: '${TAG}'. Expected format matching ${TAG_REGEX}" >&2
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::Validated TAG environment variable is missing."
             exit 1
           fi
-          export TAG
+          NOTES_PATH="$(python3 -c '
+          import os, sys
+          notes_dir = os.path.realpath("docs/release-notes")
+          candidate = os.path.realpath(os.path.join(notes_dir, f"{sys.argv[1]}.md"))
+          if os.path.commonpath([notes_dir, candidate]) != notes_dir or candidate == notes_dir:
+              sys.exit(f"Refusing to read release notes outside docs/release-notes: {candidate}")
+          print(candidate)
+          ' "$TAG")"
           # A version's own notes, when the repository has them, win over the generic template.
-          if [ -f "docs/release-notes/${TAG}.md" ]; then
-            cp "docs/release-notes/${TAG}.md" release-notes.md
+          if [ -f "$NOTES_PATH" ]; then
+            cp "$NOTES_PATH" release-notes.md
             exit 0
           fi
           python3 - <<'PY'
@@ -252,15 +310,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          TAG="${INPUT_TAG:-}"
-          if [ -z "$TAG" ]; then TAG="${REF_NAME:-}"; fi
-          TAG_REGEX='^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z]+)*$'
-          if [[ ! "$TAG" =~ $TAG_REGEX ]]; then
-            echo "::error::Invalid release tag: '${TAG}'. Expected format matching ${TAG_REGEX}" >&2
+          if [ -z "${TAG:-}" ]; then
+            echo "::error::Validated TAG environment variable is missing."
             exit 1
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
