@@ -56,6 +56,10 @@ pub fn strong() -> Color32 {
 pub fn wash(alpha: u8) -> Color32 {
     pal().wash(alpha)
 }
+/// Calibrated resting control and card border (>= 3.0:1 against `panel_tint`).
+pub fn border() -> Color32 {
+    pal().border
+}
 
 const CJK_FONT_CANDIDATES: &[&str] = &[
     // Windows
@@ -185,13 +189,13 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
 
     visuals.widgets.inactive.bg_fill = w(18);
     visuals.widgets.inactive.weak_bg_fill = w(14);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, w(14));
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text);
     visuals.widgets.inactive.corner_radius = radius;
 
     visuals.widgets.hovered.bg_fill = w(30);
     visuals.widgets.hovered.weak_bg_fill = w(26);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, w(46));
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, p.strong());
     visuals.widgets.hovered.corner_radius = radius;
     visuals.widgets.hovered.expansion = 1.0;
@@ -205,7 +209,7 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
 
     visuals.widgets.open.bg_fill = w(30);
     visuals.widgets.open.weak_bg_fill = w(26);
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, w(46));
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.open.corner_radius = radius;
 
     ctx.set_visuals_of(theme, visuals);
@@ -246,7 +250,7 @@ pub fn card_frame(selected: bool) -> Frame {
             if selected {
                 accent().gamma_multiply(0.85)
             } else {
-                wash(16)
+                border()
             },
         ))
         .corner_radius(CornerRadius::same(14))
