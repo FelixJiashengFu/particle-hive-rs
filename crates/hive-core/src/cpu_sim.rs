@@ -1,7 +1,4 @@
 use glam::Vec3;
-use rand::Rng;
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
 use crate::config::{
@@ -13,37 +10,11 @@ use crate::gpu_types::{
 };
 use crate::init::init_particles;
 use crate::potentials::{
-    eval_individual_forces, eval_pairwise_entry, stillinger_weber_three_body_precomputed,
-    tersoff_cutoff, wca, SwPrecomputedPair,
+    derive_rng_seed, eval_individual_forces, eval_pairwise_entry, rand_f32, rand_normal3,
+    stillinger_weber_three_body_precomputed, tersoff_cutoff, wca, SwPrecomputedPair,
+    SOFT_WALL_CLAMP_EPS,
 };
 use crate::state::ParticleSnapshot;
-
-#[inline]
-fn hash_u64(mut x: u64) -> u64 {
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
-}
-
-#[inline]
-fn box_muller_3d(seed_base: u64) -> Vec3 {
-    let u1 = (((hash_u64(seed_base) >> 11) as f64) * (1.0 / (1u64 << 53) as f64)).max(1e-12);
-    let u2 =
-        ((hash_u64(seed_base ^ 0x9e37_79b9_7f4a_7c15) >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
-    let u3 = (((hash_u64(seed_base ^ 0x517c_c1b7_2722_0a95) >> 11) as f64)
-        * (1.0 / (1u64 << 53) as f64))
-        .max(1e-12);
-    let u4 =
-        ((hash_u64(seed_base ^ 0x243f_6a88_85a3_08d3) >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
-
-    let tau = std::f64::consts::TAU;
-    let r1 = (-2.0 * u1.ln()).sqrt();
-    let r2 = (-2.0 * u3.ln()).sqrt();
-    let g0 = (r1 * (tau * u2).cos()) as f32;
-    let g1 = (r1 * (tau * u2).sin()) as f32;
-    let g2 = (r2 * (tau * u4).cos()) as f32;
-    Vec3::new(g0, g1, g2)
-}
 
 /// Spatial grid partitioning sorted particle buffers by grid cell.
 struct SpatialGrid {
@@ -381,11 +352,10 @@ impl CpuSimulation {
         let dof_per_particle = if is_3d { 3.0 } else { 2.0 };
         let target_kt = (target_v2 / dof_per_particle).max(0.0);
         let gamma = cfg.simulation.langevin_gamma.max(0.0);
-        let c1 = (-gamma * dt).exp();
-        let sigma_ou_unit = ((1.0 - c1 * c1) * target_kt).max(0.0).sqrt();
-        let step_num = self.step;
-        let seed_num = self.seed;
-        let max_vel = cfg.simulation.max_velocity.max(1e-4);
+        let c1 = (-(gamma * dt).clamp(0.0, 40.0)).exp();
+        let step_idx = self.step as u32;
+        let rng_seed = derive_rng_seed(self.seed);
+        let max_vel = cfg.simulation.max_velocity.max(1e-3);
 
         // Stage 1: Half-step / position integration & boundary enforcement
         self.particles
@@ -407,13 +377,15 @@ impl CpuSimulation {
                     IntegratorMode::Langevin => {
                         // BAOAB: B (half) -> A (half) -> O -> A (half)
                         vel += acc * (0.5 * dt);
+                        vel = vel.clamp_length_max(max_vel);
                         pos += vel * (0.5 * dt);
-                        let noise = box_muller_3d(hash_u64(
-                            seed_num
-                                ^ (step_num.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-                                ^ (p.meta[1] as u64),
-                        ));
-                        vel = vel * c1 + noise * (sigma_ou_unit * inv_mass.sqrt());
+                        let sigma_v = ((1.0 - c1 * c1) * target_kt * inv_mass).max(0.0).sqrt();
+                        let noise = rand_normal3(
+                            p.meta[1] ^ step_idx.wrapping_mul(747_796_405) ^ rng_seed,
+                            is_3d,
+                        );
+                        vel = vel * c1 + noise * sigma_v;
+                        vel = vel.clamp_length_max(max_vel);
                         if !is_3d {
                             vel.z = 0.0;
                         }
@@ -448,7 +420,7 @@ impl CpuSimulation {
                         }
                     }
                     BoundaryMode::SoftWall => {
-                        let eps = 1e-3f32;
+                        let eps = SOFT_WALL_CLAMP_EPS;
                         pos.x = pos.x.clamp(eps, (box_arr[0] - eps).max(eps));
                         pos.y = pos.y.clamp(eps, (box_arr[1] - eps).max(eps));
                         if is_3d {
@@ -463,14 +435,16 @@ impl CpuSimulation {
                                 vel[2] = 0.0;
                                 continue;
                             }
-                            let lim = box_arr[axis];
+                            let lim = box_arr[axis].max(1e-3);
                             if pos[axis] < 0.0 {
-                                pos[axis] = (-pos[axis]).min(lim);
+                                pos[axis] = -pos[axis];
                                 vel[axis] = vel[axis].abs();
-                            } else if pos[axis] > lim {
-                                pos[axis] = (2.0 * lim - pos[axis]).max(0.0);
+                            }
+                            if pos[axis] >= lim {
+                                pos[axis] = 2.0 * lim - pos[axis];
                                 vel[axis] = -vel[axis].abs();
                             }
+                            pos[axis] = pos[axis].clamp(1e-5, (lim - 1e-5).max(1e-5));
                         }
                         unwrapped = pos;
                     }
@@ -551,14 +525,14 @@ impl CpuSimulation {
                 ThermostatMode::Langevin => {
                     self.particles.par_iter_mut().for_each(|p| {
                         let inv_mass = p.vel_inv_mass[3];
-                        let noise = box_muller_3d(hash_u64(
-                            seed_num
-                                ^ (step_num.wrapping_mul(0x517c_c1b7_2722_0a95))
-                                ^ (p.meta[1] as u64),
-                        ));
+                        let sigma_v = ((1.0 - c1 * c1) * target_kt * inv_mass).max(0.0).sqrt();
+                        let noise = rand_normal3(
+                            p.meta[1] ^ step_idx.wrapping_mul(747_796_405) ^ rng_seed ^ 0x517c_c1b7,
+                            is_3d,
+                        );
                         let mut vel =
                             Vec3::new(p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]);
-                        vel = vel * c1 + noise * (sigma_ou_unit * inv_mass.sqrt());
+                        vel = vel * c1 + noise * sigma_v;
                         if !is_3d {
                             vel.z = 0.0;
                         }
@@ -1034,13 +1008,13 @@ impl CpuSimulation {
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
         let box_arr = cfg.simulation.size.as_array(is_3d);
 
+        // Reactions run at the end of step `step_idx` (matching GPU `uniforms.modes.z`).
+        let step_idx = self.step.saturating_sub(1) as u32;
+        let rng_seed = derive_rng_seed(self.seed);
+        let mut claimed = vec![false; n];
+
         // 1. Pair proximity reactions (atomic claim semantics via `claimed`)
         if !self.reactions_gpu.is_empty() {
-            let mut claimed = vec![false; n];
-            let mut rng = ChaCha8Rng::seed_from_u64(
-                self.seed ^ (self.step.wrapping_mul(0x9e37_79b9_7f4a_7c15)),
-            );
-
             for i in 0..n {
                 if claimed[i] {
                     continue;
@@ -1061,10 +1035,11 @@ impl CpuSimulation {
                 } else {
                     0..=0
                 };
+                let mut salt = 1u32;
 
-                'rxn_search: for dx in ox.clone() {
+                'rxn_search: for dz in oz.clone() {
                     for dy in oy.clone() {
-                        for dz in oz.clone() {
+                        for dx in ox.clone() {
                             if let Some(nc) =
                                 grid.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
                             {
@@ -1082,12 +1057,14 @@ impl CpuSimulation {
                                         p_j.pos_radius[2],
                                     );
                                     let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
-                                    let r = dr.length();
+                                    let d2 = dr.length_squared();
 
                                     for rxn in &self.reactions_gpu {
                                         let forward = rxn.types[0] == ti && rxn.types[1] == tj;
                                         let swapped = rxn.types[1] == ti && rxn.types[0] == tj;
-                                        if (!forward && !swapped) || r > rxn.params[0] {
+                                        if (!forward && !swapped)
+                                            || d2 > rxn.params[0] * rxn.params[0]
+                                        {
                                             continue;
                                         }
                                         if rxn.params[2] > 0.0 {
@@ -1101,7 +1078,15 @@ impl CpuSimulation {
                                                 continue;
                                             }
                                         }
-                                        if rng.gen::<f32>() <= rxn.params[1] {
+                                        salt = salt.wrapping_add(1);
+                                        let u = rand_f32(
+                                            p_i.meta[1]
+                                                ^ p_j.meta[1].wrapping_mul(1_664_525)
+                                                ^ step_idx.wrapping_mul(747_796_405)
+                                                ^ rng_seed
+                                                ^ salt,
+                                        );
+                                        if u <= rxn.params[1] {
                                             let (new_ti, new_tj) = if forward {
                                                 (rxn.types[2], rxn.types[3])
                                             } else {
@@ -1122,22 +1107,23 @@ impl CpuSimulation {
             }
         }
 
-        // 2. Spontaneous per-species `convertTo`
-        let step_num = self.step;
-        let seed_num = self.seed;
+        // 2. Spontaneous per-species `convertTo` (skip particles claimed by pair reactions)
         for i in 0..n {
+            if claimed[i] {
+                continue;
+            }
             let ti = self.particles[i].meta[0] as usize;
             if let Some(sp) = self.species_gpu.get(ti) {
                 let target = sp.convert_meta[0];
                 let chance = sp.convert_params[0];
                 if target >= 0 && chance > 0.0 {
-                    let h = hash_u64(
-                        seed_num
-                            ^ (step_num.wrapping_mul(0x243f_6a88_85a3_08d3))
-                            ^ (self.particles[i].meta[1] as u64),
+                    let u = rand_f32(
+                        self.particles[i].meta[1]
+                            ^ step_idx.wrapping_mul(2_654_435_761)
+                            ^ rng_seed
+                            ^ 0x6c07_8965,
                     );
-                    let u = ((h >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
-                    if (u as f32) < chance {
+                    if u <= chance {
                         self.set_particle_species(i, target as u32);
                     }
                 }
