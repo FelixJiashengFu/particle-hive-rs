@@ -536,7 +536,13 @@ impl StudioApp {
         }
     }
 
-    fn refresh_analytics_from_snapshot(&mut self, snap: &ParticleSnapshot, force_heavy: bool) {
+    fn refresh_analytics_from_snapshot(
+        &mut self,
+        snap: &ParticleSnapshot,
+        stats: GpuStatsOut,
+        force_heavy: bool,
+    ) {
+        self.last_stats = stats;
         let cfg = &self.state.effective_config;
         let point = compute_thermo(snap, cfg, self.last_stats.sum_virial);
         // Random starts overlap and relax violently (forces are clipped, so energy is not
@@ -782,11 +788,12 @@ impl StudioApp {
             .set_file_name("summary.json")
             .save_file()
         {
-            let snap = if let Ok(sim) = self.gpu_sim.lock() {
-                sim.readback_snapshot()
+            let (snap, stats) = if let Ok(sim) = self.gpu_sim.lock() {
+                (sim.readback_snapshot(), sim.readback_stats())
             } else {
                 return;
             };
+            self.last_stats = stats;
             let summary = build_summary_json(&SummaryContext {
                 config: &self.state.effective_config,
                 snapshot: &snap,
@@ -1674,9 +1681,13 @@ impl StudioApp {
                 self.analytics.energy_reference = None;
             }
             AnalyticsAction::RefreshDistributions => {
-                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-                if let Some(snap) = snap_opt {
-                    self.refresh_analytics_from_snapshot(&snap, true);
+                let snap_stats = self
+                    .gpu_sim
+                    .lock()
+                    .ok()
+                    .map(|sim| (sim.readback_snapshot(), sim.readback_stats()));
+                if let Some((snap, stats)) = snap_stats {
+                    self.refresh_analytics_from_snapshot(&snap, stats, true);
                     self.cached_snapshot = Some(snap);
                 }
             }
@@ -2041,7 +2052,6 @@ impl eframe::App for StudioApp {
             if let Ok(mut sim) = self.gpu_sim.lock() {
                 sim.step(passes);
                 passes_executed = passes;
-                self.last_stats = sim.readback_stats();
             }
             ctx.request_repaint();
         }
@@ -2060,21 +2070,23 @@ impl eframe::App for StudioApp {
         };
 
         // 2. Throttled snapshot readback for the inspector, follow-cam and analytics.
-        let analytics_interval = if cur_count > 20_000 {
-            Duration::from_millis(450)
-        } else {
-            Duration::from_millis(160)
-        };
-        let need_inspect_live = self.state.selected_orig_id.is_some()
-            && !self.state.paused
-            && self.last_inspect_poll.elapsed() >= Duration::from_millis(50);
-        let need_periodic_analytics = (!self.state.paused || self.state.frame_count == 2)
-            && self.last_analytics_poll.elapsed() >= analytics_interval;
-        if need_inspect_live || need_periodic_analytics {
-            let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
-            if let Some(snap) = snap_opt {
-                if need_periodic_analytics {
-                    self.refresh_analytics_from_snapshot(&snap, false);
+        let readback_plan = periodic_readback_plan(
+            self.state.paused,
+            self.state.frame_count,
+            self.state.selected_orig_id.is_some(),
+            self.last_inspect_poll.elapsed(),
+            self.last_analytics_poll.elapsed(),
+            cur_count,
+        );
+        if readback_plan.snapshot {
+            let snap_stats = self.gpu_sim.lock().ok().map(|sim| {
+                let snap = sim.readback_snapshot();
+                let stats = readback_plan.stats.then(|| sim.readback_stats());
+                (snap, stats)
+            });
+            if let Some((snap, stats)) = snap_stats {
+                if let Some(stats) = stats {
+                    self.refresh_analytics_from_snapshot(&snap, stats, false);
                     self.last_analytics_poll = Instant::now();
                 }
                 self.last_inspect_poll = Instant::now();
@@ -2213,6 +2225,35 @@ impl eframe::App for StudioApp {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PeriodicReadbackPlan {
+    snapshot: bool,
+    stats: bool,
+}
+
+fn periodic_readback_plan(
+    paused: bool,
+    frame_count: u64,
+    has_selection: bool,
+    elapsed_since_inspect: Duration,
+    elapsed_since_analytics: Duration,
+    particle_count: usize,
+) -> PeriodicReadbackPlan {
+    let analytics_interval = if particle_count > 20_000 {
+        Duration::from_millis(450)
+    } else {
+        Duration::from_millis(160)
+    };
+    let need_inspect_live =
+        has_selection && !paused && elapsed_since_inspect >= Duration::from_millis(50);
+    let need_periodic_analytics =
+        (!paused || frame_count == 2) && elapsed_since_analytics >= analytics_interval;
+    PeriodicReadbackPlan {
+        snapshot: need_inspect_live || need_periodic_analytics,
+        stats: need_periodic_analytics,
+    }
+}
+
 fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     let w = img.width() as u32;
     let h = img.height() as u32;
@@ -2278,5 +2319,129 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    #[test]
+    fn ordinary_unpaused_frame_skips_stats_and_snapshot_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(16),
+            Duration::from_millis(16),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        );
+    }
+
+    #[test]
+    fn inspect_only_poll_skips_stats_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            true,
+            Duration::from_millis(60),
+            Duration::from_millis(60),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: false,
+            }
+        );
+    }
+
+    #[test]
+    fn periodic_analytics_poll_reads_stats_at_particle_count_thresholds() {
+        let below_limit = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(160),
+            20_000,
+        );
+        assert_eq!(
+            below_limit,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true,
+            }
+        );
+
+        let large_scene_too_soon = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+            20_001,
+        );
+        assert_eq!(
+            large_scene_too_soon,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        );
+
+        let large_scene_due = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(450),
+            20_001,
+        );
+        assert_eq!(
+            large_scene_due,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true,
+            }
+        );
+    }
+
+    #[test]
+    fn paused_frame_only_reads_stats_on_initial_warmup_frame() {
+        let paused_normal = periodic_readback_plan(
+            true,
+            10,
+            true,
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+            5_000,
+        );
+        assert_eq!(
+            paused_normal,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        );
+
+        let paused_warmup = periodic_readback_plan(
+            true,
+            2,
+            false,
+            Duration::from_millis(0),
+            Duration::from_millis(160),
+            5_000,
+        );
+        assert_eq!(
+            paused_warmup,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true,
+            }
+        );
     }
 }
