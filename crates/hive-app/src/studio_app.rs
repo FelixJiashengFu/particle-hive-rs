@@ -799,6 +799,8 @@ impl StudioApp {
                 msd: Some(self.analytics.msd_tracker.history()),
                 rdf: self.analytics.rdf.as_ref(),
                 annealing: self.state.annealing_enabled,
+                equilibration_discard: self.state.analytics.stats_discard as f64,
+                msd_fit_skip: self.state.analytics.msd_fit_skip as f64,
             });
             match save_summary_json(&path, &summary) {
                 Ok(()) => self.state.notify(

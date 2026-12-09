@@ -201,9 +201,11 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             clusters: Some(&cl),
             backend: sim.backend_label(),
             wall_secs: Some(wall_secs),
-            msd: None,
+            msd: Some(msd.history()),
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
+            equilibration_discard: args.equilibration_discard,
+            msd_fit_skip: args.msd_fit_skip,
         });
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
@@ -429,7 +431,8 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::cli::{ColorModeChoice, ColormapChoice};
+    use super::*;
+    use crate::cli::{BackendChoice, ColorModeChoice, ColormapChoice, RunArgs};
 
     #[test]
     fn color_mode_and_colormap_mappings_cover_all_variants() {
@@ -441,5 +444,81 @@ mod tests {
             let gpu_c = c.to_gpu();
             assert_eq!(gpu_c.label(), c.label());
         }
+    }
+
+    #[test]
+    fn cmd_run_exports_non_null_diffusion_and_custom_window_fractions() {
+        let out_json = std::env::temp_dir().join(format!(
+            "particle_hive_headless_msd_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&out_json);
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            steps: 60,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(out_json.clone()),
+            render_png: None,
+            width: 640,
+            height: 480,
+            xyz_every: None,
+            equilibration_discard: 0.25,
+            msd_fit_skip: 0.4,
+        })
+        .expect("headless cpu run");
+
+        let raw = std::fs::read_to_string(&out_json).expect("read summary json");
+        let _ = std::fs::remove_file(&out_json);
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("parse summary json");
+
+        assert_eq!(val["statistics"]["equilibration_discard"], 0.25);
+        assert_eq!(val["statistics"]["msd_fit_skip"], 0.4);
+        assert!(
+            val["statistics"]["diffusion"].is_object(),
+            "expected non-null statistics.diffusion, got: {}",
+            val["statistics"]["diffusion"]
+        );
+        assert!(val["statistics"]["diffusion"]["d"].is_number());
+        assert!(val["statistics"]["diffusion"]["n"].as_u64().unwrap_or(0) >= 3);
+    }
+
+    #[test]
+    fn cmd_run_short_run_leaves_diffusion_null() {
+        let out_json = std::env::temp_dir().join(format!(
+            "particle_hive_headless_short_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&out_json);
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            steps: 2,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(out_json.clone()),
+            render_png: None,
+            width: 640,
+            height: 480,
+            xyz_every: None,
+            equilibration_discard: 0.2,
+            msd_fit_skip: 0.3,
+        })
+        .expect("short headless cpu run");
+
+        let raw = std::fs::read_to_string(&out_json).expect("read summary json");
+        let _ = std::fs::remove_file(&out_json);
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("parse summary json");
+
+        assert_eq!(val["statistics"]["equilibration_discard"], 0.2);
+        assert_eq!(val["statistics"]["msd_fit_skip"], 0.3);
+        assert!(val["statistics"]["diffusion"].is_null());
     }
 }
