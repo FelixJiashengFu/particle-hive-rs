@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use egui::{Key, Modifiers, Pos2, Rect, ViewportCommand};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, ClusterOptions,
+    dbscan_clusters, ClusterOptions, OrderMetrics,
 };
 use hive_core::{
     parse_yaml_config, serialize_yaml_config, IntegratorMode, ParticleSnapshot, PresetInfo,
@@ -19,7 +19,9 @@ use hive_gpu::{
 };
 
 use crate::actions::{CameraAction, StudioAction};
-use crate::app_state::{InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs};
+use crate::app_state::{
+    InteractiveTool, LeftTab, RecordingState, RightTab, StudioState, UiPrefs, VisualSettingsState,
+};
 use crate::cli::{ColorModeChoice, GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
 use crate::export_helpers::{
@@ -148,6 +150,111 @@ type PendingResult = Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>;
 /// Panels glide into place on this spring when docked, undocked or dropped.
 const SPRING_DOCK: (f32, f32) = (19.0, 0.86);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LegendRangeKey {
+    snapshot_generation: u64,
+    order_generation: u64,
+    color_mode: ColorModeChoice,
+}
+
+/// Memoizes `legend_range` across frames for unchanged snapshot, order, and color mode.
+#[derive(Debug, Default)]
+struct LegendRangeCache {
+    key: Option<LegendRangeKey>,
+    value: Option<LegendRange>,
+    #[cfg(test)]
+    recomputations: u64,
+}
+
+impl LegendRangeCache {
+    fn get_or_compute(
+        &mut self,
+        visuals: &VisualSettingsState,
+        snapshot: Option<&ParticleSnapshot>,
+        snapshot_generation: u64,
+        order: Option<&OrderMetrics>,
+        order_generation: u64,
+    ) -> LegendRange {
+        if visuals.range_lock {
+            return LegendRange::Locked(visuals.range_min, visuals.range_max);
+        }
+        match visuals.color_mode {
+            ColorModeChoice::Type => return LegendRange::Species,
+            ColorModeChoice::Cluster => return LegendRange::Discrete,
+            _ => {}
+        }
+        let key = LegendRangeKey {
+            snapshot_generation,
+            order_generation,
+            color_mode: visuals.color_mode,
+        };
+        if self.key == Some(key) {
+            return self.value.unwrap_or(LegendRange::Unknown);
+        }
+        let value = compute_legend_range_uncached(visuals.color_mode, snapshot, order);
+        self.key = Some(key);
+        self.value = Some(value);
+        #[cfg(test)]
+        {
+            self.recomputations += 1;
+        }
+        value
+    }
+}
+
+fn fold_finite_minmax(iter: impl Iterator<Item = f32>) -> Option<(f32, f32)> {
+    let (lo, hi) = iter
+        .filter(|x| x.is_finite())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+fn compute_legend_range_uncached(
+    color_mode: ColorModeChoice,
+    snapshot: Option<&ParticleSnapshot>,
+    order: Option<&OrderMetrics>,
+) -> LegendRange {
+    match color_mode {
+        ColorModeChoice::Type => return LegendRange::Species,
+        ColorModeChoice::Cluster => return LegendRange::Discrete,
+        _ => {}
+    }
+    let Some(snap) = snapshot else {
+        return LegendRange::Unknown;
+    };
+    let sq_mag = |a: &[f32; 3]| a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    match color_mode {
+        ColorModeChoice::Type => LegendRange::Species,
+        ColorModeChoice::Cluster => LegendRange::Discrete,
+        ColorModeChoice::Speed => fold_finite_minmax(snap.velocities.iter().map(sq_mag))
+            .map_or(LegendRange::Unknown, |(lo_sq, hi_sq)| {
+                LegendRange::Auto(lo_sq.sqrt(), hi_sq.sqrt())
+            }),
+        ColorModeChoice::Force => fold_finite_minmax(snap.forces.iter().map(sq_mag))
+            .map_or(LegendRange::Unknown, |(lo_sq, hi_sq)| {
+                LegendRange::Auto(lo_sq.sqrt(), hi_sq.sqrt())
+            }),
+        ColorModeChoice::Energy => fold_finite_minmax(snap.potential_energies.iter().copied())
+            .map_or(LegendRange::Unknown, |(lo, hi)| LegendRange::Auto(lo, hi)),
+        ColorModeChoice::Neighbors => fold_finite_minmax(snap.local_counts.iter().copied())
+            .map_or(LegendRange::Unknown, |(lo, hi)| LegendRange::Auto(lo, hi)),
+        ColorModeChoice::Order => {
+            let slice = match order {
+                Some(o) if snap.is_3d => o.per_particle_q6.as_slice(),
+                Some(o) => o.per_particle_psi6.as_slice(),
+                None => return LegendRange::Unknown,
+            };
+            match fold_finite_minmax(slice.iter().copied()) {
+                Some((lo, hi)) if lo >= 0.0 && hi <= 1.0 => LegendRange::Auto(0.0, 1.0),
+                Some((lo, hi)) => LegendRange::Auto(lo, hi),
+                None => LegendRange::Unknown,
+            }
+        }
+    }
+}
+
 /// A panel held by its grip.
 #[derive(Debug, Clone, Copy)]
 struct PanelDrag {
@@ -182,6 +289,8 @@ pub struct StudioApp {
     settled_free: Option<([f32; 2], [f32; 2])>,
     analytics: AnalyticsCache,
     cached_snapshot: Option<ParticleSnapshot>,
+    snapshot_generation: u64,
+    legend_range_cache: LegendRangeCache,
     last_stats: GpuStatsOut,
     last_spawn_time: Instant,
     last_analytics_poll: Instant,
@@ -325,13 +434,13 @@ impl StudioApp {
         });
 
         let mut analytics = AnalyticsCache::new();
-        analytics.thermo_history.push(compute_thermo(
+        analytics.push_thermo(compute_thermo(
             &snap,
             &state.effective_config,
             stats.sum_virial,
         ));
-        analytics.msd_tracker.reset(&snap);
-        analytics.velocity_hist = Some(compute_velocity_histogram(
+        analytics.reset_msd(&snap);
+        analytics.set_velocity_hist(compute_velocity_histogram(
             &snap,
             state.analytics.velocity_bins,
         ));
@@ -373,6 +482,8 @@ impl StudioApp {
             settled_free: None,
             analytics,
             cached_snapshot: Some(snap),
+            snapshot_generation: 1,
+            legend_range_cache: LegendRangeCache::default(),
             last_stats: stats,
             last_spawn_time: Instant::now(),
             last_analytics_poll: Instant::now(),
@@ -422,17 +533,23 @@ impl StudioApp {
         }
     }
 
+    /// Replaces `cached_snapshot` and advances its monotonic generation counter.
+    fn set_cached_snapshot(&mut self, snap: ParticleSnapshot) {
+        self.cached_snapshot = Some(snap);
+        self.snapshot_generation = self.snapshot_generation.wrapping_add(1);
+    }
+
     /// Fresh analytics for a just-(re)initialised simulation: thermo, MSD origin and velocity
     /// histogram. (The drift readout takes its reference once the start-up has relaxed.)
     fn restart_analytics(&mut self, snap: &ParticleSnapshot, stats: GpuStatsOut) {
         self.analytics.clear_all();
-        self.analytics.thermo_history.push(compute_thermo(
+        self.analytics.push_thermo(compute_thermo(
             snap,
             &self.state.effective_config,
             stats.sum_virial,
         ));
-        self.analytics.msd_tracker.reset(snap);
-        self.analytics.velocity_hist = Some(compute_velocity_histogram(
+        self.analytics.reset_msd(snap);
+        self.analytics.set_velocity_hist(compute_velocity_histogram(
             snap,
             self.state.analytics.velocity_bins.max(8),
         ));
@@ -466,7 +583,7 @@ impl StudioApp {
                 };
                 if let Some((snap, stats)) = snap_stats {
                     self.restart_analytics(&snap, stats);
-                    self.cached_snapshot = Some(snap);
+                    self.set_cached_snapshot(snap);
                 }
                 if reset_camera {
                     self.frame_camera(CameraPreset::AutoFit, false);
@@ -508,7 +625,7 @@ impl StudioApp {
                 let ord = compute_order_metrics(&snap, None);
                 self.analytics.set_order(ord, &snap);
             }
-            self.cached_snapshot = Some(snap);
+            self.set_cached_snapshot(snap);
         }
         self.state.annealing_stages_dirty = false;
         self.state.selected_orig_id = None;
@@ -522,17 +639,21 @@ impl StudioApp {
     }
 
     fn step_once(&mut self) {
-        if let Ok(mut sim) = self.gpu_sim.lock() {
+        let snap_opt = if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.step(1);
             self.last_stats = sim.readback_stats();
-            let snap = sim.readback_snapshot();
-            self.analytics.thermo_history.push(compute_thermo(
+            Some(sim.readback_snapshot())
+        } else {
+            None
+        };
+        if let Some(snap) = snap_opt {
+            self.analytics.push_thermo(compute_thermo(
                 &snap,
                 &self.state.effective_config,
                 self.last_stats.sum_virial,
             ));
-            self.analytics.msd_tracker.sample(&snap);
-            self.cached_snapshot = Some(snap);
+            self.analytics.sample_msd(&snap);
+            self.set_cached_snapshot(snap);
         }
     }
 
@@ -544,16 +665,16 @@ impl StudioApp {
         if self.analytics.energy_reference.is_none() && snap.step >= ENERGY_REFERENCE_STEP {
             self.analytics.energy_reference = Some(point.total_energy as f64);
         }
-        self.analytics.thermo_history.push(point);
-        self.analytics.msd_tracker.sample(snap);
+        self.analytics.push_thermo(point);
+        self.analytics.sample_msd(snap);
         self.analytics.last_sample_step = snap.step;
         self.analytics.n_particles = snap.len();
 
         let analytics_visible =
             self.state.panels.inspector.open && self.state.right_tab == RightTab::Analytics;
         if analytics_visible || force_heavy {
-            self.analytics.velocity_hist =
-                Some(compute_velocity_histogram(snap, self.analytics_bins_vel()));
+            self.analytics
+                .set_velocity_hist(compute_velocity_histogram(snap, self.analytics_bins_vel()));
             if snap.len() <= 12_000 || force_heavy {
                 let rdf = compute_rdf(
                     snap,
@@ -607,7 +728,7 @@ impl StudioApp {
         if let Ok(mut sim) = self.gpu_sim.lock() {
             sim.upload_clusters(&res.assignments_by_orig_id);
         }
-        self.analytics.clusters = Some(res);
+        self.analytics.set_clusters(res);
     }
 
     fn handle_yaml_open_dialog(&mut self) {
@@ -1056,44 +1177,14 @@ impl StudioApp {
     }
 
     /// The live data range of the current colour mode, from the cached snapshot.
-    fn legend_range(&self) -> LegendRange {
-        let v = &self.state.visuals;
-        if v.range_lock {
-            return LegendRange::Locked(v.range_min, v.range_max);
-        }
-        let Some(snap) = &self.cached_snapshot else {
-            return LegendRange::Unknown;
-        };
-        let mag = |a: &[f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
-        let values: Vec<f32> = match v.color_mode {
-            ColorModeChoice::Type => return LegendRange::Species,
-            ColorModeChoice::Cluster => return LegendRange::Discrete,
-            ColorModeChoice::Speed => snap.velocities.iter().map(mag).collect(),
-            ColorModeChoice::Force => snap.forces.iter().map(mag).collect(),
-            ColorModeChoice::Energy => snap.potential_energies.clone(),
-            ColorModeChoice::Neighbors => snap.local_counts.clone(),
-            ColorModeChoice::Order => match &self.analytics.order {
-                Some(o) if snap.is_3d => o.per_particle_q6.clone(),
-                Some(o) => o.per_particle_psi6.clone(),
-                None => return LegendRange::Unknown,
-            },
-        };
-        let (lo, hi) = values
-            .iter()
-            .copied()
-            .filter(|x| x.is_finite())
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
-                (lo.min(x), hi.max(x))
-            });
-        if lo.is_finite() && hi.is_finite() {
-            // The shader keeps order parameters on 0..1 when they fit in it.
-            if v.color_mode == ColorModeChoice::Order && lo >= 0.0 && hi <= 1.0 {
-                return LegendRange::Auto(0.0, 1.0);
-            }
-            LegendRange::Auto(lo, hi)
-        } else {
-            LegendRange::Unknown
-        }
+    fn legend_range(&mut self) -> LegendRange {
+        self.legend_range_cache.get_or_compute(
+            &self.state.visuals,
+            self.cached_snapshot.as_ref(),
+            self.snapshot_generation,
+            self.analytics.order.as_ref(),
+            self.analytics.order_gen(),
+        )
     }
 
     /// Drag-and-drop and keyboard shortcuts.
@@ -1420,7 +1511,7 @@ impl StudioApp {
                 color_mode_changed = self.state.visuals.color_mode != prev_mode;
             }
             RightTab::Analytics => {
-                analytics_action = show_analytics_tab(ui, &mut self.state, &self.analytics);
+                analytics_action = show_analytics_tab(ui, &mut self.state, &mut self.analytics);
             }
             RightTab::Appearance => show_appearance_tab(ui, &mut self.state),
         }
@@ -1670,21 +1761,20 @@ impl StudioApp {
         match analytics_action {
             AnalyticsAction::None => {}
             AnalyticsAction::ClearThermo => {
-                self.analytics.thermo_history.clear();
-                self.analytics.energy_reference = None;
+                self.analytics.clear_thermo();
             }
             AnalyticsAction::RefreshDistributions => {
                 let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
                 if let Some(snap) = snap_opt {
                     self.refresh_analytics_from_snapshot(&snap, true);
-                    self.cached_snapshot = Some(snap);
+                    self.set_cached_snapshot(snap);
                 }
             }
             AnalyticsAction::ResetMsd => {
-                if let Ok(sim) = self.gpu_sim.lock() {
-                    let snap = sim.readback_snapshot();
-                    self.analytics.msd_tracker.reset(&snap);
-                    self.cached_snapshot = Some(snap);
+                let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
+                if let Some(snap) = snap_opt {
+                    self.analytics.reset_msd(&snap);
+                    self.set_cached_snapshot(snap);
                 }
             }
             AnalyticsAction::ComputeOrder => {
@@ -1695,14 +1785,14 @@ impl StudioApp {
                         sim.upload_order_params(&ord.primary_by_orig_id(&snap));
                     }
                     self.analytics.set_order(ord, &snap);
-                    self.cached_snapshot = Some(snap);
+                    self.set_cached_snapshot(snap);
                 }
             }
             AnalyticsAction::ComputeClusters => {
                 let snap_opt = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
                 if let Some(snap) = snap_opt {
                     self.run_dbscan_on_snapshot(&snap);
-                    self.cached_snapshot = Some(snap);
+                    self.set_cached_snapshot(snap);
                 }
             }
             AnalyticsAction::SaveClustersCsv => self.handle_export_clusters_csv(),
@@ -1913,7 +2003,7 @@ impl StudioApp {
                         self.state.follow_selected = false;
                     }
                     self.state.selected_orig_id = picked;
-                    self.cached_snapshot = Some(snap);
+                    self.set_cached_snapshot(snap);
                 }
             }
         }
@@ -2078,7 +2168,7 @@ impl eframe::App for StudioApp {
                     self.last_analytics_poll = Instant::now();
                 }
                 self.last_inspect_poll = Instant::now();
-                self.cached_snapshot = Some(snap);
+                self.set_cached_snapshot(snap);
             }
         }
 
@@ -2278,5 +2368,217 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    fn reference_legend_range_uncached(
+        v: &VisualSettingsState,
+        snap: Option<&ParticleSnapshot>,
+        order: Option<&OrderMetrics>,
+    ) -> LegendRange {
+        if v.range_lock {
+            return LegendRange::Locked(v.range_min, v.range_max);
+        }
+        let Some(snap) = snap else {
+            return LegendRange::Unknown;
+        };
+        let mag = |a: &[f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let values: Vec<f32> = match v.color_mode {
+            ColorModeChoice::Type => return LegendRange::Species,
+            ColorModeChoice::Cluster => return LegendRange::Discrete,
+            ColorModeChoice::Speed => snap.velocities.iter().map(mag).collect(),
+            ColorModeChoice::Force => snap.forces.iter().map(mag).collect(),
+            ColorModeChoice::Energy => snap.potential_energies.clone(),
+            ColorModeChoice::Neighbors => snap.local_counts.clone(),
+            ColorModeChoice::Order => match order {
+                Some(o) if snap.is_3d => o.per_particle_q6.clone(),
+                Some(o) => o.per_particle_psi6.clone(),
+                None => return LegendRange::Unknown,
+            },
+        };
+        let (lo, hi) = values
+            .iter()
+            .copied()
+            .filter(|x| x.is_finite())
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        if lo.is_finite() && hi.is_finite() {
+            if v.color_mode == ColorModeChoice::Order && lo >= 0.0 && hi <= 1.0 {
+                return LegendRange::Auto(0.0, 1.0);
+            }
+            LegendRange::Auto(lo, hi)
+        } else {
+            LegendRange::Unknown
+        }
+    }
+
+    fn sample_snapshot(is_3d: bool) -> ParticleSnapshot {
+        ParticleSnapshot {
+            positions: vec![[1.0, 2.0, 0.0], [3.0, 4.0, 0.0], [5.0, 6.0, 0.0]],
+            velocities: vec![[3.0, 4.0, 0.0], [0.0, 0.5, 1.2], [f32::NAN, 1.0, 0.0]],
+            forces: vec![[-2.0, 0.0, 0.0], [1.0, 2.0, 2.0], [f32::INFINITY, 0.0, 0.0]],
+            potential_energies: vec![-12.5, 4.25, f32::NAN],
+            unwrapped_positions: vec![[1.0, 2.0, 0.0], [3.0, 4.0, 0.0], [5.0, 6.0, 0.0]],
+            types: vec![0, 1, 0],
+            orig_ids: vec![0, 1, 2],
+            local_counts: vec![2.0, 6.0, f32::INFINITY],
+            cluster_ids: None,
+            step: 10,
+            sim_time: 0.25,
+            box_size: [40.0, 40.0, 40.0],
+            is_3d,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_names: vec!["A".into(), "B".into()],
+            species_masses: vec![1.0, 1.0],
+            species_radii: vec![1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn legend_range_cache_parity_hits_and_invalidation() {
+        let snap_2d = sample_snapshot(false);
+        let snap_3d = sample_snapshot(true);
+        let order = OrderMetrics {
+            psi4_global: 0.2,
+            psi6_global: 0.7,
+            q4_global: 0.3,
+            q6_global: 0.8,
+            per_particle_psi4: vec![0.1, 0.2, 0.3],
+            per_particle_psi6: vec![0.1, 0.9, f32::NAN],
+            per_particle_q4: vec![0.1, 0.2, 0.3],
+            per_particle_q6: vec![0.2, 1.35, 0.5],
+        };
+
+        let mut cache = LegendRangeCache::default();
+        let mut visuals = VisualSettingsState {
+            color_mode: ColorModeChoice::Type,
+            ..Default::default()
+        };
+
+        // Type and Cluster bypass cache completely without scanning.
+        assert_eq!(
+            cache.get_or_compute(&visuals, Some(&snap_2d), 1, Some(&order), 1),
+            LegendRange::Species
+        );
+        visuals.color_mode = ColorModeChoice::Cluster;
+        assert_eq!(
+            cache.get_or_compute(&visuals, Some(&snap_2d), 1, Some(&order), 1),
+            LegendRange::Discrete
+        );
+        assert_eq!(cache.recomputations, 0);
+
+        // Verify exact parity across all data-backed color modes on both 2D and 3D snapshots.
+        for (snap_gen, snap) in [(1, &snap_2d), (2, &snap_3d)] {
+            for mode in [
+                ColorModeChoice::Speed,
+                ColorModeChoice::Force,
+                ColorModeChoice::Energy,
+                ColorModeChoice::Neighbors,
+                ColorModeChoice::Order,
+            ] {
+                visuals.color_mode = mode;
+                visuals.range_lock = false;
+                let expected = reference_legend_range_uncached(&visuals, Some(snap), Some(&order));
+                let before = cache.recomputations;
+                let first = cache.get_or_compute(&visuals, Some(snap), snap_gen, Some(&order), 1);
+                let second = cache.get_or_compute(&visuals, Some(snap), snap_gen, Some(&order), 1);
+                assert_eq!(first, expected, "parity mismatch for {mode:?}");
+                assert_eq!(second, expected, "cache hit mismatch for {mode:?}");
+                assert_eq!(
+                    cache.recomputations,
+                    before + 1,
+                    "second call for {mode:?} must not rescan"
+                );
+            }
+        }
+
+        // Locking range returns Locked directly without scanning or clobbering the cache.
+        visuals.color_mode = ColorModeChoice::Order;
+        visuals.range_lock = true;
+        visuals.range_min = -1.0;
+        visuals.range_max = 2.5;
+        let before_lock = cache.recomputations;
+        assert_eq!(
+            cache.get_or_compute(&visuals, Some(&snap_3d), 2, Some(&order), 1),
+            LegendRange::Locked(-1.0, 2.5)
+        );
+        assert_eq!(cache.recomputations, before_lock);
+
+        // Unlocking hits the preserved cached entry with zero rescans.
+        visuals.range_lock = false;
+        let expected_3d_order =
+            reference_legend_range_uncached(&visuals, Some(&snap_3d), Some(&order));
+        assert_eq!(
+            cache.get_or_compute(&visuals, Some(&snap_3d), 2, Some(&order), 1),
+            expected_3d_order
+        );
+        assert_eq!(cache.recomputations, before_lock);
+
+        // Advancing order_generation invalidates Order mode.
+        let mut order2 = order.clone();
+        order2.per_particle_q6 = vec![0.1, 0.8, 0.4];
+        let res = cache.get_or_compute(&visuals, Some(&snap_3d), 2, Some(&order2), 2);
+        assert_eq!(res, LegendRange::Auto(0.0, 1.0));
+        assert_eq!(cache.recomputations, before_lock + 1);
+
+        // Advancing snapshot_generation invalidates the cache.
+        let res2 = cache.get_or_compute(&visuals, Some(&snap_2d), 3, Some(&order2), 2);
+        assert_eq!(
+            res2,
+            reference_legend_range_uncached(&visuals, Some(&snap_2d), Some(&order2))
+        );
+        assert_eq!(cache.recomputations, before_lock + 2);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_legend_range_50k_particles() {
+        let n = 50_000usize;
+        let mut snap = sample_snapshot(true);
+        snap.positions = (0..n).map(|i| [i as f32 * 0.01, 1.0, 2.0]).collect();
+        snap.unwrapped_positions = snap.positions.clone();
+        snap.velocities = (0..n)
+            .map(|i| {
+                let x = (i as f32 * 0.0013).sin();
+                let y = (i as f32 * 0.0021).cos();
+                let z = (i as f32 * 0.0007).sin();
+                [x * 3.0, y * 2.5, z * 1.5]
+            })
+            .collect();
+        snap.forces = snap.velocities.clone();
+        snap.types = vec![0; n];
+        snap.orig_ids = (0..n as u32).collect();
+        snap.potential_energies = (0..n).map(|i| -(i as f32 * 0.001)).collect();
+        snap.local_counts = (0..n).map(|i| (i % 12) as f32).collect();
+
+        let visuals = VisualSettingsState {
+            color_mode: ColorModeChoice::Speed,
+            ..VisualSettingsState::default()
+        };
+
+        let iters = 200u32;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(reference_legend_range_uncached(&visuals, Some(&snap), None));
+        }
+        let uncached_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let mut cache = LegendRangeCache::default();
+        // Warm the cache once.
+        let expected = reference_legend_range_uncached(&visuals, Some(&snap), None);
+        assert_eq!(
+            cache.get_or_compute(&visuals, Some(&snap), 1, None, 1),
+            expected
+        );
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(cache.get_or_compute(&visuals, Some(&snap), 1, None, 1));
+        }
+        let cached_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        let speedup = uncached_us / cached_us.max(1e-6);
+        println!(
+            "legend_range (50k particles): uncached={uncached_us:.2} us/frame, cached={cached_us:.4} us/frame, speedup={speedup:.1}x"
+        );
+        assert!(speedup >= 10.0, "expected >=10x speedup, got {speedup:.1}x");
     }
 }
