@@ -4,7 +4,7 @@ use hive_core::ParticleSnapshot;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::spatial::{effective_box_volume, is_finite_pos, SpatialGrid};
+use crate::spatial::{bounded_orig_id_len, effective_box_volume, is_finite_pos, SpatialGrid};
 
 /// Options controlling order-parameter calculation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -50,13 +50,7 @@ pub struct OrderMetrics {
 impl OrderMetrics {
     /// Remaps any snapshot-ordered `values` slice into persistent `orig_id`-indexed order.
     pub fn values_by_orig_id(snapshot: &ParticleSnapshot, values: &[f32]) -> Vec<f32> {
-        let max_id = snapshot
-            .orig_ids
-            .iter()
-            .copied()
-            .max()
-            .map_or(0, |m| m as usize + 1);
-        let len = max_id.max(snapshot.len());
+        let len = bounded_orig_id_len(snapshot);
         let mut out = vec![0.0f32; len];
         for (idx, &val) in values.iter().enumerate() {
             let oid = snapshot.orig_ids.get(idx).copied().unwrap_or(idx as u32) as usize;

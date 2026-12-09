@@ -136,9 +136,9 @@ fn entry(
 
 /// Everything the palette offers, in the order shown for an empty query.
 pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let other = lang.toggle();
-    let shortcut_mode = state.single_key_shortcuts;
+    let shortcut_mode = state.chrome.single_key_shortcuts;
     let both = |zh: &str, en: &str| (lang.tr(zh, en).to_string(), other.tr(zh, en).to_string());
     let group_action = lang.tr("操作", "Action");
     let group_preset = lang.tr("预设", "Preset");
@@ -150,7 +150,7 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     let group_theme = lang.tr("主题", "Theme");
     let mut out = Vec::new();
 
-    let play = if state.paused {
+    let play = if state.sim.paused {
         both("运行模拟", "Play simulation")
     } else {
         both("暂停模拟", "Pause simulation")
@@ -178,7 +178,7 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         shortcut_mode.format_hint("R"),
         e.1,
     ));
-    let e = if state.recording.is_some() {
+    let e = if state.chrome.recording.is_some() {
         both("停止录制帧序列", "Stop recording frames")
     } else {
         both("录制 PNG 帧序列", "Record PNG frame sequence")
@@ -244,10 +244,86 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
             "Camera: YZ side",
             String::new(),
         ),
+        (
+            CameraAction::OrbitStep(-1, 0),
+            "相机：向左旋转",
+            "Camera: orbit left",
+            "←".to_string(),
+        ),
+        (
+            CameraAction::OrbitStep(1, 0),
+            "相机：向右旋转",
+            "Camera: orbit right",
+            "→".to_string(),
+        ),
+        (
+            CameraAction::OrbitStep(0, 1),
+            "相机：向上旋转",
+            "Camera: orbit up",
+            "↑".to_string(),
+        ),
+        (
+            CameraAction::OrbitStep(0, -1),
+            "相机：向下旋转",
+            "Camera: orbit down",
+            "↓".to_string(),
+        ),
+        (
+            CameraAction::PanStep(-1, 0),
+            "相机：向左平移",
+            "Camera: pan left",
+            "⇧ ←".to_string(),
+        ),
+        (
+            CameraAction::PanStep(1, 0),
+            "相机：向右平移",
+            "Camera: pan right",
+            "⇧ →".to_string(),
+        ),
+        (
+            CameraAction::PanStep(0, 1),
+            "相机：向上平移",
+            "Camera: pan up",
+            "⇧ ↑".to_string(),
+        ),
+        (
+            CameraAction::PanStep(0, -1),
+            "相机：向下平移",
+            "Camera: pan down",
+            "⇧ ↓".to_string(),
+        ),
+        (
+            CameraAction::ZoomStep(1),
+            "相机：放大",
+            "Camera: zoom in",
+            shortcut_mode.format_hint("+"),
+        ),
+        (
+            CameraAction::ZoomStep(-1),
+            "相机：缩小",
+            "Camera: zoom out",
+            shortcut_mode.format_hint("-"),
+        ),
     ] {
         let e = both(zh, en);
         out.push(entry(StudioAction::Camera(cam), e.0, group_view, keys, e.1));
     }
+    let e = both("选择下一个粒子", "Select next particle");
+    out.push(entry(
+        StudioAction::CycleParticle(1),
+        e.0,
+        group_view,
+        shortcut_mode.format_hint("N"),
+        e.1 + " inspect cycle",
+    ));
+    let e = both("选择上一个粒子", "Select previous particle");
+    out.push(entry(
+        StudioAction::CycleParticle(-1),
+        e.0,
+        group_view,
+        shortcut_mode.format_hint("⇧ N"),
+        e.1 + " inspect cycle",
+    ));
     let e = both("切换自动旋转", "Toggle auto-rotate");
     out.push(entry(
         StudioAction::ToggleAutoRotate,
@@ -317,6 +393,75 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
                 ),
             ));
         }
+        for (act, zh, en, keys) in [
+            (
+                StudioAction::ResizePanel(id, 1, 0),
+                "加宽",
+                "widen",
+                "Alt →",
+            ),
+            (
+                StudioAction::ResizePanel(id, -1, 0),
+                "变窄",
+                "narrow",
+                "Alt ←",
+            ),
+            (
+                StudioAction::ResizePanel(id, 0, 1),
+                "加高",
+                "taller",
+                "Alt ↑",
+            ),
+            (
+                StudioAction::ResizePanel(id, 0, -1),
+                "变矮",
+                "shorter",
+                "Alt ↓",
+            ),
+            (
+                StudioAction::ResetPanelSize(id),
+                "重置尺寸",
+                "reset size",
+                "",
+            ),
+        ] {
+            let title = format!("{}: {}", id.label(lang == UiLang::Zh), lang.tr(zh, en));
+            let alias = format!(
+                "{} {} resize panel 调整 尺寸",
+                id.label(lang != UiLang::Zh),
+                other.tr(zh, en)
+            );
+            out.push(entry(act, title, group_layout, keys, alias));
+        }
+    }
+    for (act, zh, en, keys) in [
+        (
+            StudioAction::AdjustSplit(-1),
+            "分割比例：减小工作台占比",
+            "Split: decrease workbench share",
+            "Alt ,",
+        ),
+        (
+            StudioAction::AdjustSplit(1),
+            "分割比例：增大工作台占比",
+            "Split: increase workbench share",
+            "Alt .",
+        ),
+        (
+            StudioAction::ResetSplit,
+            "分割比例：重置 (50/50)",
+            "Split: reset (50/50)",
+            "",
+        ),
+    ] {
+        let e = both(zh, en);
+        out.push(entry(
+            act,
+            e.0,
+            group_layout,
+            keys,
+            e.1 + " divider resize 分隔",
+        ));
     }
     let e = both("外观：主题与背景", "Appearance: themes & backdrop");
     out.push(entry(
@@ -536,7 +681,7 @@ pub fn show_palette(
     if !palette.open && shown < 0.01 {
         return StudioAction::None;
     }
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let all = entries(state);
     let found = search(&all, &palette.query);
     if palette.open {
@@ -748,6 +893,22 @@ pub fn help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'st
         ("Ctrl/⌘ K".to_string(), "命令面板", "Command palette"),
         (help_key, "快捷键一览", "This sheet"),
         (mode.format_hint("F"), "相机自适应取景", "Fit camera"),
+        (
+            "← → ↑ ↓".to_string(),
+            "旋转相机（2D 下平移）",
+            "Orbit camera (pan in 2D)",
+        ),
+        ("⇧ ← → ↑ ↓".to_string(), "平移相机", "Pan camera"),
+        (
+            mode.format_pair_hint("+", "-", "   "),
+            "缩放相机",
+            "Zoom camera",
+        ),
+        (
+            mode.format_pair_hint("N", "⇧ N", "  /  "),
+            "切换下一个 / 上一个粒子",
+            "Next / previous particle",
+        ),
         (mode.format_hint("A"), "自动旋转", "Auto-rotate"),
         (
             mode.format_hint("G"),
@@ -758,6 +919,16 @@ pub fn help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'st
             mode.format_pair_hint("[", "]", "   "),
             "工作台 / 检视器面板",
             "Workbench / inspector panel",
+        ),
+        (
+            "Alt ← → ↑ ↓".to_string(),
+            "调整活动面板尺寸",
+            "Resize active panel",
+        ),
+        (
+            "Alt ,  /  .".to_string(),
+            "调整共享边缘分割比例",
+            "Adjust shared split ratio",
         ),
         (
             mode.format_hint("T"),
@@ -829,7 +1000,7 @@ pub fn show_help(
         0.0
     };
     let width = 540.0_f32.min(screen.width() - 40.0);
-    let height = 104.0 + disabled_note_h + rows.len() as f32 * 24.0;
+    let height = (104.0 + disabled_note_h + rows.len() as f32 * 24.0).min(screen.height() - 40.0);
     let rect = Rect::from_center_size(
         screen.center() + Vec2::new(0.0, (1.0 - shown) * 16.0),
         Vec2::new(width, height),
@@ -892,9 +1063,8 @@ pub fn show_help(
                 );
             }
             ui.add_space(8.0);
-            egui::Grid::new("shortcut_grid")
-                .num_columns(2)
-                .spacing([22.0, 6.0])
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for (keys, zh, en) in &rows {
                         ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
@@ -986,7 +1156,7 @@ mod tests {
                 .clone()
         };
 
-        state.single_key_shortcuts = SingleKeyShortcutMode::Enabled;
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Enabled;
         let en_entries = entries(&state);
         assert_eq!(
             key_for(&en_entries, |a| matches!(a, StudioAction::ResetSim)),
@@ -1001,7 +1171,7 @@ mod tests {
             "Ctrl O"
         );
 
-        state.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
         let alt_entries = entries(&state);
         assert_eq!(
             key_for(&alt_entries, |a| matches!(a, StudioAction::ResetSim)),
@@ -1019,7 +1189,7 @@ mod tests {
             "F1"
         );
 
-        state.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
         let dis_entries = entries(&state);
         assert_eq!(
             key_for(&dis_entries, |a| matches!(a, StudioAction::ResetSim)),
@@ -1049,6 +1219,36 @@ mod tests {
         assert!(!rows_dis.iter().any(|(k, _, _)| k.contains('?')));
         assert!(rows_dis.iter().any(|(k, _, _)| k == "F1"));
         assert!(rows_dis.iter().any(|(k, _, _)| k == "Ctrl/⌘ K"));
+    }
+
+    #[test]
+    fn palette_includes_step_camera_particle_and_panel_actions_bilingually() {
+        let preset = &builtin_presets()[0];
+        for lang in [UiLang::En, UiLang::Zh] {
+            let state =
+                StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
+            let all = entries(&state);
+            assert!(search(&all, "orbit left").iter().any(|e| matches!(
+                e.action,
+                StudioAction::Camera(CameraAction::OrbitStep(-1, 0))
+            )));
+            assert!(search(&all, "向左平移")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::PanStep(-1, 0)))));
+            assert!(search(&all, "zoom in")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::Camera(CameraAction::ZoomStep(1)))));
+            assert!(search(&all, "下一个粒子")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::CycleParticle(1))));
+            assert!(search(&all, "widen").iter().any(|e| matches!(
+                e.action,
+                StudioAction::ResizePanel(PanelId::Workbench, 1, 0)
+            )));
+            assert!(search(&all, "分割比例")
+                .iter()
+                .any(|e| matches!(e.action, StudioAction::AdjustSplit(1))));
+        }
     }
 
     #[test]
