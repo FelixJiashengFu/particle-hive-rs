@@ -1224,3 +1224,199 @@ bond_rules:
         bond_snap.local_counts[0]
     );
 }
+
+#[test]
+fn snapshot_upload_matches_cpu_and_renders_png() {
+    let yaml = find_preset("03_water_hexagonal_ice").unwrap().yaml;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut cpu = CpuSimulation::new(&cfg, 42);
+    cpu.step(60);
+    let cpu_snap = cpu.snapshot();
+    assert_eq!(cpu_snap.step, 60);
+
+    let mut gpu =
+        GpuSimulation::new_headless_from_snapshot(&cfg, &cpu_snap).expect("snapshot GPU init");
+    assert_eq!(gpu.step_count(), cpu_snap.step);
+    assert_eq!(gpu.sim_time(), cpu_snap.sim_time);
+    assert_eq!(gpu.particle_count() as usize, cpu_snap.len());
+
+    let gpu_snap = gpu.readback_snapshot();
+    assert_eq!(gpu_snap.step, cpu_snap.step);
+    assert_eq!(gpu_snap.sim_time, cpu_snap.sim_time);
+    assert_eq!(gpu_snap.len(), cpu_snap.len());
+
+    let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
+    for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+        cpu_by_orig[oid as usize] = idx;
+    }
+    for g_idx in 0..gpu_snap.len() {
+        let oid = gpu_snap.orig_ids[g_idx];
+        let c_idx = cpu_by_orig[oid as usize];
+        assert_eq!(gpu_snap.positions[g_idx], cpu_snap.positions[c_idx]);
+        assert_eq!(gpu_snap.velocities[g_idx], cpu_snap.velocities[c_idx]);
+        assert_eq!(gpu_snap.forces[g_idx], cpu_snap.forces[c_idx]);
+        assert_eq!(
+            gpu_snap.potential_energies[g_idx],
+            cpu_snap.potential_energies[c_idx]
+        );
+        assert_eq!(
+            gpu_snap.unwrapped_positions[g_idx],
+            cpu_snap.unwrapped_positions[c_idx]
+        );
+        assert_eq!(gpu_snap.types[g_idx], cpu_snap.types[c_idx]);
+    }
+
+    let mut renderer = SceneRenderer::new(gpu.device(), wgpu::TextureFormat::Rgba8Unorm);
+    let box_arr = cfg
+        .simulation
+        .size
+        .as_array(cfg.simulation.three_dimensions);
+    let mut cam = Camera3D::for_box(box_arr, cfg.simulation.three_dimensions);
+    cam.apply_preset(CameraPreset::Iso, box_arr, true);
+
+    let out_path: PathBuf = std::env::temp_dir().join("hive_gpu_test_snapshot_water.png");
+    let _ = std::fs::remove_file(&out_path);
+
+    let visual = VisualOptions {
+        color_mode: ColorMode::Type,
+        show_bonds: true,
+        show_box: true,
+        fog_strength: 0.14,
+        ..Default::default()
+    };
+    renderer
+        .render_to_png(&mut gpu, &cam, &visual, 640, 480, &out_path)
+        .expect("render_to_png from snapshot");
+
+    let img = image::open(&out_path).expect("valid PNG").to_rgba8();
+    assert_eq!(img.width(), 640);
+    assert_eq!(img.height(), 480);
+
+    let bg = visual.background_color;
+    let bg_r = (bg[0] * 255.0) as i32;
+    let bg_g = (bg[1] * 255.0) as i32;
+    let bg_b = (bg[2] * 255.0) as i32;
+    let mut non_bg_pixels = 0usize;
+    let mut bright_pixels = 0usize;
+    for p in img.pixels() {
+        let diff =
+            (p[0] as i32 - bg_r).abs() + (p[1] as i32 - bg_g).abs() + (p[2] as i32 - bg_b).abs();
+        if diff > 30 {
+            non_bg_pixels += 1;
+        }
+        if p[0] > 120 || p[1] > 120 || p[2] > 120 {
+            bright_pixels += 1;
+        }
+    }
+    assert!(
+        non_bg_pixels > 5_000 && bright_pixels > 500,
+        "Snapshot-rendered PNG appears blank/dark (non_bg={non_bg_pixels}, bright={bright_pixels})"
+    );
+    let _ = std::fs::remove_file(&out_path);
+
+    // Verify subsequent GPU stepping remains valid after snapshot load
+    gpu.step(1);
+    assert_eq!(gpu.step_count(), cpu_snap.step + 1);
+    let stepped = gpu.readback_snapshot();
+    assert_eq!(stepped.len(), cpu_snap.len());
+    assert!(stepped
+        .positions
+        .iter()
+        .all(|p| p.iter().all(|v| v.is_finite())));
+
+    // Verify zero-particle CPU snapshot renders cleanly
+    let mut empty_cfg = cfg.clone();
+    empty_cfg.simulation.count = 0;
+    let empty_cpu = CpuSimulation::new(&empty_cfg, 1);
+    let empty_snap = empty_cpu.snapshot();
+    assert!(empty_snap.is_empty());
+
+    let mut empty_gpu = GpuSimulation::new_headless_from_snapshot(&empty_cfg, &empty_snap)
+        .expect("empty snapshot GPU init");
+    let empty_path: PathBuf = std::env::temp_dir().join("hive_gpu_test_snapshot_empty.png");
+    let _ = std::fs::remove_file(&empty_path);
+    let mut empty_renderer =
+        SceneRenderer::new(empty_gpu.device(), wgpu::TextureFormat::Rgba8Unorm);
+    empty_renderer
+        .render_to_png(&mut empty_gpu, &cam, &visual, 320, 240, &empty_path)
+        .expect("render_to_png empty snapshot");
+    let empty_img = image::open(&empty_path)
+        .expect("valid empty PNG")
+        .to_rgba8();
+    assert_eq!(empty_img.width(), 320);
+    assert_eq!(empty_img.height(), 240);
+    let _ = std::fs::remove_file(&empty_path);
+}
+
+#[test]
+fn snapshot_png_export_time_independent_of_cpu_steps() {
+    let yaml = r#"
+simulation:
+  count: 64
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.6
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let box_arr = cfg
+        .simulation
+        .size
+        .as_array(cfg.simulation.three_dimensions);
+    let cam = Camera3D::for_box(box_arr, cfg.simulation.three_dimensions);
+    let vis = VisualOptions::default();
+
+    let mut cpu_short = CpuSimulation::new(&cfg, 7);
+    cpu_short.step(10);
+    let snap_short = cpu_short.snapshot();
+
+    let mut cpu_long = CpuSimulation::new(&cfg, 7);
+    cpu_long.step(400);
+    let snap_long = cpu_long.snapshot();
+
+    let out_short = std::env::temp_dir().join("hive_gpu_test_snap_short.png");
+    let out_long = std::env::temp_dir().join("hive_gpu_test_snap_long.png");
+    let _ = std::fs::remove_file(&out_short);
+    let _ = std::fs::remove_file(&out_long);
+
+    let t0 = std::time::Instant::now();
+    let mut gpu_short =
+        GpuSimulation::new_headless_from_snapshot(&cfg, &snap_short).expect("short snapshot init");
+    let mut renderer_short =
+        SceneRenderer::new(gpu_short.device(), wgpu::TextureFormat::Rgba8Unorm);
+    renderer_short
+        .render_to_png(&mut gpu_short, &cam, &vis, 256, 256, &out_short)
+        .expect("short render");
+    let short_dur = t0.elapsed();
+    assert_eq!(gpu_short.step_count(), 10);
+
+    let t1 = std::time::Instant::now();
+    let mut gpu_long =
+        GpuSimulation::new_headless_from_snapshot(&cfg, &snap_long).expect("long snapshot init");
+    let mut renderer_long = SceneRenderer::new(gpu_long.device(), wgpu::TextureFormat::Rgba8Unorm);
+    renderer_long
+        .render_to_png(&mut gpu_long, &cam, &vis, 256, 256, &out_long)
+        .expect("long render");
+    let long_dur = t1.elapsed();
+    assert_eq!(gpu_long.step_count(), 400);
+
+    let _ = std::fs::remove_file(&out_short);
+    let _ = std::fs::remove_file(&out_long);
+
+    // 40x more CPU steps should not cause a proportional jump in snapshot upload + PNG export time.
+    assert!(
+        long_dur < short_dur * 5 + std::time::Duration::from_secs(2),
+        "PNG export time grew unexpectedly with CPU steps: short={short_dur:?}, long={long_dur:?}"
+    );
+}

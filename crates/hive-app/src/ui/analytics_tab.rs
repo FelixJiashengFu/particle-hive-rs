@@ -347,7 +347,7 @@ pub fn show_analytics_tab(
     cache: &AnalyticsCache,
 ) -> AnalyticsAction {
     let mut action = AnalyticsAction::None;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     // Quick jumps: the tab is long.
     ui.horizontal_wrapped(|ui| {
@@ -721,7 +721,7 @@ pub fn show_analytics_tab(
             card_frame(false).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(ord) = &cache.order {
-                    if state.effective_config.simulation.three_dimensions {
+                    if state.sim.effective_config.simulation.three_dimensions {
                         let txt = match lang {
                             UiLang::Zh => {
                                 format!(
@@ -786,7 +786,7 @@ pub fn show_analytics_tab(
                 }
             });
 
-            let is_3d = state.effective_config.simulation.three_dimensions;
+            let is_3d = state.sim.effective_config.simulation.three_dimensions;
             let fit = diffusion_fit_with_origin(
                 cache.msd_tracker.history(),
                 is_3d,
@@ -891,6 +891,7 @@ pub fn show_analytics_tab(
             let selected_label = match state.analytics.dbscan_species {
                 None => lang.tr("全部物种", "ALL Species").to_string(),
                 Some(idx) => state
+                    .sim
                     .effective_config
                     .particles
                     .get(idx)
@@ -908,7 +909,7 @@ pub fn show_analytics_tab(
                             None,
                             lang.tr("全部物种", "ALL Species"),
                         );
-                        for (idx, sp) in state.effective_config.particles.iter().enumerate() {
+                        for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
                             ui.selectable_value(
                                 &mut state.analytics.dbscan_species,
                                 Some(idx),
@@ -1011,8 +1012,8 @@ pub fn show_analytics_tab(
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
 /// spreads and drifts, the heat capacity and the number of independent samples.
 fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(lang.tr("统计摘要 · 舍弃前", "Statistics · discard first"))
@@ -1029,7 +1030,8 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
             "The first part is treated as equilibration and left out",
         ));
     });
-    let (ensemble, canonical) = ensemble_of(&state.effective_config, state.annealing_enabled);
+    let (ensemble, canonical) =
+        ensemble_of(&state.sim.effective_config, state.sim.annealing_enabled);
     let Some(sum) = thermo_summary(
         cache.thermo_history.points(),
         cache.n_particles.max(1),
@@ -1176,7 +1178,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
 
 /// `S(q)` from `g(r)`, with its main peak.
 fn structure_section(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     section_header(
         ui,
         lang.tr("6. 静态结构因子 S(q)", "6. Static structure factor S(q)"),
@@ -1228,8 +1230,8 @@ fn density_section(
     cache: &AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
     section_header(ui, lang.tr("7. 密度剖面 ρ(x)", "7. Density profile ρ(x)"));
     ui.horizontal(|ui| {
         ui.label(

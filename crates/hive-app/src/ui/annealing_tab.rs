@@ -13,7 +13,7 @@ use crate::ui::theme::{
 /// Returns `true` if the annealing schedule or enable toggle was modified.
 pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u64) -> bool {
     let mut changed = false;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     section_header(
         ui,
@@ -23,7 +23,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
     ui.horizontal(|ui| {
         if ui
             .checkbox(
-                &mut state.annealing_enabled,
+                &mut state.sim.annealing_enabled,
                 lang.tr("启用退火调度", "Enable annealing schedule"),
             )
             .changed()
@@ -32,27 +32,35 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(lang.tr("+ 新增阶段", "+ Add Stage")).clicked() {
-                let idx = state.base_config.annealing.len() + 1;
-                state.base_config.annealing.push(AnnealStage {
+                let idx = state.sim.base_config.annealing.len() + 1;
+                state.sim.base_config.annealing.push(AnnealStage {
                     name: match lang {
                         UiLang::Zh => format!("阶段 {idx}"),
                         UiLang::En => format!("Stage {idx}"),
                     },
                     duration_steps: 500,
-                    start_target_v2: state.effective_config.simulation.target_velocity.max(1.0),
+                    start_target_v2: state
+                        .sim
+                        .effective_config
+                        .simulation
+                        .target_velocity
+                        .max(1.0),
                     end_target_v2: 1.5,
                     strength: 3.0,
                     enabled: true,
                 });
-                state.annealing_enabled = true;
+                state.sim.annealing_enabled = true;
                 changed = true;
             }
         });
     });
 
     // Live Annealing Status Banner
-    let active_info = if state.annealing_enabled {
-        state.effective_config.anneal_target_at_step(current_step)
+    let active_info = if state.sim.annealing_enabled {
+        state
+            .sim
+            .effective_config
+            .anneal_target_at_step(current_step)
     } else {
         None
     };
@@ -61,6 +69,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         ui.set_width(ui.available_width());
         if let Some((target_v2, strength, stage_idx, frac)) = active_info {
             let stage_name = state
+                .sim
                 .effective_config
                 .annealing
                 .get(stage_idx)
@@ -108,7 +117,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                     amber_dim(),
                 );
                 ui.label(
-                    RichText::new(if state.base_config.annealing.is_empty() {
+                    RichText::new(if state.sim.base_config.annealing.is_empty() {
                         lang.tr("未定义退火阶段", "No annealing stages defined")
                     } else {
                         lang.tr("退火调度已暂停或关闭", "Schedule paused or disabled")
@@ -128,7 +137,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
     ScrollArea::vertical()
         .id_salt("annealing_scroll")
         .show(ui, |ui| {
-            for (idx, stage) in state.base_config.annealing.iter_mut().enumerate() {
+            for (idx, stage) in state.sim.base_config.annealing.iter_mut().enumerate() {
                 let is_curr = active_idx == Some(idx);
                 card_frame(is_curr).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -228,7 +237,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         });
 
     if let Some(idx) = remove_idx {
-        state.base_config.annealing.remove(idx);
+        state.sim.base_config.annealing.remove(idx);
         changed = true;
     }
 
@@ -272,7 +281,7 @@ mod tests {
         let mut state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En)
                 .unwrap();
-        state.base_config.annealing = vec![
+        state.sim.base_config.annealing = vec![
             AnnealStage {
                 name: "Cool down".into(),
                 duration_steps: 500,
@@ -321,7 +330,7 @@ mod tests {
         assert_eq!(cb2.toggled(), Some(egui::accesskit::Toggled::False));
 
         // Verify Chinese localization as well.
-        state.lang = UiLang::Zh;
+        state.chrome.lang = UiLang::Zh;
         let mut zh_out = ctx.run_ui(Default::default(), |ui| {
             let _ = show_annealing_tab(ui, &mut state, 0);
         });
