@@ -2,7 +2,7 @@
 
 use hive_core::PresetInfo;
 
-use crate::app_state::InteractiveTool;
+use crate::app_state::{InteractiveTool, SingleKeyShortcutMode};
 use crate::cli::ColorModeChoice;
 use crate::ui::panels::{DockSide, LayoutPreset, PanelId};
 use crate::ui::themes::ThemePreset;
@@ -50,6 +50,8 @@ pub enum StudioAction {
     OpenPalette,
     ToggleHelp,
     ToggleTransparency,
+    SetSingleKeyShortcutMode(SingleKeyShortcutMode),
+    CycleSingleKeyShortcutMode,
     SetColorMode(ColorModeChoice),
     /// Open the inspector on its Appearance tab.
     OpenAppearance,

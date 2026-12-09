@@ -15,6 +15,68 @@ use crate::ui::panels::PanelPrefs;
 use crate::ui::themes::{AppearanceState, ThemeGroup};
 use crate::ui::toasts::{push_toast, Toast, ToastKind, ToastPrefs};
 
+/// Controls how the 18 single-character global shortcuts behave (WCAG 2.2 SC 2.1.4 / G217).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SingleKeyShortcutMode {
+    /// Single-character shortcuts work without modifier keys (default).
+    #[default]
+    Enabled,
+    /// Single-character shortcuts require holding `Alt`.
+    RequireAlt,
+    /// Single-character shortcuts are turned off; modifier/function commands stay active.
+    Disabled,
+}
+
+impl SingleKeyShortcutMode {
+    pub const ALL: [Self; 3] = [Self::Enabled, Self::RequireAlt, Self::Disabled];
+
+    pub fn label(self, lang: UiLang) -> &'static str {
+        match self {
+            Self::Enabled => lang.tr("启用", "Enabled"),
+            Self::RequireAlt => lang.tr("需要 Alt", "Require Alt"),
+            Self::Disabled => lang.tr("禁用", "Disabled"),
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::Enabled => Self::RequireAlt,
+            Self::RequireAlt => Self::Disabled,
+            Self::Disabled => Self::Enabled,
+        }
+    }
+
+    /// Formats a single-character shortcut hint for badges and shortcut sheets.
+    /// Returns an empty string when single-key shortcuts are disabled.
+    pub fn format_hint(self, key: &str) -> String {
+        match self {
+            Self::Enabled => key.to_string(),
+            Self::RequireAlt => format!("Alt+{key}"),
+            Self::Disabled => String::new(),
+        }
+    }
+
+    /// Formats a pair/range of single-character shortcuts (e.g. `1` – `8` or `[`   `]`).
+    pub fn format_pair_hint(self, first: &str, second: &str, sep: &str) -> String {
+        match self {
+            Self::Enabled => format!("{first}{sep}{second}"),
+            Self::RequireAlt => format!("Alt+{first}{sep}Alt+{second}"),
+            Self::Disabled => String::new(),
+        }
+    }
+
+    /// Appends a formatted single-key hint to a tooltip label, or omits it when disabled.
+    pub fn format_tooltip(self, label: &str, key: &str) -> String {
+        let hint = self.format_hint(key);
+        if hint.is_empty() {
+            label.to_string()
+        } else {
+            format!("{label} ({hint})")
+        }
+    }
+}
+
 /// Active tab in the left studio sidebar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftTab {
@@ -260,6 +322,7 @@ pub struct UiChromeState {
     /// Keep the camera centred on the selected particle.
     pub follow_selected: bool,
     pub help_open: bool,
+    pub single_key_shortcuts: SingleKeyShortcutMode,
     pub glass: GlassPrefs,
     pub recording: Option<RecordingState>,
     pub toasts: Vec<Toast>,
@@ -378,6 +441,7 @@ impl StudioState {
                 auto_rotate_speed: 12.0,
                 follow_selected: false,
                 help_open: false,
+                single_key_shortcuts: SingleKeyShortcutMode::default(),
                 glass: GlassPrefs::default(),
                 recording: None,
                 toasts: Vec::new(),
@@ -493,6 +557,7 @@ impl StudioState {
         next.timing.target_fps = self.timing.target_fps;
         next.chrome.auto_rotate = self.chrome.auto_rotate;
         next.chrome.auto_rotate_speed = self.chrome.auto_rotate_speed;
+        next.chrome.single_key_shortcuts = self.chrome.single_key_shortcuts;
         next.chrome.glass = self.chrome.glass;
         next.chrome.recording = self.chrome.recording.clone();
         next.chrome.toasts = self.chrome.toasts.clone();
@@ -583,6 +648,7 @@ pub struct UiPrefs {
     pub auto_rotate_speed: f32,
     pub fps_calibration: bool,
     pub target_fps: f32,
+    pub single_key_shortcuts: SingleKeyShortcutMode,
 }
 
 impl Default for UiPrefs {
@@ -604,6 +670,7 @@ impl Default for UiPrefs {
             auto_rotate_speed: 12.0,
             fps_calibration: false,
             target_fps: 60.0,
+            single_key_shortcuts: SingleKeyShortcutMode::default(),
         }
     }
 }
@@ -646,6 +713,7 @@ impl UiPrefs {
             auto_rotate_speed: state.chrome.auto_rotate_speed,
             fps_calibration: state.timing.fps_calibration,
             target_fps: state.timing.target_fps,
+            single_key_shortcuts: state.chrome.single_key_shortcuts,
         }
     }
 
@@ -689,6 +757,7 @@ impl UiPrefs {
         state.chrome.auto_rotate_speed = finite(self.auto_rotate_speed, -120.0, 120.0, 12.0);
         state.timing.fps_calibration = self.fps_calibration;
         state.timing.target_fps = finite(self.target_fps, 24.0, 144.0, 60.0);
+        state.chrome.single_key_shortcuts = self.single_key_shortcuts;
     }
 }
 
@@ -765,6 +834,7 @@ mod tests {
         state.chrome.right_tab = RightTab::Appearance;
         state.visuals.colormap = ColormapChoice::Turbo;
         state.chrome.glass.frost = 0.5;
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::RequireAlt;
         state.chrome.toast_prefs = ToastPrefs {
             auto_dismiss: false,
             persist_errors: false,
@@ -775,6 +845,7 @@ mod tests {
         let back: UiPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back, prefs);
         assert_eq!(back.saved_lang(), Some(UiLang::Zh));
+        assert_eq!(back.single_key_shortcuts, SingleKeyShortcutMode::RequireAlt);
 
         let mut fresh = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
         back.apply_to(&mut fresh);
@@ -787,7 +858,20 @@ mod tests {
         assert!(!fresh.appearance.is_dark());
         assert_eq!(fresh.chrome.right_tab, RightTab::Appearance);
         assert_eq!(fresh.visuals.colormap, ColormapChoice::Turbo);
+        assert_eq!(
+            fresh.chrome.single_key_shortcuts,
+            SingleKeyShortcutMode::RequireAlt
+        );
         assert_eq!(fresh.chrome.toast_prefs, state.chrome.toast_prefs);
+
+        // Disabled mode also round-trips cleanly.
+        state.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
+        let disabled_json = serde_json::to_string(&UiPrefs::from_state(&state)).unwrap();
+        let disabled_back: UiPrefs = serde_json::from_str(&disabled_json).unwrap();
+        assert_eq!(
+            disabled_back.single_key_shortcuts,
+            SingleKeyShortcutMode::Disabled
+        );
 
         // Missing fields fall back to defaults; nonsense is clamped.
         let partial: UiPrefs =
@@ -804,6 +888,11 @@ mod tests {
         );
         assert_eq!(fresh.appearance.theme_id, "studio_navy");
         assert_eq!(fresh.visuals.sphere_scale, 0.2);
+        assert_eq!(
+            fresh.chrome.single_key_shortcuts,
+            SingleKeyShortcutMode::Enabled,
+            "legacy JSON without single_key_shortcuts defaults to Enabled"
+        );
         assert_eq!(fresh.chrome.toast_prefs, ToastPrefs::default());
         assert_eq!(UiPrefs::default().saved_lang(), None);
 
@@ -827,15 +916,66 @@ mod tests {
         let mut old = StudioState::from_yaml(a.yaml, None, None, 1, UiLang::En).unwrap();
         old.chrome.panels.workbench.width = 300.0;
         old.appearance.theme_id = "linen".into();
+        old.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
         old.set_status("hello", false);
         old.chrome.toast_prefs.timeout_scale = 5.0;
         let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
         old.carry_interface_to(&mut next);
         assert_eq!(next.chrome.panels.workbench.width, 300.0);
         assert_eq!(next.appearance.theme_id, "linen");
+        assert_eq!(
+            next.chrome.single_key_shortcuts,
+            SingleKeyShortcutMode::Disabled
+        );
         assert_eq!(next.chrome.toasts.len(), 1);
         assert_eq!(next.chrome.toast_prefs.timeout_scale, 5.0);
         assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
+    }
+
+    #[test]
+    fn single_key_shortcut_mode_formatting_and_cycle() {
+        assert_eq!(
+            SingleKeyShortcutMode::Enabled.cycle(),
+            SingleKeyShortcutMode::RequireAlt
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::RequireAlt.cycle(),
+            SingleKeyShortcutMode::Disabled
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::Disabled.cycle(),
+            SingleKeyShortcutMode::Enabled
+        );
+
+        assert_eq!(SingleKeyShortcutMode::Enabled.format_hint("R"), "R");
+        assert_eq!(SingleKeyShortcutMode::RequireAlt.format_hint("R"), "Alt+R");
+        assert_eq!(SingleKeyShortcutMode::Disabled.format_hint("R"), "");
+
+        assert_eq!(
+            SingleKeyShortcutMode::Enabled.format_pair_hint("1", "8", " – "),
+            "1 – 8"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::RequireAlt.format_pair_hint("1", "8", " – "),
+            "Alt+1 – Alt+8"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::Disabled.format_pair_hint("1", "8", " – "),
+            ""
+        );
+
+        assert_eq!(
+            SingleKeyShortcutMode::Enabled.format_tooltip("Reset simulation", "R"),
+            "Reset simulation (R)"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::RequireAlt.format_tooltip("Reset simulation", "R"),
+            "Reset simulation (Alt+R)"
+        );
+        assert_eq!(
+            SingleKeyShortcutMode::Disabled.format_tooltip("Reset simulation", "R"),
+            "Reset simulation"
+        );
     }
 
     #[test]

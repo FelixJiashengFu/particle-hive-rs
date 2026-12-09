@@ -8,7 +8,7 @@ use egui::{
 };
 use hive_gpu::BackdropPattern;
 
-use crate::app_state::StudioState;
+use crate::app_state::{SingleKeyShortcutMode, StudioState};
 use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
@@ -713,6 +713,20 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
     {
         state.chrome.glass.motion = !reduce_motion;
     }
+    row(ui, lang.tr("单键快捷键", "Single-key"), |ui| {
+        let tip = lang.tr(
+            "控制单字符全局快捷键（避免语音输入或误触触发）；Ctrl/⌘+K、F1、Esc 始终可用",
+            "Controls single-character global shortcuts (prevents accidental or speech-input triggers); Ctrl/⌘+K, F1 and Esc always stay active",
+        );
+        for mode in SingleKeyShortcutMode::ALL {
+            ui.selectable_value(
+                &mut state.chrome.single_key_shortcuts,
+                mode,
+                mode.label(lang),
+            )
+            .on_hover_text(tip);
+        }
+    });
     ui.add_enabled_ui(state.chrome.glass.transparency, |ui| {
         row(ui, lang.tr("磨砂", "Frost"), |ui| {
             ui.add(Slider::new(&mut state.chrome.glass.frost, 0.0..=2.5));

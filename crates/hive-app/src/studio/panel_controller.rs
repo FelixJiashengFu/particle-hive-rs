@@ -252,6 +252,7 @@ impl PanelController {
             ctx,
             layout.screen,
             &mut state.chrome.help_open,
+            &mut state.chrome.single_key_shortcuts,
             help_focus,
             lang,
         );
