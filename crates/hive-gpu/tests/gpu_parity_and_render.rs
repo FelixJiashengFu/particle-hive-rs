@@ -1854,3 +1854,79 @@ interactions:
         "PNG export time grew unexpectedly with CPU steps: short={short_dur:?}, long={long_dur:?}"
     );
 }
+
+#[test]
+fn ensure_local_count_populates_neighbors_for_pure_lennard_jones() {
+    let yaml = r#"
+simulation:
+  count: 48
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+    let cfg = parse_yaml_config(yaml).expect("valid LJ yaml");
+    assert!(
+        !cfg.requires_local_count(),
+        "pure Lennard-Jones should not require local_count during physics steps"
+    );
+
+    let mut gpu = GpuSimulation::new_headless(&cfg, 7).expect("GPU headless init");
+    let before = gpu.readback_snapshot();
+    assert!(
+        before.local_counts.iter().all(|&c| c == 0.0),
+        "before ensure_local_count, pure LJ local_counts should remain 0.0"
+    );
+
+    gpu.ensure_local_count();
+    let after = gpu.readback_snapshot();
+    assert!(
+        after
+            .local_counts
+            .iter()
+            .all(|&c| c.is_finite() && c >= 0.0),
+        "all local_counts must be finite and non-negative"
+    );
+    assert!(
+        after.local_counts.iter().any(|&c| c > 0.0),
+        "ensure_local_count should populate non-zero neighbour counts for packed LJ particles"
+    );
+
+    // Calling again while fresh should be a no-op and preserve counts.
+    gpu.ensure_local_count();
+    let again = gpu.readback_snapshot();
+    assert_eq!(after.local_counts, again.local_counts);
+
+    // Spawning a particle while paused sets grid_dirty = true and local_count_fresh = false.
+    let anchor = after.positions[0];
+    gpu.spawn_particle(0, [anchor[0] + 0.8, anchor[1], 0.0], [0.0, 0.0, 0.0]);
+    gpu.ensure_local_count();
+    let spawned = gpu.readback_snapshot();
+    assert_eq!(spawned.len(), 49);
+    assert!(
+        spawned
+            .local_counts
+            .iter()
+            .all(|&c| c.is_finite() && c >= 0.0),
+        "spawned snapshot local_counts must be finite"
+    );
+    assert!(
+        spawned.local_counts.last().copied().unwrap_or(0.0) > 0.0,
+        "newly spawned particle near an existing particle should have non-zero neighbour count"
+    );
+
+    // Empty simulation must safely skip ensure_local_count without invalid workgroups.
+    let mut empty_cfg = cfg;
+    empty_cfg.simulation.count = 0;
+    let mut empty_gpu = GpuSimulation::new_headless(&empty_cfg, 7).expect("empty GPU init");
+    empty_gpu.ensure_local_count();
+    assert_eq!(empty_gpu.readback_snapshot().len(), 0);
+}

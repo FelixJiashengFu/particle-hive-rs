@@ -291,6 +291,8 @@ impl ViewportController {
                     state.tool.selected_orig_id = picked;
                     if let Some(oid) = picked {
                         analytics.request_particle_readback(state, sim, oid);
+                        let targets = analytics.picked_targets(state);
+                        analytics.dispatch_targeted(state, sim, targets);
                     }
                 }
             }

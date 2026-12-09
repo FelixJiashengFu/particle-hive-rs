@@ -107,7 +107,14 @@ pub trait SimulationBackend {
     fn step_count(&self) -> Result<u64, SimLockError>;
     fn telemetry_counters(&self) -> Result<(u64, f64, usize), SimLockError>;
     fn step(&self, passes: u32) -> Result<(), SimLockError>;
-    fn step_once_with_snapshot(&self) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError>;
+    /// Steps once and reads back stats and a snapshot; with `with_local_count` the smooth
+    /// neighbour counts are computed first so the inspector shows them while paused.
+    fn step_once_with_snapshot(
+        &self,
+        with_local_count: bool,
+    ) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError>;
+    /// Computes per-particle neighbour counts on demand if they are stale.
+    fn ensure_local_count(&self) -> Result<(), SimLockError>;
     fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError>;
     fn set_brush(&self, brush: BrushState) -> Result<(), SimLockError>;
     fn reload_config(
@@ -163,11 +170,22 @@ impl SimulationBackend for GpuSimHandle {
         self.with_sim("step", |sim| sim.step(passes))
     }
 
-    fn step_once_with_snapshot(&self) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
+    fn step_once_with_snapshot(
+        &self,
+        with_local_count: bool,
+    ) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
         self.with_sim("step_once", |sim| {
             sim.step(1);
-            (sim.readback_stats(), sim.readback_snapshot())
+            let stats = sim.readback_stats();
+            if with_local_count {
+                sim.ensure_local_count();
+            }
+            (stats, sim.readback_snapshot())
         })
+    }
+
+    fn ensure_local_count(&self) -> Result<(), SimLockError> {
+        self.with_sim("ensure_local_count", |sim| sim.ensure_local_count())
     }
 
     fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError> {
@@ -422,7 +440,14 @@ pub mod mock {
             Ok(())
         }
 
-        fn step_once_with_snapshot(&self) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
+        fn ensure_local_count(&self) -> Result<(), SimLockError> {
+            Ok(())
+        }
+
+        fn step_once_with_snapshot(
+            &self,
+            _with_local_count: bool,
+        ) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
             self.step(1)?;
             let stats = self.inner.lock().unwrap().stats;
             let snap = self.readback_snapshot()?;

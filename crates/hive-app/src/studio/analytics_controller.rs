@@ -15,7 +15,7 @@ use crate::analytics_worker::{
 use crate::app_state::{RightTab, StudioState};
 use crate::cli::ColorModeChoice;
 use crate::studio::sim_backend::SimulationBackend;
-use crate::ui::analytics_tab::{AnalyticsAction, AnalyticsCache};
+use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
 use crate::ui::dock::Telemetry;
 use crate::ui::visuals_tab::LegendRange;
 
@@ -52,9 +52,6 @@ pub fn periodic_readback_plan(
     }
 }
 
-/// Particle count cap for automatic / distribution-refresh heavy analytics (RDF, order).
-pub const HEAVY_ANALYTICS_PARTICLE_CAP: usize = 12_000;
-
 /// Owns cached simulation snapshots, thermo/MSD/RDF/order/DBSCAN analytics, the background
 /// analytics worker, the slider debouncer, the live inspected particle, and poll timers.
 pub struct AnalyticsController {
@@ -75,35 +72,7 @@ pub struct AnalyticsController {
 impl AnalyticsController {
     pub fn new(state: &StudioState, snap: ParticleSnapshot, stats: GpuStatsOut) -> Self {
         let mut cache = AnalyticsCache::new();
-        cache.push_thermo(compute_thermo(
-            &snap,
-            &state.sim.effective_config,
-            stats.sum_virial,
-        ));
-        cache.reset_msd(&snap);
-        cache.velocity_hist = Some(compute_velocity_histogram(
-            &snap,
-            state.analytics.velocity_bins,
-        ));
-        cache.n_particles = snap.len();
-        cache.set_density(
-            &snap,
-            state.analytics.density_axis,
-            state.analytics.density_bins,
-        );
-        if state.sim.effective_config.simulation.count <= 8000 {
-            let rdf = compute_rdf(
-                &snap,
-                &state.sim.effective_config,
-                state.analytics.rdf_r_max,
-                state.analytics.rdf_bins,
-            );
-            cache.set_rdf(rdf, &snap);
-            if state.analytics.auto_order {
-                let ord = compute_order_metrics(&snap, None);
-                cache.set_order(ord, &snap);
-            }
-        }
+        populate_initial_analytics(&mut cache, state, &snap, stats);
         Self {
             cache,
             worker: AnalyticsWorker::new(),
@@ -138,23 +107,7 @@ impl AnalyticsController {
     ) {
         self.inspected_particle = None;
         self.distribution_debouncer.clear();
-        self.cache.clear_all();
-        self.cache.push_thermo(compute_thermo(
-            &snap,
-            &state.sim.effective_config,
-            stats.sum_virial,
-        ));
-        self.cache.reset_msd(&snap);
-        self.cache.velocity_hist = Some(compute_velocity_histogram(
-            &snap,
-            state.analytics.velocity_bins.max(8),
-        ));
-        self.cache.n_particles = snap.len();
-        self.cache.set_density(
-            &snap,
-            state.analytics.density_axis,
-            state.analytics.density_bins,
-        );
+        populate_initial_analytics(&mut self.cache, state, &snap, stats);
         self.last_stats = stats;
         self.worker
             .reset_for_generation(generation, Arc::clone(&snap));
@@ -445,6 +398,36 @@ impl AnalyticsController {
         false
     }
 
+    /// What a single (paused) step refreshes: distributions, and order / auto-DBSCAN when
+    /// shown, with RDF and order skipped above the heavy-analytics limit.
+    pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
+        let options = Self::build_analytics_options(state);
+        let within_limit = !heavy_analytics_paused(n_particles);
+        TargetedFlags {
+            velocity: options.analytics_visible,
+            rdf: options.analytics_visible && within_limit,
+            density: options.analytics_visible,
+            order: options.need_order && within_limit,
+            clusters: options.dbscan_auto && options.analytics_visible,
+        }
+    }
+
+    /// What picking a particle refreshes: order (within the limit) and auto-DBSCAN clusters,
+    /// when missing or stale for the cached snapshot (always stale while paused).
+    pub fn picked_targets(&self, state: &StudioState) -> TargetedFlags {
+        let Some(snap) = &self.cached_snapshot else {
+            return TargetedFlags::default();
+        };
+        let stale = state.sim.paused
+            || self.cache.last_sample_step != snap.step
+            || self.cache.order_orig_ids != snap.orig_ids;
+        TargetedFlags {
+            order: !heavy_analytics_paused(snap.len()) && (self.cache.order.is_none() || stale),
+            clusters: state.analytics.dbscan_auto && (self.cache.clusters.is_none() || stale),
+            ..Default::default()
+        }
+    }
+
     /// Requests a live single-particle readback for the inspector, if one can be queued.
     pub fn request_particle_readback(
         &mut self,
@@ -452,6 +435,12 @@ impl AnalyticsController {
         sim: &dyn SimulationBackend,
         orig_id: u32,
     ) {
+        // Neighbour counts are only computed when a colour mode needs them; the inspector
+        // shows them too, so refresh them on demand for the selected particle.
+        if let Err(err) = sim.ensure_local_count() {
+            sim.report_lock_error(state, &err);
+            return;
+        }
         match sim.request_particle_readback(orig_id) {
             Ok(true) => self.last_inspect_poll = Instant::now(),
             Ok(false) => {}
@@ -518,6 +507,46 @@ impl AnalyticsController {
     }
 }
 
+/// Initial analytics for a fresh simulation: thermo, MSD origin, velocity histogram, density
+/// and, within the heavy-analytics limit, RDF and (with auto order) order parameters.
+fn populate_initial_analytics(
+    cache: &mut AnalyticsCache,
+    state: &StudioState,
+    snap: &ParticleSnapshot,
+    stats: GpuStatsOut,
+) {
+    cache.clear_all();
+    cache.push_thermo(compute_thermo(
+        snap,
+        &state.sim.effective_config,
+        stats.sum_virial,
+    ));
+    cache.reset_msd(snap);
+    cache.velocity_hist = Some(compute_velocity_histogram(
+        snap,
+        state.analytics.velocity_bins.max(8),
+    ));
+    cache.n_particles = snap.len();
+    cache.set_density(
+        snap,
+        state.analytics.density_axis,
+        state.analytics.density_bins,
+    );
+    if !heavy_analytics_paused(snap.len()) {
+        let rdf = compute_rdf(
+            snap,
+            &state.sim.effective_config,
+            state.analytics.rdf_r_max,
+            state.analytics.rdf_bins,
+        );
+        cache.set_rdf(rdf, snap);
+        if state.analytics.auto_order && state.visuals.color_mode != ColorModeChoice::Order {
+            let ord = compute_order_metrics(snap, None);
+            cache.set_order(ord, snap);
+        }
+    }
+}
+
 /// Folds finite `(min, max)` directly over an iterator without intermediate allocations.
 fn finite_min_max(values: impl IntoIterator<Item = f32>) -> Option<(f32, f32)> {
     let (lo, hi) = values
@@ -549,6 +578,64 @@ mod tests {
     use crate::studio::sim_backend::mock::MockSimBackend;
     use crate::ui::i18n::UiLang;
     use hive_core::builtin_presets;
+
+    #[test]
+    fn initial_analytics_populate_rdf_and_order_within_limit_and_skip_above() {
+        use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.analytics.auto_order = true;
+        state.visuals.color_mode = ColorModeChoice::Speed;
+
+        let small = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 0);
+        let ctrl = AnalyticsController::new(&state, small, GpuStatsOut::default());
+        assert!(ctrl.cache.rdf.is_some());
+        assert!(ctrl.cache.order.is_some());
+
+        let large = MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            HEAVY_ANALYTICS_LIMIT + 1,
+            0,
+        );
+        let ctrl = AnalyticsController::new(&state, large, GpuStatsOut::default());
+        assert_eq!(ctrl.cache.n_particles, HEAVY_ANALYTICS_LIMIT + 1);
+        assert!(
+            ctrl.cache.rdf.is_none(),
+            "automatic RDF is skipped above the limit"
+        );
+        assert!(
+            ctrl.cache.order.is_none(),
+            "automatic order is skipped above the limit"
+        );
+    }
+
+    #[test]
+    fn step_and_pick_refresh_targets_respect_visibility_and_limit() {
+        use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = RightTab::Analytics;
+        state.analytics.auto_order = true;
+        state.analytics.dbscan_auto = true;
+
+        let t = AnalyticsController::step_refresh_targets(&state, 25);
+        assert!(t.velocity && t.rdf && t.density && t.order && t.clusters);
+        let t = AnalyticsController::step_refresh_targets(&state, HEAVY_ANALYTICS_LIMIT + 1);
+        assert!(t.velocity && t.density && t.clusters);
+        assert!(!t.rdf && !t.order);
+
+        state.sim.paused = true;
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 5);
+        let ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let t = ctrl.picked_targets(&state);
+        assert!(
+            t.order && t.clusters,
+            "paused picking refreshes order and clusters"
+        );
+    }
 
     #[test]
     fn finite_min_max_handles_finite_non_finite_and_empty() {

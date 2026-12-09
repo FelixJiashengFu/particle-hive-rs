@@ -15,6 +15,42 @@ use crate::ui::theme::{
     pill_badge, rose, section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
 
+/// Particle count above which automatic heavy analytics (RDF, S(q), order parameters) are paused
+/// to avoid UI stalls; users can still trigger them manually.
+pub const HEAVY_ANALYTICS_LIMIT: usize = 12_000;
+
+/// Returns `true` when automatic heavy analytics (RDF, S(q), order parameters) are paused for the
+/// current particle count.
+pub fn heavy_analytics_paused(n_particles: usize) -> bool {
+    n_particles > HEAVY_ANALYTICS_LIMIT
+}
+
+fn heavy_analytics_notice_text(
+    lang: UiLang,
+    metric_zh: &str,
+    metric_en: &str,
+    hint_zh: &str,
+    hint_en: &str,
+) -> String {
+    let zh = format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_zh}；{hint_zh}");
+    let en = format!(
+        "Automatic {metric_en} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_en}"
+    );
+    lang.tr(&zh, &en).to_string()
+}
+
+fn show_heavy_analytics_notice(
+    ui: &mut Ui,
+    lang: UiLang,
+    metric_zh: &str,
+    metric_en: &str,
+    hint_zh: &str,
+    hint_en: &str,
+) {
+    let text = heavy_analytics_notice_text(lang, metric_zh, metric_en, hint_zh, hint_en);
+    ui.label(RichText::new(text).size(10.5).color(amber()));
+}
+
 type RobustRangeKey = (u64, u8);
 type ThermoSummaryKey = (u64, usize, bool, Ensemble, u64);
 type DiffusionFitKey = (u64, bool, u64);
@@ -771,6 +807,30 @@ fn rdf_section(
             lang.tr("显示分对曲线", "Per-pair"),
         );
     });
+    ui.horizontal(|ui| {
+        if compact_button(ui, lang.tr("计算 g(r)", "Compute g(r)"))
+            .on_hover_text(lang.tr(
+                "手动刷新径向分布函数 g(r) 与静态结构因子 S(q)",
+                "Manually refresh radial distribution g(r) and structure factor S(q)",
+            ))
+            .clicked()
+        {
+            *action = AnalyticsAction::RefreshDistribution {
+                target: DistributionTarget::Rdf,
+                debounced: false,
+            };
+        }
+    });
+    if heavy_analytics_paused(cache.n_particles) {
+        show_heavy_analytics_notice(
+            ui,
+            lang,
+            " g(r) 与 S(q)",
+            "g(r) and S(q)",
+            "点击“计算 g(r)”手动刷新。",
+            "click \"Compute g(r)\" to refresh manually.",
+        );
+    }
 
     if let Some(sh) = &cache.shells {
         let txt = match lang {
@@ -922,6 +982,16 @@ fn order_msd_section(
             *action = AnalyticsAction::ResetMsd;
         }
     });
+    if heavy_analytics_paused(cache.n_particles) {
+        show_heavy_analytics_notice(
+            ui,
+            lang,
+            "序参量",
+            "order parameter",
+            "点击“计算序参量”手动计算。",
+            "click \"Compute Order\" to compute manually.",
+        );
+    }
 
     order_msd_summary_card(ui, lang, is_3d, cache);
 
@@ -1343,12 +1413,24 @@ fn structure_section(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
         ui,
         lang.tr("6. 静态结构因子 S(q)", "6. Static structure factor S(q)"),
     );
-    let Some(sq) = &cache.structure else {
-        ui.label(
-            RichText::new(lang.tr("等待 g(r) 计算…", "Waiting for g(r)…"))
-                .size(11.0)
-                .color(text_muted()),
+    if heavy_analytics_paused(cache.n_particles) {
+        show_heavy_analytics_notice(
+            ui,
+            lang,
+            " S(q)",
+            "S(q)",
+            "可在上方 g(r) 区域点击“计算 g(r)”手动刷新。",
+            "click \"Compute g(r)\" in the g(r) section above to refresh manually.",
         );
+    }
+    let Some(sq) = &cache.structure else {
+        if !heavy_analytics_paused(cache.n_particles) {
+            ui.label(
+                RichText::new(lang.tr("等待 g(r) 计算…", "Waiting for g(r)…"))
+                    .size(11.0)
+                    .color(text_muted()),
+            );
+        }
         return;
     };
     if let Some((q, s)) = sq.peak {
@@ -1490,6 +1572,36 @@ fn density_section(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heavy_analytics_threshold_and_bilingual_notices() {
+        assert_eq!(HEAVY_ANALYTICS_LIMIT, 12_000);
+        assert!(!heavy_analytics_paused(0));
+        assert!(!heavy_analytics_paused(HEAVY_ANALYTICS_LIMIT));
+        assert!(heavy_analytics_paused(HEAVY_ANALYTICS_LIMIT + 1));
+
+        let en = heavy_analytics_notice_text(
+            UiLang::En,
+            " g(r) 与 S(q)",
+            "g(r) and S(q)",
+            "点击“计算 g(r)”手动刷新。",
+            "click \"Compute g(r)\" to refresh manually.",
+        );
+        assert!(en.contains("12000"));
+        assert!(en.contains("paused"));
+        assert!(en.contains("Compute g(r)"));
+
+        let zh = heavy_analytics_notice_text(
+            UiLang::Zh,
+            "序参量",
+            "order parameter",
+            "点击“计算序参量”手动计算。",
+            "click \"Compute Order\" to compute manually.",
+        );
+        assert!(zh.contains("12000"));
+        assert!(zh.contains("暂停"));
+        assert!(zh.contains("计算序参量"));
+    }
 
     #[test]
     fn robust_range_ignores_a_start_up_spike_only() {

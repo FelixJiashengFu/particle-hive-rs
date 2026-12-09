@@ -10,11 +10,12 @@ use crate::actions::{CameraAction, StudioAction};
 use crate::analytics_worker::TargetedFlags;
 use crate::app_state::{InteractiveTool, RightTab, StudioState};
 use crate::config_io::read_yaml_file_bounded;
-use crate::studio::analytics_controller::{AnalyticsController, HEAVY_ANALYTICS_PARTICLE_CAP};
+use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::io_worker::{DialogKind, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelEvents};
 use crate::studio::sim_backend::SimulationBackend;
+use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
 use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::{preset_text, studio_window_title};
 use crate::ui::palette::{ModalFocusState, PaletteState};
@@ -210,8 +211,7 @@ pub fn reset_simulation(
             return;
         }
         Ok(Ok((snap, stats))) => {
-            let need_order =
-                state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_CAP;
+            let need_order = state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_LIMIT;
             restart_after_reload(state, sim, analytics, snap, stats);
             if need_order {
                 analytics.dispatch_targeted(
@@ -242,7 +242,7 @@ pub fn step_once(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    match sim.step_once_with_snapshot() {
+    match sim.step_once_with_snapshot(state.tool.selected_orig_id.is_some()) {
         Ok((stats, snap)) => {
             analytics.last_stats = stats;
             analytics.cache.push_thermo(compute_thermo(
@@ -251,7 +251,11 @@ pub fn step_once(
                 analytics.last_stats.sum_virial,
             ));
             analytics.cache.sample_msd(&snap);
+            let n_particles = snap.len();
             analytics.set_cached_snapshot(Arc::new(snap));
+            // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
+            let targets = AnalyticsController::step_refresh_targets(state, n_particles);
+            analytics.dispatch_targeted(state, sim, targets);
         }
         Err(err) => sim.report_lock_error(state, &err),
     }
