@@ -10,6 +10,11 @@ on:
         description: 'Release tag to build and publish (defaults to ref name)'
         required: false
         type: string
+      draft:
+        description: 'Create as a draft release for pre-publication review'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -18,8 +23,63 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify:
+    name: Verify (workspace + Lavapipe GPU tests)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout release ref
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate release tag
+        if: inputs.tag != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Input tag '${TAG}' does not point to an existing git tag."
+            exit 1
+          fi
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: verify-ubuntu-24.04
+
+      - name: Install Linux system dependencies and Mesa Vulkan software driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Run full workspace and Lavapipe GPU tests
+        run: cargo test --locked --workspace
+
   build:
     name: Build (${{ matrix.platform }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -51,6 +111,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -76,9 +138,9 @@ jobs:
             libxcb-xfixes0-dev
 
       - name: Build release binary
-        run: cargo build --release -p hive-app --target ${{ matrix.target }}
+        run: cargo build --locked --release -p hive-app --target ${{ matrix.target }}
 
-      - name: Check the Linux binary runs on glibc 2.39 (Ubuntu 24.04 LTS)
+      - name: Check Linux glibc 2.39 compatibility and smoke-test binary
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -92,6 +154,44 @@ jobs:
             exit 1
           fi
           "$BIN" --version
+          "$BIN" presets
+          "$BIN" validate presets/*.yml
+
+      - name: Smoke-test Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = "target\${{ matrix.target }}\release\${{ matrix.bin_name }}"
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $bin presets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $presetFiles = Get-ChildItem presets\*.yml | ForEach-Object { $_.FullName }
+          & $bin validate @presetFiles
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-test macOS Apple Silicon binary
+        if: matrix.platform == 'macos-aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          "$BIN" --version
+          "$BIN" presets
+          "$BIN" validate presets/*.yml
+
+      - name: Verify cross-compiled macOS Intel binary architecture
+        if: matrix.platform == 'macos-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          FILE_INFO=$(file "$BIN")
+          echo "$FILE_INFO"
+          if ! echo "$FILE_INFO" | grep -q "Mach-O 64-bit executable x86_64"; then
+            echo "::error::Expected Mach-O 64-bit x86_64 binary, got: ${FILE_INFO}"
+            exit 1
+          fi
 
       - name: Package Windows archive
         if: runner.os == 'Windows'
@@ -135,7 +235,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: build
+    needs: [verify, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,6 +243,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Download all release archives
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -224,16 +326,30 @@ jobs:
               f.write(notes)
           PY
 
-      - name: Create or update GitHub Release
+      - name: Create immutable GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           TAG="${{ inputs.tag }}"
           if [ -z "$TAG" ]; then TAG="${{ github.ref_name }}"; fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --clobber
-            gh release edit "$TAG" --title "particle-hive-rs ${TAG}" --notes-file release-notes.md
-          else
-            gh release create "$TAG" release-assets/* --title "particle-hive-rs ${TAG}" --notes-file release-notes.md
+          if RELEASE_JSON=$(gh release view "$TAG" --json isDraft,url 2>/dev/null); then
+            IS_DRAFT=$(echo "$RELEASE_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("isDraft", False))')
+            URL=$(echo "$RELEASE_JSON" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("url", ""))')
+            if [ "$IS_DRAFT" = "False" ]; then
+              echo "::error::Published release '${TAG}' already exists (${URL}). Refusing to overwrite immutable release assets."
+            else
+              echo "::error::A draft release for '${TAG}' already exists (${URL}). Delete the draft before re-running to avoid overwriting assets."
+            fi
+            exit 1
           fi
+          CREATE_ARGS=(
+            "$TAG"
+            release-assets/*
+            --title "particle-hive-rs ${TAG}"
+            --notes-file release-notes.md
+          )
+          if [ "${{ inputs.draft }}" = "true" ]; then
+            CREATE_ARGS+=(--draft)
+          fi
+          gh release create "${CREATE_ARGS[@]}"

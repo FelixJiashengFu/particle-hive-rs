@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
       - name: Checkout repository
@@ -33,7 +33,7 @@ jobs:
       - name: Cache Cargo registry and target
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Install Linux system dependencies
+      - name: Install Linux system dependencies and Mesa Vulkan software driver
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
@@ -44,30 +44,43 @@ jobs:
             libxkbcommon-dev \
             libxcb-render0-dev \
             libxcb-shape0-dev \
-            libxcb-xfixes0-dev
+            libxcb-xfixes0-dev \
+            mesa-vulkan-drivers \
+            vulkan-tools
 
       - name: Check formatting
         run: cargo fmt --all -- --check
 
       - name: Check workspace targets
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Check macOS Intel target compilation
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo check --locked --workspace --all-targets --target x86_64-apple-darwin
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run hive-core tests
-        run: cargo test -p hive-core
+        run: cargo test --locked -p hive-core
 
       - name: Run hive-analytics tests
-        run: cargo test -p hive-analytics
+        run: cargo test --locked -p hive-analytics
+
+      - name: Run full hive-gpu tests under Mesa Lavapipe
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p hive-gpu
 
       - name: Validate WGSL shaders and run GPU-free hive-gpu unit tests
+        if: runner.os != 'Linux'
         run: |
-          cargo test -p hive-gpu --test wgsl_validation
-          cargo test -p hive-gpu --lib -- glass camera
+          cargo test --locked -p hive-gpu --test wgsl_validation
+          cargo test --locked -p hive-gpu --lib -- glass camera renderer::backdrop_tests
 
       - name: Run hive-app unit tests
-        run: cargo test -p hive-app
+        run: cargo test --locked -p hive-app
 
       - name: Release build check
-        run: cargo build --release -p hive-app
+        run: cargo build --locked --release -p hive-app
