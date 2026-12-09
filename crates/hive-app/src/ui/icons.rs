@@ -272,7 +272,7 @@ mod tests {
     #[test]
     fn every_icon_paints_without_panicking() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut out = ctx.run_ui(Default::default(), |ui| {
             let painter = ui.painter().clone();
             let rect = Rect::from_min_size(Pos2::new(4.0, 4.0), Vec2::splat(18.0));
             for icon in [
@@ -305,5 +305,8 @@ mod tests {
                 paint(&painter, Icon::for_tool(tool), rect, Color32::WHITE);
             }
         });
+        assert!(!out.shapes.is_empty());
+        // No renderer here: drop the font atlas upload on purpose (epaint asserts otherwise).
+        out.textures_delta.clear();
     }
 }
