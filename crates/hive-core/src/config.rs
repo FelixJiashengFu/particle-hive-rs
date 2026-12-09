@@ -711,7 +711,6 @@ impl SimulationConfig {
         self.pairwise
             .iter()
             .any(|p| p.kind == ForceKind::TersoffSimple)
-            || !self.three_body.is_empty()
     }
 
     pub fn has_stillinger_weber(&self) -> bool {
