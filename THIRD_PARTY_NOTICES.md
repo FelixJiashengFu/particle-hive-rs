@@ -32,3 +32,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Yejian PDF
+
+The names, colours and groups of 24 of the studio's themes (`crates/hive-app/src/ui/themes.rs`)
+and the way the interface follows a light or dark background come from the reading backgrounds
+of **Yejian PDF** (<https://github.com/FelixJiashengFu/Yejian-PDF>), MIT License,
+Copyright (c) 2026 Yejian PDF Contributors. The patterns are redrawn as procedural shaders in
+`crates/hive-gpu/src/shaders/background.wgsl`; no images are copied.

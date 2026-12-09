@@ -11,7 +11,7 @@
 **Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**  
 **基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**
 
-> **New in v0.3.0 — Liquid Glass Studio:** the whole interface is rebuilt as floating **liquid glass** over a full-window simulation. The glass is a WGSL port of the lens shader of [Liquid Glass UI](https://liquidglass.onemorethink.dev/docs) (MIT): refraction with an RGB split at the rim, frost read from a mip chain of the live scene, rim light, fresnel, inner shading, a warm caustic, a rim that mirrors the particles beside it, and a soft drop shadow — all in one instanced draw. Tabs and the tool rail select with a glass **lens that travels on a spring**; a **command palette** (`Ctrl/⌘ K`), a **shortcut sheet** (`F1`), **glass toasts**, resizable side cards, saved preferences, *Reduce transparency* / *Reduce motion*, a camera **turntable**, **follow-the-particle**, smooth camera glides, a live **colour legend** with range lock, a **gradient backdrop**, **PNG frame-sequence recording**, an NVE **energy-drift** readout — and a round of fixes (see [What changed in v0.3.0](#what-changed-in-v030)).
+> **New in v0.3.0 — Liquid Glass Studio:** **30 themes** in the manner of [Yejian PDF](https://github.com/FelixJiashengFu/Yejian-PDF)'s reading backgrounds (solid, gradient, texture and atmosphere backdrops drawn by a procedural shader, light *and* dark glass panels, 8 accents, a custom backdrop editor) · **dockable panels** that snap to any edge or float, share an edge with a divider, resize from the side facing the scene and flick away to a peek tab · a **statistics** layer (block-averaged error bars, drift tests, heat capacity, diffusion fit with the anomalous exponent, coordination numbers, `S(q)`, density profiles) — and the whole interface rebuilt as floating **liquid glass** over a full-window simulation. The glass is a WGSL port of the lens shader of [Liquid Glass UI](https://liquidglass.onemorethink.dev/docs) (MIT): refraction with an RGB split at the rim, frost read from a mip chain of the live scene, rim light, fresnel, inner shading, a warm caustic, a rim that mirrors the particles beside it, and a soft drop shadow — all in one instanced draw. Tabs and the tool rail select with a glass **lens that travels on a spring**; a **command palette** (`Ctrl/⌘ K`), a **shortcut sheet** (`F1`), **glass toasts**, resizable side cards, saved preferences, *Reduce transparency* / *Reduce motion*, a camera **turntable**, **follow-the-particle**, smooth camera glides, a live **colour legend** with range lock, a **gradient backdrop**, **PNG frame-sequence recording**, an NVE **energy-drift** readout — and a round of fixes (see [What changed in v0.3.0](#what-changed-in-v030)).
 >
 > *v0.2.0:* live bilingual `EN / 中文` interface with OS-locale detection, `--lang zh|en`, CJK font fallback and a custom app icon.
 
@@ -55,17 +55,36 @@ cd particle-hive-rs-v0.3.0-<platform>
 
 ![particle-hive-rs Liquid Glass Studio](docs/assets/studio_gui.png)
 
-*The simulation fills the window; the dock, the tool rail, the side cards, the camera capsule and the status bar float over it as dark frosted glass that refracts and mirrors the particles beneath and beside it (`01_morse_liquids`, command palette open). Screenshots in this section were captured on Mesa's software rasterizer (`llvmpipe`), hence the single-digit FPS readout; on a desktop GPU the studio runs at display rate.*
+*The simulation fills the window; the dock, the tool rail, the panels, the camera capsule and the status bar float over it as dark frosted glass that refracts and mirrors the particles beneath and beside it (`01_morse_liquids`, command palette open). Screenshots in this section were captured on Mesa's software rasterizer (`llvmpipe`), hence the single-digit FPS readout; on a desktop GPU the studio runs at display rate.*
+
+#### 30 themes, light or dark
+
+![Six of the thirty themes](docs/assets/studio_themes_grid.png)
+
+*Six of the thirty themes (`gui --theme <id>`, or *Appearance* in the inspector; `particle-hive-rs themes` lists them). Themes follow the four background families of Yejian PDF — solid, gradient, texture (linen, paper grain, marble, wood, terrazzo, charcoal) and atmosphere (starry sky, candlelight, rain on a window, tundra mist, sunset, blank space) — plus six studio themes made for particles. Light themes get light glass, ink text and darker accents, all contrast-checked (text ≥ 7:1 on its panel in a unit test).*
 
 <details>
-<summary><b>Simplified Chinese interface with the Analytics card (<code>--lang zh</code>)</b></summary>
+<summary><b>The Appearance tab: swatch cards, group filters, accents, a custom backdrop (<code>--theme rice_paper --lang zh</code>)</b></summary>
 
-![particle-hive-rs Studio in Simplified Chinese](docs/assets/studio_gui_zh.png)
+![Appearance tab on the Rice Paper theme](docs/assets/studio_themes.png)
+
+</details>
+
+#### Panels that dock anywhere
+
+![Workbench on the left, inspector as a bottom drawer, on the Linen theme](docs/assets/studio_drawer.png)
+
+*Drag a panel by the grip on its top edge: near an edge it docks there (a preview shows where), anywhere else it floats. Two panels on one edge share it with a divider; the edge facing the scene resizes; a fast flick toward an edge puts a panel away and leaves a small tab there to pull it back. The camera glides so the scene stays centred in whatever space is left. Arrangements: `--layout classic | mirrored | bottom-drawer | stacked-right | floating | focus`, the ▦ Layout menu, or the command palette.*
+
+<details>
+<summary><b>Statistics in the Analytics tab (<code>--lang zh</code>)</b></summary>
+
+![Statistics card with block-averaged errors](docs/assets/studio_gui_zh.png)
 
 </details>
 
 <details>
-<summary><b>Particle inspector, brush popover and shortcut sheet</b></summary>
+<summary><b>Particle inspector, and the brush popover on the Graphite theme</b></summary>
 
 ![Inspector and glass cards over the NaCl crystal](docs/assets/studio_inspect.png)
 
@@ -305,6 +324,21 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
+- **Error bars that respect correlations** ([stats.rs](crates/hive-analytics/src/stats.rs)): neighbouring MD samples are correlated, so $`\sigma/\sqrt{n}`$ is far too optimistic. The standard error of each mean comes from Flyvbjerg–Petersen blocking (pairwise averaging until the estimate plateaus), which also gives the statistical inefficiency $`g = (\mathrm{SEM}/\mathrm{SEM}_{\text{naive}})^2`$ (≈ samples per independent sample). A least-squares drift is flagged when it exceeds three of its standard errors $`\mathrm{SEM}\sqrt{12}/\Delta t`$ — a sign the run has not equilibrated. The first part of the history (20 % by default) is discarded as equilibration.
+- **Heat capacity from fluctuations**: canonical runs (Langevin, Nosé–Hoover) use total-energy fluctuations, microcanonical ones the Lebowitz–Percus–Verlet kinetic-energy formula; Berendsen and annealing runs are marked as not canonical:
+
+```math
+\frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
+```
+
+- **Diffusion from the MSD slope**: $`D`$ is fitted on the long-time linear part ($`\operatorname{MSD} = 2dDt`$, skipping the ballistic start), with $`R^2`$ and the anomalous exponent $`\alpha`$ of $`\operatorname{MSD} \propto t^\alpha`$ (≈ 2 ballistic, 1 diffusive, < 1 caged).
+- **Shells, coordination and structure factor**: the first peak and first minimum of $`g(r)`$, the coordination number $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$ (2D: $`2\pi\rho\int g\,r\,dr`$), and $`S(q)`$ by a Lorch-windowed transform of $`g(r)`$ with its main peak $`q^*`$ (Hansen–Verlet: $`S(q^*) \gtrsim 2.8`$ at freezing in 3D):
+
+```math
+S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r)\,dr, \qquad S_{\text{2D}}(q) = 1 + 2\pi\rho\int_0^{R} r\,[g(r)-1]\,J_0(qr)\,w(r)\,dr
+```
+
+- **Density profiles**: slab number densities per species along $`x`$, $`y`$ or $`z`$, and a segregation index (0 for a perfect mix, 1 for complete separation) from how far each slab's composition strays from the global one. Global $`\psi_6`$ / $`q_6`$ is also plotted over time, which shows crystallisation during annealing at a glance. All of it lands in the summary JSON under `statistics`.
 - **Universal DBSCAN Clustering** ([clustering.rs](crates/hive-analytics/src/clustering.rs)): MIC spatial-grid DBSCAN supporting `species_filter: None` (all species) or specific species, returning cluster IDs ordered descending by size (`0` = largest cluster, `-1` = noise) and cluster size histograms.
 
 ---
@@ -362,16 +396,20 @@ cargo test -p hive-gpu --lib -- glass camera
 
 # Ignore (and keep) the interface preferences saved by earlier sessions
 ./target/release/particle-hive-rs gui --fresh
+
+# Start on a theme and a panel arrangement (`particle-hive-rs themes` lists the 30 themes)
+./target/release/particle-hive-rs gui --theme rice_paper --layout bottom-drawer
 ```
 
 **Keyboard Shortcuts & Viewport Controls** (`F1` shows them in the studio):
 - `Space` play / pause · `.` step one pass · `R` reset · `Esc` clear the selection or close an overlay.
 - `1`–`8` switch tool (`1` Orbit, `2` Inspect, `3` Attract, `4` Repel, `5` Vortex, `6` Heat, `7` Freeze, `8` Spawn), or click it on the glass tool rail.
 - `Ctrl/⌘ K` command palette — fuzzy search over presets, tools, colour modes and actions, in either language.
-- `F` fit the camera into the space the glass cards leave free · `A` auto-rotate (turntable) · `G` follow the selected particle · `[` / `]` hide or show the left / right card.
+- `F` fit the camera into the space the panels leave free · `A` auto-rotate (turntable) · `G` follow the selected particle · `[` / `]` hide or show the workbench / inspector · `T` light or dark panels.
 - `Ctrl/⌘ O` open YAML · `Ctrl/⌘ S` save YAML · `Ctrl/⌘ Shift S` save a screenshot of the whole studio, glass included.
 - **3D viewport**: left-drag orbits, right/middle-drag pans, the wheel zooms; with a brush tool active the wheel sets the brush radius and right-drag orbits. Camera presets glide instead of jumping.
-- **Side cards** resize by dragging their inner edge; layout, colours and glass settings are remembered between sessions (`--fresh` ignores them).
+- **Panels** dock to any edge or float: drag the grip on their top edge (double-click it to float or re-dock, right-click for a menu), drag the divider between two panels on one edge, resize from the edge facing the scene, flick one toward an edge to put it away and pull its peek tab to bring it back. The ▦ button holds ready-made arrangements and the tool rail's side. Layout, theme, colours and glass settings are remembered between sessions (`--fresh` ignores them).
+- **Themes**: the ◐ button opens *Appearance* — 30 themes on swatch cards, filtered by group, eight accents, light/dark panels, texture and glow strength, a custom three-stop backdrop with any of 13 patterns, and the glass settings.
 - **Recording**: the ● button in the dock writes a PNG frame sequence of the scene to a folder you pick; turn it into a video with `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4`.
 - **Drag & Drop**: drop any `.yml` / `.yaml` file onto the window to hot-load it.
 - **Language**: the **`EN / 中文`** button switches every card, plot and label live; the window title follows.
@@ -397,8 +435,12 @@ particle-hive-rs render --preset 07_ionic_nacl_crystal \
   --steps 1500 --bonds --color-mode type --colormap inferno \
   --width 1440 --height 900 --out nacl.png
 
-# Same, on the studio's gradient backdrop
+# Same, on the studio's gradient backdrop, or on any theme's backdrop
 particle-hive-rs render --preset 07_ionic_nacl_crystal --steps 1500 --backdrop gradient --out nacl_glow.png
+particle-hive-rs render --preset 07_ionic_nacl_crystal --steps 1500 --theme starry_sky --out nacl_stars.png
+
+# List the 30 themes
+particle-hive-rs themes
 
 # Run GPU vs CPU benchmarks
 particle-hive-rs bench --counts 1000,10000,50000,100000 --steps 300 --backend gpu
@@ -489,10 +531,16 @@ bond_rules:
 
 **New features.** Command palette (`Ctrl/⌘ K`) · keyboard shortcut sheet (`F1`) · glass toasts replace the status pill · lens tabs and a glass tool rail with a brush popover · particle inspector card with *Follow* · camera turntable (`A`), follow-the-particle (`G`) and gliding camera presets framed into the free space · live colour legend (species list for *Type*, real data range otherwise) and a *Lock the color range* option · gradient scene backdrop with editable colours (also `render --backdrop gradient`) · PNG frame-sequence recording · NVE energy-drift readout in the status bar · resizable side cards · interface preferences saved between sessions (`--fresh` to ignore) · glass settings: frost, tint, refraction, rim mirror, frost taps, *Reduce transparency*, *Reduce motion* · `Ctrl/⌘ O`, `Ctrl/⌘ S`, `Ctrl/⌘ Shift S`, `F`, `[`, `]` shortcuts.
 
+**Themes, docking and statistics.** `hive-gpu`'s backdrop pass draws `SceneBackground::Styled`: a three-stop gradient, a glow and one of 13 procedural patterns (grid, linen, paper grain, marble, wood, terrazzo, charcoal, stars, candlelight, rain, mist, sunset, blank space), dithered. `hive-app` adds 30 themes (`ui/themes.rs`) with light and dark palettes that every widget reads at run time, glass materials tinted to match, the Appearance tab (`ui/appearance_tab.rs`), the docking geometry and its chrome (`ui/panels.rs`: dock to four edges or float, shared edges with a divider, edge resizing, drop previews, flick-to-hide, peek tabs, layout presets) and camera reframing between free regions (`Camera3D::reframe_region`). `hive-analytics` gains `stats.rs`: blocked standard errors, drift tests, heat capacity, MSD fit and exponent, `g(r)` shells and coordination, `S(q)`, density profiles with a segregation index. The Analytics tab gets a statistics card (copyable as a Markdown table), fit lines and shell markers, `S(q)`, density profiles, $`\psi_6`$/$`q_6`$ over time and quick-jump chips. CLI: `gui --theme / --layout`, `render --theme`, `themes`.
+
 **Fixes.**
+- *`--fresh` was not fresh:* eframe restored egui's own saved memory (scroll offsets, popups) even with `--fresh`, and automated runs overwrote it; fresh and automated sessions now neither load nor save it.
+- *Exported scene PNGs and recordings were off-centre:* the camera is framed into the space the panels leave free, which a picture without panels does not have; exports now re-centre the view.
+- *Start-up transients still flattened the thermo plot* on short histories (more than 2 % of the samples); the robust axis now ignores the first quarter of the samples when they are far outside the rest.
+- *GPU readback failures panicked* (e.g. after a lost device); they are now logged, and growing the particle buffer for a spawn is skipped instead of losing every particle.
 - *Initial overlaps:* the initializer rejected overlaps using only the new particle's radius, so a small particle could spawn inside a large one placed before it; it now uses the larger of the two radii (regression test `hive-core/tests/init_overlap.rs`). Same seeds therefore give different starting configurations than v0.2.
 - *Per-frame GPU stalls:* selecting a particle made the renderer read the whole particle buffer back every frame to draw the selection ring; the halo is now drawn by the sphere shader on the GPU, trail snapshots are re-read only when the step changes, and the inspector polls at 20 Hz instead of every frame.
-- *Thermo plot ruined by the first sample:* random starts of presets such as `03_water_hexagonal_ice` begin around 10²⁰ in potential energy, flattening every later point; the plot now ignores such start-up spikes (2nd–98th percentile y-range, toggleable).
+- *Thermo plot ruined by the first sample:* random starts of presets such as `03_water_hexagonal_ice` begin around 10²⁰ in potential energy, flattening every later point; the plot now ignores such start-up spikes (toggleable).
 - *Inspector order parameter:* it was looked up by snapshot index in metrics computed on an older snapshot, which is wrong once particles are spawned; it is now looked up by `orig_id`.
 - *Colour legend:* it always read `min (0.0) / max (1.0)`; it now shows the live range (or the species for *Type*).
 - *Reset:* the velocity histogram and order parameters are refreshed on reset, so a paused reset no longer shows stale distributions.

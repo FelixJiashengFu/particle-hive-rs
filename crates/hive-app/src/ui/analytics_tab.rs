@@ -181,43 +181,46 @@ pub fn robust_range(values: &[f64]) -> Option<(f64, f64)> {
     robust_range_sorted(&mut v)
 }
 
-/// Like [`robust_range`] for several series sampled together, ignoring the first 8 % of the
-/// samples outright: a random start relaxes violently, and on a short history those first
-/// samples are more than the 2 % a percentile would trim.
+/// The y-range of several series sampled together once the start-up transient is over: the
+/// 1st–99th percentile of everything after the first quarter of the samples, padded by 10 %,
+/// used only when the full range is more than 4 times wider (a random start relaxes violently,
+/// and its first samples can sit orders of magnitude away). `None` keeps the plot's own bounds.
 pub fn robust_range_series(series: &[Vec<f64>]) -> Option<(f64, f64)> {
-    let mut v: Vec<f64> = series
-        .iter()
-        .flat_map(|s| {
-            let skip = (s.len() as f64 * 0.08).ceil() as usize;
-            s.iter().skip(skip.min(s.len().saturating_sub(8))).copied()
-        })
-        .filter(|x| x.is_finite())
-        .collect();
-    let all: Vec<f64> = series
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|x| x.is_finite())
-        .collect();
-    let (lo, hi) = robust_range_sorted(&mut v).or_else(|| {
-        // The trimmed samples alone may be tame: still override when the full range is wild.
-        if v.len() < 8 {
-            return None;
+    let mut core: Vec<f64> = Vec::new();
+    let (mut amin, mut amax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for s in series {
+        let skip = if s.len() >= 8 {
+            (s.len() as f64 * 0.25).ceil() as usize
+        } else {
+            0
+        };
+        for (i, &v) in s.iter().enumerate() {
+            if !v.is_finite() {
+                continue;
+            }
+            amin = amin.min(v);
+            amax = amax.max(v);
+            if i >= skip {
+                core.push(v);
+            }
         }
-        let (mn, mx) = v.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |a, &x| {
-            (a.0.min(x), a.1.max(x))
-        });
-        let (amn, amx) = all
-            .iter()
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |a, &x| {
-                (a.0.min(x), a.1.max(x))
-            });
-        let core = (mx - mn).max(1e-9);
-        ((amx - amn) > core * 20.0).then_some((mn - core * 0.08, mx + core * 0.08))
-    })?;
-    Some((lo, hi))
+    }
+    if core.len() < 6 {
+        return None;
+    }
+    core.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f64| core[((core.len() - 1) as f64 * q).round() as usize];
+    let (lo, hi) = (at(0.01), at(0.99));
+    let scale = lo.abs().max(hi.abs()).max(1.0);
+    let range = (hi - lo).max(1e-9 * scale);
+    if amax - amin <= 4.0 * range {
+        return None;
+    }
+    let pad = range * 0.1;
+    Some((lo - pad, hi + pad))
 }
 
+#[cfg(test)]
 fn robust_range_sorted(v: &mut [f64]) -> Option<(f64, f64)> {
     if v.len() < 8 {
         return None;
@@ -243,6 +246,30 @@ pub enum AnalyticsAction {
     ComputeOrder,
     ComputeClusters,
     SaveClustersCsv,
+}
+
+/// Series colours that stay apart whatever the accent (KE must not take the accent: on an
+/// amber-accented theme it would match PE).
+fn series_blue() -> Color32 {
+    if crate::ui::themes::pal().dark {
+        Color32::from_rgb(110, 200, 255)
+    } else {
+        Color32::from_rgb(0, 110, 220)
+    }
+}
+fn series_violet() -> Color32 {
+    if crate::ui::themes::pal().dark {
+        Color32::from_rgb(186, 140, 255)
+    } else {
+        Color32::from_rgb(124, 58, 220)
+    }
+}
+fn series_orange() -> Color32 {
+    if crate::ui::themes::pal().dark {
+        Color32::from_rgb(251, 146, 60)
+    } else {
+        Color32::from_rgb(214, 96, 10)
+    }
 }
 
 /// The sections of the tab, for the quick-jump chips.
@@ -339,8 +366,8 @@ pub fn show_analytics_tab(
                 lang.tr("忽略初始尖峰（稳健纵轴）", "Ignore start-up spikes (robust y-axis)"),
             )
             .on_hover_text(lang.tr(
-                "随机初始构型中重叠的粒子会让第一个样本的能量高出许多个数量级；纵轴改用 2%–98% 分位范围",
-                "Overlapping particles in a random start can put the first sample many orders of magnitude off; the y-axis then spans the 2nd–98th percentile",
+                "随机初始构型中重叠的粒子会让最初的样本高出许多个数量级；纵轴改按前 1/4 之后样本的 1%–99% 分位范围",
+                "Overlapping particles in a random start can put the first samples orders of magnitude off; the y-axis then spans the 1st–99th percentile of the samples after the first quarter",
             ));
             let pts = cache.thermo_history.points();
             let robust = if state.analytics.robust_y {
@@ -379,7 +406,7 @@ pub fn show_analytics_tab(
                             .collect();
                         plot_ui.line(
                             Line::new(lang.tr("动能 KE", "KE"), PlotPoints::new(series))
-                                .color(accent()),
+                                .color(series_blue()),
                         );
                     }
                     if state.analytics.show_pe {
@@ -415,7 +442,7 @@ pub fn show_analytics_tab(
                             pts.iter().map(|p| [p.time, p.msqv as f64]).collect();
                         plot_ui.line(
                             Line::new(lang.tr("均方速度", "<v^2>"), PlotPoints::new(series))
-                                .color(Color32::from_rgb(168, 85, 247)),
+                                .color(series_violet()),
                         );
                     }
                     if state.analytics.show_pressure {
@@ -423,7 +450,7 @@ pub fn show_analytics_tab(
                             pts.iter().map(|p| [p.time, p.pressure as f64]).collect();
                         plot_ui.line(
                             Line::new(lang.tr("压强 P", "P"), PlotPoints::new(series))
-                                .color(Color32::from_rgb(251, 146, 60)),
+                                .color(series_orange()),
                         );
                     }
                 });

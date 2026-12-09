@@ -11,7 +11,7 @@
 **基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**  
 **Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**
 
-> **v0.3.0 新特性——液态玻璃工作室（Liquid Glass Studio）：** 整个界面重构为悬浮在全窗口仿真画面之上的**液态玻璃**。玻璃着色器移植自 [Liquid Glass UI](https://liquidglass.onemorethink.dev/docs)（MIT）的透镜着色器（WGSL 版）：边缘折射与 RGB 色散、基于实时场景 mip 链的磨砂、边缘高光与菲涅尔、内阴影、暖色焦散、映出相邻粒子的玻璃边缘，以及柔和投影——全部由一次实例化绘制完成。标签页与工具栏的选中项是一枚**随弹簧滑动的玻璃透镜**；另有**命令面板**（`Ctrl/⌘ K`）、**快捷键一览**（`F1`）、**玻璃通知**、可拖拽调宽的侧栏卡片、偏好自动保存、“降低透明度 / 减弱动态效果”、相机**自动旋转**、**跟随粒子**、相机平滑过渡、实时**色标图例**（可锁定范围）、**渐变背景**、**PNG 帧序列录制**、NVE **能量漂移**读数，以及一批问题修复（见 [v0.3.0 更新说明](#v030-更新说明)）。
+> **v0.3.0 新特性——液态玻璃工作室（Liquid Glass Studio）：** 仿照 [页间 Yejian PDF](https://github.com/FelixJiashengFu/Yejian-PDF) 阅读背景的 **30 款主题**（素色、渐变、纹理、氛围四大类，背景由程序化着色器实时绘制；面板随背景自动切换浅色 / 深色玻璃；8 种强调色；可自定义背景）· **可停靠面板**：拖到任意边缘吸附或悬浮，同侧两面板以分隔条分屏，朝向场景的一边可拖拽调整大小，快速甩向边缘即收起、边缘小标签拉回 · **统计分析层**（块平均误差棒、漂移检验、热容、MSD 拟合扩散系数与反常指数、配位数、结构因子 `S(q)`、密度剖面）——整个界面也重构为悬浮在全窗口仿真画面之上的**液态玻璃**。玻璃着色器移植自 [Liquid Glass UI](https://liquidglass.onemorethink.dev/docs)（MIT）的透镜着色器（WGSL 版）：边缘折射与 RGB 色散、基于实时场景 mip 链的磨砂、边缘高光与菲涅尔、内阴影、暖色焦散、映出相邻粒子的玻璃边缘，以及柔和投影——全部由一次实例化绘制完成。标签页与工具栏的选中项是一枚**随弹簧滑动的玻璃透镜**；另有**命令面板**（`Ctrl/⌘ K`）、**快捷键一览**（`F1`）、**玻璃通知**、可拖拽调宽的侧栏卡片、偏好自动保存、“降低透明度 / 减弱动态效果”、相机**自动旋转**、**跟随粒子**、相机平滑过渡、实时**色标图例**（可锁定范围）、**渐变背景**、**PNG 帧序列录制**、NVE **能量漂移**读数，以及一批问题修复（见 [v0.3.0 更新说明](#v030-更新说明)）。
 >
 > *v0.2.0：* 实时中英双语界面、系统语言自动检测、`--lang zh|en`、CJK 字体回退与自定义应用图标。
 
@@ -55,7 +55,26 @@ cd particle-hive-rs-v0.3.0-<platform>
 
 ![particle-hive-rs 中文液态玻璃工作室](docs/assets/studio_gui_zh.png)
 
-*仿真画面铺满整个窗口；顶部 Dock、左侧工具栏、两侧卡片、相机胶囊与状态栏都以深色磨砂玻璃悬浮其上，折射并映出下方与周围的粒子（`03_water_hexagonal_ice`，`--lang zh`，右侧为统计分析卡片）。本节截图在 Mesa 软件光栅器（`llvmpipe`）上录制，因此帧率读数只有个位数；在桌面 GPU 上界面以显示器刷新率运行。*
+*仿真画面铺满整个窗口；顶部 Dock、工具栏、面板、相机胶囊与状态栏都以磨砂玻璃悬浮其上，折射并映出下方与周围的粒子（`02_ab_dimers`，`--lang zh`，右侧为分析页的统计摘要：块平均误差、漂移检验与热容）。本节截图在 Mesa 软件光栅器（`llvmpipe`）上录制，因此帧率读数只有个位数；在桌面 GPU 上界面以显示器刷新率运行。*
+
+#### 30 款主题，浅色深色皆可
+
+![30 款主题中的 6 款](docs/assets/studio_themes_grid.png)
+
+*30 款主题中的 6 款（`gui --theme <id>`，或在检视器的“外观”页切换；`particle-hive-rs themes` 列出全部）。主题沿用页间 PDF 的四类阅读背景——素色、渐变、纹理（亚麻、纸纹、大理石、木桌、水磨石、炭黑）与氛围（星空、烛光、雨窗、苔原、落日、留白）——另有六款为粒子而设的工作室主题。浅色主题配浅色玻璃、墨色文字与加深的强调色，对比度经单元测试检查（正文对面板 ≥ 7:1）。*
+
+<details>
+<summary><b>“外观”页：色卡、分组筛选、强调色与自定义背景（<code>--theme rice_paper</code>）</b></summary>
+
+![宣纸主题下的外观页](docs/assets/studio_themes.png)
+
+</details>
+
+#### 面板随处停靠
+
+![工作台在左、检视器作为底部抽屉（亚麻主题）](docs/assets/studio_drawer.png)
+
+*按住面板顶端的把手拖动：靠近边缘即吸附停靠（有落点预览），其余位置则悬浮。同一边的两个面板以分隔条分屏；朝向场景的一边可拖拽调整大小；快速甩向边缘即可收起，边缘留下小标签，点击或向内拉即可展开。相机会平滑移动，让场景始终居中于剩余空间。预设布局：`--layout classic | mirrored | bottom-drawer | stacked-right | floating | focus`，或顶栏 ▦ 布局菜单、命令面板。*
 
 <details>
 <summary><b>英文界面与命令面板（<code>--lang en</code>，<code>Ctrl/⌘ K</code>）</b></summary>
@@ -305,6 +324,21 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
+- **考虑相关性的误差棒**（[stats.rs](crates/hive-analytics/src/stats.rs)）：相邻 MD 样本彼此相关，$`\sigma/\sqrt{n}`$ 会严重低估误差。各量均值的标准误差采用 Flyvbjerg–Petersen 块平均（逐级两两平均直至估计进入平台），同时给出统计低效度 $`g = (\mathrm{SEM}/\mathrm{SEM}_{\text{naive}})^2`$（约多少个样本相当于一个独立样本）。最小二乘漂移若超过其标准误差 $`\mathrm{SEM}\sqrt{12}/\Delta t`$ 的 3 倍即被标出——提示体系尚未平衡。历史的前一段（默认 20%）作为平衡期舍弃。
+- **由涨落求热容**：正则系综（Langevin、Nosé–Hoover）用总能涨落，微正则用 Lebowitz–Percus–Verlet 动能涨落公式；Berendsen 与退火运行会标注“非正则”：
+
+```math
+\frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
+```
+
+- **由 MSD 斜率求扩散系数**：在长时间线性段拟合 $`\operatorname{MSD} = 2dDt`$（跳过弹道段），给出 $`R^2`$ 与反常指数 $`\alpha`$（$`\operatorname{MSD} \propto t^\alpha`$：≈2 弹道、1 扩散、<1 笼蔽）。
+- **配位壳、配位数与结构因子**：$`g(r)`$ 的第一峰与第一谷、配位数 $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$（2D 为 $`2\pi\rho\int g\,r\,dr`$），以及由 $`g(r)`$ 经 Lorch 窗傅里叶变换得到的 $`S(q)`$ 和主峰 $`q^*`$（Hansen–Verlet 判据：3D 结晶时 $`S(q^*) \gtrsim 2.8`$）：
+
+```math
+S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r)\,dr, \qquad S_{\text{2D}}(q) = 1 + 2\pi\rho\int_0^{R} r\,[g(r)-1]\,J_0(qr)\,w(r)\,dr
+```
+
+- **密度剖面**：沿 $`x`$ / $`y`$ / $`z`$ 分层统计各物种数密度，并给出分离度（0 为均匀混合，1 为完全分相）。全局 $`\psi_6`$ / $`q_6`$ 随时间的曲线可一眼看出退火中的结晶过程。以上结果均写入汇总 JSON 的 `statistics` 字段。
 - **通用 DBSCAN 聚类**（[clustering.rs](crates/hive-analytics/src/clustering.rs)）：MIC 空间网格加速的 DBSCAN，支持 `species_filter: None`（全物种）或指定物种，返回按簇大小降序编号（`0` 为最大簇，`-1` 为噪声）以及簇尺寸直方图。
 
 ---
@@ -362,16 +396,20 @@ cargo test -p hive-gpu --lib -- glass camera
 
 # 忽略（并保留）之前会话保存的界面偏好
 ./target/release/particle-hive-rs gui --fresh
+
+# 指定主题与面板布局启动（`particle-hive-rs themes` 列出 30 款主题）
+./target/release/particle-hive-rs gui --theme rice_paper --layout bottom-drawer
 ```
 
 **快捷键与视口交互**（在工作室中按 `F1` 即可查看）：
 - `Space` 运行 / 暂停 · `.` 单步 · `R` 重置 · `Esc` 取消选中或关闭浮层。
 - `1`–`8` 切换工具（`1` Orbit、`2` Inspect、`3` Attract、`4` Repel、`5` Vortex、`6` Heat、`7` Freeze、`8` Spawn），也可在玻璃工具栏上点选。
 - `Ctrl/⌘ K` 命令面板——中英文模糊搜索预设、工具、着色模式与各项操作。
-- `F` 将相机取景到玻璃卡片之间的空白区域 · `A` 自动旋转（转台） · `G` 相机跟随选中粒子 · `[` / `]` 隐藏或显示左 / 右侧卡片。
+- `F` 将相机取景到面板之间的空白区域 · `A` 自动旋转（转台） · `G` 相机跟随选中粒子 · `[` / `]` 隐藏或显示工作台 / 检视器 · `T` 切换浅色 / 深色面板。
 - `Ctrl/⌘ O` 打开 YAML · `Ctrl/⌘ S` 保存 YAML · `Ctrl/⌘ Shift S` 保存含玻璃界面的整窗截图。
 - **3D 视口**：左键拖拽旋转，右键/中键平移，滚轮缩放；画刷工具下滚轮调节画刷半径、右键旋转视角。相机预设视角平滑过渡。
-- **侧栏卡片**拖动内侧边缘即可调宽；布局、颜色与玻璃设置在会话之间自动保存（`--fresh` 忽略）。
+- **面板**可停靠到任意边缘或悬浮：拖动顶端把手（双击在悬浮与停靠间切换，右键弹出菜单），拖动同侧两面板间的分隔条，从朝向场景的一边调整大小，把面板甩向边缘即收起、拉动边缘小标签即展开。顶栏 ▦ 按钮提供预设布局与工具栏位置。布局、主题、颜色与玻璃设置在会话之间自动保存（`--fresh` 忽略）。
+- **主题**：顶栏 ◐ 按钮打开“外观”页——30 款主题色卡（可按分组筛选）、8 种强调色、浅色 / 深色面板、纹理与柔光强度、可自定义三段渐变与 13 种图案的背景，以及玻璃参数。
 - **录制**：点击 Dock 中的 ● 按钮，将场景 PNG 帧序列写入所选文件夹；可用 `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4` 合成视频。
 - **拖拽热加载**：将任意 `.yml` / `.yaml` 文件拖入窗口即可立即加载。
 - **界面语言**：点击 **`中文 / EN`** 按钮实时切换全部卡片、曲线与标签，窗口标题同步切换。
@@ -396,6 +434,12 @@ particle-hive-rs run presets/03_water_hexagonal_ice.yml \
 particle-hive-rs render --preset 07_ionic_nacl_crystal \
   --steps 1500 --bonds --color-mode type --colormap inferno \
   --width 1440 --height 900 --out nacl.png
+
+# 以任一主题的背景渲染
+particle-hive-rs render --preset 07_ionic_nacl_crystal --steps 1500 --theme starry_sky --out nacl_stars.png
+
+# 列出 30 款主题
+particle-hive-rs themes
 
 # 运行 GPU vs CPU 性能基准测试
 particle-hive-rs bench --counts 1000,10000,50000,100000 --steps 300 --backend gpu
@@ -487,10 +531,16 @@ bond_rules:
 
 **新功能。** 命令面板（`Ctrl/⌘ K`）· 快捷键一览（`F1`）· 玻璃通知取代状态胶囊 · 透镜标签页与玻璃工具栏（附画刷浮层）· 带“跟随”按钮的粒子检视卡片 · 相机自动旋转（`A`）、跟随粒子（`G`），预设视角平滑过渡并自动取景到空白区域 · 实时色标图例（“物种类型”模式下列出物种，其余模式显示真实数据范围）及“锁定色标范围” · 可编辑颜色的渐变场景背景（亦可 `render --backdrop gradient`）· PNG 帧序列录制 · 状态栏 NVE 能量漂移读数 · 可调宽侧栏卡片 · 界面偏好跨会话保存（`--fresh` 忽略）· 玻璃设置：磨砂、着色浓度、折射、边缘映射、磨砂采样数、降低透明度、减弱动态效果 · 新快捷键 `Ctrl/⌘ O`、`Ctrl/⌘ S`、`Ctrl/⌘ Shift S`、`F`、`[`、`]`。
 
+**主题、停靠与统计。** `hive-gpu` 的背景通道新增 `SceneBackground::Styled`：三段渐变、柔光与 13 种程序化图案（网格、亚麻、纸纹、大理石、木纹、水磨石、炭笔、星空、烛光、雨痕、薄雾、落日、留白），并加抖动去色带。`hive-app` 新增 30 款主题（`ui/themes.rs`）及运行时读取的浅色 / 深色调色板、随主题着色的玻璃材质、外观页（`ui/appearance_tab.rs`）、停靠几何与交互（`ui/panels.rs`：四边停靠或悬浮、同侧分屏、边缘调整、落点预览、甩动收起、边缘标签、预设布局），以及空闲区域之间的相机重取景（`Camera3D::reframe_region`）。`hive-analytics` 新增 `stats.rs`：块平均标准误差、漂移检验、热容、MSD 拟合与反常指数、`g(r)` 配位壳与配位数、`S(q)`、密度剖面与分离度。分析页新增统计摘要卡片（可复制为 Markdown 表格）、拟合线与配位壳标记、`S(q)`、密度剖面、$`\psi_6`$/$`q_6`$ 时间曲线与快速跳转标签。命令行：`gui --theme / --layout`、`render --theme`、`themes`。
+
 **问题修复。**
+- *`--fresh` 并不“干净”：* 即使加了 `--fresh`，eframe 仍会恢复 egui 自身保存的记忆（滚动位置、弹出层），自动化运行还会覆盖它；现在全新与自动化会话既不读取也不写入。
+- *导出的场景 PNG 与录制帧偏离中心：* 相机取景在面板留出的空白区域内，而没有面板的图片并不需要这样；导出时现在会重新居中。
+- *短历史中启动瞬变仍压扁热力学曲线*（瞬变样本超过 2% 时）；稳健纵轴现在在前 1/4 样本远离其余样本时将其忽略。
+- *GPU 回读失败会直接崩溃*（例如设备丢失后）；现在记录日志，生成粒子时若扩容回读失败则跳过，而不是丢失全部粒子。
 - *初始重叠：* 初始化器的防重叠检查只用了新粒子自身的半径，小粒子可能生成在先前放置的大粒子内部；现改用两者中较大的半径（回归测试 `hive-core/tests/init_overlap.rs`）。因此相同随机种子得到的初始构型与 v0.2 不同。
 - *逐帧 GPU 阻塞：* 选中粒子后，渲染器为画选中圆环每帧回读整个粒子缓冲；现在光环由球体着色器在 GPU 上直接绘制，轨迹快照仅在步数变化时回读，检视卡片以 20 Hz 轮询而非每帧回读。
-- *热力学曲线被首个样本压扁：* `03_water_hexagonal_ice` 等预设的随机初始构型势能约为 10²⁰，导致之后的曲线全被压平；现在纵轴忽略此类启动尖峰（2%–98% 分位范围，可关闭）。
+- *热力学曲线被首个样本压扁：* `03_water_hexagonal_ice` 等预设的随机初始构型势能约为 10²⁰，导致之后的曲线全被压平；现在纵轴忽略此类启动尖峰（可关闭）。
 - *检视卡片序参量：* 之前按快照下标查询旧快照上计算的序参量，生成新粒子后会错位；现改为按 `orig_id` 查询。
 - *色标图例：* 之前始终显示 `min (0.0) / max (1.0)`；现显示实时数据范围（“物种类型”模式下显示物种列表）。
 - *重置：* 重置时同步刷新速率直方图与序参量，暂停状态下重置不再显示过期分布。

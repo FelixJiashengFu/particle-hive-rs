@@ -591,7 +591,7 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
     if !*open && shown < 0.01 {
         return;
     }
-    let rows: [(&str, &str, &str); 17] = [
+    let rows: [(&str, &str, &str); 20] = [
         ("Space", "运行 / 暂停", "Play / pause"),
         (".", "单步推进", "Step one pass"),
         ("R", "重置模拟", "Reset simulation"),
@@ -602,7 +602,12 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
         ("F", "相机自适应取景", "Fit camera"),
         ("A", "自动旋转", "Auto-rotate"),
         ("G", "跟随选中粒子", "Follow selected particle"),
-        ("[   ]", "左 / 右侧面板", "Left / right panel"),
+        (
+            "[   ]",
+            "工作台 / 检视器面板",
+            "Workbench / inspector panel",
+        ),
+        ("T", "浅色 / 深色面板", "Light / dark panels"),
         ("Ctrl/⌘ O", "打开 YAML", "Open YAML"),
         ("Ctrl/⌘ S", "保存 YAML", "Save YAML"),
         ("Ctrl/⌘ ⇧ S", "保存工作室截图", "Save studio screenshot"),
@@ -613,6 +618,16 @@ pub fn show_help(ctx: &egui::Context, screen: Rect, open: &mut bool, lang: UiLan
         ),
         ("Scroll", "缩放（画刷：半径）", "Zoom (brush: radius)"),
         ("Drop .yml", "拖入即加载", "Load a dropped YAML"),
+        (
+            "Grip",
+            "拖动面板把手：停靠任意边缘 / 浮动",
+            "Drag a panel's grip: dock to any edge or float",
+        ),
+        (
+            "Flick",
+            "把面板甩向边缘：收起",
+            "Flick a panel to an edge: put it away",
+        ),
     ];
     let width = 520.0_f32.min(screen.width() - 40.0);
     let height = 70.0 + rows.len() as f32 * 24.0;

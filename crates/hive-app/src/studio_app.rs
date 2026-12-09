@@ -260,6 +260,11 @@ impl StudioApp {
             .context("eframe CreationContext did not provide wgpu_render_state")?;
 
         let use_saved = !gui_args.fresh && gui_args.exit_after_frames.is_none();
+        if !use_saved {
+            // eframe restores egui's own memory (scroll offsets, popups, areas) regardless:
+            // a fresh or automated session starts from none of it.
+            cc.egui_ctx.memory_mut(|m| *m = egui::Memory::default());
+        }
         let saved: Option<UiPrefs> = if use_saved {
             cc.storage
                 .and_then(|s| eframe::get_value(s, UiPrefs::STORAGE_KEY))
@@ -655,8 +660,20 @@ impl StudioApp {
     }
 
     /// Renders the scene offscreen at `size` and writes it to `path`.
+    /// The camera for images of the scene alone (PNG export, recordings): the view is framed
+    /// into the space the panels leave free, which a picture without panels does not need.
+    fn export_camera(&self) -> Camera3D {
+        let mut cam = self.camera;
+        if let (Some(free), Some(layout)) = (self.settled_free, self.layout.as_ref()) {
+            let aspect = layout.screen.width() / layout.screen.height().max(1.0);
+            cam.reframe_region(free, ([0.5, 0.5], [1.0, 1.0]), aspect);
+        }
+        cam
+    }
+
     fn render_scene_png(&self, path: &Path, size: [u32; 2]) -> Result<()> {
         let vis = self.build_visual_options(None);
+        let camera = self.export_camera();
         let rs = self.render_state.as_ref().context("No render_state")?;
         let mut guard = rs.renderer.write();
         let gpu = guard
@@ -668,7 +685,7 @@ impl StudioApp {
             .lock()
             .map_err(|_| anyhow::anyhow!("GPU simulation locked"))?;
         gpu.scene
-            .render_to_png(&mut sim, &self.camera, &vis, size[0], size[1], path)
+            .render_to_png(&mut sim, &camera, &vis, size[0], size[1], path)
     }
 
     fn handle_save_png_dialog(&mut self) {
@@ -1983,6 +2000,11 @@ impl eframe::App for StudioApp {
             c.b() as f32 / 255.0,
             1.0,
         ]
+    }
+
+    /// A fresh or automated session leaves egui's saved memory alone, as it does the prefs.
+    fn persist_egui_memory(&self) -> bool {
+        !self.gui_args.fresh && self.gui_args.exit_after_frames.is_none()
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
