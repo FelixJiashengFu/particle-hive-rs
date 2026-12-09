@@ -29,7 +29,7 @@ pub fn tersoff_cutoff(r: f32, cutoff_r: f32, cutoff_d: f32) -> (f32, f32) {
 #[inline]
 pub fn lennard_jones(r: f32, sigma: f32, epsilon: f32) -> (f32, f32) {
     let r_safe = r.max(1e-4);
-    let sr = sigma / r_safe;
+    let sr = (sigma / r_safe).min(20.0);
     let sr2 = sr * sr;
     let sr6 = sr2 * sr2 * sr2;
     let sr12 = sr6 * sr6;
@@ -160,10 +160,11 @@ pub fn mie(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32) -> (f32, f32) {
         (n, m)
     };
     let r_safe = r.max(1e-4);
-    let c = (n / (n - m)) * (n / m).powf(m / (n - m));
-    let sr = sigma / r_safe;
-    let sr_n = sr.powf(n);
-    let sr_m = sr.powf(m);
+    let sr = (sigma / r_safe).clamp(1e-6, 20.0);
+    let c = (n / (n - m)) * ((m / (n - m)) * (n / m).ln()).clamp(-60.0, 60.0).exp();
+    let log_sr = sr.ln();
+    let sr_n = (n * log_sr).clamp(-60.0, 60.0).exp();
+    let sr_m = (m * log_sr).clamp(-60.0, 60.0).exp();
     let v = c * epsilon * (sr_n - sr_m);
     let f = c * epsilon * (n * sr_n - m * sr_m) / r_safe;
     (v, f)
@@ -462,4 +463,36 @@ pub fn eval_individual_forces(
         f.z = 0.0;
     }
     (pe, f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pair_potentials_stay_finite_at_close_approach_and_large_sigma() {
+        for r in [0.0f32, 1e-6, 1e-4, 1e-3] {
+            for sigma in [1.0f32, 10.0] {
+                let (v_lj, f_lj) = lennard_jones(r, sigma, 1.5);
+                assert!(
+                    v_lj.is_finite() && f_lj.is_finite(),
+                    "lennard_jones non-finite at r={r}, sigma={sigma}: ({v_lj}, {f_lj})"
+                );
+
+                let (v_wca, f_wca) = wca(r, sigma, 1.5);
+                assert!(
+                    v_wca.is_finite() && f_wca.is_finite(),
+                    "wca non-finite at r={r}, sigma={sigma}: ({v_wca}, {f_wca})"
+                );
+
+                for (n, m) in [(12.0f32, 6.0f32), (24.0, 12.0), (50.0, 25.0)] {
+                    let (v_mie, f_mie) = mie(r, sigma, 1.5, n, m);
+                    assert!(
+                        v_mie.is_finite() && f_mie.is_finite(),
+                        "mie({n},{m}) non-finite at r={r}, sigma={sigma}: ({v_mie}, {f_mie})"
+                    );
+                }
+            }
+        }
+    }
 }

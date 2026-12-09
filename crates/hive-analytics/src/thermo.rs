@@ -108,6 +108,7 @@ pub fn compute_thermo(
     let mut sum_ke = 0.0f64;
     let mut sum_v2 = 0.0f64;
     let mut sum_pe = 0.0f64;
+    let mut finite_vel_count = 0usize;
 
     for i in 0..n {
         let v = snapshot.velocities[i];
@@ -120,36 +121,46 @@ pub fn compute_thermo(
         };
 
         let type_id = snapshot.types.get(i).copied().unwrap_or(0) as usize;
-        let mass = snapshot
+        let raw_mass = snapshot
             .species_masses
             .get(type_id)
             .copied()
             .or_else(|| config.species_def(type_id).map(|d| d.mass))
-            .unwrap_or(1.0)
-            .max(1e-6) as f64;
+            .unwrap_or(1.0);
+        let mass = if raw_mass.is_finite() {
+            raw_mass.max(1e-6) as f64
+        } else {
+            1.0
+        };
 
-        sum_v2 += v2;
-        sum_ke += 0.5 * mass * v2;
+        if v2.is_finite() {
+            let ke_i = 0.5 * mass * v2;
+            if ke_i.is_finite() {
+                sum_v2 += v2;
+                sum_ke += ke_i;
+                finite_vel_count += 1;
+                if type_id < num_species {
+                    sp_v2_sum[type_id] += v2;
+                    sp_counts[type_id] += 1;
+                }
+            }
+        }
         if let Some(&pe) = snapshot.potential_energies.get(i) {
             if pe.is_finite() {
                 sum_pe += pe as f64;
             }
         }
-        if type_id < num_species {
-            sp_v2_sum[type_id] += v2;
-            sp_counts[type_id] += 1;
-        }
     }
 
     let dim = if snapshot.is_3d { 3.0f64 } else { 2.0f64 };
-    let dof = dim * (n as f64);
+    let dof = dim * (finite_vel_count as f64);
     let temperature = if dof > 0.0 {
         (2.0 * sum_ke / dof) as f32
     } else {
         0.0
     };
-    let msqv = if n > 0 {
-        (sum_v2 / n as f64) as f32
+    let msqv = if finite_vel_count > 0 {
+        (sum_v2 / finite_vel_count as f64) as f32
     } else {
         0.0
     };

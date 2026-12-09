@@ -668,6 +668,37 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     return ForceEvalResult(total_force, total_pe, total_virial);
 }
 
+fn is_finite_f32(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+fn is_finite_vec3(v: vec3<f32>) -> bool {
+    return is_finite_f32(v.x) && is_finite_f32(v.y) && is_finite_f32(v.z);
+}
+
+fn clamp_vec3_finite(v: vec3<f32>, max_len: f32) -> vec3<f32> {
+    if (!is_finite_vec3(v)) {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    let max_comp = max(abs(v.x), max(abs(v.y), abs(v.z)));
+    if (max_comp == 0.0) {
+        return v;
+    }
+    let scaled = v / max_comp;
+    let s_len = length(scaled);
+    let len = s_len * max_comp;
+    if (!is_finite_f32(len)) {
+        if (s_len > 0.0 && is_finite_f32(s_len)) {
+            return (scaled / s_len) * max_len;
+        }
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    if (len > max_len) {
+        return (scaled / s_len) * max_len;
+    }
+    return v;
+}
+
 @compute @workgroup_size(64, 1, 1)
 fn compute_forces_only(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
@@ -679,15 +710,13 @@ fn compute_forces_only(@builtin(global_invocation_id) gid: vec3<u32>) {
     let res = compute_particle_forces(id, p, local_i);
 
     let f_max = max(uniforms.step_params.z, 1e-3);
-    var force = res.force;
-    let f_len = length(force);
-    if (f_len > f_max) {
-        force *= (f_max / f_len);
-    }
+    let force = clamp_vec3_finite(res.force, f_max);
+    let pe_safe = select(0.0, res.pe, is_finite_f32(res.pe));
+    let vir_safe = select(0.0, res.virial, is_finite_f32(res.virial));
 
-    p.force_pot = vec4<f32>(force, res.pe);
+    p.force_pot = vec4<f32>(force, pe_safe);
     particles_out[id] = p;
-    virial_out[id] = res.virial;
+    virial_out[id] = vir_safe;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -762,27 +791,27 @@ fn compute_forces_and_step(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (!is_3d) {
         force.z = 0.0;
     }
-    let f_len = length(force);
-    if (f_len > f_max) {
-        force *= (f_max / f_len);
-    }
+    force = clamp_vec3_finite(force, f_max);
 
     if (integrator == 2u) {
         vel = vec3<f32>(0.0, 0.0, 0.0);
     } else {
+        if (!is_finite_vec3(vel)) {
+            vel = vec3<f32>(0.0, 0.0, 0.0);
+        }
         vel += 0.5 * dt * force * inv_mass;
     }
 
     if (!is_3d) {
         vel.z = 0.0;
     }
-    let v_len = length(vel);
-    if (v_len > v_max) {
-        vel *= (v_max / v_len);
-    }
+    vel = clamp_vec3_finite(vel, v_max);
+
+    let pe_safe = select(0.0, res.pe, is_finite_f32(res.pe));
+    let vir_safe = select(0.0, res.virial, is_finite_f32(res.virial));
 
     p.vel_inv_mass = vec4<f32>(vel, inv_mass);
-    p.force_pot = vec4<f32>(force, res.pe);
+    p.force_pot = vec4<f32>(force, pe_safe);
     particles_out[id] = p;
-    virial_out[id] = res.virial;
+    virial_out[id] = vir_safe;
 }

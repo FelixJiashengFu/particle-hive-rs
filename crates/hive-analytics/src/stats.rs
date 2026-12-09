@@ -28,8 +28,8 @@ pub struct SeriesStats {
     /// Least-squares slope per unit time.
     pub drift: f64,
     /// Standard error of the drift, from the blocked SEM (`SEM·√12 / span`): a drift several
-    /// times this is a real trend, not noise.
-    pub drift_err: f64,
+    /// times this is a real trend, not noise. `None` when the time span is non-positive.
+    pub drift_err: Option<f64>,
     /// Time spanned by the samples used.
     pub span: f64,
     pub min: f64,
@@ -69,10 +69,11 @@ pub fn series_stats(t: &[f64], y: &[f64], discard: f64) -> Option<SeriesStats> {
             (lo.min(v), hi.max(v))
         });
     let span = pairs[n - 1].0 - pairs[0].0;
-    let drift_err = if span > 0.0 {
-        sem * 12f64.sqrt() / span
+    let drift_err = if span > 0.0 && span.is_finite() {
+        let err = sem * 12f64.sqrt() / span;
+        err.is_finite().then_some(err)
     } else {
-        f64::INFINITY
+        None
     };
     Some(SeriesStats {
         n,
@@ -283,22 +284,31 @@ pub struct RdfShells {
 
 /// Finds the first shell of `g(r)` for a number density `rho`.
 pub fn rdf_shells(r: &[f32], g: &[f32], rho: f64, is_3d: bool) -> Option<RdfShells> {
-    let n = r.len().min(g.len());
-    if n < 5 || rho.is_nan() || rho <= 0.0 {
+    if !rho.is_finite() || rho <= 0.0 {
+        return None;
+    }
+    let pts: Vec<(f64, f64)> = r
+        .iter()
+        .zip(g)
+        .map(|(&ri, &gi)| (ri as f64, gi as f64))
+        .filter(|(ri, gi)| ri.is_finite() && gi.is_finite())
+        .collect();
+    let n = pts.len();
+    if n < 5 {
         return None;
     }
     // A light 3-point smoothing so noise does not fake a minimum.
     let gs: Vec<f64> = (0..n)
         .map(|i| {
-            let a = g[i.saturating_sub(1)] as f64;
-            let b = g[i] as f64;
-            let c = g[(i + 1).min(n - 1)] as f64;
+            let a = pts[i.saturating_sub(1)].1;
+            let b = pts[i].1;
+            let c = pts[(i + 1).min(n - 1)].1;
             (a + 2.0 * b + c) / 4.0
         })
         .collect();
     // The first peak: the first local maximum above 1 that is at least 70 % of the highest.
     let gmax = gs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    if gmax.is_nan() || gmax <= 1.0 {
+    if !gmax.is_finite() || gmax <= 1.0 {
         return None;
     }
     let peak = (1..n - 1)
@@ -312,19 +322,21 @@ pub fn rdf_shells(r: &[f32], g: &[f32], rho: f64, is_3d: bool) -> Option<RdfShel
         });
     let min =
         (peak + 1..n - 1).find(|&i| gs[i] <= gs[i - 1] && gs[i] < gs[i + 1] && gs[i] < gs[peak]);
-    let coordination = min.map(|m| {
+    let coordination = min.and_then(|m| {
         let mut sum = 0.0;
         for i in 1..=m {
-            let (r0, r1) = (r[i - 1] as f64, r[i] as f64);
+            let (r0, g0) = pts[i - 1];
+            let (r1, g1) = pts[i];
             let f = |rr: f64, gg: f64| if is_3d { gg * rr * rr } else { gg * rr };
-            sum += 0.5 * (f(r0, g[i - 1] as f64) + f(r1, g[i] as f64)) * (r1 - r0);
+            sum += 0.5 * (f(r0, g0) + f(r1, g1)) * (r1 - r0);
         }
-        rho * if is_3d { 4.0 * PI } else { 2.0 * PI } * sum
+        let coord = rho * if is_3d { 4.0 * PI } else { 2.0 * PI } * sum;
+        coord.is_finite().then_some(coord)
     });
     Some(RdfShells {
-        first_peak_r: r[peak] as f64,
-        first_peak_g: g[peak] as f64,
-        first_min_r: min.map(|m| r[m] as f64),
+        first_peak_r: pts[peak].0,
+        first_peak_g: pts[peak].1,
+        first_min_r: min.map(|m| pts[m].0),
         coordination,
     })
 }
@@ -373,19 +385,28 @@ pub fn structure_factor(
     is_3d: bool,
     q_points: usize,
 ) -> Option<StructureFactor> {
-    let n = r.len().min(g.len());
-    if n < 8 || rho.is_nan() || rho <= 0.0 || q_points < 8 {
+    if !rho.is_finite() || rho <= 0.0 || q_points < 8 {
         return None;
     }
-    let dr = (r[n - 1] - r[0]) as f64 / (n - 1) as f64;
-    let r_max = r[n - 1] as f64 + 0.5 * dr;
-    if dr.is_nan() || dr <= 0.0 {
+    let pts: Vec<(f64, f64)> = r
+        .iter()
+        .zip(g)
+        .map(|(&ri, &gi)| (ri as f64, gi as f64))
+        .filter(|(ri, gi)| ri.is_finite() && gi.is_finite())
+        .collect();
+    let n = pts.len();
+    if n < 8 {
+        return None;
+    }
+    let dr = (pts[n - 1].0 - pts[0].0) / (n - 1) as f64;
+    let r_max = pts[n - 1].0 + 0.5 * dr;
+    if !dr.is_finite() || dr <= 0.0 || !r_max.is_finite() || r_max <= 0.0 {
         return None;
     }
     // From the smallest q the window resolves to a little past the resolution limit.
     let q_min = 2.0 * PI / r_max;
     let q_max = (PI / dr).min(40.0);
-    if q_max <= q_min {
+    if !q_min.is_finite() || !q_max.is_finite() || q_max <= q_min {
         return None;
     }
     let lorch = |rr: f64| {
@@ -401,9 +422,8 @@ pub fn structure_factor(
     for k in 0..q_points {
         let qq = q_min + (q_max - q_min) * k as f64 / (q_points - 1) as f64;
         let mut sum = 0.0;
-        for i in 0..n {
-            let rr = r[i] as f64;
-            let h = g[i] as f64 - 1.0;
+        for &(rr, gi) in &pts {
+            let h = gi - 1.0;
             let kernel = if is_3d {
                 let x = qq * rr;
                 let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
@@ -411,11 +431,18 @@ pub fn structure_factor(
             } else {
                 rr * bessel_j0(qq * rr)
             };
-            sum += h * kernel * lorch(rr) * dr;
+            let term = h * kernel * lorch(rr) * dr;
+            if term.is_finite() {
+                sum += term;
+            }
         }
         let pref = if is_3d { 4.0 * PI } else { 2.0 * PI };
+        let sq_val = 1.0 + pref * rho * sum;
+        if !sq_val.is_finite() {
+            return None;
+        }
         q.push(qq);
-        s.push(1.0 + pref * rho * sum);
+        s.push(sq_val);
     }
     // The main peak: the largest value beyond the first sixth of the q range.
     let start = q_points / 6;
@@ -588,7 +615,10 @@ mod tests {
         let white = ar1(16384, 0.0, 5);
         let s = series_stats(&t, &white, 0.0).unwrap();
         assert!(s.inefficiency < 1.6, "{}", s.inefficiency);
-        assert!(s.drift.abs() < 3.0 * s.drift_err, "noise is not a trend");
+        assert!(
+            s.drift.abs() < 3.0 * s.drift_err.unwrap(),
+            "noise is not a trend"
+        );
     }
 
     #[test]
@@ -597,7 +627,10 @@ mod tests {
         let y: Vec<f64> = t.iter().map(|x| 3.0 * x - 1.0).collect();
         let s = series_stats(&t, &y, 0.2).unwrap();
         assert!((s.drift - 3.0).abs() < 1e-9);
-        assert!(s.drift.abs() > 3.0 * s.drift_err, "a line is a trend");
+        assert!(
+            s.drift.abs() > 3.0 * s.drift_err.unwrap(),
+            "a line is a trend"
+        );
         assert_eq!(s.n, 40);
         let (m, b, r2) = linear_fit(&t.iter().copied().zip(y).collect::<Vec<_>>()).unwrap();
         assert!((m - 3.0).abs() < 1e-12 && (b + 1.0).abs() < 1e-12 && (r2 - 1.0).abs() < 1e-12);

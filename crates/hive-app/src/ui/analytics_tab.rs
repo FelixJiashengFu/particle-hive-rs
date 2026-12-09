@@ -1018,26 +1018,36 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &AnalyticsCache)
                     );
                     ui.label(RichText::new(format_short(st.std)).size(11.0).monospace());
                     // Three standard errors of the slope: a trend, not noise.
-                    let significant = st.drift.abs() > 3.0 * st.drift_err;
+                    let significant = st.drift_err.is_some_and(|err| st.drift.abs() > 3.0 * err);
                     ui.label(
                         RichText::new(format_short(st.drift))
                             .size(11.0)
                             .monospace()
                             .color(if significant { amber() } else { text_secondary() }),
                     )
-                    .on_hover_text(match lang {
-                        UiLang::Zh => format!(
+                    .on_hover_text(match (lang, st.drift_err) {
+                        (UiLang::Zh, Some(err)) => format!(
                             "斜率 {:.3e} ± {:.1e}{}",
                             st.drift,
-                            st.drift_err,
-                            if significant { "：显著趋势，可能尚未平衡" } else { "：与噪声相当" }
+                            err,
+                            if significant {
+                                "：显著趋势，可能尚未平衡"
+                            } else {
+                                "：与噪声相当"
+                            }
                         ),
-                        UiLang::En => format!(
+                        (UiLang::En, Some(err)) => format!(
                             "slope {:.3e} ± {:.1e}{}",
                             st.drift,
-                            st.drift_err,
-                            if significant { ": a real trend, maybe not equilibrated" } else { ": within noise" }
+                            err,
+                            if significant {
+                                ": a real trend, maybe not equilibrated"
+                            } else {
+                                ": within noise"
+                            }
                         ),
+                        (UiLang::Zh, None) => format!("斜率 {:.3e}（时间跨度为 0）", st.drift),
+                        (UiLang::En, None) => format!("slope {:.3e} (zero time span)", st.drift),
                     });
                     ui.end_row();
                 }

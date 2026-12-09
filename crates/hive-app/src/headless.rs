@@ -204,7 +204,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             msd: None,
             rdf: rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
-        });
+        })?;
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
         computed_order = Some(ord);

@@ -787,7 +787,7 @@ impl StudioApp {
             } else {
                 return;
             };
-            let summary = build_summary_json(&SummaryContext {
+            let result = build_summary_json(&SummaryContext {
                 config: &self.state.effective_config,
                 snapshot: &snap,
                 history: &self.analytics.thermo_history,
@@ -799,8 +799,9 @@ impl StudioApp {
                 msd: Some(self.analytics.msd_tracker.history()),
                 rdf: self.analytics.rdf.as_ref(),
                 annealing: self.state.annealing_enabled,
-            });
-            match save_summary_json(&path, &summary) {
+            })
+            .and_then(|summary| save_summary_json(&path, &summary));
+            match result {
                 Ok(()) => self.state.notify(
                     format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                     ToastKind::Success,

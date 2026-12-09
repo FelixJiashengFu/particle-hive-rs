@@ -551,3 +551,69 @@ fn headless_render_to_png_produces_valid_non_black_image() {
 
     let _ = std::fs::remove_file(&out_path);
 }
+
+#[test]
+fn gpu_injected_nan_velocity_does_not_poison_thermostats() {
+    for thermostat in ["berendsen", "noseHoover"] {
+        let yaml = format!(
+            r#"
+simulation:
+  count: 24
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: {thermostat}
+  targetVelocity: 2.0
+  targetVelocityStrength: 5.0
+  initTemperature: 0.8
+  size: {{ width: 40, height: 40, depth: 40 }}
+particles:
+  A: {{ color: "38bdf8", radius: 1.0, distribution: 1 }}
+interactions:
+  lennardJones:
+    A-A: {{ sigma: 2.0, epsilon: 1.0 }}
+"#
+        );
+        let cfg = parse_yaml_config(&yaml).unwrap();
+        let mut gpu = GpuSimulation::new_headless(&cfg, 99).unwrap();
+
+        // Inject a particle with a NaN velocity directly into the GPU buffer.
+        gpu.spawn_particle(0, [20.0, 20.0, 0.0], [f32::NAN, 0.0, 0.0]);
+        gpu.step(5);
+
+        let snap = gpu.readback_snapshot();
+        let stats = gpu.readback_stats();
+        assert_eq!(snap.len(), 25);
+        assert!(
+            stats.sum_v2.is_finite()
+                && stats.sum_ke.is_finite()
+                && stats.sum_pe.is_finite()
+                && stats.sum_virial.is_finite(),
+            "{thermostat}: non-finite GPU stats after NaN injection: {stats:?}"
+        );
+        for i in 0..snap.len() {
+            for d in 0..3 {
+                assert!(
+                    snap.positions[i][d].is_finite(),
+                    "{thermostat}: non-finite pos[{i}][{d}]"
+                );
+                assert!(
+                    snap.velocities[i][d].is_finite(),
+                    "{thermostat}: non-finite vel[{i}][{d}]"
+                );
+                assert!(
+                    snap.forces[i][d].is_finite(),
+                    "{thermostat}: non-finite force[{i}][{d}]"
+                );
+            }
+            assert!(
+                snap.potential_energies[i].is_finite(),
+                "{thermostat}: non-finite PE[{i}]"
+            );
+        }
+    }
+}
