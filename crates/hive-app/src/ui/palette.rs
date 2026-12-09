@@ -132,6 +132,12 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
 
     for (cam, zh, en, keys) in [
         (CameraAction::Fit, "相机自适应取景", "Camera: fit", "F"),
+        (
+            CameraAction::ToggleOrthographic,
+            "相机：切换正交投影",
+            "Camera: toggle orthographic",
+            "O",
+        ),
         (CameraAction::Iso, "相机：等轴视角", "Camera: isometric", ""),
         (CameraAction::Xy, "相机：XY 俯视", "Camera: XY top", ""),
         (CameraAction::Xz, "相机：XZ 正视", "Camera: XZ front", ""),

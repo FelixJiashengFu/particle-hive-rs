@@ -684,34 +684,7 @@ impl SceneRenderer {
         let cam_u = camera.to_uniforms(self.width, self.height, visual.sphere_scale.max(0.05));
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&cam_u));
 
-        let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
-        let vis_u = VisualUniformsGpu {
-            modes: [
-                visual.color_mode.as_u32(),
-                visual.colormap.as_u32(),
-                u32::from(visual.show_bonds),
-                u32::from(visual.show_hidden_sites),
-            ],
-            select_meta: [
-                visual.selected_orig_id.unwrap_or(u32::MAX),
-                u32::from(visual.selected_orig_id.is_some()),
-                crate::types::MAX_GPU_BONDS,
-                0,
-            ],
-            range_params: [
-                visual.color_range_min.unwrap_or(0.0),
-                visual.color_range_max.unwrap_or(1.0),
-                if use_manual { 1.0 } else { 0.0 },
-                visual.bond_radius_scale.max(0.1),
-            ],
-            lighting: [
-                visual.ambient,
-                visual.fog_strength,
-                visual.sphere_scale.max(0.05),
-                camera.distance.max(1.0),
-            ],
-            bg_color: visual.background_color,
-        };
+        let vis_u = VisualUniformsGpu::from_options(visual, camera.distance);
         queue.write_buffer(&self.visual_buf, 0, bytemuck::bytes_of(&vis_u));
 
         let bg_u = background_uniforms(visual, self.width, self.height);

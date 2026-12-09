@@ -975,12 +975,22 @@ impl StudioApp {
     }
 
     fn handle_camera_action(&mut self, action: CameraAction) {
+        if action == CameraAction::ToggleOrthographic {
+            self.state.visuals.orthographic = !self.state.visuals.orthographic;
+            if self.state.visuals.orthographic {
+                self.camera.ortho_half_height =
+                    (self.camera.distance * (self.camera.fov_y_rad * 0.5).tan()).max(0.5);
+            }
+            self.camera.orthographic = self.state.visuals.orthographic;
+            return;
+        }
         let preset = match action {
             CameraAction::Iso => CameraPreset::Iso,
             CameraAction::Xy => CameraPreset::TopXY,
             CameraAction::Xz => CameraPreset::FrontXZ,
             CameraAction::Yz => CameraPreset::SideYZ,
             CameraAction::Fit => CameraPreset::AutoFit,
+            CameraAction::ToggleOrthographic => unreachable!(),
         };
         self.state.follow_selected = false;
         self.frame_camera(preset, true);
@@ -1027,8 +1037,23 @@ impl StudioApp {
 
     fn build_visual_options(&self, brush_preview: Option<BrushPreview>) -> VisualOptions {
         let v = &self.state.visuals;
+        let is_3d = self.state.effective_config.simulation.three_dimensions;
         let style = self.state.appearance.backdrop_style(self.pixels_per_point);
         let bg = style.stops[1];
+        let is_scalar = !matches!(
+            v.color_mode,
+            ColorModeChoice::Type | ColorModeChoice::Cluster
+        );
+        let scalar_filter_mode = if v.range_lock && is_scalar {
+            v.scalar_filter_mode
+        } else {
+            hive_gpu::ScalarFilterMode::Off
+        };
+        let is_cluster = v.color_mode == ColorModeChoice::Cluster;
+        let (plot_brush_mode, plot_brush_min, plot_brush_max) = resolve_plot_brush(
+            self.state.analytics.active_brush,
+            self.analytics.clusters.as_ref(),
+        );
         VisualOptions {
             color_mode: v.color_mode.to_gpu(),
             colormap: v.colormap.to_gpu(),
@@ -1041,7 +1066,7 @@ impl StudioApp {
             show_trails: v.show_trails,
             trail_length: v.trail_length,
             ambient: v.ambient,
-            fog_strength: if self.state.effective_config.simulation.three_dimensions {
+            fog_strength: if is_3d {
                 v.fog_strength
             } else {
                 v.fog_strength * 0.25
@@ -1052,6 +1077,18 @@ impl StudioApp {
             brush_preview,
             color_range_min: v.range_lock.then_some(v.range_min),
             color_range_max: v.range_lock.then_some(v.range_max),
+            species_visibility_mask: v.species_visibility_mask,
+            scalar_filter_mode,
+            scalar_filter_min: v.range_min,
+            scalar_filter_max: v.range_max,
+            hide_cluster_noise: is_cluster && v.hide_cluster_noise,
+            isolate_cluster_id: is_cluster.then_some(v.isolate_cluster_id).flatten(),
+            slab_axis_mask: v.slab_axis_mask(is_3d),
+            slab_min: v.slab_min,
+            slab_max: v.slab_max,
+            plot_brush_mode,
+            plot_brush_min,
+            plot_brush_max,
         }
     }
 
@@ -1186,6 +1223,8 @@ impl StudioApp {
                 StudioAction::StepOnce
             } else if plain && i.key_pressed(Key::F) {
                 StudioAction::Camera(CameraAction::Fit)
+            } else if plain && i.key_pressed(Key::O) {
+                StudioAction::Camera(CameraAction::ToggleOrthographic)
             } else if plain && i.key_pressed(Key::A) {
                 StudioAction::ToggleAutoRotate
             } else if plain && i.key_pressed(Key::G) {
@@ -1902,13 +1941,8 @@ impl StudioApp {
                 ];
                 let snap = self.gpu_sim.lock().ok().map(|sim| sim.readback_snapshot());
                 if let Some(snap) = snap {
-                    let picked = self.camera.pick_particle(
-                        uv,
-                        aspect,
-                        &snap,
-                        self.state.visuals.sphere_scale,
-                        self.state.visuals.show_hidden_sites,
-                    );
+                    let vis_pick = self.build_visual_options(None);
+                    let picked = self.camera.pick_particle(uv, aspect, &snap, &vis_pick);
                     if picked != self.state.selected_orig_id {
                         self.state.follow_selected = false;
                     }
@@ -2097,6 +2131,13 @@ impl eframe::App for StudioApp {
             self.frame_camera(CameraPreset::AutoFit, false);
         }
         self.follow_free_region(screen);
+        if self.camera.orthographic != self.state.visuals.orthographic {
+            if self.state.visuals.orthographic {
+                self.camera.ortho_half_height =
+                    (self.camera.distance * (self.camera.fov_y_rad * 0.5).tan()).max(0.5);
+            }
+            self.camera.orthographic = self.state.visuals.orthographic;
+        }
         self.animate_camera(dt);
         if self.state.auto_rotate || self.state.follow_selected || self.camera_glide.is_some() {
             ctx.request_repaint();
@@ -2213,6 +2254,54 @@ impl eframe::App for StudioApp {
     }
 }
 
+/// Maps the UI's active 2D plot brush selection to GPU shader uniform parameters.
+fn resolve_plot_brush(
+    brush: Option<crate::app_state::ActivePlotBrush>,
+    clusters: Option<&hive_analytics::ClusterResult>,
+) -> (hive_gpu::PlotBrushMode, f32, f32) {
+    use crate::app_state::ActivePlotBrush;
+    use hive_gpu::PlotBrushMode;
+    match brush {
+        None => (PlotBrushMode::None, 0.0, 0.0),
+        Some(ActivePlotBrush::Velocity { min, max }) => {
+            (PlotBrushMode::Speed, min.min(max), min.max(max))
+        }
+        Some(ActivePlotBrush::Density { axis, min, max }) => {
+            let mode = match axis {
+                0 => PlotBrushMode::PosX,
+                1 => PlotBrushMode::PosY,
+                _ => PlotBrushMode::PosZ,
+            };
+            (mode, min.min(max), min.max(max))
+        }
+        Some(ActivePlotBrush::ClusterSize { min_size, max_size }) => {
+            let lo_sz = min_size.min(max_size);
+            let hi_sz = min_size.max(max_size);
+            if let Some(cl) = clusters {
+                // `cl.sizes` is sorted descending by cluster size, so any contiguous size
+                // interval maps to a single contiguous range of cluster IDs `[cid_lo, cid_hi]`.
+                let mut cid_lo: Option<usize> = None;
+                let mut cid_hi: Option<usize> = None;
+                for (cid, &sz) in cl.sizes.iter().enumerate() {
+                    let s = sz as f32;
+                    if s >= lo_sz && s <= hi_sz {
+                        cid_lo.get_or_insert(cid);
+                        cid_hi = Some(cid);
+                    }
+                }
+                if let (Some(lo), Some(hi)) = (cid_lo, cid_hi) {
+                    (PlotBrushMode::ClusterIdRange, lo as f32, hi as f32)
+                } else {
+                    // Empty match while brush is active -> dims all particles.
+                    (PlotBrushMode::ClusterIdRange, 1.0, 0.0)
+                }
+            } else {
+                (PlotBrushMode::None, 0.0, 0.0)
+            }
+        }
+    }
+}
+
 fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     let w = img.width() as u32;
     let h = img.height() as u32;
@@ -2278,5 +2367,89 @@ mod tests {
         assert_eq!(icon.rgba[3], 0, "top-left corner alpha must be 0");
         let center_alpha = icon.rgba[(128 * 256 + 128) * 4 + 3];
         assert_eq!(center_alpha, 255, "center alpha must be 255");
+    }
+
+    #[test]
+    fn resolve_plot_brush_maps_cluster_sizes_to_contiguous_cid_range() {
+        use crate::app_state::ActivePlotBrush;
+        use hive_gpu::PlotBrushMode;
+
+        let cl = hive_analytics::ClusterResult {
+            assignments_by_orig_id: vec![],
+            // Descending order as guaranteed by dbscan_clusters
+            sizes: vec![50, 50, 20, 12, 12, 5, 3],
+            num_clusters: 7,
+            noise_count: 0,
+            size_histogram: vec![(3, 1), (5, 1), (12, 2), (20, 1), (50, 2)],
+            mean_size: 21.7,
+            largest_cluster: 50,
+        };
+        assert_eq!(
+            resolve_plot_brush(
+                Some(ActivePlotBrush::ClusterSize {
+                    min_size: 11.5,
+                    max_size: 12.5,
+                }),
+                Some(&cl),
+            ),
+            (PlotBrushMode::ClusterIdRange, 3.0, 4.0)
+        );
+        assert_eq!(
+            resolve_plot_brush(
+                Some(ActivePlotBrush::ClusterSize {
+                    min_size: 10.0,
+                    max_size: 25.0,
+                }),
+                Some(&cl),
+            ),
+            (PlotBrushMode::ClusterIdRange, 2.0, 4.0)
+        );
+        // Empty size range returns inverted bounds so all particles dim cleanly.
+        assert_eq!(
+            resolve_plot_brush(
+                Some(ActivePlotBrush::ClusterSize {
+                    min_size: 30.0,
+                    max_size: 40.0,
+                }),
+                Some(&cl),
+            ),
+            (PlotBrushMode::ClusterIdRange, 1.0, 0.0)
+        );
+        assert_eq!(
+            resolve_plot_brush(Some(ActivePlotBrush::Velocity { min: 2.5, max: 1.0 }), None,),
+            (PlotBrushMode::Speed, 1.0, 2.5)
+        );
+        assert_eq!(
+            resolve_plot_brush(
+                Some(ActivePlotBrush::Density {
+                    axis: 2,
+                    min: 10.0,
+                    max: 20.0,
+                }),
+                None,
+            ),
+            (PlotBrushMode::PosZ, 10.0, 20.0)
+        );
+    }
+
+    #[test]
+    fn species_visibility_toggle_and_isolate_roundtrip() {
+        let mut vis = crate::app_state::VisualSettingsState::default();
+        assert!(!vis.any_species_hidden(3));
+        vis.toggle_species(1);
+        assert!(vis.is_species_visible(0));
+        assert!(!vis.is_species_visible(1));
+        assert!(vis.is_species_visible(2));
+        assert!(vis.any_species_hidden(3));
+
+        // Alt-click isolate species 2
+        vis.isolate_species(2, 3);
+        assert!(!vis.is_species_visible(0));
+        assert!(!vis.is_species_visible(1));
+        assert!(vis.is_species_visible(2));
+
+        // Alt-click species 2 again restores all
+        vis.isolate_species(2, 3);
+        assert!(!vis.any_species_hidden(3));
     }
 }

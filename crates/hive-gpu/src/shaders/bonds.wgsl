@@ -18,6 +18,10 @@ struct VisualUniformsGpu {
     range_params: vec4<f32>,
     lighting: vec4<f32>,
     bg_color: vec4<f32>,
+    filter_meta: vec4<u32>,
+    filter_bounds: vec4<f32>,
+    slab_min: vec4<f32>,
+    slab_max: vec4<f32>,
 };
 
 struct BondInstanceGpu {

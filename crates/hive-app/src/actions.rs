@@ -14,6 +14,7 @@ pub enum CameraAction {
     Xz,
     Yz,
     Fit,
+    ToggleOrthographic,
 }
 
 #[derive(Clone, Copy)]
