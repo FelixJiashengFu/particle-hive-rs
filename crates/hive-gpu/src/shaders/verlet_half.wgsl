@@ -162,9 +162,6 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Track unwrapped coordinates for exact MSD before wrapping/reflecting
     let raw_disp = pos - old_pos;
     var unwrapped = a_data.unwrapped_local.xyz + raw_disp;
-    if (!is_3d) {
-        unwrapped.z = 0.0;
-    }
 
     // Apply boundary conditions
     let bx = max(uniforms.box_size.x, 1e-3);
@@ -198,6 +195,10 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
             pos.z = clamp(pos.z, SOFT_WALL_CLAMP_EPS, max(bz - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
         }
         unwrapped = pos;
+    }
+
+    if (!is_3d) {
+        unwrapped.z = 0.0;
     }
 
     p.pos_radius = vec4<f32>(pos, p.pos_radius.w);

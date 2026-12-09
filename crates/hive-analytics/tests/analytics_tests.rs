@@ -4,7 +4,7 @@ use hive_analytics::{
     compute_order_metrics, compute_order_metrics_with_options, compute_rdf, compute_thermo,
     compute_velocity_histogram, dbscan_clusters, detect_bonds, write_clusters_csv,
     write_extended_xyz, write_summary_json, write_thermo_csv, ClusterOptions, MsdTracker,
-    OrderKind, OrderOptions, ThermoHistory,
+    OrderKind, OrderOptions, ThermoHistory, ThermoPoint,
 };
 use hive_core::{
     BondRule, BondStyle, BoundaryMode, BoxSize, ParticleDef, ParticleSnapshot, SimulationConfig,
@@ -499,10 +499,18 @@ fn test_thermo_velocity_and_msd() {
     assert!((tp.pressure - 0.0053).abs() < 1e-6);
 
     let mut hist = ThermoHistory::new(2);
+    let mut tp1 = tp.clone();
+    tp1.step = 11;
+    tp1.time = 0.6;
+    let mut tp2 = tp.clone();
+    tp2.step = 12;
+    tp2.time = 0.7;
     hist.push(tp.clone());
-    hist.push(tp.clone());
-    hist.push(tp);
+    hist.push(tp1);
+    hist.push(tp2);
     assert_eq!(hist.points().len(), 2);
+    assert_eq!(hist.points()[0].step, 11);
+    assert_eq!(hist.points()[1].step, 12);
     assert!(hist.latest().is_some());
     hist.clear();
     assert!(hist.points().is_empty());
@@ -593,6 +601,55 @@ fn test_thermo_velocity_and_msd() {
     assert!((pt.msd - 12.5).abs() < 1e-5);
     assert!((pt.diffusion_coeff - 1.5625).abs() < 1e-5);
     assert_eq!(tracker.history().len(), 1);
+
+    // Repeated sample at the same or earlier sim_time must not append a duplicate.
+    let pt_dup = tracker.sample(&msd_snap1);
+    assert_eq!(pt_dup, pt);
+    assert_eq!(tracker.history().len(), 1);
+
+    let mut msd_snap_earlier = msd_snap1.clone();
+    msd_snap_earlier.sim_time = 2.0;
+    let pt_earlier = tracker.sample(&msd_snap_earlier);
+    assert_eq!(pt_earlier, pt);
+    assert_eq!(tracker.history().len(), 1);
+}
+
+#[test]
+fn test_thermo_history_deduplication_and_backward_reset() {
+    let make_pt = |step: u64, time: f64, temp: f32| ThermoPoint {
+        step,
+        time,
+        kinetic_energy: temp,
+        potential_energy: 0.0,
+        total_energy: temp,
+        temperature: temp,
+        msqv: temp,
+        pressure: 0.0,
+        per_species_msqv: vec![temp],
+    };
+
+    let mut hist = ThermoHistory::new(8);
+    hist.push(make_pt(10, 0.5, 1.0));
+    // Exact duplicate (same step and time) must be skipped.
+    hist.push(make_pt(10, 0.5, 99.0));
+    assert_eq!(hist.len(), 1);
+    assert!((hist.latest().unwrap().temperature - 1.0).abs() < 1e-6);
+
+    // Monotonic increase appends normally.
+    hist.push(make_pt(20, 1.0, 2.0));
+    hist.push(make_pt(30, 1.5, 3.0));
+    assert_eq!(hist.len(), 3);
+
+    // Backward step resets history and records the new point.
+    hist.push(make_pt(5, 2.0, 4.0));
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist.latest().unwrap().step, 5);
+
+    // Backward time resets history and records the new point.
+    hist.push(make_pt(6, 0.1, 5.0));
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist.latest().unwrap().step, 6);
+    assert!((hist.latest().unwrap().time - 0.1).abs() < 1e-9);
 }
 
 #[test]
