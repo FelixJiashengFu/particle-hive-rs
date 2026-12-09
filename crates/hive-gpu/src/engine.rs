@@ -189,6 +189,8 @@ impl GpuSimulation {
             brush: BrushState::default(),
             pipelines,
             buffers,
+            snapshot_ring: SnapshotReadbackRing::new(),
+            inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id,
             has_convert_to,

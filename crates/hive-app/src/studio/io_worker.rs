@@ -282,6 +282,7 @@ impl IoWorker {
                         backend: "gpu",
                         wall_secs: None,
                         msd: Some(analytics.cache.msd_tracker.history()),
+                        msd_origin_time: Some(analytics.cache.msd_tracker.origin_time()),
                         rdf: analytics.cache.rdf.as_ref(),
                         annealing: state.sim.annealing_enabled,
                         equilibration_discard: state.analytics.stats_discard as f64,
