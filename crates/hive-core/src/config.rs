@@ -18,6 +18,9 @@ pub const MAX_PARTICLE_COUNT: u32 = 1_000_000;
 /// Maximum number of distinct particle species allowed by default in a simulation configuration.
 pub const MAX_SPECIES_COUNT: usize = 256;
 
+/// Maximum simulation passes per rendered frame allowed by validation and GUI.
+pub const MAX_PASSES_PER_FRAME: u32 = 200;
+
 fn default_box_dim() -> f32 {
     1000.0
 }
@@ -803,6 +806,7 @@ impl SimulationConfig {
         if let Some(v) = o.passes_per_frame {
             s.passes_per_frame = v;
         }
+        s.passes_per_frame = s.passes_per_frame.clamp(1, MAX_PASSES_PER_FRAME);
         if let Some(v) = o.boundary {
             s.boundary = v;
         }
@@ -888,7 +892,16 @@ impl SimulationConfig {
                 "cutoffr" => self.simulation.cutoff_r = value,
                 "cutoffd" => self.simulation.cutoff_d = value,
                 "mingridsize" => self.simulation.min_grid_size = value,
-                "passesperframe" => self.simulation.passes_per_frame = value.max(1.0) as u32,
+                "passesperframe" => {
+                    self.simulation.passes_per_frame = if value.is_nan() {
+                        self.simulation
+                            .passes_per_frame
+                            .clamp(1, MAX_PASSES_PER_FRAME)
+                    } else {
+                        (value.clamp(1.0, MAX_PASSES_PER_FRAME as f32) as u32)
+                            .clamp(1, MAX_PASSES_PER_FRAME)
+                    };
+                }
                 "conversionrate" => self.simulation.conversion_rate = value.max(1.0) as u32,
                 _ => return false,
             }

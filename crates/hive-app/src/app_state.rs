@@ -3,8 +3,8 @@ use std::time::Instant;
 
 use clap::ValueEnum;
 use hive_core::{
-    ensure_valid_config, parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig,
-    ValidationLevel, ValidationMessage,
+    parse_yaml_config, validate_config, RuntimeOverrides, SimulationConfig, ValidationLevel,
+    ValidationMessage, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
 };
 use serde::{Deserialize, Serialize};
 
@@ -270,7 +270,18 @@ impl StudioState {
         lang: UiLang,
     ) -> anyhow::Result<Self> {
         let cfg = parse_yaml_config(yaml)?;
-        ensure_valid_config(&cfg)?;
+        if cfg.simulation.count > MAX_PARTICLE_COUNT {
+            anyhow::bail!(
+                "`simulation.count` ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+                cfg.simulation.count
+            );
+        }
+        if cfg.particles.len() > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "`particles` defines {} species, exceeding the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+                cfg.particles.len()
+            );
+        }
         let validation = validate_config(&cfg);
         let has_bonds = !cfg.bond_rules.is_empty();
         let annealing_enabled = !cfg.annealing.is_empty();
@@ -294,6 +305,12 @@ impl StudioState {
             ..Default::default()
         };
 
+        let mut effective_config = cfg.clone();
+        effective_config.simulation.passes_per_frame = effective_config
+            .simulation
+            .passes_per_frame
+            .clamp(1, MAX_PASSES_PER_FRAME);
+
         Ok(Self {
             lang,
             panels: PanelPrefs::default(),
@@ -303,7 +320,7 @@ impl StudioState {
             paused: false,
             active_preset_id: preset_id,
             active_file_path: file_path,
-            effective_config: cfg.clone(),
+            effective_config,
             base_config: cfg,
             overrides: RuntimeOverrides::default(),
             seed,
@@ -493,8 +510,10 @@ impl StudioState {
                         self.recompute_effective();
                         passes_changed = true;
                     }
-                } else if self.fps_smoothed > self.target_fps * 1.12 && current < 200 {
-                    let next = (current + 1).min(200);
+                } else if self.fps_smoothed > self.target_fps * 1.12
+                    && current < MAX_PASSES_PER_FRAME
+                {
+                    let next = (current + 1).min(MAX_PASSES_PER_FRAME);
                     if next != current {
                         self.overrides.sim.passes_per_frame = Some(next);
                         self.recompute_effective();
@@ -769,8 +788,6 @@ mod tests {
 
     #[test]
     fn studio_state_from_yaml_enforces_particle_and_species_limits() {
-        use hive_core::{MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
-
         let at_limit = format!(
             "simulation:\n  count: {MAX_PARTICLE_COUNT}\nparticles:\n  A:\n    mass: 1.0\n"
         );
@@ -793,5 +810,55 @@ mod tests {
             .err()
             .expect("StudioState::from_yaml must reject species count above limit");
         assert!(err.to_string().contains(&MAX_SPECIES_COUNT.to_string()));
+    }
+
+    #[test]
+    fn from_yaml_and_overrides_clamp_out_of_range_passes_per_frame() {
+        let huge_yaml = r#"
+simulation:
+  count: 10
+  passesPerFrame: 4294967295
+particles:
+  A:
+    mass: 1.0
+"#;
+        let mut huge_state =
+            StudioState::from_yaml(huge_yaml, None, None, 1, UiLang::En).expect("parse huge yaml");
+        assert!(!huge_state.yaml_can_apply());
+        assert_eq!(
+            huge_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+        huge_state.recompute_effective();
+        assert_eq!(
+            huge_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+        huge_state.reset_all_overrides();
+        assert_eq!(
+            huge_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+
+        let zero_yaml = r#"
+simulation:
+  count: 10
+  passesPerFrame: 0
+particles:
+  A:
+    mass: 1.0
+"#;
+        let mut zero_state =
+            StudioState::from_yaml(zero_yaml, None, None, 1, UiLang::En).expect("parse zero yaml");
+        assert!(!zero_state.yaml_can_apply());
+        assert_eq!(zero_state.effective_config.simulation.passes_per_frame, 1);
+
+        zero_state.set_param_override("simulation.passesPerFrame", 1e9);
+        assert_eq!(
+            zero_state.effective_config.simulation.passes_per_frame,
+            MAX_PASSES_PER_FRAME
+        );
+        zero_state.set_param_override("simulation.passesPerFrame", 0.0);
+        assert_eq!(zero_state.effective_config.simulation.passes_per_frame, 1);
     }
 }
