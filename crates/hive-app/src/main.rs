@@ -1,10 +1,14 @@
 mod actions;
+mod analytics_worker;
 mod app_state;
 mod cli;
 mod config_io;
 mod experiment;
 mod export_helpers;
 mod headless;
+mod orchestration;
+mod png_worker;
+mod studio;
 mod studio_app;
 mod ui;
 
@@ -37,7 +41,7 @@ fn main() -> anyhow::Result<()> {
             let lang = gui_args.lang.map(|l| l.to_ui_lang());
             StudioApp::launch(loaded, gui_args, lang)
         }
-        Some(Command::Run(args)) => headless::cmd_run(args),
+        Some(Command::Run(args)) => headless::cmd_run(*args),
         Some(Command::Sweep(args)) => experiment::cmd_sweep(args),
         Some(Command::Compare(args)) => experiment::cmd_compare(args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),

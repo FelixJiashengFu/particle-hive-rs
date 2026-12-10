@@ -3,7 +3,8 @@ use std::path::Path;
 use glam::Vec3;
 use hive_core::potentials::{
     buckingham, gaussian, harmonic, lennard_jones, mie, morse, stillinger_weber_three_body,
-    stillinger_weber_two_body, tersoff_simple, wca, yukawa,
+    stillinger_weber_three_body_precomputed, stillinger_weber_two_body, tersoff_simple, wca,
+    yukawa, SwPrecomputedPair,
 };
 use hive_core::{
     builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, validate_config,
@@ -292,6 +293,183 @@ fn stillinger_weber_cpu_sim_forces_match_total_pe_gradient() {
         drift < 0.003,
         "SW dt=0.0005 NVE drift={drift} (e0={e0}, e1={e1}) indicates force/PE mismatch!"
     );
+}
+
+#[test]
+fn stillinger_weber_precomputed_matches_reference_and_conserves_momentum() {
+    let eps = 2.168f32;
+    let sig = 2.0951f32;
+    let a_cut = 1.80f32;
+    let lambda = 21.0f32;
+    let gamma = 1.20f32;
+    let cos0 = -1.0f32 / 3.0;
+    let r_cut = a_cut * sig;
+
+    // 1. Cutoff & degenerate distance guards
+    assert!(SwPrecomputedPair::new(Vec3::new(1e-6, 0.0, 0.0), 1e-6, sig, a_cut, gamma).is_none());
+    assert!(SwPrecomputedPair::new(Vec3::new(r_cut, 0.0, 0.0), r_cut, sig, a_cut, gamma).is_none());
+    assert!(SwPrecomputedPair::new(
+        Vec3::new(r_cut - 5e-4, 0.0, 0.0),
+        r_cut - 5e-4,
+        sig,
+        a_cut,
+        gamma
+    )
+    .is_none());
+
+    // 2. Arbitrary triplets: precomputed evaluator matches reference to within 1e-5 relative error
+    let triplets = [
+        (Vec3::new(2.2, 0.4, 0.1), Vec3::new(-0.8, 1.9, 0.8)),
+        (Vec3::new(1.5, 1.5, 0.0), Vec3::new(-1.2, 1.4, 0.0)),
+        (Vec3::new(2.35, 0.0, 0.0), Vec3::new(-0.78, 2.21, 0.0)),
+        (Vec3::new(0.9, -1.8, 1.7), Vec3::new(1.1, 2.1, -0.6)),
+        (Vec3::new(3.5, 0.1, -0.2), Vec3::new(-2.9, 1.7, 0.5)),
+        (Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.5, 0.0, 0.0)), // collinear
+    ];
+
+    for (u, v) in triplets {
+        let (e_ref, fi_ref, fj_ref, fk_ref) =
+            stillinger_weber_three_body(u, v, eps, sig, a_cut, lambda, gamma, cos0);
+        let pa = SwPrecomputedPair::new(u, u.length(), sig, a_cut, gamma)
+            .expect("valid pair u within cutoff");
+        let pb = SwPrecomputedPair::new(v, v.length(), sig, a_cut, gamma)
+            .expect("valid pair v within cutoff");
+        let (e_pre, fi_pre, fj_pre, fk_pre) =
+            stillinger_weber_three_body_precomputed(&pa, &pb, eps, lambda, cos0);
+
+        let e_scale = e_ref.abs().max(1e-6);
+        assert!(
+            (e_pre - e_ref).abs() / e_scale < 1e-5,
+            "SW energy mismatch: pre={e_pre}, ref={e_ref}"
+        );
+        for (label, f_pre, f_ref) in [
+            ("f_i", fi_pre, fi_ref),
+            ("f_j", fj_pre, fj_ref),
+            ("f_k", fk_pre, fk_ref),
+        ] {
+            let f_scale = f_ref.length().max(1e-6);
+            let rel = (f_pre - f_ref).length() / f_scale;
+            assert!(
+                rel < 1e-5,
+                "SW {label} mismatch: pre={f_pre:?}, ref={f_ref:?}, rel={rel}"
+            );
+        }
+        assert!(
+            (fi_pre + fj_pre + fk_pre).length() < 1e-5 * fi_pre.length().max(1.0),
+            "Newton's third law violated in precomputed SW triplet"
+        );
+    }
+
+    // 3. CPU simulation forces sum to zero under periodic boundary conditions (3D, 2D, multi-species)
+    let mut cfg_3d = parse_yaml_config(find_preset("stillinger_weber").unwrap().yaml).unwrap();
+    cfg_3d.simulation.count = 48;
+    cfg_3d.simulation.max_force = 1_000_000.0;
+    cfg_3d.simulation.thermostat = ThermostatMode::None;
+    cfg_3d.simulation.boundary = BoundaryMode::Periodic;
+    cfg_3d.simulation.size.width = 14.0;
+    cfg_3d.simulation.size.height = 14.0;
+    cfg_3d.simulation.size.depth = 14.0;
+    let mut sim_3d = CpuSimulation::new(&cfg_3d, 101);
+    sim_3d.step(5);
+    let snap_3d = sim_3d.snapshot();
+    let mut sum_f = Vec3::ZERO;
+    let mut sum_mag = 0.0f32;
+    for (f_arr, &pe) in snap_3d.forces.iter().zip(snap_3d.potential_energies.iter()) {
+        let f = Vec3::from_array(*f_arr);
+        assert!(f.is_finite() && pe.is_finite());
+        sum_f += f;
+        sum_mag += f.length();
+    }
+    assert!(sum_mag > 1.0, "expected non-trivial SW forces in 3D");
+    assert!(
+        sum_f.length() / sum_mag < 1e-5,
+        "3D periodic SW net force non-zero: sum_f={sum_f:?}, sum_mag={sum_mag}"
+    );
+
+    // 2D periodic SW + multi-species where only Si-Si-Si has SW and Ar-Ar / Si-Ar use LJ
+    let multi_yaml = r#"
+simulation:
+  count: 40
+  minGridSize: 4.5
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 1000000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.4
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  Si: { color: "f59e0b", radius: 0.95, distribution: 3 }
+  Ar: { color: "38bdf8", radius: 0.9, distribution: 2 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+  lennard_jones:
+    Si-Ar: { sigma: 2.0, epsilon: 0.5 }
+    Ar-Ar: { sigma: 1.9, epsilon: 0.4 }
+"#;
+    let cfg_multi = parse_yaml_config(multi_yaml).unwrap();
+    let mut sim_multi = CpuSimulation::new(&cfg_multi, 202);
+    sim_multi.step(5);
+    let snap_multi = sim_multi.snapshot();
+    let mut sum_f_2d = Vec3::ZERO;
+    let mut sum_mag_2d = 0.0f32;
+    for (f_arr, &pe) in snap_multi
+        .forces
+        .iter()
+        .zip(snap_multi.potential_energies.iter())
+    {
+        let f = Vec3::from_array(*f_arr);
+        assert_eq!(f.z, 0.0, "2D force z component must be zero");
+        assert!(f.is_finite() && pe.is_finite());
+        sum_f_2d += f;
+        sum_mag_2d += f.length();
+    }
+    assert!(
+        sum_mag_2d > 1.0,
+        "expected non-trivial forces in 2D multi-species SW"
+    );
+    assert!(
+        sum_f_2d.length() / sum_mag_2d < 1e-5,
+        "2D multi-species periodic SW net force non-zero: sum_f={sum_f_2d:?}, sum_mag={sum_mag_2d}"
+    );
+
+    // 4. Edge cases: N=0, N=1, SoftWall, and Reflect boundaries
+    for (count, boundary) in [
+        (0, BoundaryMode::Periodic),
+        (1, BoundaryMode::Periodic),
+        (16, BoundaryMode::SoftWall),
+        (16, BoundaryMode::Reflect),
+    ] {
+        let mut cfg_edge = cfg_3d.clone();
+        cfg_edge.simulation.count = count;
+        cfg_edge.simulation.boundary = boundary;
+        let mut sim_edge = CpuSimulation::new(&cfg_edge, 303);
+        sim_edge.step(3);
+        let snap = sim_edge.snapshot();
+        assert_eq!(snap.len(), count as usize);
+        for pos in &snap.positions {
+            assert!(pos.iter().all(|v| v.is_finite()));
+        }
+        for f in &snap.forces {
+            assert!(f.iter().all(|v| v.is_finite()));
+        }
+        for &pe in &snap.potential_energies {
+            assert!(pe.is_finite());
+        }
+    }
 }
 
 #[test]
@@ -596,8 +774,8 @@ interactions:
     assert_eq!(std::mem::size_of::<ParticleGpu>(), 64);
     assert_eq!(std::mem::size_of::<AuxParticleGpu>(), 16);
     assert_eq!(std::mem::size_of::<SpeciesGpu>(), 144);
-    assert_eq!(std::mem::size_of::<PairInteractionGpu>(), 224);
-    assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 240);
+    assert_eq!(std::mem::size_of::<PairInteractionGpu>(), 240);
+    assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 160);
     assert_eq!(std::mem::size_of::<GpuStatsOut>(), 16);
     assert_eq!(std::mem::size_of::<ReactionRuleGpu>(), 32);
 }
@@ -953,6 +1131,610 @@ interactions:
     let yaml_out = serialize_yaml_config(&cfg).expect("serialize");
     let rt = parse_yaml_config(&yaml_out).expect("re-parse");
     assert_eq!(rt.live_params.len(), 4);
+}
+
+#[test]
+fn requires_local_count_is_restricted_to_tersoff_simple() {
+    let sw_cfg = parse_yaml_config(find_preset("stillinger_weber").unwrap().yaml).unwrap();
+    assert!(sw_cfg.has_stillinger_weber());
+    assert!(
+        !sw_cfg.requires_local_count(),
+        "Stillinger-Weber alone should not require local_count"
+    );
+    assert_eq!(sw_cfg.to_gpu_uniforms(0, 0).flags[2], 0);
+
+    let tersoff_cfg = parse_yaml_config(find_preset("tersoff").unwrap().yaml).unwrap();
+    assert!(
+        tersoff_cfg.requires_local_count(),
+        "TersoffSimple preset must require local_count"
+    );
+    assert_eq!(tersoff_cfg.to_gpu_uniforms(0, 0).flags[2], 1);
+
+    let mixed_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 5.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  size:
+    width: 20
+    height: 20
+    depth: 20
+particles:
+  Si:
+    color: "f59e0b"
+    radius: 0.95
+    distribution: 1
+interactions:
+  tersoff_simple:
+    Si-Si:
+      A: 1830.8
+      B: 471.18
+      lambda1: 2.4799
+      lambda2: 1.7322
+      beta: 0.1
+      n: 0.78734
+      R: 2.85
+      D: 0.15
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    let mixed_cfg = parse_yaml_config(mixed_yaml).unwrap();
+    assert!(mixed_cfg.has_stillinger_weber());
+    assert!(
+        mixed_cfg.requires_local_count(),
+        "Mixed TersoffSimple + Stillinger-Weber config must require local_count"
+    );
+    assert_eq!(mixed_cfg.to_gpu_uniforms(0, 0).flags[2], 1);
+}
+
+#[test]
+fn particle_and_species_limit_validation_and_allocation_guards() {
+    use hive_core::{
+        ensure_valid_config, try_init_particles, ParticleDef, SpeciesSpec, MAX_PARTICLE_COUNT,
+        MAX_SPECIES_COUNT,
+    };
+
+    let make_cfg = |count: u32, species_count: usize| {
+        let mut cfg = parse_yaml_config(
+            "simulation:\n  count: 10\n  dT: 0.002\n  minGridSize: 5.0\n  size:\n    width: 100\n    height: 100\nparticles:\n  S0:\n    mass: 1.0\n",
+        )
+        .unwrap();
+        cfg.simulation.count = count;
+        cfg.particles = (0..species_count)
+            .map(|i| SpeciesSpec {
+                name: format!("S{i}"),
+                def: ParticleDef::default(),
+            })
+            .collect();
+        cfg
+    };
+
+    // Below and at MAX_PARTICLE_COUNT pass validation
+    for count in [MAX_PARTICLE_COUNT - 1, MAX_PARTICLE_COUNT] {
+        let cfg = make_cfg(count, 1);
+        let msgs = validate_config(&cfg);
+        assert!(
+            !msgs.iter().any(|m| m.level == ValidationLevel::Error),
+            "expected count={count} to be valid, got: {msgs:?}"
+        );
+        assert!(ensure_valid_config(&cfg).is_ok());
+    }
+
+    // Above MAX_PARTICLE_COUNT fails validation and try_init_particles without allocating
+    for count in [MAX_PARTICLE_COUNT + 1, 2_000_000_000] {
+        let cfg = make_cfg(count, 1);
+        let msgs = validate_config(&cfg);
+        let err = msgs
+            .iter()
+            .find(|m| m.level == ValidationLevel::Error)
+            .expect("expected validation error for excessive particle count");
+        assert!(err.message.contains(&count.to_string()));
+        assert!(err.message.contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(ensure_valid_config(&cfg).is_err());
+
+        let init_err = try_init_particles(&cfg, 42)
+            .err()
+            .expect("try_init_particles must reject excessive particle count");
+        assert!(init_err
+            .to_string()
+            .contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(CpuSimulation::try_new(&cfg, 42).is_err());
+    }
+
+    // Below and at MAX_SPECIES_COUNT pass validation and pair table creation
+    for species_count in [MAX_SPECIES_COUNT - 1, MAX_SPECIES_COUNT] {
+        let cfg = make_cfg(10, species_count);
+        let msgs = validate_config(&cfg);
+        assert!(
+            !msgs.iter().any(|m| m.level == ValidationLevel::Error),
+            "expected species_count={species_count} to be valid, got: {msgs:?}"
+        );
+        assert!(ensure_valid_config(&cfg).is_ok());
+        let table = cfg
+            .try_to_gpu_pair_table()
+            .expect("pair table within limit should succeed");
+        assert_eq!(table.len(), species_count * species_count);
+    }
+
+    // Above MAX_SPECIES_COUNT fails validation, try_to_gpu_pair_table, and try_init_particles
+    for species_count in [MAX_SPECIES_COUNT + 1, 5000] {
+        let cfg = make_cfg(10, species_count);
+        let msgs = validate_config(&cfg);
+        let err = msgs
+            .iter()
+            .find(|m| m.level == ValidationLevel::Error)
+            .expect("expected validation error for excessive species count");
+        assert!(err.message.contains(&species_count.to_string()));
+        assert!(err.message.contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(ensure_valid_config(&cfg).is_err());
+
+        let pair_err = cfg
+            .try_to_gpu_pair_table()
+            .expect_err("try_to_gpu_pair_table must reject excessive species count");
+        assert!(pair_err
+            .to_string()
+            .contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(try_init_particles(&cfg, 42).is_err());
+        assert!(CpuSimulation::try_new(&cfg, 42).is_err());
+    }
+}
+
+#[test]
+fn validate_config_rejects_non_finite_floats_without_panicking() {
+    for literal in [".inf", "-.inf", ".nan"] {
+        let yaml = format!(
+            r#"
+simulation:
+  count: 4
+  dT: {literal}
+  minGridSize: {literal}
+  maxVelocity: {literal}
+  maxForce: {literal}
+  initTemperature: {literal}
+  threeDimensions: true
+  size:
+    width: {literal}
+    height: {literal}
+    depth: {literal}
+particles:
+  A:
+    color: "ffffff"
+    radius: {literal}
+    distribution: {literal}
+    mass: {literal}
+    charge: {literal}
+    convertTo:
+      type: A
+      chance: {literal}
+interactions:
+  morse:
+    A-A: {{ De: {literal}, a: 1.5, re: 2.5 }}
+  gravity:
+    global: {{ force: {literal} }}
+annealing:
+  - name: "bad"
+    duration_steps: 10
+    start_target_v2: {literal}
+    end_target_v2: {literal}
+    strength: {literal}
+reactions:
+  - reactants: ["A", "A"]
+    products: ["A", "A"]
+    cutoff: {literal}
+    probability: {literal}
+    energy_barrier: {literal}
+bond_rules:
+  - pair: "A-A"
+    cutoff: {literal}
+    radius: {literal}
+"#
+        );
+
+        let cfg = parse_yaml_config(&yaml)
+            .unwrap_or_else(|e| panic!("YAML with `{literal}` should parse: {e:#}"));
+        let msgs = validate_config(&cfg);
+        let error_msgs: Vec<&str> = msgs
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .map(|m| m.message.as_str())
+            .collect();
+
+        for expected in [
+            "simulation.dT",
+            "simulation.minGridSize",
+            "simulation.size.width",
+            "simulation.size.height",
+            "simulation.size.depth",
+            "simulation.maxVelocity",
+            "simulation.maxForce",
+            "simulation.initTemperature",
+            "particles.A.mass",
+            "particles.A.radius",
+            "particles.A.distribution",
+            "particles.A.charge",
+            "particles.A.convertTo.chance",
+            "interactions.morse.A-A.De",
+            "interactions.gravity.global.force",
+            "annealing[0].start_target_v2",
+            "annealing[0].end_target_v2",
+            "annealing[0].strength",
+            "reactions[0].cutoff",
+            "reactions[0].probability",
+            "reactions[0].energy_barrier",
+            "bond_rules[0].cutoff",
+            "bond_rules[0].radius",
+        ] {
+            assert!(
+                error_msgs.iter().any(|m| m.contains(expected)),
+                "Missing validation error for `{expected}` with `{literal}`; got: {error_msgs:?}"
+            );
+        }
+
+        // effective_grid must also never panic or loop forever on non-finite configs
+        let (eff_g, cells) = cfg.effective_grid();
+        assert!(eff_g.is_finite());
+        assert_eq!(cells, [1, 1, 1]);
+    }
+}
+
+#[test]
+fn init_particles_defensively_handles_non_finite_configs_without_panicking() {
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let mut cfg = parse_yaml_config(find_preset("morse_liquids").unwrap().yaml).unwrap();
+        cfg.simulation.count = 8;
+        cfg.simulation.three_dimensions = true;
+        cfg.simulation.size.width = bad;
+        cfg.simulation.size.height = bad;
+        cfg.simulation.size.depth = bad;
+        cfg.simulation.init_temperature = Some(bad);
+        for sp in &mut cfg.particles {
+            sp.def.mass = bad;
+            sp.def.radius = bad;
+            sp.def.distribution = bad;
+        }
+        let init = hive_core::init_particles(&cfg, 42);
+        assert_eq!(init.particles.len(), 8);
+        for p in &init.particles {
+            assert!(p.pos_radius.iter().all(|v| v.is_finite()));
+            assert!(p.vel_inv_mass.iter().all(|v| v.is_finite()));
+        }
+    }
+}
+
+#[test]
+fn multi_triplet_stillinger_weber_reflection_matches_exact_scope() {
+    use hive_core::{ParticleDef, SimulationConfig, SpeciesSpec, ThreeBodyForceRule};
+    use std::collections::BTreeMap;
+
+    let mut cfg = SimulationConfig {
+        particles: vec![
+            SpeciesSpec {
+                name: "A".to_string(),
+                def: ParticleDef::default(),
+            },
+            SpeciesSpec {
+                name: "B".to_string(),
+                def: ParticleDef::default(),
+            },
+        ],
+        three_body: vec![
+            ThreeBodyForceRule {
+                triplet: Some(["A".into(), "A".into(), "A".into()]),
+                kind: ForceKind::StillingerWeber,
+                params: BTreeMap::from([("lambda".into(), 21.0), ("epsilon".into(), 1.5)]),
+            },
+            ThreeBodyForceRule {
+                triplet: Some(["A".into(), "B".into(), "A".into()]),
+                kind: ForceKind::StillingerWeber,
+                params: BTreeMap::from([("lambda".into(), 42.0), ("epsilon".into(), 3.0)]),
+            },
+            ThreeBodyForceRule {
+                triplet: None,
+                kind: ForceKind::StillingerWeber,
+                params: BTreeMap::from([("lambda".into(), 7.0)]),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let path_aaa = SimulationConfig::canonical_sw_param_path(
+        Some(&["A".into(), "A".into(), "A".into()]),
+        "lambda",
+    );
+    let path_aba = SimulationConfig::canonical_sw_param_path(
+        Some(&["A".into(), "B".into(), "A".into()]),
+        "lambda",
+    );
+    let path_global = SimulationConfig::canonical_sw_param_path(None, "lambda");
+
+    // Reads must distinguish each triplet instead of returning the first rule.
+    assert_eq!(cfg.get_param_by_path(&path_aaa), Some(21.0));
+    assert_eq!(cfg.get_param_by_path(&path_aba), Some(42.0));
+    assert_eq!(cfg.get_param_by_path(&path_global), Some(7.0));
+    assert_eq!(
+        cfg.get_param_by_path("interactions.stillinger_weber.all.lambda"),
+        Some(7.0)
+    );
+    assert_eq!(
+        cfg.get_param_by_path("interactions.stillinger_weber.B-B-B.lambda"),
+        None
+    );
+
+    // Writes must update only the targeted triplet and read back identically.
+    assert!(cfg.set_param_by_path(&path_aba, 55.5));
+    assert_eq!(cfg.get_param_by_path(&path_aaa), Some(21.0));
+    assert_eq!(cfg.get_param_by_path(&path_aba), Some(55.5));
+    assert_eq!(cfg.get_param_by_path(&path_global), Some(7.0));
+
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.all.lambda", 9.25));
+    assert_eq!(cfg.get_param_by_path(&path_global), Some(9.25));
+    assert_eq!(cfg.get_param_by_path(&path_aaa), Some(21.0));
+    assert_eq!(cfg.get_param_by_path(&path_aba), Some(55.5));
+}
+
+#[test]
+fn force_kind_wca_yaml_name_matches_cleanly() {
+    assert_eq!(
+        ForceKind::from_yaml_name("weeksChandlerAndersen"),
+        Some(ForceKind::Wca)
+    );
+    assert_eq!(
+        ForceKind::from_yaml_name("weeks_chandler_andersen"),
+        Some(ForceKind::Wca)
+    );
+    assert_eq!(
+        ForceKind::from_yaml_name("weeks-chandler-andersen"),
+        Some(ForceKind::Wca)
+    );
+    assert_eq!(ForceKind::from_yaml_name("wca"), Some(ForceKind::Wca));
+}
+
+#[test]
+fn gpu_uniforms_and_species_pack_global_forces_without_dead_uniform_fields() {
+    use hive_core::{
+        IndividualForceRule, ParticleDef, SimUniformsGpu, SimulationConfig, SpeciesSpec,
+    };
+    use std::collections::BTreeMap;
+
+    assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 160);
+
+    let cfg = SimulationConfig {
+        particles: vec![
+            SpeciesSpec {
+                name: "A".into(),
+                def: ParticleDef::default(),
+            },
+            SpeciesSpec {
+                name: "B".into(),
+                def: ParticleDef::default(),
+            },
+        ],
+        individual: vec![
+            IndividualForceRule {
+                target: None,
+                kind: ForceKind::Gravity,
+                params: BTreeMap::from([("gy".into(), -0.5)]),
+            },
+            IndividualForceRule {
+                target: None,
+                kind: ForceKind::Vortex,
+                params: BTreeMap::from([("strength".into(), 2.5), ("inward".into(), 0.75)]),
+            },
+        ],
+        ..Default::default()
+    };
+
+    let uniforms = cfg.to_gpu_uniforms(42, 7);
+    assert_eq!(uniforms.modes[2], 42);
+    assert_eq!(uniforms.modes[3], 7);
+    assert_eq!(uniforms.counts[1], 2);
+
+    // Global individual forces are packed per-species in SpeciesGpu.
+    let species = cfg.to_gpu_species();
+    assert_eq!(species.len(), 2);
+    for sp in &species {
+        assert!((sp.gravity_vec[1] - (-0.5)).abs() < 1e-6);
+        assert!((sp.gravity_vec[3] - 0.75).abs() < 1e-6);
+        assert!((sp.vortex_params[3] - 2.5).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn pair_table_uses_dedicated_buckingham_and_gaussian_slots() {
+    use hive_core::{
+        PairInteractionGpu, PairwiseForceRule, ParticleDef, SimulationConfig, SpeciesSpec,
+        ThreeBodyForceRule,
+    };
+    use std::collections::BTreeMap;
+
+    assert_eq!(std::mem::size_of::<PairInteractionGpu>(), 240);
+
+    let cfg = SimulationConfig {
+        particles: vec![SpeciesSpec {
+            name: "A".into(),
+            def: ParticleDef::default(),
+        }],
+        pairwise: vec![
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Buckingham,
+                params: BTreeMap::from([
+                    ("A".into(), 120.0),
+                    ("B".into(), 2.5),
+                    ("C".into(), 15.0),
+                    ("r_min".into(), 0.65),
+                ]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Gaussian,
+                params: BTreeMap::from([
+                    ("A".into(), 4.5),
+                    ("sigma".into(), 1.25),
+                    ("r0".into(), 2.75),
+                ]),
+            },
+            PairwiseForceRule {
+                pair: ["A".into(), "A".into()],
+                kind: ForceKind::Harmonic,
+                params: BTreeMap::from([
+                    ("k".into(), 12.0),
+                    ("r0".into(), 1.8),
+                    ("cutoff".into(), 3.2),
+                ]),
+            },
+        ],
+        three_body: vec![ThreeBodyForceRule {
+            triplet: None,
+            kind: ForceKind::StillingerWeber,
+            params: BTreeMap::from([("gamma".into(), 1.4), ("cosTheta0".into(), -0.5)]),
+        }],
+        ..Default::default()
+    };
+
+    let table = cfg.to_gpu_pair_table();
+    assert_eq!(table.len(), 1);
+    let entry = table[0];
+
+    // Buckingham uses dedicated [A, B, C, r_min] without touching sw_angle.
+    assert_eq!(entry.buckingham, [120.0, 2.5, 15.0, 0.65]);
+    // Gaussian uses dedicated [A, sigma, r0, 0.0] without touching harm_gauss or buckingham.
+    assert_eq!(entry.gaussian, [4.5, 1.25, 2.75, 0.0]);
+    // Harmonic and SW angle slots remain completely isolated.
+    assert_eq!(entry.harm_gauss, [1.8, 3.2, 0.0, 0.0]);
+    assert_eq!(entry.sw_angle, [1.4, -0.5, 0.0, 0.0]);
+}
+
+#[test]
+fn yaml_size_cap_and_anchor_alias_rejection() {
+    // 1. Oversized YAML input (> MAX_YAML_BYTES) is rejected cleanly before deserialization
+    let oversized = format!("name: \"{}\"\n", "a".repeat(hive_core::MAX_YAML_BYTES + 1));
+    let err = parse_yaml_config(&oversized).expect_err("oversized YAML must fail");
+    assert!(
+        err.to_string().contains("exceeds maximum allowed size"),
+        "unexpected error: {err:#}"
+    );
+
+    // 2. Anchor/alias fanout bomb payload is rejected cleanly
+    let scalar = "A".repeat(16_384);
+    let mut bomb = String::new();
+    bomb.push_str(&format!("s: &s \"{scalar}\"\n"));
+    bomb.push_str(&format!("a: &a [{}]\n", vec!["*s"; 50].join(", ")));
+    bomb.push_str(&format!("b: [{}]\n", vec!["*a"; 50].join(", ")));
+    let err = parse_yaml_config(&bomb).expect_err("anchor/alias bomb must fail");
+    assert!(
+        err.to_string().contains("YAML anchors"),
+        "unexpected error: {err:#}"
+    );
+
+    // 3. Standalone alias, flow-context anchor/alias, JSON-like quoted key + anchor, and quote-spoofing attempts
+    let rejected_cases = [
+        ("alias_only", "simulation:\n  count: *missing\n"),
+        ("flow_anchor", "simulation: {a: &x 1, b: *x}\n"),
+        ("flow_compact", "simulation: {a:&x 1,b:*x}\n"),
+        ("quoted_key_anchor", "\"s\":&s \"AAA\"\n"),
+        (
+            "plain_scalar_quote_spoof_same_line",
+            "name: foo \"bar\ns: &s \"AAA\"\n",
+        ),
+        (
+            "plain_scalar_quote_spoof_multiline",
+            "name: foo\n  \"bar\ns: &s \"AAA\"\n",
+        ),
+        (
+            "plain_scalar_apostrophe_spoof",
+            "name: it's a test\ns: &s \"AAA\"\n",
+        ),
+        (
+            "after_block_scalar_exit",
+            "description: |\n  &safe_in_block\ns: &s \"AAA\"\n",
+        ),
+        (
+            "nested_seq_block_scalar_exit",
+            "items:\n  - - |\n      &safe_in_block\n    - &s \"AAA\"\n",
+        ),
+        ("tagged_anchor", "simulation:\n  count: !param &x 10\n"),
+    ];
+    for (case_name, payload) in rejected_cases {
+        let err = parse_yaml_config(payload)
+            .expect_err(&format!("case `{case_name}` should be rejected"));
+        let msg = err.to_string();
+        assert!(
+            msg.contains("YAML anchors") || msg.contains("YAML aliases"),
+            "case `{case_name}` had unexpected error: {msg}"
+        );
+    }
+
+    // 4. Valid YAML containing `&` and `*` inside quotes, comments, block scalars, and plain text parses cleanly
+    let valid_yaml = r##"
+# Comment with &anchor and *alias should be ignored
+name: "A &B and *C in double quotes with \"escaped &d *e\""
+description: |
+  Multiline literal block scalar:
+  &not_an_anchor
+  *not_an_alias
+simulation:
+  count: 16 # inline comment with &x *y
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size:
+    width: 40
+    height: 40
+particles:
+  A:
+    color: 'ff0000' # single-quoted with '&not_anchor' and '*not_alias'
+    radius: 1.0
+    distribution: 1
+interactions:
+  gravity:
+    "*": { force: -0.05 }
+"##;
+    let cfg = parse_yaml_config(valid_yaml).expect("valid YAML with quoted/block/comment &/*");
+    assert_eq!(
+        cfg.name,
+        "A &B and *C in double quotes with \"escaped &d *e\""
+    );
+    assert!(cfg.description.contains("&not_an_anchor"));
+    assert!(cfg.description.contains("*not_an_alias"));
+    assert_eq!(cfg.individual.len(), 1);
+    assert_eq!(cfg.individual[0].target, None);
+
+    // 5. Single-quoted multiline and folded block scalar `>-`, plus plain `A & B` and `2 * 3`
+    let valid_yaml_2 = r#"
+name: 'single quoted with ''escaped'' &anchor and
+  *alias across lines'
+description: >-
+  folded block with &foo and *bar
+simulation:
+  count: 8
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size: { width: 32, height: 32 }
+particles:
+  A & B:
+    color: "ffffff"
+    radius: 1.0
+    distribution: 1
+"#;
+    let cfg2 = parse_yaml_config(valid_yaml_2).expect("valid single-quoted & folded block YAML");
+    assert!(cfg2.name.contains("&anchor"));
+    assert!(cfg2.name.contains("*alias"));
+    assert!(cfg2.description.contains("&foo"));
+    assert_eq!(cfg2.species_names(), vec!["A & B"]);
 }
 
 #[test]

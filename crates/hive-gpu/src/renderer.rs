@@ -171,23 +171,23 @@ impl SceneRenderer {
 
         let sphere_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("impostor_sphere_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/impostor_sphere.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::IMPOSTOR_SPHERE.into()),
         });
         let bonds_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bonds_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bonds.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BONDS.into()),
         });
         let lines_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lines_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/lines.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::LINES.into()),
         });
         let background_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("background_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/background.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BACKGROUND.into()),
         });
         let blit_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blit_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BLIT.into()),
         });
 
         let pl_sphere = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -785,28 +785,35 @@ impl SceneRenderer {
         render_pass.draw(0..3, 0..1);
     }
 
-    /// Renders the simulation to the offscreen target and saves a PNG image to `path`.
-    pub fn render_to_png(
+    /// Renders the simulation to the offscreen target and reads back tightly packed RGBA8 pixels.
+    pub fn render_to_rgba(
         &mut self,
         sim: &mut GpuSimulation,
         camera: &Camera3D,
         visual: &VisualOptions,
         width: u32,
         height: u32,
-        path: &Path,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<u8>> {
+        validate_png_dimensions(width, height)?;
         let device = sim.device().clone();
         let queue = sim.queue().clone();
-        let w = width.max(1);
-        let h = height.max(1);
 
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.render_to_offscreen(&device, &queue, &mut encoder, sim, camera, visual, w, h);
+        self.render_to_offscreen(
+            &device,
+            &queue,
+            &mut encoder,
+            sim,
+            camera,
+            visual,
+            width,
+            height,
+        );
 
-        let unpadded_bpr = w * 4;
+        let unpadded_bpr = width * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_bpr = unpadded_bpr.div_ceil(align) * align;
-        let readback_size = (padded_bpr as u64) * (h as u64);
+        let readback_size = (padded_bpr as u64) * (height as u64);
 
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("png_readback_buffer"),
@@ -827,12 +834,12 @@ impl SceneRenderer {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bpr),
-                    rows_per_image: Some(h),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: w,
-                height: h,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -851,25 +858,50 @@ impl SceneRenderer {
         let mapped = slice
             .get_mapped_range()
             .context("Failed to map PNG staging buffer range")?;
-        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-        for row in 0..h as usize {
+        let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+        for row in 0..height as usize {
             let start = row * (padded_bpr as usize);
             pixels.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
         }
         drop(mapped);
         staging.unmap();
-
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-        let img = image::RgbaImage::from_raw(w, h, pixels)
-            .context("Failed to construct RgbaImage from GPU readback")?;
-        img.save(path)
-            .with_context(|| format!("Failed to save PNG to {}", path.display()))?;
-        Ok(())
+        Ok(pixels)
     }
+
+    /// Renders the simulation to the offscreen target and saves a PNG image to `path`.
+    pub fn render_to_png(
+        &mut self,
+        sim: &mut GpuSimulation,
+        camera: &Camera3D,
+        visual: &VisualOptions,
+        width: u32,
+        height: u32,
+        path: &Path,
+    ) -> anyhow::Result<()> {
+        let pixels = self.render_to_rgba(sim, camera, visual, width, height)?;
+        save_rgba_png(path, width, height, pixels)
+    }
+}
+
+fn validate_png_dimensions(width: u32, height: u32) -> anyhow::Result<()> {
+    if width == 0 || height == 0 {
+        anyhow::bail!("Cannot render PNG with zero dimensions ({width}x{height})");
+    }
+    Ok(())
+}
+
+fn save_rgba_png(path: &Path, width: u32, height: u32, pixels: Vec<u8>) -> anyhow::Result<()> {
+    validate_png_dimensions(width, height)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let img = image::RgbaImage::from_raw(width, height, pixels)
+        .context("Failed to construct RgbaImage from GPU readback")?;
+    img.save(path)
+        .with_context(|| format!("Failed to save PNG to {}", path.display()))?;
+    Ok(())
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -1185,5 +1217,14 @@ mod backdrop_tests {
         let solid = background_uniforms(&VisualOptions::default(), 10, 10);
         assert_eq!(solid.top[3], 0.0);
         assert_eq!(solid.pattern[0], 0.0);
+    }
+
+    #[test]
+    fn validate_png_dimensions_rejects_zero_width_or_height() {
+        assert!(validate_png_dimensions(0, 100).is_err());
+        assert!(validate_png_dimensions(100, 0).is_err());
+        assert!(validate_png_dimensions(0, 0).is_err());
+        assert!(validate_png_dimensions(1, 1).is_ok());
+        assert!(validate_png_dimensions(1920, 1080).is_ok());
     }
 }

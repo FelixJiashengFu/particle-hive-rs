@@ -7,7 +7,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, dbscan_clusters, ensemble_stats,
-    ClusterOptions, EnsembleStats, ThermoHistory,
+    EnsembleStats, ThermoHistory,
 };
 use hive_core::{canonicalize_param_path, CpuSimulation, RuntimeOverrides, SimulationConfig};
 use hive_gpu::GpuSimulation;
@@ -19,7 +19,7 @@ use crate::config_io::load_config_source;
 use crate::export_helpers::{
     build_summary_json, save_summary_json, SummaryContext, EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP,
 };
-use crate::headless::default_cluster_radius;
+use crate::orchestration::{default_cluster_options, rdf_first_shell_cutoff};
 
 /// One validated parameter sweep axis with its canonical path and ordered values.
 #[derive(Debug, Clone, PartialEq)]
@@ -293,15 +293,7 @@ fn execute_sweep_job(
     };
 
     let wall_secs = t0.elapsed().as_secs_f64();
-    let ord = compute_order_metrics(&final_snap, None);
-    let cl = dbscan_clusters(
-        &final_snap,
-        &ClusterOptions {
-            species_filter: None,
-            radius: default_cluster_radius(&cfg),
-            min_points: 3,
-        },
-    );
+    let cl = dbscan_clusters(&final_snap, &default_cluster_options(&cfg));
     let rdf = (final_snap.len() <= 20_000).then(|| {
         let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
             .iter()
@@ -309,6 +301,10 @@ fn execute_sweep_job(
             .fold(f32::INFINITY, f32::min);
         compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
     });
+    let ord = compute_order_metrics(
+        &final_snap,
+        rdf_first_shell_cutoff(&final_snap, &cfg, rdf.as_ref()),
+    );
 
     let summary = build_summary_json(&SummaryContext {
         config: &cfg,
@@ -320,6 +316,7 @@ fn execute_sweep_job(
         backend: backend_label,
         wall_secs: Some(wall_secs),
         msd: None,
+        msd_origin_time: None,
         rdf: rdf.as_ref(),
         annealing: !cfg.annealing.is_empty(),
         seed: Some(job.seed),
