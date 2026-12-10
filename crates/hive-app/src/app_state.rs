@@ -387,8 +387,21 @@ impl StudioState {
             ..Default::default()
         };
 
+        let default_params = hive_analytics::AnalyticsParams::for_config(&cfg);
         let analytics = AnalyticsUiState {
-            rdf_r_max: (box_min * 0.45).clamp(8.0, 28.0),
+            velocity_bins: default_params.velocity_bins,
+            rdf_r_max: default_params.rdf_r_max,
+            rdf_bins: default_params.rdf_bins,
+            dbscan_species: default_params
+                .dbscan_species_filter
+                .as_ref()
+                .and_then(|v| v.first().copied().map(|id| id as usize)),
+            dbscan_radius: default_params.dbscan_radius,
+            dbscan_min_points: default_params.dbscan_min_points,
+            stats_discard: default_params.stats_discard as f32,
+            msd_fit_skip: default_params.msd_fit_skip as f32,
+            density_axis: default_params.density_axis,
+            density_bins: default_params.density_bins,
             ..Default::default()
         };
 

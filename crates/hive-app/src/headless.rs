@@ -3,8 +3,9 @@ use std::time::Instant;
 use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, density_profile, number_density, structure_factor, DensityProfile, MsdTracker,
-    StructureFactor, ThermoHistory,
+    dbscan_clusters, density_profile, number_density, structure_factor, AnalyticsExportConfig,
+    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker,
+    RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
@@ -17,9 +18,8 @@ use crate::cli::{
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
-    build_summary_json, save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
-    save_structure_factor_csv, save_summary_json, save_thermo_csv, save_velocity_csv, save_xyz,
-    SummaryContext,
+    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
+    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
 };
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
@@ -102,6 +102,22 @@ fn next_scheduled_step(
     target
 }
 
+/// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
+fn record_order_sample(history: &mut Vec<[f64; 2]>, snap: &ParticleSnapshot, max_heavy: usize) {
+    if snap.len() > max_heavy {
+        return;
+    }
+    let ord = compute_order_metrics(snap, None);
+    let primary = if snap.is_3d {
+        ord.q6_global as f64
+    } else {
+        ord.psi6_global as f64
+    };
+    if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
+        history.push([snap.sim_time, primary]);
+    }
+}
+
 /// Executes the `run` headless simulation subcommand.
 pub fn cmd_run(args: RunArgs) -> Result<()> {
     if args.config.is_none() && args.preset.is_none() {
@@ -138,8 +154,15 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         );
     }
 
-    let need_thermo_series =
-        args.out_csv.is_some() || args.out_json.is_some() || args.out_msd.is_some();
+    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    export_cfg.params.stats_discard = args.equilibration_discard;
+    export_cfg.params.msd_fit_skip = args.msd_fit_skip;
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = args.include_curves;
+    let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
+    let mut order_history: Vec<[f64; 2]> = Vec::new();
+
+    let need_thermo_series = args.out_csv.is_some() || need_bundle || args.out_msd.is_some();
     let thermo_stride = resolve_thermo_stride(args.steps, args.thermo_every, need_thermo_series);
     let xyz_stride = args
         .out_xyz
@@ -156,6 +179,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if thermo_stride.is_some() {
             history.push(compute_thermo(&snap0, &cfg, sim.virial()));
             msd.sample(&snap0);
+            if need_bundle {
+                record_order_sample(
+                    &mut order_history,
+                    &snap0,
+                    export_cfg.params.max_heavy_particles,
+                );
+            }
         }
         if xyz_stride.is_some() {
             if let Some(xyz_path) = &args.out_xyz {
@@ -181,6 +211,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             if take_thermo {
                 history.push(compute_thermo(&snap, &cfg, sim.virial()));
                 msd.sample(&snap);
+                if need_bundle {
+                    record_order_sample(
+                        &mut order_history,
+                        &snap,
+                        export_cfg.params.max_heavy_particles,
+                    );
+                }
             }
             if take_xyz {
                 if let Some(xyz_path) = &args.out_xyz {
@@ -195,10 +232,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let final_virial = sim.virial();
     let wall_secs = t0.elapsed().as_secs_f64();
 
-    let need_order = args.out_json.is_some() || (args.out_xyz.is_some() && xyz_stride.is_none());
-    let need_rdf = args.out_rdf.is_some()
-        || args.out_sq.is_some()
-        || (args.out_json.is_some() && final_snap.len() <= 20_000);
+    let need_order = args.out_xyz.is_some() && xyz_stride.is_none();
+    let need_rdf = args.out_rdf.is_some() || args.out_sq.is_some();
     let computed_rdf = need_rdf.then(|| {
         let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
             .iter()
@@ -212,9 +247,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         compute_order_metrics(&final_snap, cutoff)
     });
 
-    let need_clusters = args.out_json.is_some()
-        || args.out_clusters.is_some()
-        || (args.out_xyz.is_some() && xyz_stride.is_none());
+    let need_clusters =
+        args.out_clusters.is_some() || (args.out_xyz.is_some() && xyz_stride.is_none());
     let computed_clusters =
         need_clusters.then(|| dbscan_clusters(&final_snap, &default_cluster_options(&cfg)));
 
@@ -301,29 +335,44 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         println!("Wrote Density Profile CSV: {}", density_path.display());
     }
 
-    if let Some(json_path) = &args.out_json {
-        let summary = build_summary_json(&SummaryContext {
+    if need_bundle {
+        let provenance = RunProvenance::new(
+            APP_VERSION,
+            args.seed,
+            loaded.preset_id.clone(),
+            loaded.file_path.as_ref().map(|p| p.display().to_string()),
+            cfg.simulation.dt,
+            sim.backend_label(),
+            !cfg.annealing.is_empty(),
+            overrides.clone(),
+            export_cfg.params.clone(),
+        );
+        let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
             config: &cfg,
             snapshot: &final_snap,
-            history: &history,
+            thermo_history: &history,
             virial: final_virial,
-            order: computed_order.as_ref(),
-            clusters: computed_clusters.as_ref(),
-            backend: sim.backend_label(),
-            wall_secs: Some(wall_secs),
-            msd: Some(msd.history()),
+            msd_history: Some(msd.history()),
             msd_origin_time: Some(msd.origin_time()),
-            rdf: computed_rdf.as_ref(),
-            annealing: !cfg.annealing.is_empty(),
-            seed: Some(args.seed),
-            preset: loaded.preset_id.as_deref(),
-            config_path: loaded.file_path.as_deref().and_then(|p| p.to_str()),
-            overrides: Some(&overrides.params),
-            equilibration_discard: args.equilibration_discard,
-            msd_fit_skip: args.msd_fit_skip,
-        })?;
-        save_summary_json(json_path, &summary)?;
-        println!("Wrote Summary JSON: {}", json_path.display());
+            order_history: Some(&order_history),
+            wall_secs: Some(wall_secs),
+            export_config: export_cfg,
+            provenance,
+            cached: CachedObservables::default(),
+            force_recompute: false,
+        });
+        if let Some(json_path) = &args.out_json {
+            bundle.write_summary_json(json_path)?;
+            println!("Wrote Summary JSON: {}", json_path.display());
+        }
+        if let Some(out_dir) = &args.out_dir {
+            let manifest = bundle.write_bundle_dir(out_dir)?;
+            println!(
+                "Wrote Analytics Bundle ({} files): {}",
+                manifest.files.len(),
+                out_dir.display()
+            );
+        }
     }
 
     if let Some(png_path) = &args.render_png {
@@ -631,6 +680,8 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_dir: None,
+            include_curves: false,
             render_png: None,
             width: 640,
             height: 480,
@@ -722,6 +773,8 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_dir: None,
+            include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
@@ -783,6 +836,8 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_dir: None,
+            include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
@@ -829,6 +884,8 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_dir: None,
+            include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
@@ -862,6 +919,8 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_dir: None,
+            include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
@@ -980,6 +1039,8 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_dir: None,
+            include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
@@ -1023,6 +1084,8 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_dir: None,
+            include_curves: false,
             render_png: None,
             width: 320,
             height: 240,

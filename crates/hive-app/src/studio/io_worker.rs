@@ -8,9 +8,9 @@ use hive_core::serialize_yaml_config;
 use crate::app_state::{RecordingState, StudioState};
 use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
-    build_summary_json, save_clusters_csv, save_density_profile_csv, save_msd_csv,
-    save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_summary_json,
-    save_thermo_csv, save_velocity_csv, save_xyz, SummaryContext,
+    build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
+    save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv,
+    save_velocity_csv, save_xyz,
 };
 use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
@@ -36,6 +36,7 @@ pub enum DialogKind {
     ExportXyz,
     ExportCsv,
     ExportJson,
+    ExportBundle,
     ExportClustersCsv,
     ExportSpeedsCsv,
     ExportRdfCsv,
@@ -333,38 +334,39 @@ impl IoWorker {
                     if let Some(stats) = stats {
                         analytics.last_stats = stats;
                     }
-                    let result = build_summary_json(&SummaryContext {
-                        config: &state.sim.effective_config,
-                        snapshot: &snap,
-                        history: &analytics.cache.thermo_history,
-                        virial: analytics.last_stats.sum_virial,
-                        order: analytics.cache.order.as_ref(),
-                        clusters: analytics.cache.clusters.as_ref(),
-                        backend: "gpu",
-                        wall_secs: None,
-                        msd: Some(analytics.cache.msd_tracker.history()),
-                        msd_origin_time: Some(analytics.cache.msd_tracker.origin_time()),
-                        rdf: analytics.cache.rdf.as_ref(),
-                        annealing: state.sim.annealing_enabled,
-                        seed: Some(state.sim.seed),
-                        preset: state.sim.active_preset_id.as_deref(),
-                        config_path: state
-                            .sim
-                            .active_file_path
-                            .as_deref()
-                            .and_then(|p| p.to_str()),
-                        overrides: Some(&state.sim.overrides.params),
-                        equilibration_discard: state.analytics.stats_discard as f64,
-                        msd_fit_skip: state.analytics.msd_fit_skip as f64,
-                    })
-                    .and_then(|summary| save_summary_json(&path, &summary));
-                    match result {
+                    let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
+                    match bundle.write_summary_json(&path) {
                         Ok(()) => state.notify(
                             format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                             ToastKind::Success,
                         ),
                         Err(e) => state.set_status(
                             format!("{}: {e}", lang.tr("JSON 导出失败", "JSON export failed")),
+                            true,
+                        ),
+                    }
+                }
+                Err(err) => sim.report_lock_error(state, &err),
+            },
+            DialogKind::ExportBundle => match sim.readback_snapshot_with_stats(true) {
+                Ok((snap, stats)) => {
+                    if let Some(stats) = stats {
+                        analytics.last_stats = stats;
+                    }
+                    let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
+                    match bundle.write_bundle_dir(&path) {
+                        Ok(manifest) => state.notify(
+                            format!(
+                                "{} ({} {}): {}",
+                                lang.tr("已导出分析包", "Exported analytics bundle"),
+                                manifest.files.len(),
+                                lang.tr("个文件", "files"),
+                                path.display()
+                            ),
+                            ToastKind::Success,
+                        ),
+                        Err(e) => state.set_status(
+                            format!("{}: {e}", lang.tr("分析包导出失败", "Bundle export failed")),
                             true,
                         ),
                     }
@@ -616,7 +618,7 @@ async fn run_async_dialog(kind: DialogKind) -> DialogOutcome {
                 .await
                 .map(|h| h.path().to_path_buf())
         }
-        DialogKind::PickRecordingDir => rfd::AsyncFileDialog::new()
+        DialogKind::ExportBundle | DialogKind::PickRecordingDir => rfd::AsyncFileDialog::new()
             .pick_folder()
             .await
             .map(|h| h.path().to_path_buf()),
@@ -657,6 +659,40 @@ pub fn save_color_image_png(path: &Path, img: &egui::ColorImage) -> Result<()> {
     out.save(path)
         .with_context(|| format!("Failed to save screenshot PNG `{}`", path.display()))?;
     Ok(())
+}
+
+/// Builds the export bundle from the interactive state and syncs refreshed observables
+/// back into the cache so the UI matches what was exported.
+fn build_and_sync_export_bundle(
+    state: &StudioState,
+    analytics: &mut AnalyticsController,
+    snap: &hive_core::ParticleSnapshot,
+    include_curves: bool,
+) -> hive_analytics::AnalyticsExportBundle {
+    let bundle = build_studio_export_bundle(
+        state,
+        &analytics.cache,
+        snap,
+        analytics.last_stats.sum_virial,
+        "gpu",
+        include_curves,
+    );
+    let cache = &mut analytics.cache;
+    cache.velocity_hist = Some(bundle.velocity_hist.clone());
+    if let Some(rdf) = &bundle.rdf {
+        cache.set_rdf(rdf.clone(), snap);
+    }
+    if let Some(density) = &bundle.density_profile {
+        cache.density = Some(density.clone());
+    }
+    if let Some(ord) = &bundle.order {
+        cache.set_order(ord.clone(), snap);
+    }
+    if let Some(cl) = &bundle.clusters {
+        cache.clusters = Some(cl.clone());
+    }
+    cache.last_heavy_step = Some(snap.step);
+    bundle
 }
 
 #[cfg(test)]

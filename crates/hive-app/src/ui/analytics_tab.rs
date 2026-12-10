@@ -78,6 +78,8 @@ pub struct AnalyticsCache {
     pub order_history: Vec<[f64; 2]>,
     /// Particles in the last sampled snapshot (for per-particle quantities).
     pub n_particles: usize,
+    /// Simulation step at which heavy/snapshot observables were last computed.
+    pub last_heavy_step: Option<u64>,
     /// Generation counters bumped whenever underlying raw histories change.
     pub thermo_gen: u64,
     pub msd_gen: u64,
@@ -110,6 +112,7 @@ impl AnalyticsCache {
             density: None,
             order_history: Vec::new(),
             n_particles: 0,
+            last_heavy_step: None,
             thermo_gen: 0,
             msd_gen: 0,
             order_gen: 0,
@@ -335,6 +338,7 @@ impl AnalyticsCache {
         self.structure = None;
         self.density = None;
         self.order_history.clear();
+        self.last_heavy_step = None;
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.order_gen = self.order_gen.wrapping_add(1);
@@ -1395,7 +1399,23 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
             ))
             .clicked()
         {
-            ui.ctx().copy_text(statistics_markdown(sum, &cv, ens));
+            let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+            let provenance =
+                crate::export_helpers::provenance_from_studio(state, &export_cfg, "gpu");
+            let caveats = hive_analytics::ExportCaveats {
+                canonical_fluctuations: canonical,
+                non_canonical_reason: hive_analytics::non_canonical_reason(
+                    &state.sim.effective_config,
+                    state.sim.annealing_enabled,
+                ),
+                drift_significant: Some(hive_analytics::DriftSignificance::from_thermo_summary(
+                    sum,
+                )),
+                omitted_reason: None,
+                omitted_observables: Vec::new(),
+            };
+            let md = hive_analytics::format_thermo_markdown_table(sum, &provenance, &caveats);
+            ui.ctx().copy_text(md);
         }
     });
 }
@@ -1469,26 +1489,6 @@ fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                 ui.end_row();
             }
         });
-}
-
-fn statistics_markdown(sum: &ThermoSummary, cv: &str, ens: &str) -> String {
-    let mut md = String::from(
-        "| quantity | mean | SEM | σ | drift/t | n | g |\n|---|---|---|---|---|---|---|\n",
-    );
-    for (name, st) in [
-        ("T", &sum.temperature),
-        ("KE", &sum.kinetic),
-        ("PE", &sum.potential),
-        ("Etot", &sum.total),
-        ("P", &sum.pressure),
-    ] {
-        md.push_str(&format!(
-            "| {name} | {:.6} | {:.2e} | {:.4e} | {:.3e} | {} | {:.1} |\n",
-            st.mean, st.sem, st.std, st.drift, st.n, st.inefficiency
-        ));
-    }
-    md.push_str(&format!("\nC_V/(N k_B) = {cv} ({ens})\n"));
-    md
 }
 
 /// `S(q)` from `g(r)`, with its main peak.

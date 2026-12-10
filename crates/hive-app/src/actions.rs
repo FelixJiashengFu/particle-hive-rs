@@ -37,6 +37,7 @@ pub enum StudioAction {
     ExportXyz,
     ExportCsv,
     ExportJson,
+    ExportBundle,
     Camera(CameraAction),
     /// Cycle the selected particle forward (`> 0`) or backward (`< 0`).
     CycleParticle(i8),

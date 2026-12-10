@@ -623,6 +623,9 @@ pub fn apply_action(
         StudioAction::ExportJson => {
             io.open_dialog(DialogKind::ExportJson, ctx);
         }
+        StudioAction::ExportBundle => {
+            io.open_dialog(DialogKind::ExportBundle, ctx);
+        }
         StudioAction::Camera(cam) => camera.handle_camera_action(state, layout.as_ref(), cam),
         StudioAction::ToggleLanguage => {
             state.chrome.lang = state.chrome.lang.toggle();

@@ -312,6 +312,14 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_density: Option<PathBuf>,
 
+    /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
+    #[arg(long, value_name = "DIR")]
+    pub out_dir: Option<PathBuf>,
+
+    /// Embed raw curve arrays directly inside summary.json under "curves"
+    #[arg(long, default_value_t = false)]
+    pub include_curves: bool,
+
     /// Render final frame to PNG path
     #[arg(long, value_name = "PATH")]
     pub render_png: Option<PathBuf>,
@@ -338,6 +346,7 @@ pub struct RunArgs {
     /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
     #[arg(
         long,
+        alias = "stats-discard",
         value_name = "FRAC",
         default_value_t = EXPORT_DISCARD,
         value_parser = parse_window_fraction
@@ -622,6 +631,15 @@ mod tests {
             "900",
             "--xyz-every",
             "50",
+            "--out-clusters",
+            "clusters.csv",
+            "--out-dir",
+            "bundle_out",
+            "--equilibration-discard",
+            "0.25",
+            "--msd-fit-skip",
+            "0.4",
+            "--include-curves",
         ])
         .expect("parse run");
         match cli.command {
@@ -637,8 +655,10 @@ mod tests {
                 assert_eq!(r.height, 900);
                 assert_eq!(r.xyz_every, Some(50));
                 assert_eq!(r.thermo_every, None);
-                assert_eq!(r.equilibration_discard, EXPORT_DISCARD);
-                assert_eq!(r.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
+                assert_eq!(r.equilibration_discard, 0.25);
+                assert_eq!(r.msd_fit_skip, 0.4);
+                assert_eq!(r.out_dir, Some(PathBuf::from("bundle_out")));
+                assert!(r.include_curves);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -672,6 +692,17 @@ mod tests {
 
     #[test]
     fn parse_run_window_fractions_valid_and_invalid() {
+        let cli_default =
+            Cli::try_parse_from(["particle-hive-rs", "run", "--preset", "01_morse_liquids"])
+                .expect("parse default window fractions");
+        match cli_default.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.equilibration_discard, EXPORT_DISCARD);
+                assert_eq!(r.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
         let cli = Cli::try_parse_from([
             "particle-hive-rs",
             "run",

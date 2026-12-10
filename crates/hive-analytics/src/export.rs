@@ -30,6 +30,13 @@ const OPTIONAL_SUMMARY_NULL_KEYS: &[&str] = &[
     "first_min_r",
     "coordination",
     "structure_factor_peak",
+    "omitted_reason",
+    "non_canonical_reason",
+    "config_path",
+    "preset_id",
+    "dbscan_species_filter",
+    "drift_significant",
+    "rows",
 ];
 
 fn ensure_finite_f32(val: f32, context: &str) -> Result<()> {
@@ -50,7 +57,8 @@ fn validate_json_value(val: &serde_json::Value, path: &str, key: Option<&str>) -
     match val {
         serde_json::Value::Null => {
             if let Some(k) = key {
-                if OPTIONAL_SUMMARY_NULL_KEYS.contains(&k) {
+                // Runtime overrides are sparse by design: unset fields serialise as null.
+                if OPTIONAL_SUMMARY_NULL_KEYS.contains(&k) || path.contains(".overrides.") {
                     return Ok(());
                 }
             }
@@ -609,4 +617,107 @@ pub fn write_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()
     writeln!(w)?;
     w.flush()?;
     Ok(())
+}
+
+/// Writes `header` as `#` comment lines at the top of `path`, in front of the existing contents.
+fn prepend_comment_header(path: &Path, header: Option<&str>) -> Result<()> {
+    let Some(header) = header else {
+        return Ok(());
+    };
+    let body = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to re-read {}", path.display()))?;
+    let mut out = String::with_capacity(body.len() + header.len() + 16);
+    for line in header.lines() {
+        if line.starts_with('#') {
+            out.push_str(line);
+        } else {
+            out.push_str("# ");
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out.push_str(&body);
+    std::fs::write(path, out).with_context(|| format!("failed to write {}", path.display()))
+}
+
+/// Writes thermodynamic history CSV with an optional `#` comment header (provenance).
+pub fn write_thermo_csv_with_header(
+    path: &Path,
+    history: &ThermoHistory,
+    species_names: &[String],
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_thermo_csv(path, history, species_names)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the speed histogram CSV with an optional `#` comment header.
+pub fn write_velocity_histogram_csv_with_header(
+    path: &Path,
+    hist: &VelocityHistogram,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_velocity_csv(path, hist)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the RDF CSV with an optional `#` comment header.
+pub fn write_rdf_csv_with_header(
+    path: &Path,
+    rdf: &RdfResult,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_rdf_csv(path, rdf)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the structure-factor CSV with an optional `#` comment header.
+pub fn write_structure_factor_csv_with_header(
+    path: &Path,
+    sq: &StructureFactor,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_structure_factor_csv(path, sq)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the MSD CSV with an optional `#` comment header.
+pub fn write_msd_csv_with_header(
+    path: &Path,
+    history: &[MsdPoint],
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_msd_csv(path, history)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the global order-parameter history CSV with an optional `#` comment header.
+pub fn write_order_history_csv_with_header(
+    path: &Path,
+    history: &[[f64; 2]],
+    is_3d: bool,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_order_history_csv(path, history, is_3d)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the density-profile CSV with an optional `#` comment header.
+pub fn write_density_profile_csv_with_header(
+    path: &Path,
+    profile: &DensityProfile,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_density_profile_csv(path, profile)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the per-particle cluster CSV with an optional `#` comment header.
+pub fn write_clusters_csv_with_header(
+    path: &Path,
+    result: &ClusterResult,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_clusters_csv(path, result)?;
+    prepend_comment_header(path, comment_header)
 }

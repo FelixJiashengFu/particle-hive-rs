@@ -599,6 +599,18 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
             "Export summary JSON",
             "",
         ),
+        (
+            StudioAction::ExportBundle,
+            "导出完整分析包（目录）",
+            "Export analytics bundle (folder)",
+            "",
+        ),
+        (
+            StudioAction::ExportBundle,
+            "导出完整分析包（目录）",
+            "Export analytics bundle (folder)",
+            "",
+        ),
     ] {
         let e = both(zh, en);
         out.push(entry(action, e.0, group_file, keys, e.1));
