@@ -2,9 +2,12 @@ use std::f32::consts::SQRT_2;
 
 use hive_analytics::{
     compute_order_metrics, compute_order_metrics_with_options, compute_rdf, compute_thermo,
-    compute_velocity_histogram, dbscan_clusters, detect_bonds, write_clusters_csv,
-    write_extended_xyz, write_summary_json, write_thermo_csv, ClusterOptions, MsdTracker,
-    OrderKind, OrderOptions, ThermoHistory, ThermoPoint,
+    compute_velocity_histogram, dbscan_clusters, density_profile, detect_bonds, write_clusters_csv,
+    write_density_profile_csv, write_extended_xyz, write_msd_csv, write_order_history_csv,
+    write_rdf_csv, write_structure_factor_csv, write_summary_json, write_thermo_csv,
+    write_velocity_csv, ClusterOptions, DensityProfile, MsdPoint, MsdTracker, OrderKind,
+    OrderMetrics, OrderOptions, RdfResult, StructureFactor, ThermoHistory, ThermoPoint,
+    VelocityHistogram,
 };
 use hive_core::{
     BondRule, BondStyle, BoundaryMode, BoxSize, ParticleDef, ParticleSnapshot, SimulationConfig,
@@ -320,9 +323,225 @@ fn test_order_3d_tetrahedral_and_fcc_and_orig_id_remap() {
         &OrderOptions {
             cutoff: None,
             species_filter: Some(vec![99]),
+            ..Default::default()
         },
     );
     assert_eq!(filtered.q6_global, 0.0);
+}
+
+#[test]
+fn test_order_dimer_gases_2d_and_3d() {
+    let mut rng = TestRng::new(12345);
+
+    // 1) 2D dimer gas: 100 well-separated dimers on a 10x10 coarse grid (cell = 20, bond = 2.0)
+    let mut pos_2d = Vec::with_capacity(200);
+    for iy in 0..10 {
+        for ix in 0..10 {
+            let cx = ix as f32 * 20.0 + 10.0;
+            let cy = iy as f32 * 20.0 + 10.0;
+            let theta = rng.gen_range(0.0, std::f32::consts::TAU);
+            let dx = 1.0 * theta.cos();
+            let dy = 1.0 * theta.sin();
+            pos_2d.push([cx - dx, cy - dy, 0.0]);
+            pos_2d.push([cx + dx, cy + dy, 0.0]);
+        }
+    }
+    let snap_2d =
+        make_snapshot_from_positions(pos_2d, false, BoundaryMode::Periodic, [200.0, 200.0, 0.0]);
+    let ord_2d = compute_order_metrics(&snap_2d, None);
+    assert!(
+        ord_2d.psi4_global < 1e-6 && ord_2d.psi6_global < 1e-6,
+        "2D dimer gas should have ~0 global order, got psi4={}, psi6={}",
+        ord_2d.psi4_global,
+        ord_2d.psi6_global
+    );
+    assert!(
+        ord_2d.psi4_local_mean < 1e-6 && ord_2d.psi6_local_mean < 1e-6,
+        "2D dimer gas should have ~0 local mean with default min_neighbors=3"
+    );
+    assert_eq!(ord_2d.qualified_fraction, 0.0);
+    assert!((ord_2d.mean_neighbors - 1.0).abs() < 1e-4);
+    assert!(ord_2d.cutoff_used > 2.0);
+    assert!(ord_2d.per_particle_psi6.iter().all(|&v| v == 0.0));
+
+    // Configurable min_neighbors = 1 allows single-neighbor dimers to contribute locally,
+    // while phase-coherent global aggregation still suppresses random orientations.
+    let ord_2d_min1 = compute_order_metrics_with_options(
+        &snap_2d,
+        &OrderOptions {
+            cutoff: Some(3.0),
+            species_filter: None,
+            min_neighbors: 1,
+        },
+    );
+    assert!((ord_2d_min1.qualified_fraction - 1.0).abs() < 1e-6);
+    assert!((ord_2d_min1.psi6_local_mean - 1.0).abs() < 1e-4);
+    assert!(
+        ord_2d_min1.psi6_global < 0.20,
+        "random-orientation dimers should cancel coherently even at min_neighbors=1, got {}",
+        ord_2d_min1.psi6_global
+    );
+
+    // 2) 3D dimer gas: 64 well-separated dimers on a 4x4x4 coarse grid (cell = 20, bond = 2.0)
+    let mut pos_3d = Vec::with_capacity(128);
+    for iz in 0..4 {
+        for iy in 0..4 {
+            for ix in 0..4 {
+                let cx = ix as f32 * 20.0 + 10.0;
+                let cy = iy as f32 * 20.0 + 10.0;
+                let cz = iz as f32 * 20.0 + 10.0;
+                let z = rng.gen_range(-1.0, 1.0);
+                let phi = rng.gen_range(0.0, std::f32::consts::TAU);
+                let r_xy = (1.0 - z * z).max(0.0).sqrt();
+                let dx = r_xy * phi.cos();
+                let dy = r_xy * phi.sin();
+                let dz = z;
+                pos_3d.push([cx - dx, cy - dy, cz - dz]);
+                pos_3d.push([cx + dx, cy + dy, cz + dz]);
+            }
+        }
+    }
+    let snap_3d =
+        make_snapshot_from_positions(pos_3d, true, BoundaryMode::Periodic, [80.0, 80.0, 80.0]);
+    let ord_3d = compute_order_metrics(&snap_3d, None);
+    assert!(
+        ord_3d.q4_global < 1e-6 && ord_3d.q6_global < 1e-6,
+        "3D dimer gas should have ~0 global order, got q4={}, q6={}",
+        ord_3d.q4_global,
+        ord_3d.q6_global
+    );
+    assert!(ord_3d.q4_local_mean < 1e-6 && ord_3d.q6_local_mean < 1e-6);
+    assert_eq!(ord_3d.qualified_fraction, 0.0);
+    assert!((ord_3d.mean_neighbors - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn test_order_random_liquids_2d_and_3d() {
+    let mut rng = TestRng::new(2026);
+
+    // 2D dense random liquid
+    let n = 1000;
+    let pos_2d: Vec<[f32; 3]> = (0..n)
+        .map(|_| [rng.gen_range(0.0, 35.0), rng.gen_range(0.0, 35.0), 0.0])
+        .collect();
+    let snap_2d =
+        make_snapshot_from_positions(pos_2d, false, BoundaryMode::Periodic, [35.0, 35.0, 0.0]);
+    let ord_2d = compute_order_metrics(&snap_2d, Some(2.5));
+    assert!(
+        ord_2d.psi4_global < 0.10 && ord_2d.psi6_global < 0.10,
+        "2D random liquid should have near-zero global order, got psi4={}, psi6={}",
+        ord_2d.psi4_global,
+        ord_2d.psi6_global
+    );
+    assert!(ord_2d.cutoff_used > 0.0 && ord_2d.mean_neighbors > 3.0);
+    assert!(ord_2d.qualified_fraction > 0.5);
+
+    // 3D dense random liquid
+    let pos_3d: Vec<[f32; 3]> = (0..n)
+        .map(|_| {
+            [
+                rng.gen_range(0.0, 15.0),
+                rng.gen_range(0.0, 15.0),
+                rng.gen_range(0.0, 15.0),
+            ]
+        })
+        .collect();
+    let snap_3d =
+        make_snapshot_from_positions(pos_3d, true, BoundaryMode::Periodic, [15.0, 15.0, 15.0]);
+    let ord_3d = compute_order_metrics(&snap_3d, Some(2.5));
+    assert!(
+        ord_3d.q4_global < 0.10 && ord_3d.q6_global < 0.10,
+        "3D random liquid should have near-zero global order, got q4={}, q6={}",
+        ord_3d.q4_global,
+        ord_3d.q6_global
+    );
+    assert!(ord_3d.cutoff_used > 0.0 && ord_3d.mean_neighbors > 3.0);
+    assert!(ord_3d.qualified_fraction > 0.5);
+}
+
+#[test]
+fn test_order_misaligned_2d_polycrystal() {
+    // Two equal hexagonal domains rotated by 30 deg (pi/6) so their psi6 phases are opposite (+1 vs -1).
+    let a = 2.0f32;
+    let row_h = a * (3.0f32).sqrt() * 0.5;
+    let nx = 8usize;
+    let ny = 8usize;
+
+    let mut base_grain = Vec::with_capacity(nx * ny);
+    for iy in 0..ny {
+        let x_off = if iy % 2 == 1 { 0.5 * a } else { 0.0 };
+        for ix in 0..nx {
+            base_grain.push([
+                ix as f32 * a + x_off - (nx as f32 * a * 0.5),
+                iy as f32 * row_h - (ny as f32 * row_h * 0.5),
+            ]);
+        }
+    }
+
+    let angle = std::f32::consts::FRAC_PI_6; // 30 degrees => 6 * angle = pi => e^(i*6*angle) = -1
+    let (s, c) = angle.sin_cos();
+
+    let mut positions = Vec::with_capacity(2 * base_grain.len());
+    // Grain 1 centered at (30, 50)
+    for &[x, y] in &base_grain {
+        positions.push([30.0 + x, 50.0 + y, 0.0]);
+    }
+    // Grain 2 centered at (70, 50), rotated by 30 deg
+    for &[x, y] in &base_grain {
+        let rx = c * x - s * y;
+        let ry = s * x + c * y;
+        positions.push([70.0 + rx, 50.0 + ry, 0.0]);
+    }
+
+    let snap = make_snapshot_from_positions(
+        positions,
+        false,
+        BoundaryMode::SoftWall,
+        [100.0, 100.0, 0.0],
+    );
+    let ord = compute_order_metrics(&snap, Some(2.4));
+    assert!(
+        ord.psi6_global < 0.05,
+        "misaligned 2D polycrystal should have low psi6_global, got {}",
+        ord.psi6_global
+    );
+    assert!(
+        ord.psi6_local_mean > 0.85,
+        "misaligned 2D polycrystal should have high psi6_local_mean, got {}",
+        ord.psi6_local_mean
+    );
+    assert!(ord.qualified_fraction > 0.90);
+}
+
+#[test]
+fn test_order_serde_backward_compatibility() {
+    let legacy_opts_json = r#"{"cutoff": 2.5, "species_filter": null}"#;
+    let opts: OrderOptions =
+        serde_json::from_str(legacy_opts_json).expect("deserialize legacy OrderOptions");
+    assert_eq!(opts.cutoff, Some(2.5));
+    assert_eq!(opts.species_filter, None);
+    assert_eq!(opts.min_neighbors, 3);
+
+    let legacy_metrics_json = r#"{
+        "psi4_global": 0.1,
+        "psi6_global": 0.2,
+        "q4_global": 0.3,
+        "q6_global": 0.4,
+        "per_particle_psi4": [0.1],
+        "per_particle_psi6": [0.2],
+        "per_particle_q4": [0.3],
+        "per_particle_q6": [0.4]
+    }"#;
+    let metrics: hive_analytics::OrderMetrics =
+        serde_json::from_str(legacy_metrics_json).expect("deserialize legacy OrderMetrics");
+    assert!((metrics.psi6_global - 0.2).abs() < 1e-6);
+    assert_eq!(metrics.psi4_local_mean, 0.0);
+    assert_eq!(metrics.psi6_local_mean, 0.0);
+    assert_eq!(metrics.q4_local_mean, 0.0);
+    assert_eq!(metrics.q6_local_mean, 0.0);
+    assert_eq!(metrics.cutoff_used, 0.0);
+    assert_eq!(metrics.qualified_fraction, 0.0);
+    assert_eq!(metrics.mean_neighbors, 0.0);
 }
 
 #[test]
@@ -1117,10 +1336,10 @@ fn test_exports_xyz_csv_json_roundtrip_and_cleanup() {
     snap.sim_time = 0.25;
 
     let cfg = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
-    write_extended_xyz(&xyz_path, &snap, &cfg, false).unwrap();
+    write_extended_xyz(&xyz_path, &snap, &cfg, None, None, false).unwrap();
     snap.step = 10;
     snap.sim_time = 0.50;
-    write_extended_xyz(&xyz_path, &snap, &cfg, true).unwrap();
+    write_extended_xyz(&xyz_path, &snap, &cfg, None, None, true).unwrap();
 
     let xyz_text = std::fs::read_to_string(&xyz_path).unwrap();
     let lines: Vec<&str> = xyz_text.lines().collect();
@@ -1133,7 +1352,7 @@ fn test_exports_xyz_csv_json_roundtrip_and_cleanup() {
 
     let mut hist = ThermoHistory::new(16);
     hist.push(compute_thermo(&snap, &cfg, 1.0));
-    write_thermo_csv(&thermo_path, &hist).unwrap();
+    write_thermo_csv(&thermo_path, &hist, &snap.species_names).unwrap();
     let thermo_text = std::fs::read_to_string(&thermo_path).unwrap();
     assert!(thermo_text.starts_with(
         "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure"
@@ -1207,139 +1426,242 @@ fn test_edge_cases_empty_and_small_counts() {
 }
 
 #[test]
-fn test_analytics_functions_stay_finite_on_corrupted_inputs() {
+fn test_spatial_grid_hardening_extreme_domains_and_hash_keys() {
+    // 1) Extreme periodic box (would overflow unchecked dims[0] * dims[1] * dims[2] in cap_dims)
+    let periodic_snap = make_snapshot_from_positions(
+        vec![[1.0, 1.0, 1.0], [1.5, 1.0, 1.0], [2.0, 1.0, 1.0]],
+        true,
+        BoundaryMode::Periodic,
+        [1e38, 1e38, 1e38],
+    );
+    let cl_p = dbscan_clusters(
+        &periodic_snap,
+        &ClusterOptions {
+            species_filter: None,
+            radius: 1.0,
+            min_points: 2,
+        },
+    );
+    assert_eq!(cl_p.num_clusters, 1);
+    assert_eq!(cl_p.largest_cluster, 3);
+
+    // 2) Non-periodic saturated span (max - min = inf) and i32::MAX / i32::MIN hash coordinates
+    let non_periodic_snap = make_snapshot_from_positions(
+        vec![
+            [-1e38, -1e38, -1e38],
+            [1e38, 1e38, 1e38],
+            [1e38, 1e38, 1e38],
+        ],
+        true,
+        BoundaryMode::SoftWall,
+        [100.0, 100.0, 100.0],
+    );
+    let cl_np = dbscan_clusters(
+        &non_periodic_snap,
+        &ClusterOptions {
+            species_filter: None,
+            radius: 1.0,
+            min_points: 2,
+        },
+    );
+    assert_eq!(cl_np.num_clusters, 1);
+    assert_eq!(cl_np.largest_cluster, 2);
+    assert_eq!(cl_np.noise_count, 1);
+
+    let cfg = default_test_config(true, BoundaryMode::SoftWall, [100.0, 100.0, 100.0]);
+    let rdf = compute_rdf(&non_periodic_snap, &cfg, 5.0, 10);
+    assert_eq!(rdf.total_gr.len(), 10);
+    assert!(rdf.total_gr.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn test_position_only_and_corrupt_velocities_in_thermo_and_histogram() {
+    // Position-only snapshot: velocities is empty while positions has 3 particles
+    let mut snap = make_empty_snapshot(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+    snap.positions = vec![[1.0, 1.0, 0.0], [2.0, 2.0, 0.0], [3.0, 3.0, 0.0]];
+    snap.types = vec![0, 0, 0];
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+
+    let tp = compute_thermo(&snap, &cfg, 0.0);
+    assert_eq!(tp.kinetic_energy, 0.0);
+    assert_eq!(tp.temperature, 0.0);
+    assert_eq!(tp.msqv, 0.0);
+    assert!(tp.pressure.is_finite());
+
+    let vh = compute_velocity_histogram(&snap, 8);
+    assert_eq!(vh.bin_centers.len(), 8);
+    assert_eq!(vh.mean_speed, 0.0);
+    assert_eq!(vh.rms_speed, 0.0);
+    assert!(vh.densities.iter().all(|v| v.is_finite()));
+    assert!(vh.maxwell_boltzmann.iter().all(|v| v.is_finite()));
+
+    // Non-finite velocities must not poison aggregates
+    snap.velocities = vec![
+        [2.0, 0.0, 0.0],
+        [f32::NAN, 1.0, 0.0],
+        [f32::INFINITY, 0.0, 0.0],
+    ];
+    let tp_bad = compute_thermo(&snap, &cfg, 0.0);
+    assert!(tp_bad.kinetic_energy.is_finite());
+    assert!(tp_bad.temperature.is_finite());
+    assert!(tp_bad.msqv.is_finite());
+    assert!(tp_bad.per_species_msqv.iter().all(|v| v.is_finite()));
+    assert!((tp_bad.kinetic_energy - 2.0).abs() < 1e-5);
+    assert!((tp_bad.per_species_msqv[0] - 4.0).abs() < 1e-5);
+
+    let vh_bad = compute_velocity_histogram(&snap, 8);
+    assert!(vh_bad.mean_speed.is_finite());
+    assert!(vh_bad.rms_speed.is_finite());
+    assert!(vh_bad.densities.iter().all(|v| v.is_finite()));
+    assert!(vh_bad.maxwell_boltzmann.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn test_sparse_u32_max_ids_and_many_species_caps() {
+    // 1) Sparse u32::MAX orig_ids and types across dbscan, order remap, rdf, thermo, density_profile
     let mut snap = make_snapshot_from_positions(
-        vec![[2.0, 2.0, 0.0], [5.0, 5.0, 0.0], [8.0, 8.0, 0.0]],
+        vec![
+            [1.0, 1.0, 0.0],
+            [1.5, 1.0, 0.0],
+            [2.0, 1.0, 0.0],
+            [8.0, 8.0, 0.0],
+        ],
+        false,
+        BoundaryMode::Periodic,
+        [10.0, 10.0, 0.0],
+    );
+    snap.orig_ids = vec![0, 1, u32::MAX, 2];
+    snap.types = vec![0, u32::MAX, 0, u32::MAX];
+    snap.velocities = vec![
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+
+    let cl = dbscan_clusters(
+        &snap,
+        &ClusterOptions {
+            species_filter: None,
+            radius: 1.0,
+            min_points: 2,
+        },
+    );
+    assert_eq!(cl.num_clusters, 1);
+    assert_eq!(cl.largest_cluster, 3);
+    assert_eq!(cl.noise_count, 1);
+    assert_eq!(cl.assignments_by_orig_id[0], 0);
+    assert_eq!(cl.assignments_by_orig_id[1], 0);
+    assert_eq!(cl.assignments_by_orig_id[2], -1);
+
+    let remapped = OrderMetrics::values_by_orig_id(&snap, &[0.1, 0.2, 0.3, 0.4]);
+    assert!((remapped[0] - 0.1).abs() < 1e-6);
+    assert!((remapped[1] - 0.2).abs() < 1e-6);
+    assert!((remapped[2] - 0.4).abs() < 1e-6);
+
+    let tp = compute_thermo(&snap, &cfg, 0.0);
+    // All 4 particles have v^2 = 4, mass = 1 -> KE = 4 * 0.5 * 4 = 8.0, msqv = 4.0
+    assert!((tp.kinetic_energy - 8.0).abs() < 1e-5);
+    assert!((tp.msqv - 4.0).abs() < 1e-5);
+    assert!(tp.per_species_msqv.len() <= 256);
+
+    let rdf = compute_rdf(&snap, &cfg, 3.0, 10);
+    assert_eq!(rdf.total_gr.len(), 10);
+    assert_eq!(rdf.pair_gr.len(), 3); // 2 compacted species: 0 and u32::MAX -> 3 pairs
+    assert!(rdf.total_gr.iter().any(|&g| g > 0.0));
+
+    let dp = density_profile(&snap, 0, 5).unwrap();
+    assert_eq!(dp.per_species.len(), 2);
+    let slab_vol = (10.0 / 5.0) * 10.0;
+    let total_particles: f64 = dp.total.iter().sum::<f64>() * slab_vol;
+    assert!((total_particles - 4.0).abs() < 1e-6);
+
+    // 2) Many distinct species (> caps) still preserve exact total_gr, total density, and global thermo
+    let many_n = 300usize;
+    let many_pos: Vec<[f32; 3]> = (0..many_n)
+        .map(|i| {
+            [
+                (i as f32 * 0.03) % 10.0,
+                ((i * 7) as f32 * 0.05) % 10.0,
+                0.0,
+            ]
+        })
+        .collect();
+    let mut many_snap =
+        make_snapshot_from_positions(many_pos, false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+    many_snap.types = (0..many_n as u32).map(|i| i * 1000).collect();
+    many_snap.velocities = vec![[1.0, 0.0, 0.0]; many_n];
+
+    let many_tp = compute_thermo(&many_snap, &cfg, 0.0);
+    assert!((many_tp.kinetic_energy - 0.5 * many_n as f32).abs() < 1e-3);
+    assert!((many_tp.msqv - 1.0).abs() < 1e-5);
+    assert!(many_tp.per_species_msqv.len() <= 256);
+
+    let many_rdf = compute_rdf(&many_snap, &cfg, 2.0, 10);
+    assert!(many_rdf.pair_gr.len() <= 32 * 33 / 2);
+    // Compare total_gr against identical geometry with a single species ID
+    let mut single_sp_snap = many_snap.clone();
+    single_sp_snap.types = vec![0; many_n];
+    let single_rdf = compute_rdf(&single_sp_snap, &cfg, 2.0, 10);
+    assert_eq!(many_rdf.total_gr, single_rdf.total_gr);
+
+    let many_dp = density_profile(&many_snap, 0, 10).unwrap();
+    assert!(many_dp.per_species.len() <= 256);
+    let many_total: f64 = many_dp.total.iter().sum::<f64>() * (10.0 / 10.0) * 10.0;
+    assert!((many_total - many_n as f64).abs() < 1e-6);
+}
+
+#[test]
+fn test_compute_rdf_enforces_species_limit() {
+    // #27 compacts RDF species to at most 32 observed/configured IDs, so huge species counts
+    // (#26's concern) stay bounded in memory while the total g(r) is still computed.
+    use hive_core::{ParticleDef, SpeciesSpec, MAX_SPECIES_COUNT};
+    const MAX_RDF_PAIRS: usize = 32 * 33 / 2;
+
+    let base_positions = vec![[2.0, 2.0, 0.0], [4.0, 2.0, 0.0], [6.0, 2.0, 0.0]];
+
+    // At MAX_SPECIES_COUNT: succeeds with a bounded pair table
+    let mut cfg_at = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    cfg_at.particles = (0..MAX_SPECIES_COUNT)
+        .map(|i| SpeciesSpec {
+            name: format!("S{i}"),
+            def: ParticleDef::default(),
+        })
+        .collect();
+    let snap_at = make_snapshot_from_positions(
+        base_positions.clone(),
         false,
         BoundaryMode::Periodic,
         [20.0, 20.0, 0.0],
     );
-    snap.velocities = vec![
-        [1.0, 0.5, 0.0],
-        [f32::NAN, 2.0, 0.0],
-        [f32::INFINITY, -1.0, 0.0],
-    ];
-    snap.potential_energies = vec![-1.0, f32::NAN, f32::NEG_INFINITY];
+    let rdf_at = compute_rdf(&snap_at, &cfg_at, 6.0, 12);
+    assert_eq!(rdf_at.r_bins.len(), 12);
+    assert_eq!(rdf_at.total_gr.len(), 12);
+    assert!(!rdf_at.pair_gr.is_empty() && rdf_at.pair_gr.len() <= MAX_RDF_PAIRS);
 
-    let cfg = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
-    let tp = compute_thermo(&snap, &cfg, f32::NAN);
-    assert!(tp.kinetic_energy.is_finite());
-    assert!(tp.potential_energy.is_finite());
-    assert!(tp.total_energy.is_finite());
-    assert!(tp.temperature.is_finite());
-    assert!(tp.msqv.is_finite());
-    assert!(tp.pressure.is_finite());
-    assert!(tp.per_species_msqv.iter().all(|v| v.is_finite()));
+    // Above MAX_SPECIES_COUNT via config: bounded, no OOM
+    let mut cfg_over = cfg_at.clone();
+    cfg_over.particles.push(SpeciesSpec {
+        name: "Overflow".into(),
+        def: ParticleDef::default(),
+    });
+    let rdf_over = compute_rdf(&snap_at, &cfg_over, 6.0, 12);
+    assert_eq!(rdf_over.total_gr.len(), 12);
+    assert!(rdf_over.pair_gr.len() <= MAX_RDF_PAIRS);
 
-    let vh = compute_velocity_histogram(&snap, 16);
-    assert!(vh.mean_speed.is_finite() && vh.rms_speed.is_finite());
-    assert!(vh.bin_centers.iter().all(|v| v.is_finite()));
-    assert!(vh.densities.iter().all(|v| v.is_finite()));
-    assert!(vh.maxwell_boltzmann.iter().all(|v| v.is_finite()));
-
-    // Zero time span must yield drift_err = None rather than f64::INFINITY.
-    let t_const = vec![1.0; 10];
-    let y_vals: Vec<f64> = (0..10).map(|i| i as f64).collect();
-    let st = hive_analytics::series_stats(&t_const, &y_vals, 0.0).unwrap();
-    assert!(st.drift_err.is_none());
-    assert!(st.mean.is_finite() && st.std.is_finite() && st.sem.is_finite());
-
-    // rdf_shells and structure_factor with non-finite rho, r, and g.
-    let mut r: Vec<f32> = (0..64).map(|i| 0.05 + i as f32 * 0.1).collect();
-    let mut g: Vec<f32> = r
-        .iter()
-        .map(|&x| {
-            if x < 0.9 {
-                0.0
-            } else {
-                1.0 + 2.0 * (-((x - 1.2) as f64).powi(2) / 0.02).exp() as f32
-            }
-        })
-        .collect();
-    assert!(hive_analytics::rdf_shells(&r, &g, f64::INFINITY, true).is_none());
-    assert!(hive_analytics::structure_factor(&r, &g, f64::INFINITY, true, 32).is_none());
-
-    r[3] = f32::NAN;
-    g[5] = f32::INFINITY;
-    if let Some(sh) = hive_analytics::rdf_shells(&r, &g, 0.8, true) {
-        assert!(sh.first_peak_r.is_finite() && sh.first_peak_g.is_finite());
-        assert!(sh.first_min_r.is_none_or(f64::is_finite));
-        assert!(sh.coordination.is_none_or(f64::is_finite));
-    }
-    if let Some(sq) = hive_analytics::structure_factor(&r, &g, 0.8, true, 32) {
-        assert!(sq.q.iter().all(|v| v.is_finite()));
-        assert!(sq.s.iter().all(|v| v.is_finite()));
-        assert!(sq.peak.is_none_or(|(q, s)| q.is_finite() && s.is_finite()));
-    }
-}
-
-#[test]
-fn test_exports_reject_non_finite_data() {
-    let dir = std::env::temp_dir().join(format!("hive_export_reject_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let cfg = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
-    let mut snap = make_snapshot_from_positions(
-        vec![[1.0, 2.0, 3.0]],
-        true,
+    // Adversarial snapshot.types: bounded, no OOM
+    let mut snap_bad_types = make_snapshot_from_positions(
+        base_positions,
+        false,
         BoundaryMode::Periodic,
-        [20.0, 20.0, 20.0],
+        [20.0, 20.0, 0.0],
     );
-    snap.velocities = vec![[f32::NAN, 0.0, 0.0]];
-
-    let bad_xyz = dir.join("bad.xyz");
-    assert!(write_extended_xyz(&bad_xyz, &snap, &cfg, false).is_err());
-    assert!(
-        !bad_xyz.exists(),
-        "invalid XYZ export should fail before creating file"
-    );
-
-    let mut hist = ThermoHistory::new(8);
-    hist.push(hive_analytics::ThermoPoint {
-        step: 1,
-        time: 0.1,
-        kinetic_energy: 1.0,
-        potential_energy: f32::INFINITY,
-        total_energy: f32::INFINITY,
-        temperature: 1.0,
-        msqv: 1.0,
-        pressure: 1.0,
-        per_species_msqv: vec![1.0],
-    });
-    let bad_csv = dir.join("bad.csv");
-    assert!(write_thermo_csv(&bad_csv, &hist).is_err());
-    assert!(
-        !bad_csv.exists(),
-        "invalid CSV export should fail before creating file"
-    );
-
-    let bad_json = dir.join("bad.json");
-    let coerced = serde_json::json!({
-        "thermodynamics": { "temperature": f64::NAN }
-    });
-    assert!(write_summary_json(&bad_json, &coerced).is_err());
-    assert!(
-        !bad_json.exists(),
-        "invalid JSON export should fail before creating file"
-    );
-
-    let bad_array_json = serde_json::json!({
-        "box_size": [10.0, f32::INFINITY, 10.0]
-    });
-    assert!(write_summary_json(&bad_json, &bad_array_json).is_err());
-
-    // Optional null fields (e.g. wall_seconds, drift_err) remain valid.
-    let valid_json = dir.join("valid.json");
-    let valid_payload = serde_json::json!({
-        "wall_seconds": null,
-        "thermodynamics": { "temperature": 1.25 },
-        "statistics": { "thermo": { "temperature": { "drift_err": null } } }
-    });
-    write_summary_json(&valid_json, &valid_payload).unwrap();
-    assert!(valid_json.exists());
-
-    let _ = std::fs::remove_dir_all(&dir);
+    snap_bad_types.types[0] = 5000;
+    let cfg_small = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let rdf_bad = compute_rdf(&snap_bad_types, &cfg_small, 6.0, 12);
+    assert_eq!(rdf_bad.total_gr.len(), 12);
+    assert!(rdf_bad.pair_gr.len() <= MAX_RDF_PAIRS);
 }
 
 #[test]
@@ -1572,4 +1894,384 @@ fn bench_order_metrics_2d_3d() {
             last.psi4_global, last.psi6_global, last.q4_global, last.q6_global
         );
     }
+}
+
+#[test]
+fn test_curve_csv_writers_headers_rows_and_sanitization() {
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_curves_{}_{}",
+        std::process::id(),
+        101
+    ));
+
+    // 1. Velocity histogram CSV
+    let speeds_path = dir.join("speeds.csv");
+    let vh = VelocityHistogram {
+        bin_centers: vec![0.5, 1.5, 2.5],
+        densities: vec![0.2, 0.5, 0.3],
+        maxwell_boltzmann: vec![0.18, 0.49, 0.31],
+        mean_speed: 1.5,
+        rms_speed: 1.7,
+    };
+    write_velocity_csv(&speeds_path, &vh).unwrap();
+    let speeds_text = std::fs::read_to_string(&speeds_path).unwrap();
+    let lines: Vec<&str> = speeds_text.lines().collect();
+    assert_eq!(lines[0], "speed_bin,density,maxwell_boltzmann");
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[1], "0.500000,0.200000,0.180000");
+
+    // 2. RDF CSV with pair name sanitization
+    let rdf_path = dir.join("rdf.csv");
+    let rdf = RdfResult {
+        r_bins: vec![0.5, 1.0],
+        total_gr: vec![0.1, 2.4],
+        pair_gr: vec![
+            ("Water O-Water O".into(), vec![0.2, 2.5]),
+            ("\"Na+\", 'Cl-'".into(), vec![0.0, 1.8]),
+            ("   ".into(), vec![0.3, 0.4]),
+        ],
+    };
+    write_rdf_csv(&rdf_path, &rdf).unwrap();
+    let rdf_text = std::fs::read_to_string(&rdf_path).unwrap();
+    let lines: Vec<&str> = rdf_text.lines().collect();
+    assert_eq!(lines[0], "r,total_gr,Water_O-Water_O,Na+_Cl-,pair_2");
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2].split(',').count(), 5);
+
+    // 3. MSD CSV
+    let msd_path = dir.join("msd.csv");
+    let msd_pts = vec![
+        MsdPoint {
+            time: 0.0,
+            msd: 0.0,
+            diffusion_coeff: 0.0,
+        },
+        MsdPoint {
+            time: 1.25,
+            msd: 4.5,
+            diffusion_coeff: 0.9,
+        },
+    ];
+    write_msd_csv(&msd_path, &msd_pts).unwrap();
+    let msd_text = std::fs::read_to_string(&msd_path).unwrap();
+    let lines: Vec<&str> = msd_text.lines().collect();
+    assert_eq!(lines[0], "time,msd,diffusion_coeff");
+    assert_eq!(lines.len(), 3);
+
+    // 4. Order history CSV (2D -> psi6, 3D -> q6)
+    let ord_2d_path = dir.join("order_2d.csv");
+    let ord_3d_path = dir.join("order_3d.csv");
+    let ord_hist = vec![[0.0, 0.42], [1.0, 0.78]];
+    write_order_history_csv(&ord_2d_path, &ord_hist, false).unwrap();
+    write_order_history_csv(&ord_3d_path, &ord_hist, true).unwrap();
+    let ord_2d = std::fs::read_to_string(&ord_2d_path).unwrap();
+    let ord_3d = std::fs::read_to_string(&ord_3d_path).unwrap();
+    assert_eq!(ord_2d.lines().next().unwrap(), "time,psi6");
+    assert_eq!(ord_2d.lines().count(), 3);
+    assert_eq!(ord_3d.lines().next().unwrap(), "time,q6");
+    assert_eq!(ord_3d.lines().count(), 3);
+
+    // 5. Structure factor CSV
+    let sq_path = dir.join("sq.csv");
+    let sq = StructureFactor {
+        q: vec![1.0, 2.0, 3.0],
+        s: vec![0.8, 2.7, 1.1],
+        peak: Some((2.0, 2.7)),
+    };
+    write_structure_factor_csv(&sq_path, &sq).unwrap();
+    let sq_text = std::fs::read_to_string(&sq_path).unwrap();
+    let lines: Vec<&str> = sq_text.lines().collect();
+    assert_eq!(lines[0], "q,s_q");
+    assert_eq!(lines.len(), 4);
+
+    // 6. Density profile CSV with species sanitization
+    let density_path = dir.join("density.csv");
+    let prof = DensityProfile {
+        axis: 0,
+        centers: vec![2.5, 7.5],
+        total: vec![0.5, 0.7],
+        per_species: vec![
+            ("Heavy \"A\", 1".into(), vec![0.2, 0.5]),
+            ("".into(), vec![0.3, 0.2]),
+        ],
+        segregation: 0.25,
+    };
+    write_density_profile_csv(&density_path, &prof).unwrap();
+    let density_text = std::fs::read_to_string(&density_path).unwrap();
+    let lines: Vec<&str> = density_text.lines().collect();
+    assert_eq!(lines[0], "position,total_density,Heavy_A_1,species_1");
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1].split(',').count(), 4);
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_thermo_csv_species_name_sanitization_and_fallback() {
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_thermo_names_{}_{}",
+        std::process::id(),
+        102
+    ));
+    let path = dir.join("thermo_named.csv");
+
+    let mut snap = make_snapshot_from_positions(
+        vec![[1.0, 1.0, 0.0], [2.0, 2.0, 0.0], [3.0, 3.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [10.0, 10.0, 0.0],
+    );
+    snap.types = vec![0, 1, 2];
+    snap.species_names = vec!["Alpha, \"1\"".into(), "   ".into(), "Gamma".into()];
+    snap.species_masses = vec![1.0, 1.0, 1.0];
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [10.0, 10.0, 0.0]);
+    let mut hist = ThermoHistory::new(8);
+    hist.push(compute_thermo(&snap, &cfg, 0.0));
+
+    // Pass only 2 species names (one with comma/quotes, one blank) so index 2 tests missing fallback.
+    let names = vec!["Alpha, \"1\"".to_string(), "   ".to_string()];
+    write_thermo_csv(&path, &hist, &names).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let header = text.lines().next().unwrap();
+    assert_eq!(
+        header,
+        "step,time,kinetic_energy,potential_energy,total_energy,temperature,msqv,pressure,Alpha_1_msqv,species_1_msqv,species_2_msqv"
+    );
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_extended_xyz_2d_and_3d_with_and_without_optional_properties() {
+    let dir = std::env::temp_dir().join(format!(
+        "hive_analytics_xyz_enriched_{}_{}",
+        std::process::id(),
+        103
+    ));
+
+    // --- 2D snapshot with order and clusters ---
+    let mut snap2d = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 0.0], [2.0, 2.0, 0.0], [1.5, 2.866, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    snap2d.species_names = vec!["Atom \"A\", 1".into()];
+    snap2d.potential_energies = vec![-1.5, -1.2, -1.3];
+    snap2d.unwrapped_positions = vec![[21.0, 2.0, 0.0], [22.0, 2.0, 0.0], [21.5, 2.866, 0.0]];
+    snap2d.local_counts = vec![2.0, 2.0, 2.0];
+    let cfg2d = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let ord2d = compute_order_metrics(&snap2d, Some(1.5));
+    let cl2d = dbscan_clusters(
+        &snap2d,
+        &ClusterOptions {
+            species_filter: None,
+            radius: 1.5,
+            min_points: 2,
+        },
+    );
+
+    let xyz2d_full = dir.join("full_2d.xyz");
+    write_extended_xyz(
+        &xyz2d_full,
+        &snap2d,
+        &cfg2d,
+        Some(&ord2d),
+        Some(&cl2d),
+        false,
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&xyz2d_full).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 5);
+    assert!(lines[1].contains(
+        "Properties=species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1:potential_energy:R:1:unwrapped_pos:R:3:local_count:R:1:cluster_id:I:1:psi4:R:1:psi6:R:1"
+    ));
+    assert!(!lines[1].contains(":q4:"));
+    assert!(!lines[1].contains(":q6:"));
+    // 1 + 3 + 3 + 3 + 1 + 1 + 3 + 1 + 1 + 1 + 1 = 19 whitespace-separated columns
+    let cols: Vec<&str> = lines[2].split_whitespace().collect();
+    assert_eq!(cols.len(), 19);
+    assert_eq!(cols[0], "Atom_A_1");
+
+    // --- 2D snapshot without order/clusters and without optional snapshot vectors ---
+    let mut snap2d_min = snap2d.clone();
+    snap2d_min.potential_energies.clear();
+    snap2d_min.unwrapped_positions.clear();
+    snap2d_min.local_counts.clear();
+    snap2d_min.cluster_ids = None;
+    let xyz2d_min = dir.join("min_2d.xyz");
+    write_extended_xyz(&xyz2d_min, &snap2d_min, &cfg2d, None, None, false).unwrap();
+    let text_min = std::fs::read_to_string(&xyz2d_min).unwrap();
+    let lines_min: Vec<&str> = text_min.lines().collect();
+    assert!(lines_min[1].contains("Properties=species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1 Step="));
+    // 1 + 3 + 3 + 3 + 1 = 11 columns
+    assert_eq!(lines_min[2].split_whitespace().count(), 11);
+
+    // --- 3D snapshot with order and snapshot.cluster_ids fallback (including u32::MAX -> -1) ---
+    let mut snap3d = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 3.0], [2.0, 2.0, 3.0], [1.5, 2.8, 3.5]],
+        true,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    snap3d.potential_energies = vec![-2.0, -2.1, -1.9];
+    snap3d.unwrapped_positions = vec![[1.0, 2.0, 23.0], [2.0, 2.0, 23.0], [1.5, 2.8, 23.5]];
+    snap3d.local_counts = vec![3.0, 3.0, 2.0];
+    snap3d.cluster_ids = Some(vec![0, 0, u32::MAX]);
+    let cfg3d = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
+    let ord3d = compute_order_metrics(&snap3d, Some(2.0));
+
+    let xyz3d_full = dir.join("full_3d.xyz");
+    write_extended_xyz(&xyz3d_full, &snap3d, &cfg3d, Some(&ord3d), None, false).unwrap();
+    let text3d = std::fs::read_to_string(&xyz3d_full).unwrap();
+    let lines3d: Vec<&str> = text3d.lines().collect();
+    assert!(lines3d[1].contains(
+        "Properties=species:S:1:pos:R:3:velo:R:3:force:R:3:id:I:1:potential_energy:R:1:unwrapped_pos:R:3:local_count:R:1:cluster_id:I:1:q4:R:1:q6:R:1"
+    ));
+    assert!(!lines3d[1].contains(":psi4:"));
+    assert!(!lines3d[1].contains(":psi6:"));
+    let row0: Vec<&str> = lines3d[2].split_whitespace().collect();
+    let row2: Vec<&str> = lines3d[4].split_whitespace().collect();
+    assert_eq!(row0.len(), 19);
+    assert_eq!(row0[16], "0");
+    assert_eq!(row2[16], "-1");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn test_analytics_functions_stay_finite_on_corrupted_inputs() {
+    let mut snap = make_snapshot_from_positions(
+        vec![[2.0, 2.0, 0.0], [5.0, 5.0, 0.0], [8.0, 8.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    snap.velocities = vec![
+        [1.0, 0.5, 0.0],
+        [f32::NAN, 2.0, 0.0],
+        [f32::INFINITY, -1.0, 0.0],
+    ];
+    snap.potential_energies = vec![-1.0, f32::NAN, f32::NEG_INFINITY];
+
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let tp = compute_thermo(&snap, &cfg, f32::NAN);
+    assert!(tp.kinetic_energy.is_finite());
+    assert!(tp.potential_energy.is_finite());
+    assert!(tp.total_energy.is_finite());
+    assert!(tp.temperature.is_finite());
+    assert!(tp.msqv.is_finite());
+    assert!(tp.pressure.is_finite());
+    assert!(tp.per_species_msqv.iter().all(|v| v.is_finite()));
+
+    let vh = compute_velocity_histogram(&snap, 16);
+    assert!(vh.mean_speed.is_finite() && vh.rms_speed.is_finite());
+    assert!(vh.bin_centers.iter().all(|v| v.is_finite()));
+    assert!(vh.densities.iter().all(|v| v.is_finite()));
+    assert!(vh.maxwell_boltzmann.iter().all(|v| v.is_finite()));
+
+    // Zero time span must yield drift_err = None rather than f64::INFINITY.
+    let t_const = vec![1.0; 10];
+    let y_vals: Vec<f64> = (0..10).map(|i| i as f64).collect();
+    let st = hive_analytics::series_stats(&t_const, &y_vals, 0.0).unwrap();
+    assert!(st.drift_err.is_none());
+    assert!(st.mean.is_finite() && st.std.is_finite() && st.sem.is_finite());
+
+    // rdf_shells and structure_factor with non-finite rho, r, and g.
+    let mut r: Vec<f32> = (0..64).map(|i| 0.05 + i as f32 * 0.1).collect();
+    let mut g: Vec<f32> = r
+        .iter()
+        .map(|&x| {
+            if x < 0.9 {
+                0.0
+            } else {
+                1.0 + 2.0 * (-((x - 1.2) as f64).powi(2) / 0.02).exp() as f32
+            }
+        })
+        .collect();
+    assert!(hive_analytics::rdf_shells(&r, &g, f64::INFINITY, true).is_none());
+    assert!(hive_analytics::structure_factor(&r, &g, f64::INFINITY, true, 32).is_none());
+
+    r[3] = f32::NAN;
+    g[5] = f32::INFINITY;
+    if let Some(sh) = hive_analytics::rdf_shells(&r, &g, 0.8, true) {
+        assert!(sh.first_peak_r.is_finite() && sh.first_peak_g.is_finite());
+        assert!(sh.first_min_r.is_none_or(f64::is_finite));
+        assert!(sh.coordination.is_none_or(f64::is_finite));
+    }
+    if let Some(sq) = hive_analytics::structure_factor(&r, &g, 0.8, true, 32) {
+        assert!(sq.q.iter().all(|v| v.is_finite()));
+        assert!(sq.s.iter().all(|v| v.is_finite()));
+        assert!(sq.peak.is_none_or(|(q, s)| q.is_finite() && s.is_finite()));
+    }
+}
+
+#[test]
+fn test_exports_reject_non_finite_data() {
+    let dir = std::env::temp_dir().join(format!("hive_export_reject_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let cfg = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
+    let mut snap = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 3.0]],
+        true,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    snap.velocities = vec![[f32::NAN, 0.0, 0.0]];
+
+    let bad_xyz = dir.join("bad.xyz");
+    assert!(write_extended_xyz(&bad_xyz, &snap, &cfg, None, None, false).is_err());
+    assert!(
+        !bad_xyz.exists(),
+        "invalid XYZ export should fail before creating file"
+    );
+
+    let mut hist = ThermoHistory::new(8);
+    hist.push(hive_analytics::ThermoPoint {
+        step: 1,
+        time: 0.1,
+        kinetic_energy: 1.0,
+        potential_energy: f32::INFINITY,
+        total_energy: f32::INFINITY,
+        temperature: 1.0,
+        msqv: 1.0,
+        pressure: 1.0,
+        per_species_msqv: vec![1.0],
+    });
+    let bad_csv = dir.join("bad.csv");
+    assert!(write_thermo_csv(&bad_csv, &hist, &[]).is_err());
+    assert!(
+        !bad_csv.exists(),
+        "invalid CSV export should fail before creating file"
+    );
+
+    let bad_json = dir.join("bad.json");
+    let coerced = serde_json::json!({
+        "thermodynamics": { "temperature": f64::NAN }
+    });
+    assert!(write_summary_json(&bad_json, &coerced).is_err());
+    assert!(
+        !bad_json.exists(),
+        "invalid JSON export should fail before creating file"
+    );
+
+    let bad_array_json = serde_json::json!({
+        "box_size": [10.0, f32::INFINITY, 10.0]
+    });
+    assert!(write_summary_json(&bad_json, &bad_array_json).is_err());
+
+    // Optional null fields (e.g. wall_seconds, drift_err) remain valid.
+    let valid_json = dir.join("valid.json");
+    let valid_payload = serde_json::json!({
+        "wall_seconds": null,
+        "thermodynamics": { "temperature": 1.25 },
+        "statistics": { "thermo": { "temperature": { "drift_err": null } } }
+    });
+    write_summary_json(&valid_json, &valid_payload).unwrap();
+    assert!(valid_json.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

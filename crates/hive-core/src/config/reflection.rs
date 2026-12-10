@@ -59,6 +59,11 @@ impl RuntimeOverrides {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SimField {
+    Count,
+    InitTemperature,
+    SizeX,
+    SizeY,
+    SizeZ,
     Dt,
     MaxVelocity,
     MaxForce,
@@ -187,6 +192,8 @@ impl SimulationConfig {
         }
         if parts[0] == "simulation" && parts.len() == 2 {
             let field = match normalize_ident(parts[1]).as_str() {
+                "count" => SimField::Count,
+                "inittemperature" => SimField::InitTemperature,
                 "dt" => SimField::Dt,
                 "maxvelocity" => SimField::MaxVelocity,
                 "maxforce" => SimField::MaxForce,
@@ -204,6 +211,15 @@ impl SimulationConfig {
             };
             return Some(ParamTarget::Simulation(field));
         }
+        if parts[0] == "simulation" && parts.len() == 3 && normalize_ident(parts[1]) == "size" {
+            let field = match normalize_ident(parts[2]).as_str() {
+                "x" | "width" => SimField::SizeX,
+                "y" | "height" => SimField::SizeY,
+                "z" | "depth" => SimField::SizeZ,
+                _ => return None,
+            };
+            return Some(ParamTarget::Simulation(field));
+        }
         if parts[0] == "particles" && parts.len() == 3 {
             let index = self.particles.iter().position(|s| s.name == parts[1])?;
             let field = match normalize_ident(parts[2]).as_str() {
@@ -214,6 +230,20 @@ impl SimulationConfig {
                 _ => return None,
             };
             return Some(ParamTarget::Particle { index, field });
+        }
+        if parts[0] == "interactions" && parts.len() == 3 {
+            let kind = ForceKind::from_yaml_name(parts[1])?;
+            if kind.is_individual() {
+                let index = self
+                    .individual
+                    .iter()
+                    .position(|rule| rule.kind == kind && rule.target.is_none())?;
+                return Some(ParamTarget::Individual {
+                    index,
+                    param: parts[2],
+                });
+            }
+            return None;
         }
         if parts[0] == "interactions" && parts.len() == 4 {
             let (kind, scope_str) = if let Some(k) = ForceKind::from_yaml_name(parts[1]) {
@@ -233,14 +263,15 @@ impl SimulationConfig {
                 })?;
                 return Some(ParamTarget::Pairwise { index, param });
             } else if kind.is_three_body() {
+                let names = self.species_names();
+                let want = parse_three_body_scope(scope_str, &names)?;
                 let index = self.three_body.iter().position(|rule| {
-                    let rule_scope = match &rule.triplet {
-                        Some([a, b, c]) => format!("{a}-{b}-{c}"),
-                        None => "global".to_string(),
+                    let matches_scope = match (&want, &rule.triplet) {
+                        (ThreeBodyScopeMatch::Global, None) => true,
+                        (ThreeBodyScopeMatch::Triplet(t), Some(r)) => t == r,
+                        _ => false,
                     };
-                    rule.kind == kind
-                        && (rule_scope == scope_str
-                            || (scope_str == "all" && rule.triplet.is_none()))
+                    rule.kind == kind && matches_scope
                 })?;
                 return Some(ParamTarget::ThreeBody { index, param });
             } else if kind.is_individual() {
@@ -265,6 +296,13 @@ impl SimulationConfig {
         };
         match target {
             ParamTarget::Simulation(field) => match field {
+                SimField::Count => self.simulation.count = value.max(0.0).round() as u32,
+                SimField::InitTemperature => {
+                    self.simulation.init_temperature = Some(value.max(0.0))
+                }
+                SimField::SizeX => self.simulation.size.width = value,
+                SimField::SizeY => self.simulation.size.height = value,
+                SimField::SizeZ => self.simulation.size.depth = value,
                 SimField::Dt => self.simulation.dt = value,
                 SimField::MaxVelocity => self.simulation.max_velocity = value,
                 SimField::MaxForce => self.simulation.max_force = value,
@@ -313,7 +351,13 @@ impl SimulationConfig {
 
     pub fn get_param_by_path(&self, path: &str) -> Option<f32> {
         match self.resolve_param_path(path)? {
+            ParamTarget::Simulation(SimField::InitTemperature) => self.simulation.init_temperature,
             ParamTarget::Simulation(field) => Some(match field {
+                SimField::Count => self.simulation.count as f32,
+                SimField::InitTemperature => return None,
+                SimField::SizeX => self.simulation.size.width,
+                SimField::SizeY => self.simulation.size.height,
+                SimField::SizeZ => self.simulation.size.depth,
                 SimField::Dt => self.simulation.dt,
                 SimField::MaxVelocity => self.simulation.max_velocity,
                 SimField::MaxForce => self.simulation.max_force,
@@ -347,6 +391,45 @@ impl SimulationConfig {
                 get_param_case_insensitive(&self.individual[index].params, param)
             }
         }
+    }
+}
+
+/// Parsed three-body scope matching `parse_interactions` semantics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ThreeBodyScopeMatch {
+    Global,
+    Triplet([String; 3]),
+}
+
+/// Parses a three-body scope string (`"global"`, `"all"`, `"*"`, `"A-B-C"`, `"A-B"`, or `"A"`).
+pub(crate) fn parse_three_body_scope(
+    scope: &str,
+    species_names: &[String],
+) -> Option<ThreeBodyScopeMatch> {
+    if matches!(scope, "global" | "all" | "*") {
+        return Some(ThreeBodyScopeMatch::Global);
+    }
+    let parts: Vec<&str> = scope.split('-').map(str::trim).collect();
+    if parts.len() == 3 && parts.iter().all(|p| !p.is_empty()) {
+        Some(ThreeBodyScopeMatch::Triplet([
+            parts[0].to_string(),
+            parts[1].to_string(),
+            parts[2].to_string(),
+        ]))
+    } else if parts.len() == 2 && parts.iter().all(|p| !p.is_empty()) {
+        Some(ThreeBodyScopeMatch::Triplet([
+            parts[0].to_string(),
+            parts[1].to_string(),
+            parts[1].to_string(),
+        ]))
+    } else if parts.len() == 1 && species_names.iter().any(|s| s == scope) {
+        Some(ThreeBodyScopeMatch::Triplet([
+            scope.to_string(),
+            scope.to_string(),
+            scope.to_string(),
+        ]))
+    } else {
+        None
     }
 }
 

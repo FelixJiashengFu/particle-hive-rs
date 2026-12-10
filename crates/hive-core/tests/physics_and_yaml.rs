@@ -9,7 +9,7 @@ use hive_core::potentials::{
 use hive_core::{
     builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, validate_config,
     BoundaryMode, CpuSimulation, ForceKind, IntegratorMode, RuntimeOverrides, SimulationConfig,
-    ThermostatMode, ValidationLevel,
+    ThermostatMode, ValidatedConfig, ValidationLevel,
 };
 
 fn central_fd(f: impl Fn(f32) -> f32, r: f32, h: f32) -> f32 {
@@ -222,7 +222,7 @@ interactions:
   morse:
     A-A: { De: 2.0, a: 1.5, re: 2.8 }
 "#;
-    let cfg = parse_yaml_config(yaml).unwrap();
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 42);
     // Warm up 50 steps to settle any mild initial overlaps, then check NVE drift over 400 steps
     sim.step(50);
@@ -251,6 +251,7 @@ fn stillinger_weber_3d_nve_conserves_energy() {
     cfg.simulation.size.height = 16.0;
     cfg.simulation.size.depth = 16.0;
 
+    let cfg = ValidatedConfig::try_from(cfg).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 7);
     // Warm up past any random initial close contacts before NVE drift measurement
     sim.step(100);
@@ -281,6 +282,7 @@ fn stillinger_weber_cpu_sim_forces_match_total_pe_gradient() {
     cfg.simulation.size.depth = 12.0;
 
     // Test with small NVE run at dt = 0.0005: total energy drift MUST be < 0.002 if F == -grad(PE)!
+    let cfg = ValidatedConfig::try_from(cfg).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 19);
     sim.step(100);
     let s0 = sim.stats();
@@ -597,7 +599,8 @@ fn small_particle_counts_and_grid_cap_never_panic_or_nan() {
                 cfg.simulation.count = count;
                 cfg.simulation.three_dimensions = is_3d;
                 cfg.simulation.boundary = boundary;
-                let mut sim = CpuSimulation::new(&cfg, 123);
+                let validated = ValidatedConfig::try_from(cfg.clone()).unwrap();
+                let mut sim = CpuSimulation::new(&validated, 123);
                 sim.step(30);
                 let snap = sim.snapshot();
                 assert_eq!(snap.len(), count as usize);
@@ -628,6 +631,7 @@ fn catalytic_reaction_and_langevin_work() {
     cfg.simulation.size.width = 40.0;
     cfg.simulation.size.height = 40.0;
     cfg.simulation.conversion_rate = 2;
+    let cfg = ValidatedConfig::try_from(cfg).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 99);
     sim.step(120);
     let snap = sim.snapshot();
@@ -645,6 +649,7 @@ fn catalytic_reaction_and_langevin_work() {
     lcfg.simulation.thermostat = ThermostatMode::Langevin;
     lcfg.simulation.target_velocity = 3.0;
     lcfg.simulation.langevin_gamma = 2.0;
+    let lcfg = ValidatedConfig::try_from(lcfg).unwrap();
     let mut lsim = CpuSimulation::new(&lcfg, 55);
     lsim.step(400);
     let st = lsim.stats();
@@ -678,7 +683,7 @@ interactions:
   magnetic_field:
     ion: { bx: 0.0, by: 0.0, bz: 2.0 }
 "#;
-    let mag_cfg = parse_yaml_config(mag_yaml).unwrap();
+    let mag_cfg = ValidatedConfig::try_from(parse_yaml_config(mag_yaml).unwrap()).unwrap();
     let mut mag_sim = CpuSimulation::new(&mag_cfg, 11);
     let ke0 = mag_sim.stats().sum_ke;
     mag_sim.step(200);
@@ -714,7 +719,7 @@ interactions:
   harmonic_trap:
     q: { cx: 20.0, cy: 20.0, k: 1.5 }
 "#;
-    let ext_cfg = parse_yaml_config(ext_yaml).unwrap();
+    let ext_cfg = ValidatedConfig::try_from(parse_yaml_config(ext_yaml).unwrap()).unwrap();
     let mut ext_sim = CpuSimulation::new(&ext_cfg, 3);
     ext_sim.step(20);
     let snap = ext_sim.snapshot();
@@ -729,7 +734,8 @@ interactions:
     min_cfg.simulation.integrator = IntegratorMode::Minimize;
     min_cfg.simulation.size.width = 40.0;
     min_cfg.simulation.size.height = 40.0;
-    let mut min_sim = CpuSimulation::new(&min_cfg, 8);
+    let validated_min_cfg = ValidatedConfig::try_from(min_cfg.clone()).unwrap();
+    let mut min_sim = CpuSimulation::new(&validated_min_cfg, 8);
     let pe0 = min_sim.stats().sum_pe;
     min_sim.step(80);
     let pe1 = min_sim.stats().sum_pe;
@@ -747,6 +753,7 @@ interactions:
     nh_cfg.simulation.integrator = IntegratorMode::VelocityVerlet;
     nh_cfg.simulation.thermostat = ThermostatMode::NoseHoover;
     nh_cfg.simulation.target_velocity = 2.5;
+    let nh_cfg = ValidatedConfig::try_from(nh_cfg).unwrap();
     let mut nh_sim = CpuSimulation::new(&nh_cfg, 12);
     nh_sim.step(300);
     let nh_v2 = nh_sim.stats().sum_v2 / 80.0;
@@ -756,6 +763,7 @@ interactions:
     for p in &builtin_presets()[..9] {
         let mut c = parse_yaml_config(p.yaml).unwrap();
         c.simulation.count = c.simulation.count.min(120);
+        let c = ValidatedConfig::try_from(c).unwrap();
         let mut s = CpuSimulation::new(&c, 1);
         s.step(10);
         let st = s.stats();
@@ -877,6 +885,540 @@ bond_rules:
     assert_eq!(cfg_rt.individual[0].target, None);
     assert_eq!(cfg_rt.individual[0].kind, ForceKind::Gravity);
     assert!((cfg_rt.individual[0].params.get("force").copied().unwrap() - (-0.25)).abs() < 1e-6);
+    assert_eq!(cfg_rt.live_params.len(), cfg.live_params.len());
+}
+
+#[test]
+fn all_builtin_preset_live_params_resolve_mutate_and_roundtrip() {
+    let mut total_params = 0usize;
+    for preset in builtin_presets() {
+        let cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        total_params += cfg.live_params.len();
+
+        // Every !param must resolve via get_param_by_path and mutate via set_param_by_path
+        for spec in &cfg.live_params {
+            let orig = cfg.get_param_by_path(&spec.path).unwrap_or_else(|| {
+                panic!(
+                    "preset `{}` live_param `{}` failed get_param_by_path",
+                    preset.id, spec.path
+                )
+            });
+            assert!(
+                (orig - spec.default).abs() < 1e-4,
+                "preset `{}` param `{}`: got {orig}, expected {}",
+                preset.id,
+                spec.path,
+                spec.default
+            );
+
+            let mut mutated = cfg.clone();
+            let target_val = (spec.min + spec.max) * 0.5;
+            assert!(
+                mutated.set_param_by_path(&spec.path, target_val),
+                "preset `{}` live_param `{}` failed set_param_by_path",
+                preset.id,
+                spec.path
+            );
+            let after = mutated
+                .get_param_by_path(&spec.path)
+                .expect("get after set");
+            assert!(
+                (after - target_val).abs() < 1e-4,
+                "preset `{}` param `{}`: after set got {after}, expected {target_val}",
+                preset.id,
+                spec.path
+            );
+        }
+
+        // Round-trip YAML serialization must preserve all !param metadata
+        let yaml_out = serialize_yaml_config(&cfg).expect("serialize preset");
+        let rt = parse_yaml_config(&yaml_out).expect("re-parse serialized preset");
+        assert_eq!(
+            rt.live_params.len(),
+            cfg.live_params.len(),
+            "preset `{}` lost !param entries on round-trip:\n{yaml_out}",
+            preset.id
+        );
+        for orig_spec in &cfg.live_params {
+            let orig_val = cfg.get_param_by_path(&orig_spec.path).unwrap();
+            let rt_spec = rt
+                .live_params
+                .iter()
+                .find(|s| {
+                    let rt_val = rt.get_param_by_path(&s.path);
+                    rt_val.is_some_and(|v| (v - orig_val).abs() < 1e-4)
+                        && (s.min - orig_spec.min).abs() < 1e-4
+                        && (s.max - orig_spec.max).abs() < 1e-4
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "preset `{}` missing round-tripped !param `{}` (min={}, max={}, default={}) in {:?}",
+                        preset.id, orig_spec.path, orig_spec.min, orig_spec.max, orig_spec.default, rt.live_params
+                    )
+                });
+            assert!(rt.get_param_by_path(&rt_spec.path).is_some());
+        }
+    }
+    assert_eq!(
+        total_params, 21,
+        "expected 21 !param entries across built-in presets"
+    );
+}
+
+#[test]
+fn three_body_scopes_direct_indiv_and_sim_paths() {
+    use hive_core::canonicalize_param_path;
+
+    let yaml = r#"
+simulation:
+  count: 100
+  dT: 0.002
+  threeDimensions: true
+  size:
+    width: 30
+    height: 40
+    depth: 50
+particles:
+  Si:
+    color: "f59e0b"
+    radius: 1.0
+    distribution: 1
+  O:
+    color: "38bdf8"
+    radius: 0.8
+    distribution: 1
+interactions:
+  stillinger_weber:
+    Si:
+      lambda: !param;min=0.0;max=50.0 21.0
+    Si-O:
+      lambda: !param;min=0.0;max=50.0 12.0
+    "*":
+      lambda: !param;min=0.0;max=50.0 5.0
+  gravity:
+    force: !param;min=-5.0;max=5.0 -1.2
+"#;
+    let mut cfg = parse_yaml_config(yaml).expect("parse multi-scope yaml");
+
+    // Verify canonicalization of 1-part, 2-part, wildcard 3-body and 3-part global individual paths
+    assert_eq!(
+        canonicalize_param_path("interactions.stillinger_weber.Si.lambda", &cfg).as_deref(),
+        Some("interactions.stillinger_weber.Si-Si-Si.lambda")
+    );
+    assert_eq!(
+        canonicalize_param_path("interactions.stillinger_weber.Si-O.lambda", &cfg).as_deref(),
+        Some("interactions.stillinger_weber.Si-O-O.lambda")
+    );
+    assert_eq!(
+        canonicalize_param_path("interactions.stillinger_weber.*.lambda", &cfg).as_deref(),
+        Some("interactions.stillinger_weber.global.lambda")
+    );
+    assert_eq!(
+        canonicalize_param_path("interactions.gravity.force", &cfg).as_deref(),
+        Some("interactions.gravity.global.force")
+    );
+
+    // Distinct three-body triplets must resolve independently (no first-kind bug)
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-Si-Si.lambda")
+            .unwrap()
+            - 21.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si.lambda")
+            .unwrap()
+            - 21.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-O-O.lambda")
+            .unwrap()
+            - 12.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-O.lambda")
+            .unwrap()
+            - 12.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.global.lambda")
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.*.lambda")
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.all.lambda")
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(cfg
+        .get_param_by_path("interactions.stillinger_weber.O-O-O.lambda")
+        .is_none());
+    assert!(cfg
+        .get_param_by_path("interactions.stillinger_weber.Unknown.lambda")
+        .is_none());
+
+    // Mutate via shorthand and wildcard scopes
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.Si.lambda", 33.0));
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.Si-O.lambda", 17.5));
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.*.lambda", 7.25));
+    assert!(!cfg.set_param_by_path("interactions.stillinger_weber.Unknown.lambda", 99.0));
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-Si-Si.lambda")
+            .unwrap()
+            - 33.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-O-O.lambda")
+            .unwrap()
+            - 17.5)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.global.lambda")
+            .unwrap()
+            - 7.25)
+            .abs()
+            < 1e-5
+    );
+
+    // 3-part direct global individual force path
+    assert!((cfg.get_param_by_path("interactions.gravity.force").unwrap() - (-1.2)).abs() < 1e-5);
+    assert!(cfg.set_param_by_path("interactions.gravity.force", -2.5));
+    assert!(
+        (cfg.get_param_by_path("interactions.gravity.global.force")
+            .unwrap()
+            - (-2.5))
+            .abs()
+            < 1e-5
+    );
+
+    // simulation.count, simulation.initTemperature, simulation.size.x/y/z
+    assert_eq!(cfg.get_param_by_path("simulation.count"), Some(100.0));
+    assert!(cfg.set_param_by_path("simulation.count", 256.0));
+    assert_eq!(cfg.simulation.count, 256);
+
+    assert_eq!(cfg.get_param_by_path("simulation.initTemperature"), None);
+    assert!(cfg.set_param_by_path("simulation.initTemperature", 1.75));
+    assert_eq!(
+        cfg.get_param_by_path("simulation.initTemperature"),
+        Some(1.75)
+    );
+
+    assert_eq!(cfg.get_param_by_path("simulation.size.x"), Some(30.0));
+    assert_eq!(cfg.get_param_by_path("simulation.size.y"), Some(40.0));
+    assert_eq!(cfg.get_param_by_path("simulation.size.z"), Some(50.0));
+    assert!(cfg.set_param_by_path("simulation.size.x", 32.0));
+    assert!(cfg.set_param_by_path("simulation.size.y", 42.0));
+    assert!(cfg.set_param_by_path("simulation.size.z", 52.0));
+    assert_eq!(cfg.simulation.size.width, 32.0);
+    assert_eq!(cfg.simulation.size.height, 42.0);
+    assert_eq!(cfg.simulation.size.depth, 52.0);
+
+    // Round-trip preserves all 4 !param tags
+    let yaml_out = serialize_yaml_config(&cfg).expect("serialize");
+    let rt = parse_yaml_config(&yaml_out).expect("re-parse");
+    assert_eq!(rt.live_params.len(), 4);
+}
+
+#[test]
+fn requires_local_count_is_restricted_to_tersoff_simple() {
+    let sw_cfg = parse_yaml_config(find_preset("stillinger_weber").unwrap().yaml).unwrap();
+    assert!(sw_cfg.has_stillinger_weber());
+    assert!(
+        !sw_cfg.requires_local_count(),
+        "Stillinger-Weber alone should not require local_count"
+    );
+    assert_eq!(sw_cfg.to_gpu_uniforms(0, 0).flags[2], 0);
+
+    let tersoff_cfg = parse_yaml_config(find_preset("tersoff").unwrap().yaml).unwrap();
+    assert!(
+        tersoff_cfg.requires_local_count(),
+        "TersoffSimple preset must require local_count"
+    );
+    assert_eq!(tersoff_cfg.to_gpu_uniforms(0, 0).flags[2], 1);
+
+    let mixed_yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 5.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  size:
+    width: 20
+    height: 20
+    depth: 20
+particles:
+  Si:
+    color: "f59e0b"
+    radius: 0.95
+    distribution: 1
+interactions:
+  tersoff_simple:
+    Si-Si:
+      A: 1830.8
+      B: 471.18
+      lambda1: 2.4799
+      lambda2: 1.7322
+      beta: 0.1
+      n: 0.78734
+      R: 2.85
+      D: 0.15
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    let mixed_cfg = parse_yaml_config(mixed_yaml).unwrap();
+    assert!(mixed_cfg.has_stillinger_weber());
+    assert!(
+        mixed_cfg.requires_local_count(),
+        "Mixed TersoffSimple + Stillinger-Weber config must require local_count"
+    );
+    assert_eq!(mixed_cfg.to_gpu_uniforms(0, 0).flags[2], 1);
+}
+
+#[test]
+fn particle_and_species_limit_validation_and_allocation_guards() {
+    use hive_core::{
+        ensure_valid_config, try_init_particles, ParticleDef, SpeciesSpec, MAX_PARTICLE_COUNT,
+        MAX_SPECIES_COUNT,
+    };
+
+    let make_cfg = |count: u32, species_count: usize| {
+        let mut cfg = parse_yaml_config(
+            "simulation:\n  count: 10\n  dT: 0.002\n  minGridSize: 5.0\n  size:\n    width: 100\n    height: 100\nparticles:\n  S0:\n    mass: 1.0\n",
+        )
+        .unwrap();
+        cfg.simulation.count = count;
+        cfg.particles = (0..species_count)
+            .map(|i| SpeciesSpec {
+                name: format!("S{i}"),
+                def: ParticleDef::default(),
+            })
+            .collect();
+        cfg
+    };
+
+    // Below and at MAX_PARTICLE_COUNT pass validation
+    for count in [MAX_PARTICLE_COUNT - 1, MAX_PARTICLE_COUNT] {
+        let cfg = make_cfg(count, 1);
+        let msgs = validate_config(&cfg);
+        assert!(
+            !msgs.iter().any(|m| m.level == ValidationLevel::Error),
+            "expected count={count} to be valid, got: {msgs:?}"
+        );
+        assert!(ensure_valid_config(&cfg).is_ok());
+    }
+
+    // Above MAX_PARTICLE_COUNT fails validation and try_init_particles without allocating
+    for count in [MAX_PARTICLE_COUNT + 1, 2_000_000_000] {
+        let cfg = make_cfg(count, 1);
+        let msgs = validate_config(&cfg);
+        let err = msgs
+            .iter()
+            .find(|m| m.level == ValidationLevel::Error)
+            .expect("expected validation error for excessive particle count");
+        assert!(err.message.contains(&count.to_string()));
+        assert!(err.message.contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(ensure_valid_config(&cfg).is_err());
+
+        let init_err = try_init_particles(&cfg, 42)
+            .err()
+            .expect("try_init_particles must reject excessive particle count");
+        assert!(init_err
+            .to_string()
+            .contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(CpuSimulation::try_new(&cfg, 42).is_err());
+    }
+
+    // Below and at MAX_SPECIES_COUNT pass validation and pair table creation
+    for species_count in [MAX_SPECIES_COUNT - 1, MAX_SPECIES_COUNT] {
+        let cfg = make_cfg(10, species_count);
+        let msgs = validate_config(&cfg);
+        assert!(
+            !msgs.iter().any(|m| m.level == ValidationLevel::Error),
+            "expected species_count={species_count} to be valid, got: {msgs:?}"
+        );
+        assert!(ensure_valid_config(&cfg).is_ok());
+        let table = cfg
+            .try_to_gpu_pair_table()
+            .expect("pair table within limit should succeed");
+        assert_eq!(table.len(), species_count * species_count);
+    }
+
+    // Above MAX_SPECIES_COUNT fails validation, try_to_gpu_pair_table, and try_init_particles
+    for species_count in [MAX_SPECIES_COUNT + 1, 5000] {
+        let cfg = make_cfg(10, species_count);
+        let msgs = validate_config(&cfg);
+        let err = msgs
+            .iter()
+            .find(|m| m.level == ValidationLevel::Error)
+            .expect("expected validation error for excessive species count");
+        assert!(err.message.contains(&species_count.to_string()));
+        assert!(err.message.contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(ensure_valid_config(&cfg).is_err());
+
+        let pair_err = cfg
+            .try_to_gpu_pair_table()
+            .expect_err("try_to_gpu_pair_table must reject excessive species count");
+        assert!(pair_err
+            .to_string()
+            .contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(try_init_particles(&cfg, 42).is_err());
+        assert!(CpuSimulation::try_new(&cfg, 42).is_err());
+    }
+}
+
+#[test]
+fn validate_config_rejects_non_finite_floats_without_panicking() {
+    for literal in [".inf", "-.inf", ".nan"] {
+        let yaml = format!(
+            r#"
+simulation:
+  count: 4
+  dT: {literal}
+  minGridSize: {literal}
+  maxVelocity: {literal}
+  maxForce: {literal}
+  initTemperature: {literal}
+  threeDimensions: true
+  size:
+    width: {literal}
+    height: {literal}
+    depth: {literal}
+particles:
+  A:
+    color: "ffffff"
+    radius: {literal}
+    distribution: {literal}
+    mass: {literal}
+    charge: {literal}
+    convertTo:
+      type: A
+      chance: {literal}
+interactions:
+  morse:
+    A-A: {{ De: {literal}, a: 1.5, re: 2.5 }}
+  gravity:
+    global: {{ force: {literal} }}
+annealing:
+  - name: "bad"
+    duration_steps: 10
+    start_target_v2: {literal}
+    end_target_v2: {literal}
+    strength: {literal}
+reactions:
+  - reactants: ["A", "A"]
+    products: ["A", "A"]
+    cutoff: {literal}
+    probability: {literal}
+    energy_barrier: {literal}
+bond_rules:
+  - pair: "A-A"
+    cutoff: {literal}
+    radius: {literal}
+"#
+        );
+
+        let cfg = parse_yaml_config(&yaml)
+            .unwrap_or_else(|e| panic!("YAML with `{literal}` should parse: {e:#}"));
+        let msgs = validate_config(&cfg);
+        let error_msgs: Vec<&str> = msgs
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+            .map(|m| m.message.as_str())
+            .collect();
+
+        for expected in [
+            "simulation.dT",
+            "simulation.minGridSize",
+            "simulation.size.width",
+            "simulation.size.height",
+            "simulation.size.depth",
+            "simulation.maxVelocity",
+            "simulation.maxForce",
+            "simulation.initTemperature",
+            "particles.A.mass",
+            "particles.A.radius",
+            "particles.A.distribution",
+            "particles.A.charge",
+            "particles.A.convertTo.chance",
+            "interactions.morse.A-A.De",
+            "interactions.gravity.global.force",
+            "annealing[0].start_target_v2",
+            "annealing[0].end_target_v2",
+            "annealing[0].strength",
+            "reactions[0].cutoff",
+            "reactions[0].probability",
+            "reactions[0].energy_barrier",
+            "bond_rules[0].cutoff",
+            "bond_rules[0].radius",
+        ] {
+            assert!(
+                error_msgs.iter().any(|m| m.contains(expected)),
+                "Missing validation error for `{expected}` with `{literal}`; got: {error_msgs:?}"
+            );
+        }
+
+        // effective_grid must also never panic or loop forever on non-finite configs
+        let (eff_g, cells) = cfg.effective_grid();
+        assert!(eff_g.is_finite());
+        assert_eq!(cells, [1, 1, 1]);
+    }
+}
+
+#[test]
+fn init_particles_defensively_handles_non_finite_configs_without_panicking() {
+    for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+        let mut cfg = parse_yaml_config(find_preset("morse_liquids").unwrap().yaml).unwrap();
+        cfg.simulation.count = 8;
+        cfg.simulation.three_dimensions = true;
+        cfg.simulation.size.width = bad;
+        cfg.simulation.size.height = bad;
+        cfg.simulation.size.depth = bad;
+        cfg.simulation.init_temperature = Some(bad);
+        for sp in &mut cfg.particles {
+            sp.def.mass = bad;
+            sp.def.radius = bad;
+            sp.def.distribution = bad;
+        }
+        let init = hive_core::init_particles(&cfg, 42);
+        assert_eq!(init.particles.len(), 8);
+        for p in &init.particles {
+            assert!(p.pos_radius.iter().all(|v| v.is_finite()));
+            assert!(p.vel_inv_mass.iter().all(|v| v.is_finite()));
+        }
+    }
 }
 
 #[test]
@@ -1322,7 +1864,8 @@ particles:
         "cells {cells:?} (product {exact_cells}) exceeded MAX_GRID_CELLS"
     );
 
-    let mut sim = CpuSimulation::new(&cfg, 1);
+    let validated_cfg = ValidatedConfig::try_from(cfg.clone()).unwrap();
+    let mut sim = CpuSimulation::new(&validated_cfg, 1);
     sim.step(1);
 
     // Also verify 1e20 and f32::MAX (isotropic and anisotropic) 3D boxes.
@@ -1356,7 +1899,8 @@ particles:
             "cells {ecells:?} (product {prod}) exceeded MAX_GRID_CELLS for dims {dims:?}"
         );
 
-        let mut esim = CpuSimulation::new(&extreme, 1);
+        let validated_extreme = ValidatedConfig::try_from(extreme).unwrap();
+        let mut esim = CpuSimulation::new(&validated_extreme, 1);
         esim.step(1);
     }
 }

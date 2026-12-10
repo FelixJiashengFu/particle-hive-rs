@@ -1,37 +1,9 @@
 // Chemical reactions: proximity-gated pair reactions (A + B -> C + D) with atomic claims
 // plus spontaneous convertTo probabilistic transmutation.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct SpeciesGpu {
-    color: vec4<f32>,
-    phys: vec4<f32>,
-    convert_meta: vec4<i32>,
-    convert_params: vec4<f32>,
-    gravity_vec: vec4<f32>,
-    electric_vec: vec4<f32>,
-    magnetic_vec: vec4<f32>,
-    vortex_params: vec4<f32>,
-    trap_params: vec4<f32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common_physics.wgsl"
+// #include "common/grid_neighbors.wgsl"
 
 struct ReactionRuleGpu {
     types: vec4<u32>,  // [reactant_a, reactant_b, product_a, product_b]
@@ -46,24 +18,6 @@ struct ReactionRuleGpu {
 @group(0) @binding(5) var<storage, read> cell_offsets: array<u32>;
 @group(0) @binding(6) var<storage, read> cell_counts: array<u32>;
 @group(0) @binding(7) var<storage, read_write> claims: array<atomic<u32>>;
-
-fn pcg_hash(input: u32) -> u32 {
-    var state = input * 747796405u + 2891336453u;
-    var word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn rand_f32(seed: u32) -> f32 {
-    return f32(pcg_hash(seed)) / 4294967296.0;
-}
-
-fn wrap_i32(v: i32, n: i32) -> i32 {
-    let nu = u32(n);
-    if (v < 0) {
-        return n - 1 - i32(u32(-(v + 1)) % nu);
-    }
-    return i32(u32(v) % nu);
-}
 
 @compute @workgroup_size(64, 1, 1)
 fn zero_claims(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -80,7 +34,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (id >= uniforms.counts.x) {
         return;
     }
-    let rxn_count = uniforms.flags.w;
+    let rxn_count = min(uniforms.flags.w, arrayLength(&reactions));
     if (rxn_count == 0u) {
         return;
     }
@@ -89,46 +43,30 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
     let ti = pi.p_meta.x;
     let is_3d = uniforms.counts.z != 0u;
     let boundary = uniforms.counts.w;
-    let nx = max(uniforms.grid_cells.x, 1u);
-    let ny = max(uniforms.grid_cells.y, 1u);
-    let nz = max(uniforms.grid_cells.z, 1u);
+    let grid_cells = vec3<u32>(
+        max(uniforms.grid_cells.x, 1u),
+        max(uniforms.grid_cells.y, 1u),
+        max(uniforms.grid_cells.z, 1u),
+    );
     let g = max(uniforms.box_size.w, 1e-3);
-    let bx = max(uniforms.box_size.x, 1e-3);
-    let by = max(uniforms.box_size.y, 1e-3);
-    let bz = max(uniforms.box_size.z, 1e-3);
 
-    let cx = clamp(i32(floor(pi.pos_radius.x / g)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(pi.pos_radius.y / g)), 0, i32(ny) - 1);
-    let cz = select(0, clamp(i32(floor(pi.pos_radius.z / g)), 0, i32(nz) - 1), is_3d);
-
-    let dx_min = select(-1, 0, boundary == 0u && nx < 3u);
-    let dx_max = select(1, i32(nx) - 1, boundary == 0u && nx < 3u);
-    let dy_min = select(-1, 0, boundary == 0u && ny < 3u);
-    let dy_max = select(1, i32(ny) - 1, boundary == 0u && ny < 3u);
-    let dz_min = select(0, select(-1, 0, boundary == 0u && nz < 3u), is_3d);
-    let dz_max = select(0, select(1, i32(nz) - 1, boundary == 0u && nz < 3u), is_3d);
+    let cell = grid_cell_coord(pi.pos_radius.xyz, grid_cells, g, is_3d);
+    let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
     let step_idx = uniforms.modes.z;
     let rng_seed = uniforms.modes.w;
     var salt = 1u;
 
-    for (var dz = dz_min; dz <= dz_max; dz += 1) {
-        var ncz = cz + dz;
-        if (is_3d) {
-            if (boundary == 0u) { ncz = wrap_i32(ncz, i32(nz)); }
-            else if (ncz < 0 || ncz >= i32(nz)) { continue; }
-        } else {
-            ncz = 0;
-        }
-        for (var dy = dy_min; dy <= dy_max; dy += 1) {
-            var ncy = cy + dy;
-            if (boundary == 0u) { ncy = wrap_i32(ncy, i32(ny)); }
-            else if (ncy < 0 || ncy >= i32(ny)) { continue; }
-            for (var dx = dx_min; dx <= dx_max; dx += 1) {
-                var ncx = cx + dx;
-                if (boundary == 0u) { ncx = wrap_i32(ncx, i32(nx)); }
-                else if (ncx < 0 || ncx >= i32(nx)) { continue; }
-                let cid = (u32(ncz) * ny + u32(ncy)) * nx + u32(ncx);
+    for (var dz = nr.min_off.z; dz <= nr.max_off.z; dz += 1) {
+        let ncz = select(0, grid_resolve_axis(cell.z + dz, grid_cells.z, boundary), is_3d);
+        if (ncz < 0) { continue; }
+        for (var dy = nr.min_off.y; dy <= nr.max_off.y; dy += 1) {
+            let ncy = grid_resolve_axis(cell.y + dy, grid_cells.y, boundary);
+            if (ncy < 0) { continue; }
+            for (var dx = nr.min_off.x; dx <= nr.max_off.x; dx += 1) {
+                let ncx = grid_resolve_axis(cell.x + dx, grid_cells.x, boundary);
+                if (ncx < 0) { continue; }
+                let cid = grid_cell_id(vec3<i32>(ncx, ncy, ncz), grid_cells);
                 let start = cell_offsets[cid];
                 let end = start + cell_counts[cid];
                 for (var j = start; j < end; j += 1u) {
@@ -139,17 +77,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let pj = particles_in[j];
                     let tj = pj.p_meta.x;
 
-                    var dr = pi.pos_radius.xyz - pj.pos_radius.xyz;
-                    if (!is_3d) {
-                        dr.z = 0.0;
-                    }
-                    if (boundary == 0u) {
-                        dr.x -= round(dr.x / bx) * bx;
-                        dr.y -= round(dr.y / by) * by;
-                        if (is_3d) {
-                            dr.z -= round(dr.z / bz) * bz;
-                        }
-                    }
+                    let dr = min_image_delta(pi.pos_radius.xyz, pj.pos_radius.xyz, uniforms.box_size.xyz, boundary, is_3d);
                     let d2 = dot(dr, dr);
 
                     for (var r_idx = 0u; r_idx < rxn_count; r_idx += 1u) {

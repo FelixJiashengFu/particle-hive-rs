@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::spatial::effective_box_volume;
 
 const DEFAULT_HISTORY_CAPACITY: usize = 2048;
+const MAX_THERMO_SPECIES: usize = 256;
 
 /// Thermodynamic summary computed from a particle snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -104,22 +105,22 @@ pub fn compute_thermo(
         .iter()
         .copied()
         .max()
-        .map_or(0, |t| t as usize + 1);
+        .map_or(0, |t| (t as usize).saturating_add(1));
     let num_species = snapshot
         .species_names
         .len()
         .max(config.species_count())
-        .max(max_type);
+        .max(max_type)
+        .min(MAX_THERMO_SPECIES);
 
     let mut sp_v2_sum = vec![0.0f64; num_species];
     let mut sp_counts = vec![0usize; num_species];
     let mut sum_ke = 0.0f64;
     let mut sum_v2 = 0.0f64;
     let mut sum_pe = 0.0f64;
-    let mut finite_vel_count = 0usize;
 
     for i in 0..n {
-        let v = snapshot.velocities[i];
+        let v = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
         let v2 = if snapshot.is_3d {
             (v[0] as f64) * (v[0] as f64)
                 + (v[1] as f64) * (v[1] as f64)
@@ -129,28 +130,21 @@ pub fn compute_thermo(
         };
 
         let type_id = snapshot.types.get(i).copied().unwrap_or(0) as usize;
-        let raw_mass = snapshot
+        let mass = snapshot
             .species_masses
             .get(type_id)
             .copied()
             .or_else(|| config.species_def(type_id).map(|d| d.mass))
-            .unwrap_or(1.0);
-        let mass = if raw_mass.is_finite() {
-            raw_mass.max(1e-6) as f64
-        } else {
-            1.0
-        };
+            .unwrap_or(1.0)
+            .max(1e-6) as f64;
 
-        if v2.is_finite() {
-            let ke_i = 0.5 * mass * v2;
-            if ke_i.is_finite() {
-                sum_v2 += v2;
-                sum_ke += ke_i;
-                finite_vel_count += 1;
-                if type_id < num_species {
-                    sp_v2_sum[type_id] += v2;
-                    sp_counts[type_id] += 1;
-                }
+        let ke_i = 0.5 * mass * v2;
+        if v2.is_finite() && ke_i.is_finite() {
+            sum_v2 += v2;
+            sum_ke += ke_i;
+            if type_id < num_species {
+                sp_v2_sum[type_id] += v2;
+                sp_counts[type_id] += 1;
             }
         }
         if let Some(&pe) = snapshot.potential_energies.get(i) {
@@ -161,14 +155,14 @@ pub fn compute_thermo(
     }
 
     let dim = if snapshot.is_3d { 3.0f64 } else { 2.0f64 };
-    let dof = dim * (finite_vel_count as f64);
+    let dof = dim * (n as f64);
     let temperature = if dof > 0.0 {
         (2.0 * sum_ke / dof) as f32
     } else {
         0.0
     };
-    let msqv = if finite_vel_count > 0 {
-        (sum_v2 / finite_vel_count as f64) as f32
+    let msqv = if n > 0 {
+        (sum_v2 / n as f64) as f32
     } else {
         0.0
     };

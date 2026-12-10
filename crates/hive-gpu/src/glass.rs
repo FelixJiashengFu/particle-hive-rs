@@ -11,7 +11,7 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
 /// Most glass shapes one frame can draw.
-pub const MAX_GLASS_SHAPES: usize = 32;
+pub use crate::shader_data::MAX_GLASS_SHAPES;
 
 /// The kit designs its shading for a lens this many design units tall.
 pub const GLASS_DESIGN_HEIGHT: f32 = 120.0;
@@ -434,11 +434,11 @@ impl GlassCompositor {
 
         let glass_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glass_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::GLASS.into()),
         });
         let down_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glass_downsample_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/glass_downsample.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::GLASS_DOWNSAMPLE.into()),
         });
 
         let pl_glass = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
