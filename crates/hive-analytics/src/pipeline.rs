@@ -21,8 +21,9 @@ use crate::msd::MsdPoint;
 use crate::order::{compute_order_metrics, OrderMetrics};
 use crate::rdf::{compute_rdf, RdfResult};
 use crate::stats::{
-    density_profile, diffusion_fit, number_density, rdf_shells, structure_factor, thermo_summary,
-    DensityProfile, DiffusionFit, Ensemble, RdfShells, SeriesStats, StructureFactor, ThermoSummary,
+    density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
+    thermo_summary, DensityProfile, DiffusionFit, Ensemble, RdfShells, SeriesStats,
+    StructureFactor, ThermoSummary,
 };
 use crate::thermo::{compute_thermo, ThermoHistory};
 use crate::velocity::{compute_velocity_histogram, VelocityHistogram};
@@ -230,7 +231,10 @@ impl DriftSignificance {
 
 /// Returns true when the linear drift exceeds three standard errors (`|drift| > 3 * drift_err`).
 pub fn is_drift_significant(st: &SeriesStats) -> bool {
-    st.drift.is_finite() && st.drift_err.is_finite() && st.drift.abs() > 3.0 * st.drift_err
+    st.drift.is_finite()
+        && st
+            .drift_err
+            .is_some_and(|err| err.is_finite() && st.drift.abs() > 3.0 * err)
 }
 
 /// Structured statistical and computational caveats included in exports.
@@ -307,6 +311,8 @@ pub struct AnalyticsExportInput<'a> {
     pub thermo_history: &'a ThermoHistory,
     pub virial: f32,
     pub msd_history: Option<&'a [MsdPoint]>,
+    /// Simulation time of the MSD origin (keeps the anomalous exponent correct once the MSD ring buffer wrapped).
+    pub msd_origin_time: Option<f64>,
     pub order_history: Option<&'a [[f64; 2]]>,
     pub wall_secs: Option<f64>,
     pub export_config: AnalyticsExportConfig,
@@ -352,6 +358,10 @@ pub struct AnalyticsExportBundle {
     pub caveats: ExportCaveats,
     pub export_config: AnalyticsExportConfig,
     pub summary_json: Value,
+    /// Configured species names, used for per-species CSV column headers.
+    pub species_names: Vec<String>,
+    /// Whether the exported system is three-dimensional (selects `q6` vs `psi6` columns).
+    pub is_3d: bool,
 }
 
 impl AnalyticsExportBundle {
@@ -384,7 +394,12 @@ impl AnalyticsExportBundle {
         });
 
         let thermo_path = dir.join("thermodynamics.csv");
-        write_thermo_csv_with_header(&thermo_path, &self.thermo_history, comment_ref)?;
+        write_thermo_csv_with_header(
+            &thermo_path,
+            &self.thermo_history,
+            &self.species_names,
+            comment_ref,
+        )?;
         files.push(ManifestFileEntry {
             dataset: "thermodynamics".to_string(),
             path: "thermodynamics.csv".to_string(),
@@ -433,7 +448,12 @@ impl AnalyticsExportBundle {
         });
 
         let order_path = dir.join("order_history.csv");
-        write_order_history_csv_with_header(&order_path, &self.order_history, comment_ref)?;
+        write_order_history_csv_with_header(
+            &order_path,
+            &self.order_history,
+            self.is_3d,
+            comment_ref,
+        )?;
         files.push(ManifestFileEntry {
             dataset: "order_history".to_string(),
             path: "order_history.csv".to_string(),
@@ -587,18 +607,23 @@ impl AnalyticsExportPipeline {
             None
         };
 
+        let order_cutoff = shells
+            .as_ref()
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0);
         let order = if cache_is_fresh {
             if let Some(o) = input.cached.order {
                 Some(o.clone())
             } else if heavy_allowed {
-                Some(compute_order_metrics(snap, None))
+                Some(compute_order_metrics(snap, order_cutoff))
             } else {
                 omitted_observables.push("order_metrics".to_string());
                 omitted_reason.get_or_insert_with(guard_reason);
                 None
             }
         } else if heavy_allowed {
-            Some(compute_order_metrics(snap, None))
+            Some(compute_order_metrics(snap, order_cutoff))
         } else {
             omitted_observables.push("order_metrics".to_string());
             omitted_reason.get_or_insert_with(guard_reason);
@@ -656,7 +681,14 @@ impl AnalyticsExportPipeline {
 
         let msd_history: Vec<MsdPoint> = input.msd_history.map(|m| m.to_vec()).unwrap_or_default();
         let diffusion = (!msd_history.is_empty())
-            .then(|| diffusion_fit(&msd_history, is_3d, params.msd_fit_skip))
+            .then(|| {
+                diffusion_fit_with_origin(
+                    &msd_history,
+                    is_3d,
+                    params.msd_fit_skip,
+                    input.msd_origin_time,
+                )
+            })
             .flatten();
 
         let (ensemble, canonical) = ensemble_of(cfg, provenance.annealing);
@@ -803,6 +835,8 @@ impl AnalyticsExportPipeline {
             caveats,
             export_config,
             summary_json,
+            species_names: cfg.species_names(),
+            is_3d,
         }
     }
 }
@@ -826,10 +860,9 @@ pub fn format_thermo_markdown_table(
         ("P", &sum.pressure),
     ] {
         let sig = is_drift_significant(st);
-        let drift_err_str = if st.drift_err.is_finite() {
-            format!("{:.2e}", st.drift_err)
-        } else {
-            "—".to_string()
+        let drift_err_str = match st.drift_err {
+            Some(err) if err.is_finite() => format!("{err:.2e}"),
+            _ => "—".to_string(),
         };
         let sig_str = if sig { "⚠ yes" } else { "no" };
         md.push_str(&format!(

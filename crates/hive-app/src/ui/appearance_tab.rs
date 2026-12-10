@@ -8,7 +8,8 @@ use egui::{
 };
 use hive_gpu::BackdropPattern;
 
-use crate::app_state::StudioState;
+use crate::app_state::{SingleKeyShortcutMode, StudioState};
+use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
     accent, compact_button, section_header, strong, text_muted, text_secondary, wash,
@@ -47,15 +48,15 @@ pub fn theme_name(t: &ThemePreset, lang: UiLang) -> &'static str {
 
 /// Renders the Appearance tab.
 pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     ScrollArea::vertical()
         .id_salt("appearance_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             section_header(ui, lang.tr("主题与背景", "Theme & backdrop"));
-            filter_chips(ui, lang, &mut state.theme_filter);
+            filter_chips(ui, lang, &mut state.chrome.theme_filter);
             ui.add_space(4.0);
-            theme_grid(ui, lang, &mut state.appearance, state.theme_filter);
+            theme_grid(ui, lang, &mut state.appearance, state.chrome.theme_filter);
 
             ui.add_space(2.0);
             ui.horizontal(|ui| {
@@ -139,7 +140,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
             glass_editor(ui, lang, state);
 
             section_header(ui, lang.tr("通知", "Notifications"));
-            notifications_editor(ui, lang, &mut state.toast_prefs);
+            notifications_editor(ui, lang, &mut state.chrome.toast_prefs);
             ui.add_space(8.0);
         });
 }
@@ -242,10 +243,11 @@ fn swatch_card(
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    glass::a11y_selected(&resp, egui::Role::RadioButton, selected, name);
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    let painter = ui.painter_at(rect.expand(3.0));
+    let painter = ui.painter_at(rect.expand(4.0));
     let preview = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() - 20.0));
     let radius = 9.0;
     painter.add(gradient_rounded_rect(preview, radius, b.stops));
@@ -324,6 +326,7 @@ fn swatch_card(
         egui::FontId::proportional(11.5),
         if selected { strong() } else { text_secondary() },
     );
+    glass::paint_focus_ring_rect(&painter, &resp, rect.expand(0.5), radius + 1.0);
     resp
 }
 
@@ -573,11 +576,12 @@ fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             } else {
                 acc.color(dark)
             };
+            let label = acc.label(lang == UiLang::Zh);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
             let resp = resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text(acc.label(lang == UiLang::Zh));
-            let p = ui.painter_at(rect.expand(2.0));
+                .on_hover_text(label);
+            let p = ui.painter_at(rect.expand(4.0));
             let on = a.accent == acc;
             p.circle_filled(rect.center(), 8.5, col);
             if acc == Accent::Auto {
@@ -601,6 +605,9 @@ fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             if resp.clicked() {
                 a.accent = acc;
             }
+            let selected_now = a.accent == acc;
+            glass::a11y_selected(&resp, egui::Role::RadioButton, selected_now, label);
+            glass::paint_focus_ring_circle(&p, &resp, rect.center(), 12.5);
         }
     });
 }
@@ -684,7 +691,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
 }
 
 fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
-    let mut reduce = !state.glass.transparency;
+    let mut reduce = !state.chrome.glass.transparency;
     if ui
         .checkbox(&mut reduce, lang.tr("降低透明度", "Reduce transparency"))
         .on_hover_text(lang.tr(
@@ -693,9 +700,9 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
         ))
         .changed()
     {
-        state.glass.transparency = !reduce;
+        state.chrome.glass.transparency = !reduce;
     }
-    let mut reduce_motion = !state.glass.motion;
+    let mut reduce_motion = !state.chrome.glass.motion;
     if ui
         .checkbox(&mut reduce_motion, lang.tr("减弱动态效果", "Reduce motion"))
         .on_hover_text(lang.tr(
@@ -704,23 +711,37 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
         ))
         .changed()
     {
-        state.glass.motion = !reduce_motion;
+        state.chrome.glass.motion = !reduce_motion;
     }
-    ui.add_enabled_ui(state.glass.transparency, |ui| {
+    row(ui, lang.tr("单键快捷键", "Single-key"), |ui| {
+        let tip = lang.tr(
+            "控制单字符全局快捷键（避免语音输入或误触触发）；Ctrl/⌘+K、F1、Esc 始终可用",
+            "Controls single-character global shortcuts (prevents accidental or speech-input triggers); Ctrl/⌘+K, F1 and Esc always stay active",
+        );
+        for mode in SingleKeyShortcutMode::ALL {
+            ui.selectable_value(
+                &mut state.chrome.single_key_shortcuts,
+                mode,
+                mode.label(lang),
+            )
+            .on_hover_text(tip);
+        }
+    });
+    ui.add_enabled_ui(state.chrome.glass.transparency, |ui| {
         row(ui, lang.tr("磨砂", "Frost"), |ui| {
-            ui.add(Slider::new(&mut state.glass.frost, 0.0..=2.5));
+            ui.add(Slider::new(&mut state.chrome.glass.frost, 0.0..=2.5));
         });
         row(ui, lang.tr("着色浓度", "Tint"), |ui| {
-            ui.add(Slider::new(&mut state.glass.tint, 0.2..=0.95));
+            ui.add(Slider::new(&mut state.chrome.glass.tint, 0.2..=0.95));
         });
         row(ui, lang.tr("边缘折射", "Refraction"), |ui| {
-            ui.add(Slider::new(&mut state.glass.refraction, 0.0..=2.5));
+            ui.add(Slider::new(&mut state.chrome.glass.refraction, 0.0..=2.5));
         });
         row(ui, lang.tr("边缘映射", "Rim mirror"), |ui| {
-            ui.add(Slider::new(&mut state.glass.mirror, 0.0..=1.5));
+            ui.add(Slider::new(&mut state.chrome.glass.mirror, 0.0..=1.5));
         });
         row(ui, lang.tr("磨砂采样", "Frost taps"), |ui| {
-            ui.add(Slider::new(&mut state.glass.frost_taps, 8..=32))
+            ui.add(Slider::new(&mut state.chrome.glass.frost_taps, 8..=32))
                 .on_hover_text(lang.tr(
                     "每像素采样数：越少越快（弱 GPU 推荐 12）",
                     "Taps per pixel: fewer is faster (12 on weak GPUs)",
@@ -821,5 +842,86 @@ mod tests {
             .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
             .unwrap();
         assert!(top.color.r() > 200 && bottom.color.b() > 200);
+    }
+
+    #[test]
+    fn swatch_card_and_accent_row_emit_accesskit_metadata() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut appearance = AppearanceState {
+            accent: Accent::Jade,
+            ..Default::default()
+        };
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let t0 = &THEMES[0];
+            let t1 = &THEMES[1];
+            let b0 = CustomBackdrop::from_preset(t0);
+            let b1 = CustomBackdrop::from_preset(t1);
+            let _ = swatch_card(
+                ui,
+                Vec2::new(100.0, 74.0),
+                &b0,
+                t0.name_en,
+                t0.dark,
+                true,
+                0,
+            );
+            let _ = swatch_card(
+                ui,
+                Vec2::new(100.0, 74.0),
+                &b1,
+                t1.name_en,
+                t1.dark,
+                false,
+                1,
+            );
+            accent_row(ui, UiLang::En, &mut appearance);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let (_, card0) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[0].name_en)
+            })
+            .expect("missing first swatch_card node");
+        assert_eq!(card0.toggled(), Some(egui::accesskit::Toggled::True));
+
+        let (_, card1) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[1].name_en)
+            })
+            .expect("missing second swatch_card node");
+        assert_eq!(card1.toggled(), Some(egui::accesskit::Toggled::False));
+
+        let (_, jade) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::RadioButton && n.label() == Some("Jade"))
+            .expect("missing Jade accent node");
+        assert_eq!(jade.toggled(), Some(egui::accesskit::Toggled::True));
+
+        // Verify Chinese localization for accent_row as well.
+        let mut zh_out = ctx.run_ui(Default::default(), |ui| {
+            accent_row(ui, UiLang::Zh, &mut appearance);
+        });
+        zh_out.textures_delta.clear();
+        let zh_update = zh_out
+            .platform_output
+            .accesskit_update
+            .expect("zh accesskit update");
+        assert!(zh_update.nodes.iter().any(|(_, n)| {
+            n.role() == egui::Role::RadioButton
+                && n.label() == Some("翡翠")
+                && n.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
     }
 }

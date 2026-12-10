@@ -1,34 +1,9 @@
 // Smooth coordination number (local_count) computed over 3^d neighbor cells (MIC-aware).
 // Dispatched when Tersoff, Stillinger-Weber, or Neighbors coloring is active.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common_physics.wgsl"
+// #include "common/grid_neighbors.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read> particles: array<ParticleGpu>;
@@ -50,11 +25,6 @@ fn tersoff_fc(r: f32, cutoff_r: f32, cutoff_d: f32) -> f32 {
     }
 }
 
-fn wrap_i32(v: i32, n: i32) -> i32 {
-    let m = v % n;
-    return select(m + n, m, m >= 0);
-}
-
 @compute @workgroup_size(64, 1, 1)
 fn compute_local_count(@builtin(global_invocation_id) gid: vec3<u32>) {
     let id = gid.x;
@@ -64,57 +34,38 @@ fn compute_local_count(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let is_3d = uniforms.counts.z != 0u;
     let boundary = uniforms.counts.w;
-    let nx = max(uniforms.grid_cells.x, 1u);
-    let ny = max(uniforms.grid_cells.y, 1u);
-    let nz = max(uniforms.grid_cells.z, 1u);
+    let grid_cells = vec3<u32>(
+        max(uniforms.grid_cells.x, 1u),
+        max(uniforms.grid_cells.y, 1u),
+        max(uniforms.grid_cells.z, 1u),
+    );
     let g = max(uniforms.box_size.w, 1e-3);
-    let bx = max(uniforms.box_size.x, 1e-3);
-    let by = max(uniforms.box_size.y, 1e-3);
-    let bz = max(uniforms.box_size.z, 1e-3);
 
     let cutoff_r = uniforms.wall_cutoff.z;
     let cutoff_d = uniforms.wall_cutoff.w;
 
     let pos_i = particles[id].pos_radius.xyz;
-    let cx = clamp(i32(floor(pos_i.x / g)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(pos_i.y / g)), 0, i32(ny) - 1);
-    let cz = select(0, clamp(i32(floor(pos_i.z / g)), 0, i32(nz) - 1), is_3d);
-
-    let dx_min = select(-1, 0, boundary == 0u && nx < 3u);
-    let dx_max = select(1, i32(nx) - 1, boundary == 0u && nx < 3u);
-    let dy_min = select(-1, 0, boundary == 0u && ny < 3u);
-    let dy_max = select(1, i32(ny) - 1, boundary == 0u && ny < 3u);
-    let dz_min = select(0, select(-1, 0, boundary == 0u && nz < 3u), is_3d);
-    let dz_max = select(0, select(1, i32(nz) - 1, boundary == 0u && nz < 3u), is_3d);
+    let cell = grid_cell_coord(pos_i, grid_cells, g, is_3d);
+    let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
     var count_acc = 0.0;
 
-    for (var dz = dz_min; dz <= dz_max; dz += 1) {
-        var ncz = cz + dz;
-        if (is_3d) {
-            if (boundary == 0u) {
-                ncz = wrap_i32(ncz, i32(nz));
-            } else if (ncz < 0 || ncz >= i32(nz)) {
-                continue;
-            }
-        } else {
-            ncz = 0;
+    for (var dz = nr.min_off.z; dz <= nr.max_off.z; dz += 1) {
+        let ncz = select(0, grid_resolve_axis(cell.z + dz, grid_cells.z, boundary), is_3d);
+        if (ncz < 0) {
+            continue;
         }
-        for (var dy = dy_min; dy <= dy_max; dy += 1) {
-            var ncy = cy + dy;
-            if (boundary == 0u) {
-                ncy = wrap_i32(ncy, i32(ny));
-            } else if (ncy < 0 || ncy >= i32(ny)) {
+        for (var dy = nr.min_off.y; dy <= nr.max_off.y; dy += 1) {
+            let ncy = grid_resolve_axis(cell.y + dy, grid_cells.y, boundary);
+            if (ncy < 0) {
                 continue;
             }
-            for (var dx = dx_min; dx <= dx_max; dx += 1) {
-                var ncx = cx + dx;
-                if (boundary == 0u) {
-                    ncx = wrap_i32(ncx, i32(nx));
-                } else if (ncx < 0 || ncx >= i32(nx)) {
+            for (var dx = nr.min_off.x; dx <= nr.max_off.x; dx += 1) {
+                let ncx = grid_resolve_axis(cell.x + dx, grid_cells.x, boundary);
+                if (ncx < 0) {
                     continue;
                 }
-                let cid = (u32(ncz) * ny + u32(ncy)) * nx + u32(ncx);
+                let cid = grid_cell_id(vec3<i32>(ncx, ncy, ncz), grid_cells);
                 let start = cell_offsets[cid];
                 let cnt = cell_counts[cid];
                 let end = start + cnt;
@@ -122,17 +73,7 @@ fn compute_local_count(@builtin(global_invocation_id) gid: vec3<u32>) {
                     if (j == id) {
                         continue;
                     }
-                    var dr = pos_i - particles[j].pos_radius.xyz;
-                    if (!is_3d) {
-                        dr.z = 0.0;
-                    }
-                    if (boundary == 0u) {
-                        dr.x -= round(dr.x / bx) * bx;
-                        dr.y -= round(dr.y / by) * by;
-                        if (is_3d) {
-                            dr.z -= round(dr.z / bz) * bz;
-                        }
-                    }
+                    let dr = min_image_delta(pos_i, particles[j].pos_radius.xyz, uniforms.box_size.xyz, boundary, is_3d);
                     let d2 = dot(dr, dr);
                     if (d2 < 1e-10) {
                         continue;
