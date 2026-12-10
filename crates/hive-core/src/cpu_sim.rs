@@ -25,6 +25,29 @@ fn wrap_coord(x: f32, size: f32) -> f32 {
 }
 
 #[inline]
+fn reflect_axis(position: f32, velocity: f32, size: f32) -> (f32, f32) {
+    let size = size.max(1e-3);
+    let (position, velocity) = if !(position <= 0.0 || position >= size) {
+        (position, velocity)
+    } else if position.is_infinite() {
+        (0.0, -velocity.abs())
+    } else {
+        let mut phase = position.abs();
+        // Only multiple-crossing steps need a remainder. This comparison also
+        // keeps 2*size finite for an overshoot in a very large box.
+        if phase - size >= size {
+            phase %= 2.0 * size;
+        }
+        if phase >= size {
+            (size - (phase - size), -velocity.abs())
+        } else {
+            (phase, velocity.abs())
+        }
+    };
+    (position.clamp(1e-5, size - 1e-5), velocity)
+}
+
+#[inline]
 fn pos_to_cell_coords(
     pos: [f32; 4],
     box_size: [f32; 3],
@@ -509,16 +532,24 @@ impl CpuSimulation {
     }
 
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        if self.overrides == *overrides {
+            return;
+        }
         let Ok(effective) = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
         else {
             log::warn!("Rejected invalid RuntimeOverrides in CpuSimulation::update_overrides");
             return;
         };
+        let effective = effective.into_inner();
+        let refresh_forces = self.effective_config.force_parameters_differ(&effective);
         self.overrides = overrides.clone();
-        self.effective_config = effective.into_inner();
+        self.effective_config = effective;
         self.species_gpu = self.effective_config.to_gpu_species();
         self.pair_table = self.effective_config.to_gpu_pair_table();
         self.reactions_gpu = self.effective_config.to_gpu_reactions();
+        if refresh_forces {
+            self.initialize_forces();
+        }
     }
 
     pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) {
@@ -551,7 +582,7 @@ impl CpuSimulation {
         self.initialize_forces();
     }
 
-    /// Computes initial `force` and `potential_energy` at t=0 so the very first Verlet half-step is exact.
+    /// Rebuilds the grid and cached forces before integrating from the current positions.
     fn initialize_forces(&mut self) {
         self.grid
             .rebuild(&mut self.particles, &mut self.aux, &self.effective_config);
@@ -686,22 +717,9 @@ impl CpuSimulation {
                         unwrapped = pos;
                     }
                     BoundaryMode::Reflect => {
-                        for axis in 0..3 {
-                            if axis == 2 && !is_3d {
-                                pos[2] = 0.0;
-                                vel[2] = 0.0;
-                                continue;
-                            }
-                            let lim = box_arr[axis].max(1e-3);
-                            if pos[axis] < 0.0 {
-                                pos[axis] = -pos[axis];
-                                vel[axis] = vel[axis].abs();
-                            }
-                            if pos[axis] >= lim {
-                                pos[axis] = 2.0 * lim - pos[axis];
-                                vel[axis] = -vel[axis].abs();
-                            }
-                            pos[axis] = pos[axis].clamp(1e-5, (lim - 1e-5).max(1e-5));
+                        for axis in 0..if is_3d { 3 } else { 2 } {
+                            (pos[axis], vel[axis]) =
+                                reflect_axis(pos[axis], vel[axis], box_arr[axis]);
                         }
                         unwrapped = pos;
                     }
@@ -880,8 +898,9 @@ impl CpuSimulation {
 
         // Spontaneous conversions and proximity pair reactions
         let conv_rate = cfg.simulation.conversion_rate;
-        if conv_rate > 0 && self.step.is_multiple_of(conv_rate as u64) {
-            self.apply_reactions();
+        if conv_rate > 0 && self.step.is_multiple_of(conv_rate as u64) && self.apply_reactions() {
+            // The next half-kick and snapshot must use forces for the new species.
+            self.last_virial = self.compute_all_forces();
         }
     }
 
@@ -1289,7 +1308,7 @@ impl CpuSimulation {
         }
     }
 
-    fn apply_reactions(&mut self) {
+    fn apply_reactions(&mut self) -> bool {
         let cfg = &self.effective_config;
         let n = self.particles.len();
         let is_3d = cfg.simulation.three_dimensions;
@@ -1302,6 +1321,7 @@ impl CpuSimulation {
         let step_idx = self.step.saturating_sub(1) as u32;
         let rng_seed = derive_rng_seed(self.seed);
         let mut claimed = vec![false; n];
+        let mut species_changed = false;
 
         // 1. Pair proximity reactions (atomic claim semantics via `claimed`)
         if !self.reactions_gpu.is_empty() {
@@ -1363,7 +1383,10 @@ impl CpuSimulation {
                                                 p_j.vel_inv_mass[1],
                                                 p_j.vel_inv_mass[2],
                                             );
-                                            let ke_rel = 0.25 * (vel_i - vel_j).length_squared();
+                                            let inv_reduced_mass =
+                                                p_i.vel_inv_mass[3] + p_j.vel_inv_mass[3];
+                                            let ke_rel = 0.5 * (vel_i - vel_j).length_squared()
+                                                / inv_reduced_mass;
                                             if ke_rel < rxn.params[2] {
                                                 continue;
                                             }
@@ -1382,6 +1405,7 @@ impl CpuSimulation {
                                             } else {
                                                 (rxn.types[3], rxn.types[2])
                                             };
+                                            species_changed |= new_ti != ti || new_tj != tj;
                                             claimed[i] = true;
                                             claimed[j] = true;
                                             set_particle_species(
@@ -1424,11 +1448,13 @@ impl CpuSimulation {
                             ^ 0x6c07_8965,
                     );
                     if u <= chance {
+                        species_changed |= target as usize != ti;
                         set_particle_species(&mut self.particles, species_gpu, i, target as u32);
                     }
                 }
             }
         }
+        species_changed
     }
 
     pub fn stats(&self) -> GpuStatsOut {

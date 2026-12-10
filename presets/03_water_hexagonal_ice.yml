@@ -1,5 +1,5 @@
 name: "Water Hexagonal Ice (3D)"
-description: "5-site TIP5P-inspired 3D water (O + H1/H2 + lone pairs L1/L2) annealing into tetrahedral Ice Ih."
+description: "TIP5P-inspired five-site layout with Morse interactions. Explore local ordering during annealing."
 simulation:
   count: 500
   minGridSize: 16.0

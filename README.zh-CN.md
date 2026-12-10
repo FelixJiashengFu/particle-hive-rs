@@ -2,60 +2,87 @@
 
 # particle-hive-rs
 
-🌐 [English](README.md) | **简体中文** | [架构设计文档](docs/ARCHITECTURE.md) | [⬇️ 下载 v0.3.0 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+[English](README.md) · **简体中文** · [下载 v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
 
-[![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-hive-rs?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
-[![CI](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-rust?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-rust/releases/latest)
+[![CI](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**  
-**Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**
+Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室中观察粒子、调节势函数和查看曲线，也可用同一份 YAML 在命令行进行 CPU 或 GPU 模拟、扫描参数、比较多次独立运行。
 
-> **v0.3.0 新特性——液态玻璃工作室（Liquid Glass Studio）：** 仿照 [页间 Yejian PDF](https://github.com/FelixJiashengFu/Yejian-PDF) 阅读背景的 **30 款主题**（素色、渐变、纹理、氛围四大类，背景由程序化着色器实时绘制；面板随背景自动切换浅色 / 深色玻璃；8 种强调色；可自定义背景）· **可停靠面板**：拖到任意边缘吸附或悬浮，同侧两面板以分隔条分屏，朝向场景的一边可拖拽调整大小，快速甩向边缘即收起、边缘小标签拉回 · **统计分析层**（块平均误差棒、漂移检验、热容、MSD 拟合扩散系数与反常指数、配位数、结构因子 `S(q)`、密度剖面）——整个界面也重构为悬浮在全窗口仿真画面之上的**液态玻璃**。玻璃着色器移植自 [Liquid Glass UI](https://liquidglass.onemorethink.dev/docs)（MIT）的透镜着色器（WGSL 版）：边缘折射与 RGB 色散、基于实时场景 mip 链的磨砂、边缘高光与菲涅尔、内阴影、暖色焦散、映出相邻粒子的玻璃边缘，以及柔和投影——全部由一次实例化绘制完成。标签页与工具栏的选中项是一枚**随弹簧滑动的玻璃透镜**；另有**命令面板**（`Ctrl/⌘ K`）、**快捷键一览**（`F1`）、**玻璃通知**、可拖拽调宽的侧栏卡片、偏好自动保存、“降低透明度 / 减弱动态效果”、相机**自动旋转**、**跟随粒子**、相机平滑过渡、实时**色标图例**（可锁定范围）、**渐变背景**、**PNG 帧序列录制**、NVE **能量漂移**读数，以及一批问题修复（见 [v0.3.0 更新说明](#v030-更新说明)）。
->
-> *v0.2.0：* 实时中英双语界面、系统语言自动检测、`--lang zh|en`、CJK 字体回退与自定义应用图标。
+**v0.4.0** 增加乌克兰语。工具栏语言按钮按 EN → 中文 → УКР 循环切换。中文界面、图表和 YAML 编辑器均随程序使用霞鹜文楷。启动时可用 `gui --lang zh`、`gui --lang uk` 或 `gui --lang en` 覆盖保存的偏好。CLI 帮助与部分底层诊断沿用英文。
+
+[中文操作手册](docs/USER-GUIDE.zh-CN.md) · [English user guide](docs/USER-GUIDE.en.md) · [双语理论推导](docs/THEORY.md) · [架构与着色器](docs/ARCHITECTURE.md)
 
 ---
 
 ## ⬇️ Release 下载与快速启动
 
-可直接从 [**GitHub Releases (v0.3.1)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
+下载对应平台的压缩包即可获得可执行文件、全部 10 个 YAML 预设、中英文使用说明书及许可声明。[v0.4.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0)
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.3.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.4.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/SHA256SUMS.txt) |
 
-**解压即运行：**
+在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
+
+**解压与启动**
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.3.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.3.1-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.4.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.4.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
-# macOS / Linux
-tar -xzf particle-hive-rs-v0.3.1-<platform>.tar.gz
-cd particle-hive-rs-v0.3.1-<platform>
+# Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
+tar -xzf particle-hive-rs-v0.4.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.4.0-macos-aarch64
 ./particle-hive-rs
 ```
 
-> **深入了解架构：** 参阅 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 获取四 Crate 分层设计、WGSL 计算与渲染管线、全 GPU Blelloch 前缀和空间哈希与内存布局细节。本项目受 [0ffz/particle-hive](https://github.com/0ffz/particle-hive) 启发并保持 **100% 向后 YAML 兼容**。
 
----
+## 项目原理树
+
+树中每条边表示功能归属。一次运行由 `hive-app` 载入 YAML，交给 `hive-core` 校验并初始化。CPU 直接推进粒子状态；GPU 路径把参数打包后交给 `hive-gpu`。`hive-analytics` 从快照、稳定粒子 ID 或统计量计算观测值，供工作室和命令行导出使用。
+
+```mermaid
+flowchart LR
+    A["Particle HIVE"]
+    A --> B["输入与配置"]
+    B --> C["YAML、!param、内置预设<br/>解析、校验、应用参数覆盖"]
+    B --> D["按种子初始化<br/>粒子状态与稳定 ID"]
+    A --> E["推进模拟"]
+    E --> F["CPU 参考实现 · Rayon<br/>网格、力、积分、反应"]
+    E --> G["GPU 计算 · WGSL<br/>网格计数、扫描、重排、邻域求力<br/>更新状态并归约统计量"]
+    A --> H["物理量观测"]
+    H --> I["统计量与快照<br/>动能、势能、维里量"]
+    H --> J["结构与输运<br/>径向分布、序参量、MSD、聚类和密度"]
+    A --> K["交互与输出"]
+    K --> L["原生工作室 · egui 与 wgpu<br/>相机、画刷、回放、曲线"]
+    K --> M["命令行与导出<br/>模拟、参数扫描、比较、基准测试<br/>XYZ、CSV、JSON、PNG"]
+```
+
+[配置与物理](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/src/lib.rs) · [GPU 调度](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-gpu/src/engine.rs) · [分析流水线](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/pipeline.rs) · [程序入口](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-app/src/main.rs)
+
 
 ## 展示画廊
+
+| 中文 · 霞鹜文楷外观页 | Українська · 分析页 |
+| --- | --- |
+| ![中文](docs/assets/studio-v040-zh.jpg) | ![Українська](docs/assets/studio-v040-uk.jpg) |
+
 
 ### 液态玻璃工作室（v0.3.0）
 
 ![particle-hive-rs 中文液态玻璃工作室](docs/assets/studio_gui_zh.png)
 
-*仿真画面铺满整个窗口；顶部 Dock、工具栏、面板、相机胶囊与状态栏都以磨砂玻璃悬浮其上，折射并映出下方与周围的粒子（`02_ab_dimers`，`--lang zh`，右侧为分析页的统计摘要：块平均误差、漂移检验与热容）。本节截图在 Mesa 软件光栅器（`llvmpipe`）上录制，因此帧率读数只有个位数；在桌面 GPU 上界面以显示器刷新率运行。*
+*仿真画面铺满整个窗口；顶部 Dock、工具栏、面板、相机胶囊与状态栏都以磨砂玻璃悬浮其上，折射并映出下方与周围的粒子（`02_ab_dimers`，`--lang zh`，右侧为分析页的统计摘要：块平均误差、漂移检验与热容）。本节截图在 Mesa 软件光栅器（`llvmpipe`）上录制，因此帧率读数只有个位数；实际帧率取决于设备、场景和每帧模拟步数。*
 
 #### 30 款主题，浅色深色皆可
 
@@ -94,42 +121,30 @@ cd particle-hive-rs-v0.3.1-<platform>
 
 ### 自组装与相变高清渲染（`1440×900`，RTX 2080）
 
-| A–B 选择性二聚体 (2D, `800 steps`) | TIP5P 3D 六方冰 Ice Ih (`1500 steps`) |
+| A–B 选择性二聚体 (2D, `800 steps`) | 五类位点水模型场景 (`1500 steps`) |
 | :---: | :---: |
 | ![A-B Dimers](docs/assets/ab_dimers.png) | ![Water Hexagonal Ice](docs/assets/water_ice.png) |
-| 强短程 A–B 莫尔斯成键 + 宽程同种空间位阻屏蔽，自发形成离散 A–B 双原子分子 (`02_ab_dimers.yml`) | 5-位点水分子（O + H1/H2 + 隐藏孤对电子 L1/L2）退火组装为四面体氢键网络 (`03_water_hexagonal_ice.yml`) |
+| 强短程 A–B 莫尔斯成键 + 宽程同种空间位阻屏蔽，自发形成离散 A–B 双原子分子 (`02_ab_dimers.yml`) | O、H1、H2、L1、L2 五类位点以 Morse 势相互作用，图示退火中的一个构型 (`03_water_hexagonal_ice.yml`) |
 
 | 胶体岩石盐 → 条纹六方相变 (2D, `1500 steps`) | NaCl 离子晶体自组装 (3D, `1500 steps`) |
 | :---: | :---: |
 | ![Rocksalt to Striped](docs/assets/rocksalt_striped.png) | ![Ionic NaCl Crystal](docs/assets/ionic_nacl.png) |
-| 复现 Pretti 等人 (*Science Advances*, 2019)：高温流体 → 正方岩盐棋盘格 → 条纹六方晶格相变 (`04_rocksalt_striped.yml`) | Na⁺/Cl⁻ WCA 硬核 + 屏蔽 Yukawa 静电相互作用在周期盒中自发结晶 (`07_ionic_nacl_crystal.yml`) |
+| 参考 Pretti 等人（2019）的二维胶体模型，用于观察方形排列和条纹有序化 (`04_rocksalt_striped.yml`) | Na⁺/Cl⁻ WCA 硬核 + 屏蔽 Yukawa 静电相互作用在周期盒中自发结晶 (`07_ionic_nacl_crystal.yml`) |
 
 ---
 
-## 与 `0ffz/particle-hive` 的能力对比
+## 功能范围
 
-| 维度 | `0ffz/particle-hive` | `particle-hive-rs` |
-| --- | --- | --- |
-| **技术栈与界面** | Kotlin Multiplatform + Kool (JVM Vulkan/OpenGL 与 JS WebGPU) | **纯 Rust (`wgpu 30` + `eframe`/`egui 0.38` + `egui_plot 0.39`)**，原生工作室界面 + 无头 CLI |
-| **物理双引擎** | GPU 着色器计算 | **WGSL GPU 计算 + Rayon 多核 CPU 参考引擎 (`CpuSimulation`)**，跨后端严格交叉验证 |
-| **两体势能** | 核心两体势（LJ、Morse、简化 Tersoff 等） | **9 种完整两体势**：Lennard-Jones、Morse、TersoffSimple、Yukawa/Coulomb、WCA、Buckingham（含 $`C^1`$ 短距软墙保护）、Harmonic、Mie $`(n, m)`$、Gaussian |
-| **多体角势** | 基于配位数的简化 Tersoff | **真三体 Stillinger–Weber**（精确解析梯度，无原子锁 32 邻局部缓存） |
-| **个体外力** | 重力 / 常量力 | **5 种外力场**：Gravity、ElectricField、MagneticField (Lorentz)、Vortex、HarmonicTrap |
-| **边界条件** | 盒壁 / 软墙约束 | **Periodic（MIC 周期边界 + 连续未包裹坐标）**、**SoftWall (WCA)**、**Reflect（镜面反射）** |
-| **积分器与控温** | Velocity Verlet + 目标 $`\langle v^2 \rangle`$ 标定 | **VelocityVerlet / Langevin (BAOAB) / Minimize**；**None (NVE) / Berendsen / Langevin / Nose–Hoover** + 多阶段退火 |
-| **化学反应** | 单物种随机 `convertTo` | **`convertTo` + 临近双分子反应 (`A + B → C + D`)**（双端原子 CAS 抢占，支持动能势垒） |
-| **空间网格与归约** | CPU 辅助或单帧全量统计回传 (issue #11) | **全 GPU 3 级 Blelloch 排他前缀和**（支持 ≤ `262,144` 单元，零 CPU 回传）+ **GPU 树形归约**（`16 B` 读回） |
-| **小体系安全** | `< 64` 粒子调度越界隐患 (issue #8) | 全部计算着色器入口严格拦截 `id >= particle_count`；**已验证 `N ∈ {0, 1, 2, 7, 31}` 零崩溃、零 NaN** |
-| **3D 渲染** | Kool 2D/3D 粒子渲染 | **视角空间解析光线球替身 (`frag_depth`)**、双光源 Blinn-Phong + Fresnel + AO + 雾化、**间接绘制 3D 成键圆柱**（`Solid` / `Dashed` / `Glow`） |
-| **着色与科学色表** | 基础物种/属性着色 | **7 种着色模式**（`Type`、`Speed`、`Force`、`PotentialEnergy`、`Neighbors`、`Cluster`、`OrderParam`）× **6 种科学色表**（`Inferno`、`Viridis`、`Plasma`、`Magma`、`Turbo`、`Coolwarm`） |
-| **统计物理与聚类** | 硬编码 `"monomer"` 聚类目标 | 实时 $`E_k, E_p, E_{\text{tot}}, T, \langle v^2 \rangle, P`$ ；速率直方图 + 2D/3D Maxwell–Boltzmann；MIC $`g(r)`$ ；MSD 与 $`D`$ ；**2D ψ₄/ψ₆ 与 3D Steinhardt q₄/q₆**；**通用空间网格 DBSCAN** |
-| **界面语言** | 仅英文界面 | **实时中英双语界面**：工具栏一键切换、自动检测系统语言、`--lang zh\|en` 命令行覆盖、跨平台 CJK 字体回退 |
-| **交互界面** | 视口加侧边面板 | **悬浮于全窗口场景之上的液态玻璃**（移植 Liquid Glass UI 着色器）：弹簧透镜标签页与工具栏、命令面板、玻璃通知、粒子检视卡片、偏好保存、降低透明度 / 减弱动态效果 |
-| **配置与导出** | YAML 场景 + `!param` 滑块 | **100% 兼容 `0ffz/particle-hive` YAML**（支持 UTF-8 BOM 与多语言注释）+ 实时 YAML 热重载 + **Extended XYZ / CSV / JSON / PNG** |
+| 部分 | 实现与适用范围 |
+| --- | --- |
+| 力场 | 九种径向作用，含依赖配位数的简化 Tersoff，另有 Stillinger–Weber 三体角项和五种外场。数学章节给出导数、截断与限幅。 |
+| 时间推进 | 速度 Verlet、Langevin BAOAB、能量最小化。支持周期、反射、软墙边界，以及分段退火、与质量有关的反应能垒和物种转化。 |
+| 后端 | 工作室在支持计算着色器的 GPU 上推进模拟。命令行和参数扫描可选 Rayon CPU 参考实现；基准命令按后端和粒子数报告速率。 |
+| 渲染 | 解析球面替身、动态键圆柱、三种键样式、七种着色模式、六种色图、截面和物种可见性。显示的键按 YAML 距离规则绘制。 |
+| 观测 | 能量、温度、维里压强、速度分布、径向分布、MSD、键取向序参量、DBSCAN 聚类、结构因子和密度剖面。 |
+| 实验记录 | 支持种子复现、参数扫描、集合比较、Extended XYZ 轨迹、曲线 CSV、汇总 JSON、离屏 PNG 和工作室帧序列。 |
 
----
-
-## 实测性能基准（RTX 2080 vs Rayon CPU）
+## 项目历史性能记录（RTX 2080 与 Rayon CPU）
 
 以下数据全部来自发行版二进制 `target\release\particle-hive-rs.exe bench` 在 `10_benchmark_100k` 场景（恒定粒子数密度 2D Morse 氩流体，盒子边长按 $`\sqrt{N}`$ 缩放）上的真实计时输出。测试硬件：**NVIDIA GeForce RTX 2080** GPU 对比 **AMD Ryzen 9 9950X3D（16 核 / 32 线程）** Rayon CPU。
 
@@ -146,7 +161,7 @@ cd particle-hive-rs-v0.3.1-<platform>
 
 ## 数学模型与物理方程
 
-以下全部公式均直接对照 [potentials.rs](crates/hive-core/src/potentials.rs)、[cpu_sim.rs](crates/hive-core/src/cpu_sim.rs)、[forces_and_step.wgsl](crates/hive-gpu/src/shaders/forces_and_step.wgsl)、[verlet_half.wgsl](crates/hive-gpu/src/shaders/verlet_half.wgsl)、[reduce_stats.wgsl](crates/hive-gpu/src/shaders/reduce_stats.wgsl) 及 [crates/hive-analytics/src](crates/hive-analytics/src) 中的实际实现核实。
+下列公式采用约化 MD 单位，概括引擎实际实现的模型。[双语理论与源码对照](docs/THEORY.md) 补充推导、CPU 与 WGSL 的对应关系，以及数值保护和统计量的适用范围。
 
 ### 1. 符号与最小镜像约定
 
@@ -162,6 +177,8 @@ cd particle-hive-rs-v0.3.1-<platform>
 F(r) = -\frac{\mathrm{d}V(r)}{\mathrm{d}r}, \qquad \mathbf{F}_{ij} = F(r)\,\hat{\mathbf{r}}_{ij}, \qquad U_i \mathrel{+}= \frac{1}{2}V(r), \qquad W_i \mathrel{+}= \frac{1}{2}r F(r)
 ```
 
+对径向势，链式法则给出 $\nabla_i V=(dV/dr)\hat{\mathbf r}_{ij}$。两个 $1/2$ 系数使同一对称粒子对在势能与维里求和中只计一次。力通道搜索当前格及相邻格，因此 Lennard–Jones 等无界势的实际计算范围受网格影响。有限径向截断应不大于有效轴的最短格宽。距离和指数保护及力限幅生效时，施加的力与记录的势能之间的导数关系可能改变。
+
 ### 2. 九种两体势能
 
 1. **Lennard-Jones (12-6)**（`lennardJones`）：
@@ -170,7 +187,7 @@ F(r) = -\frac{\mathrm{d}V(r)}{\mathrm{d}r}, \qquad \mathbf{F}_{ij} = F(r)\,\hat{
 V_{\text{LJ}}(r) = 4\varepsilon\left[\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right], \qquad F_{\text{LJ}}(r) = \frac{24\varepsilon}{r}\left[2\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right]
 ```
 
-*（安全下限 $`r \ge 10^{-4}`$ ；WGSL 着色器额外限制 $`\sigma/r \le 20.0`$ 以防止单精度浮点溢出。）*
+两套后端都将计算半径限制为 $r\ge10^{-4}$，同时将 $\sigma/r$ 限制在 20 以内。
 
 2. **Morse**（`morse`，以 $`-D_e`$ 平移使 $`V(\infty) = 0`$ 且 $`V(r_e) = -D_e`$ ）：
 
@@ -191,7 +208,7 @@ f_c(r) = \begin{cases} 1, & r \le R - D \\ \dfrac{1}{2} - \dfrac{1}{2}\sin\left(
 V_{\text{Tersoff}}(r, z_i) = f_c(r)\left(A e^{-\lambda_1 r} - b_{ij}(z_i) B e^{-\lambda_2 r}\right), \qquad F_{\text{Tersoff}}(r, z_i) = -\left.\frac{\partial V_{\text{Tersoff}}}{\partial r}\right|_{z_i}
 ```
 
-   *（与 `0ffz/particle-hive` 一致，力在固定局部配位数 $`z_i`$ 下对 $`r`$ 求偏导。）*
+   配位和使用全局截断参数，单个势项可使用自己的截断参数。求导时固定 $z_i$，因而省略配位数本身的链式求导项。若 $z_i\ne z_j$，两个方向的力模长可能不同。
 
 4. **Screened Coulomb / Yukawa**（`yukawa` / `coulomb`）：  
    若 YAML 使用 `coulomb: { k }` 而未显式给定 `strength`，则自动取 $`S = k q_a q_b`$ 与 $`\kappa = 0`$ 。
@@ -215,7 +232,7 @@ r_{\text{cut}} = 2^{1/6}\sigma, \qquad V_{\text{WCA}}(r) = \begin{cases} V_{\tex
 V_{\text{Buck}}(r) = A e^{-Br} - \frac{C}{r^6}, \qquad F_{\text{Buck}}(r) = A B e^{-Br} - \frac{6C}{r^7}
 ```
 
-   当 $`r_{\min} \gt 0`$ 且 $`r \lt r_{\min}`$ 时，势能连续切换为 $`C^1`$ 二次排斥墙（ $`F_0 = \max(F_{\text{Buck}}(r_{\min}), 10)`$ ），以防止 $`-C/r^6`$ 引起的短距塌缩：
+   在正的保护半径 $r_{\min}$ 内，二次排斥墙使用 $F_0=\max(F_{\rm Buck}(r_{\min}),10)$。拼接处势能连续。当 $F_{\rm Buck}(r_{\min})\ge10$ 时，导数也连续。
 
 ```math
 V_{\text{wall}}(r) = V_{\text{Buck}}(r_{\min}) + F_0(r_{\min} - r) + 250(r_{\min} - r)^2, \qquad F_{\text{wall}}(r) = F_0 + 500(r_{\min} - r)
@@ -251,13 +268,21 @@ V_2(r) = \varepsilon A \left[B\left(\frac{r}{\sigma}\right)^{-p} - \left(\frac{r
 V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\left(\frac{\gamma\sigma}{r_{ij} - a\sigma} + \frac{\gamma\sigma}{r_{ik} - a\sigma}\right)\left(\cos\theta_{jik} - \cos\theta_0\right)^2
 ```
 
-`CpuSimulation` 与 `forces_and_step.wgsl` 均计算精确解析梯度 $`\mathbf{F}_j = -\nabla_{\mathbf{u}} V_3`$ 、 $`\mathbf{F}_k = -\nabla_{\mathbf{v}} V_3`$ 与 $`\mathbf{F}_i = -(\mathbf{F}_j + \mathbf{F}_k)`$ ，严格保持动量与 NVE 能量守恒（测试漂移 `< 0.3%`；维里 $`W_3 = \mathbf{u}\cdot\mathbf{F}_j + \mathbf{v}\cdot\mathbf{F}_k`$ ，势能按 $`V_3/3`$ 均分给三个原子）。
+设 $c=\hat{\mathbf u}\cdot\hat{\mathbf v}$，$r_u=\lVert\mathbf u\rVert$，$r_c=a\sigma$，并把 $V_3$ 写成 $C(c-\cos\theta_0)^2$。由 $\nabla_{\mathbf u}c=(\hat{\mathbf v}-c\hat{\mathbf u})/r_u$ 及乘积法则可得
+
+```math
+\nabla_{\mathbf u} V_3 =
+- V_3\frac{\gamma\sigma}{(r_u-r_c)^2}\hat{\mathbf u}
++2C(c-\cos\theta_0)\frac{\hat{\mathbf v}-c\hat{\mathbf u}}{r_u}.
+```
+
+交换两条臂可得另一梯度。限幅前，顶点受力是两臂受力之和的相反数。维里为 $W_3=\mathbf u\cdot\mathbf F_j+\mathbf v\cdot\mathbf F_k$，每个粒子分得势能 $V_3/3$。使用一套全局参数可在两套后端得到同一模型。混合物种规则按前两个名称打包，因此无法为任意三元组独立设定参数。CPU 测试把力与有限差分梯度对照，并对特定 NVE 轨迹检验 0.3% 的漂移容差。[物理测试](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs)
 
 ### 4. 五种个体外力
 
 1. **Gravity**（`gravity`）： $`\mathbf{F} = m\mathbf{g}`$ ， $`V = -m\mathbf{g}\cdot\mathbf{x}`$ （若仅指定标量 `force`，默认沿 $`Y`$ 轴作用以兼容上游 `ConstantForce`）。
 2. **Electric Field**（`electric_field`）： $`\mathbf{F} = q_{\text{eff}}\mathbf{E}`$ ， $`V = -q_{\text{eff}}\mathbf{E}\cdot\mathbf{x}`$ ，其中当 $`|q| \gt 10^{-6}`$ 时 $`q_{\text{eff}} = q`$ ，否则取 $`1`$ 。
-3. **Magnetic Field**（`magnetic_field`）：Lorentz 力 $`\mathbf{F} = q_{\text{eff}}(\mathbf{v}\times\mathbf{B})`$ ， $`V = 0`$ （力始终垂直于速度，不做功，严格保持动能）。
+3. **磁场**（`magnetic_field`）施加 $\mathbf F=q_{\rm eff}(\mathbf v\times\mathbf B)$，记录的势能为零。连续运动方程中磁力不做功，显式时间步仍可能改变离散动能。
 4. **Vortex**（`vortex`）：绕过中心 $`\mathbf{c}`$ 的 $`Z`$ 轴旋转，令 $`\mathbf{d}_{xy} = (x - c_x, y - c_y, 0)`$ 且 $`\rho = \sqrt{\max(\|\mathbf{d}_{xy}\|^2, 1)}`$ ：
 
 ```math
@@ -268,16 +293,16 @@ V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\left(\frac{\gamma\sigma}{
 
 ### 5. 积分器与控温器
 
-全部物理量采用约化 MD 单位（ $`k_B = 1`$ ）。为保持与 `0ffz/particle-hive` 完全一致，`targetVelocity` 表示目标均方速度 $`v_{\text{target}}^2 = \langle v^2 \rangle = d \cdot k_B T`$ （ $`d \in \{2, 3\}`$ ）。
+取 $k_B=1$，$d\in\{2,3\}$。`targetVelocity` 在 Berendsen 控温中指不按质量加权的目标均方速率。BAOAB 和 Nosé–Hoover 用同一参数定义温度 $T_*=\texttt{targetVelocity}/d$。在此温度下，质量为 $m$ 的物种的理论均方速率为 $dT_*/m$。
 
-- **`VelocityVerlet`**：辛对称两半步踢 + 漂移（NVE 漂移 `< 1%`）。
+- **`VelocityVerlet`** 依次执行半步速度更新、整步位置更新，再用新位置的力完成第二个半步速度更新。在力为仅依赖位置的保守力且数值保护未触发时，这就是标准的二阶辛积分。
 - **`Langevin` (BAOAB)**：按 $`\text{B}(\Delta t/2) \to \text{A}(\Delta t/2) \to \text{O} \to \text{A}(\Delta t/2) \to \text{B}(\Delta t/2)`$ 分裂，其中 O 步执行精确 Ornstein–Uhlenbeck 随机更新：
 
 ```math
-c_1 = e^{-\gamma \Delta t}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{k_B T}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
+c_1 = e^{-\operatorname{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{T_*}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
 ```
 
-- **`Minimize`**：最速下降能量最小化 $`\Delta\mathbf{x} = \operatorname{clip}\left(\frac{\Delta t}{m}\mathbf{F},\, v_{\max}\Delta t\right)`$ ， $`\mathbf{v} = \mathbf{0}`$ 。
+- **`Minimize`** 沿 $\Delta t\mathbf F/m$ 更新位置，将位移模长限制为 $\min(v_{\max}\Delta t,\texttt{minGridSize}/4)$，并令 $\mathbf v=\mathbf 0$。
 - **控温器**（在 `VelocityVerlet` 下生效）：
   - **Berendsen**：
 
@@ -288,7 +313,7 @@ c_1 = e^{-\gamma \Delta t}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(
   - **Nose–Hoover**：
 
 ```math
-Q = \max\left(d N \max(k_B T, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N k_B T}{Q}, \qquad \xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
+Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N T_*}{Q}, \qquad \xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
 ```
 
 ```math
@@ -297,76 +322,80 @@ Q = \max\left(d N \max(k_B T, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \fra
 
   - **Langevin**：在 Verlet 步末施加 OU 速度控温更新。
 
+粒子对反应的能垒与相对运动动能比较。令约化质量 $\mu=(1/m_i+1/m_j)^{-1}$，则 $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$。回归测试令质量分别为 2 和 8 的粒子在反应范围内以相对速率 2 运动。能垒为 2 时能反应，能垒为 4 时物种保持原样，与 $K_{\rm rel}=3.2$ 一致。[CPU 回归测试](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs#L2179)
+
 ### 6. 统计物理与结构分析
 
-- **热力学与维里压强**（[thermo.rs](crates/hive-analytics/src/thermo.rs)）：
+- **热力学与维里压强**（[thermo.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/thermo.rs)）：
 
 ```math
 K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \qquad P = \frac{2K + W}{d V}
 ```
 
-- **麦克斯韦–玻尔兹曼速率分布**（[velocity.rs](crates/hive-analytics/src/velocity.rs)）：对质量为 $`m_s`$ 的物种（ $`T_{\text{eff}} = T / m_s`$ ）：
+  这里的 $W$ 为粒子对和角势的维里，未计入壁面应力或外场贡献。自由度取 $dN$，保留质心运动贡献。
+
+- **麦克斯韦–玻尔兹曼速率分布**（[velocity.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/velocity.rs)）：对质量为 $`m_s`$ 的物种（ $`T_{\text{eff}} = T / m_s`$ ）：
 
 ```math
 f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right), \qquad f_{\text{3D}}(v) = \sqrt{\frac{2}{\pi}}\frac{v^2}{T_{\text{eff}}^{3/2}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right)
 ```
 
-- **径向分布函数 $`g(r)`$**（[rdf.rs](crates/hive-analytics/src/rdf.rs)）：基于 MIC 空间网格直方图，按精确 2D 圆环 $`2\pi r_{\text{mid}}\Delta r`$ 或 3D 球壳 $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ 体积归一化（当 $`N \gt 8,000`$ 时均匀采样 `8,000` 个参考中心）。
-- **均方位移与扩散系数**（[msd.rs](crates/hive-analytics/src/msd.rs)）：按持久 `orig_id` 追踪连续未包裹位移：
+- **径向分布函数 $`g(r)`$**（[rdf.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/rdf.rs)）：基于 MIC 空间网格直方图，按精确 2D 圆环 $`2\pi r_{\text{mid}}\Delta r`$ 或 3D 球壳 $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ 体积归一化（当 $`N \gt 8,000`$ 时均匀采样 `8,000` 个参考中心）。 归一化时把有向粒子对计数除以参考中心数、整体数密度和壳体测度三者的乘积。对周期盒，半径不超过最短边的一半时壳完整，非周期盒没有边缘校正。
+- **均方位移与扩散系数**（[msd.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/msd.rs)）：按持久 `orig_id` 追踪连续未包裹位移：
 
 ```math
-\operatorname{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D = \frac{\operatorname{MSD}(t)}{2 d (t - t_0)}
+\operatorname{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\operatorname{MSD}(t)}{2 d (t - t_0)}
 ```
 
-- **取向序参量**（[order.rs](crates/hive-analytics/src/order.rs)）：自动估算第一配位壳截断半径 $`r_c = 1.30 \cdot \operatorname{median}(d_{\min})`$ ：
+- **取向序参量**（[order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)）：自动估算第一配位壳截断半径 $`r_c = 1.30 \cdot \operatorname{median}(d_{\min})`$ ：
 
 ```math
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
-- **考虑相关性的误差棒**（[stats.rs](crates/hive-analytics/src/stats.rs)）：相邻 MD 样本彼此相关，$`\sigma/\sqrt{n}`$ 会严重低估误差。各量均值的标准误差采用 Flyvbjerg–Petersen 块平均（逐级两两平均直至估计进入平台），同时给出统计低效度 $`g = (\mathrm{SEM}/\mathrm{SEM}_{\text{naive}})^2`$（约多少个样本相当于一个独立样本）。最小二乘漂移若超过其标准误差 $`\mathrm{SEM}\sqrt{12}/\Delta t`$ 的 3 倍即被标出——提示体系尚未平衡。历史的前一段（默认 20%）作为平衡期舍弃。
-- **由涨落求热容**：正则系综（Langevin、Nosé–Hoover）用总能涨落，微正则用 Lebowitz–Percus–Verlet 动能涨落公式；Berendsen 与退火运行会标注“非正则”：
+- **相关样本与漂移**。对相邻样本递归地两两平均，在满足块数条件的各层中取最大的标准误，并以独立样本公式给出的标准误为下限。统计低效因子为 $(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2$。最小二乘斜率超过经验误差 $\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}$ 的三倍时标记漂移。默认丢弃开头 20% 的有限值样本。[统计实现](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
+- **由涨落求热容**。第一式来自正则系综平均能量对温度的导数，第二式来自微正则 Lebowitz–Percus–Verlet 动能涨落关系。解读估计值时要满足相应系综假设。导出会标记 Berendsen 控温、退火、最小化和零摩擦 Langevin 等配置。
 
 ```math
 \frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
 ```
 
 - **由 MSD 斜率求扩散系数**：在长时间线性段拟合 $`\operatorname{MSD} = 2dDt`$（跳过弹道段），给出 $`R^2`$ 与反常指数 $`\alpha`$（$`\operatorname{MSD} \propto t^\alpha`$：≈2 弹道、1 扩散、<1 笼蔽）。
-- **配位壳、配位数与结构因子**：$`g(r)`$ 的第一峰与第一谷、配位数 $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$（2D 为 $`2\pi\rho\int g\,r\,dr`$），以及由 $`g(r)`$ 经 Lorch 窗傅里叶变换得到的 $`S(q)`$ 和主峰 $`q^*`$（Hansen–Verlet 判据：3D 结晶时 $`S(q^*) \gtrsim 2.8`$）：
+- **配位壳、配位数与结构因子**：$`g(r)`$ 的第一峰与第一谷、配位数 $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$（2D 为 $`2\pi\rho\int g\,r\,dr`$），以及由 $`g(r)`$ 经 Lorch 窗傅里叶变换得到的 $`S(q)`$ 和主峰 $`q^*`$。
 
 ```math
 S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r)\,dr, \qquad S_{\text{2D}}(q) = 1 + 2\pi\rho\int_0^{R} r\,[g(r)-1]\,J_0(qr)\,w(r)\,dr
 ```
 
-- **密度剖面**：沿 $`x`$ / $`y`$ / $`z`$ 分层统计各物种数密度，并给出分离度（0 为均匀混合，1 为完全分相）。全局 $`\psi_6`$ / $`q_6`$ 随时间的曲线可一眼看出退火中的结晶过程。以上结果均写入汇总 JSON 的 `statistics` 字段。
-- **通用 DBSCAN 聚类**（[clustering.rs](crates/hive-analytics/src/clustering.rs)）：MIC 空间网格加速的 DBSCAN，支持 `species_filter: None`（全物种）或指定物种，返回按簇大小降序编号（`0` 为最大簇，`-1` 为噪声）以及簇尺寸直方图。
+- **密度剖面**：沿 $`x`$ / $`y`$ / $`z`$ 分层统计各物种数密度，并给出分离度（0 为均匀混合，1 为完全分相）。全局 $`\psi_6`$ / $`q_6`$ 的时间序列可用于跟踪退火过程中取向有序度的变化。汇总 JSON 中的 `density_profile` 和 `order_history` 分别记录密度剖面和有序度摘要。添加 `--include-curves` 可在 `curves` 中导出采样值。
+- **通用 DBSCAN 聚类**（[clustering.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/clustering.rs)）：MIC 空间网格加速的 DBSCAN，支持 `species_filter: None`（全物种）或指定物种，返回按簇大小降序编号（`0` 为最大簇，`-1` 为噪声）以及簇尺寸直方图。
 
 ---
 
 ## 从源码构建
 
 ### 环境要求
-- **Rust 工具链**：**Rust 1.95+**（由 `eframe`/`egui 0.38` 与 `egui_plot 0.39` 依赖要求；已在 `rustc 1.99.1` 验证通过），需包含 `rustfmt` 与 `clippy`。
+- **Rust 工具链**：**Rust 1.95+**（由 `eframe`/`egui 0.38` 与 `egui_plot 0.39` 依赖要求；本版在 `rustc 1.100.1` 上构建），需包含 `rustfmt` 与 `clippy`。
 - **GPU**：支持 Vulkan、DirectX 12 或 Metal 的显卡（用于 `hive-gpu` 与图形界面；`hive-core` 与 `hive-analytics` 亦可在无 GPU 环境中独立编译与运行）。
 - **Linux 桌面编译依赖（Ubuntu / Debian）**：
   ```bash
   sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-    pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+    pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
     libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
   ```
 
 ### 编译与测试
 
 ```bash
-git clone https://github.com/FelixJiashengFu/particle-hive-rs.git
-cd particle-hive-rs
+git clone https://github.com/FelixJiashengFu/particle-rust.git
+cd particle-rust
 
 # 编译发行版二进制文件
-cargo build --release -p hive-app
+cargo build --locked --release -p hive-app
 
 # 运行全工作区测试（hive-gpu 集成测试需要 GPU 适配器；Mesa lavapipe 亦可：
 # sudo apt-get install mesa-vulkan-drivers）
-cargo test --workspace
+cargo test --locked --workspace
 
 # 无需 GPU、CI 在 Linux/Windows/macOS 均运行的检查：WGSL 着色器校验与全部 hive-gpu CPU 单元测试
 cargo test -p hive-gpu --test wgsl_validation
@@ -390,9 +419,10 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice
 ./target/release/particle-hive-rs path/to/config.yml
 
-# 指定界面语言（默认根据系统语言自动选择）
+# 指定界面语言（优先级从高到低为命令行、已保存偏好、系统语言）
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang zh
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang en
+./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang uk
 
 # 自动化截图并优雅退出（用于无人工值守 / QA 验收）
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
@@ -415,7 +445,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - **主题**：顶栏 ◐ 按钮打开“外观”页——30 款主题色卡（可按分组筛选）、8 种强调色、浅色 / 深色面板、纹理与柔光强度、可自定义三段渐变与 13 种图案的背景，以及玻璃参数。
 - **录制**：点击 Dock 中的 ● 按钮，将场景 PNG 帧序列写入所选文件夹；可用 `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4` 合成视频。
 - **拖拽热加载**：将任意 `.yml` / `.yaml` 文件拖入窗口即可立即加载。
-- **界面语言**：点击 **`中文 / EN`** 按钮实时切换全部卡片、曲线与标签，窗口标题同步切换。
+- **界面语言**。点击顶部当前语言切换英文、简体中文和乌克兰语，常规会话会保存选择。
 
 ### 2. 无头命令行模式 (CLI)
 
@@ -457,8 +487,8 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | --- | :---: | ---: | --- |
 | `01_morse_liquids` | 2D | 2,048 | 配体–单体双组分 Morse 液体混合 + `!param` 实时滑块 + 成键渲染 |
 | `02_ab_dimers` | 2D | 512 | 短程强 A–B Morse 成键 + 宽程同种位阻屏蔽，形成离散 A–B 二聚体 |
-| `03_water_hexagonal_ice` | 3D | 500 | 5-位点 TIP5P 水分子（`O + H1/H2 + 隐藏孤对 L1/L2`）退火成六方冰 Ice Ih |
-| `04_rocksalt_striped` | 2D | 512 | Pretti et al. (2019) 流体 → 正方岩盐 → 条纹六方晶格相变 |
+| `03_water_hexagonal_ice` | 3D | 500 | 五类自由位点通过 Morse 势作用，研究退火时的局部有序化。 |
+| `04_rocksalt_striped` | 2D | 512 | 二维胶体混合物，可跟踪方形和六重对称序参量。 |
 | `05_tersoff_covalent` | 2D | 800 | 键序简化 Tersoff 共价网络，支持 $`\beta, n, A, B`$ 实时调参 |
 | `06_stillinger_weber_3d` | 3D | 512 | 真三体角势 Stillinger–Weber 驱动 3D 四面体网络自组装 |
 | `07_ionic_nacl_crystal` | 3D | 512 | Na⁺/Cl⁻ 离子 WCA 硬核 + 屏蔽 Yukawa 静电结晶 + 发光键 |
@@ -468,9 +498,11 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
+预设 `03` 中每类位点独立运动，配置使用 Morse 相互作用。经典 TIP5P 使用刚性、非极化五位点分子。单幅渲染图无法确定冰相或相变温度。 [Mahoney & Jorgensen (2000)](https://doi.org/10.1063/1.481505)
+
 ## YAML 配置指南（`!param`、退火、反应与成键）
 
-`particle-hive-rs` 原生兼容全部 `0ffz/particle-hive` YAML 配置（同时支持 `interactions -> force -> pair` 与 `interactions -> pair -> force` 两种嵌套写法、`coulomb` 别名、十六进制颜色以及 UTF-8 BOM / 中文注释），并扩展支持多阶段退火、双分子反应与动态成键规则：
+`particle-hive-rs` 支持以下 `0ffz/particle-hive` YAML 约定（同时支持 `interactions -> force -> pair` 与 `interactions -> pair -> force` 两种嵌套写法、`coulomb` 别名、十六进制颜色以及 UTF-8 BOM / 中文注释），并扩展支持多阶段退火、双分子反应与动态成键规则：
 
 ```yaml
 # 支持 UTF-8 BOM 与中文注释 / Supports UTF-8 BOM & multilingual comments
@@ -557,4 +589,4 @@ bond_rules:
 
 - 本项目基于 **MIT License** 开源，详见 [LICENSE](LICENSE)（Copyright © 2026 FelixJiashengFu）。
 - 液态玻璃着色移植自 Bilal Abdullah Gürşen 的 [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass)（MIT，[文档](https://liquidglass.onemorethink.dev/docs)），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 致敬 [0ffz/particle-hive](https://github.com/0ffz/particle-hive) 开创性的 YAML 驱动力场沙盒架构与丰富物理场景生态；本项目在保持 YAML 完全兼容的基础上，使用纯 Rust、`wgpu 30`、`egui 0.38` 与多级 WGSL 计算管线对其物理引擎、真三体相互作用、3D 光线追踪渲染及科研统计分析进行了全面重构与拓展。
+- 致敬 [0ffz/particle-hive](https://github.com/0ffz/particle-hive) 开创性的 YAML 驱动力场沙盒架构与丰富物理场景生态；本项目在支持上述 YAML 写法的基础上，使用纯 Rust、`wgpu 30`、`egui 0.38` 与多级 WGSL 计算管线对其物理引擎、真三体相互作用、3D 光线追踪渲染及科研统计分析进行了全面重构与拓展。

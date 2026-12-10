@@ -90,12 +90,12 @@ pub fn reload_simulation_from_yaml(
             }
             // Reload from the new config first: if the GPU rejects it (limits, allocation),
             // the current simulation and interface state stay untouched.
-            let reloaded = match sim.reload_config(
+            let (snap, stats) = match sim.reload_config(
                 &new_state.sim.effective_config,
                 &RuntimeOverrides::default(),
                 new_state.sim.seed,
             ) {
-                Ok(Ok(snap_stats)) => Some(snap_stats),
+                Ok(Ok(snap_stats)) => snap_stats,
                 Ok(Err(err)) => {
                     state.set_status(
                         format!(
@@ -108,14 +108,12 @@ pub fn reload_simulation_from_yaml(
                 }
                 Err(err) => {
                     sim.report_lock_error(state, &err);
-                    None
+                    return false;
                 }
             };
             state.carry_interface_to(&mut new_state);
             *state = new_state;
-            if let Some((snap, stats)) = reloaded {
-                restart_after_reload(state, sim, analytics, snap, stats);
-            }
+            restart_after_reload(state, sim, analytics, snap, stats);
             if reset_camera {
                 camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
                 camera.pending_fit = true;
@@ -142,7 +140,12 @@ pub fn invalid_config_message(state: &StudioState) -> String {
         .map(|m| m.message.as_str())
         .collect();
     format!(
-        "Invalid simulation config ({} error(s)): {}",
+        "{} ({}: {}): {}",
+        state
+            .chrome
+            .lang
+            .tr("模拟配置无效", "Invalid simulation config"),
+        state.chrome.lang.tr("错误数", "Errors"),
         errors.len(),
         errors.join("; ")
     )
@@ -203,8 +206,6 @@ pub fn reset_simulation(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
-    // A restarted simulation ends any active recording; its worker is drained next frame.
-    state.chrome.recording = None;
     // Reset is the recovery path from a poisoned engine lock: clear it, then reinitialise.
     sim.recover_from_poison();
     let cfg = state.sim.base_config.clone();
@@ -219,6 +220,7 @@ pub fn reset_simulation(
             return;
         }
         Ok(Ok((snap, stats))) => {
+            state.chrome.recording = None;
             state.chrome.gpu_fault = false;
             let need_order = state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_LIMIT;
             restart_after_reload(state, sim, analytics, snap, stats);
@@ -233,7 +235,10 @@ pub fn reset_simulation(
                 );
             }
         }
-        Err(err) => sim.report_lock_error(state, &err),
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return;
+        }
     }
     state.sim.annealing_stages_dirty = false;
     state.tool.selected_orig_id = None;
@@ -628,34 +633,34 @@ pub fn apply_action(
             load_preset(state, sim, camera, analytics, layout.as_ref(), p)
         }
         StudioAction::OpenYaml => {
-            io.open_dialog(DialogKind::OpenYaml, ctx);
+            io.open_dialog(DialogKind::OpenYaml, ctx, state.chrome.lang);
         }
         StudioAction::OpenTrajectory => {
-            io.open_dialog(DialogKind::OpenTrajectory, ctx);
+            io.open_dialog(DialogKind::OpenTrajectory, ctx, state.chrome.lang);
         }
         StudioAction::SaveYaml => {
-            io.open_dialog(DialogKind::SaveYaml, ctx);
+            io.open_dialog(DialogKind::SaveYaml, ctx, state.chrome.lang);
         }
         StudioAction::SavePng => {
-            io.open_dialog(DialogKind::SavePng, ctx);
+            io.open_dialog(DialogKind::SavePng, ctx, state.chrome.lang);
         }
         StudioAction::SaveStudioScreenshot => {
-            io.open_dialog(DialogKind::SaveStudioScreenshot, ctx);
+            io.open_dialog(DialogKind::SaveStudioScreenshot, ctx, state.chrome.lang);
         }
         StudioAction::ExportXyz => {
-            io.open_dialog(DialogKind::ExportXyz, ctx);
+            io.open_dialog(DialogKind::ExportXyz, ctx, state.chrome.lang);
         }
         StudioAction::ExportCsv => {
-            io.open_dialog(DialogKind::ExportCsv, ctx);
+            io.open_dialog(DialogKind::ExportCsv, ctx, state.chrome.lang);
         }
         StudioAction::ExportJson => {
-            io.open_dialog(DialogKind::ExportJson, ctx);
+            io.open_dialog(DialogKind::ExportJson, ctx, state.chrome.lang);
         }
         StudioAction::ExportBundle => {
-            io.open_dialog(DialogKind::ExportBundle, ctx);
+            io.open_dialog(DialogKind::ExportBundle, ctx, state.chrome.lang);
         }
         StudioAction::ExportTrajectoryXyz => {
-            io.open_dialog(DialogKind::ExportTrajectoryXyz, ctx);
+            io.open_dialog(DialogKind::ExportTrajectoryXyz, ctx, state.chrome.lang);
         }
         StudioAction::Camera(cam) => camera.handle_camera_action(state, layout.as_ref(), cam),
         StudioAction::ToggleLanguage => {
@@ -842,16 +847,16 @@ pub fn apply_panel_events(
         }
     }
     if events.open_yaml_dialog {
-        io.open_dialog(DialogKind::OpenYaml, ctx);
+        io.open_dialog(DialogKind::OpenYaml, ctx, state.chrome.lang);
     }
     if events.save_yaml_dialog {
-        io.open_dialog(DialogKind::SaveYaml, ctx);
+        io.open_dialog(DialogKind::SaveYaml, ctx, state.chrome.lang);
     }
     if events.color_mode_changed {
         analytics.on_color_mode_changed(state, sim);
     }
     if let Some(kind) = analytics.handle_analytics_action(state, sim, events.analytics_action) {
-        io.open_dialog(kind, ctx);
+        io.open_dialog(kind, ctx, state.chrome.lang);
     }
 }
 
@@ -1067,6 +1072,28 @@ mod tests {
         assert!(!state.chrome.follow_selected);
         let (_, reloads, _, _, _) = sim.log_snapshot();
         assert_eq!(reloads, 2);
+    }
+
+    #[test]
+    fn failed_preset_reload_preserves_the_displayed_simulation() {
+        let (_, mut state, sim, mut camera, _, mut analytics, ..) = make_harness();
+        let sim = sim.with_poisoned(true);
+        let previous = state.sim.active_preset_id.clone();
+        load_preset(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            &builtin_presets()[1],
+        );
+        assert_eq!(state.sim.active_preset_id, previous);
+        assert!(state.chrome.gpu_fault);
+        assert!(state
+            .chrome
+            .toasts
+            .iter()
+            .all(|toast| toast.kind != ToastKind::Success));
     }
 
     #[test]

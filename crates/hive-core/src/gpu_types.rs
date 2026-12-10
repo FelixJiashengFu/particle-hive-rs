@@ -122,7 +122,7 @@ pub struct SimUniformsGpu {
     pub box_size: [f32; 4],
     /// `[dt, max_velocity, max_force, langevin_gamma]`
     pub step_params: [f32; 4],
-    /// `[target_v2, target_strength, nose_hoover_xi, nose_hoover_q]`
+    /// `[target_v2, target_strength, minimize_grid_displacement_cap, reserved]`
     pub thermo_params: [f32; 4],
     /// `[wall_sigma, wall_epsilon, cutoff_r, cutoff_d]`
     pub wall_cutoff: [f32; 4],

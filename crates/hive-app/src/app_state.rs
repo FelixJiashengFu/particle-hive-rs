@@ -861,6 +861,7 @@ impl UiPrefs {
             lang: Some(match state.chrome.lang {
                 UiLang::Zh => "zh".into(),
                 UiLang::En => "en".into(),
+                UiLang::Uk => "uk".into(),
             }),
             panels: state.chrome.panels,
             appearance: state.appearance.clone(),
@@ -894,6 +895,7 @@ impl UiPrefs {
         match self.lang.as_deref() {
             Some("zh") => Some(UiLang::Zh),
             Some("en") => Some(UiLang::En),
+            Some("uk") => Some(UiLang::Uk),
             _ => None,
         }
     }
@@ -1061,6 +1063,14 @@ mod tests {
         let back: UiPrefs = serde_json::from_str(&json).unwrap();
         assert_eq!(back, prefs);
         assert_eq!(back.saved_lang(), Some(UiLang::Zh));
+        state.chrome.lang = UiLang::Uk;
+        let uk_json = serde_json::to_string(&UiPrefs::from_state(&state)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<UiPrefs>(&uk_json)
+                .unwrap()
+                .saved_lang(),
+            Some(UiLang::Uk)
+        );
         assert_eq!(back.single_key_shortcuts, SingleKeyShortcutMode::RequireAlt);
 
         let mut fresh = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();

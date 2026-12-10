@@ -1828,6 +1828,9 @@ reactions:
         c_count, c_count_ref,
         "Periodic boundary pair reactions must match all-pairs reference"
     );
+    assert!(rxn_snap.forces.iter().all(|f| *f == [0.0; 3]));
+    assert!(rxn_snap.potential_energies.iter().all(|&u| u == 0.0));
+    assert_eq!(sim_2d.stats().sum_virial, 0.0);
 
     // --- Part B: 3D Stillinger-Weber triplet straddling periodic boundary in non-divisible boxes ---
     for &(dims, expected_cells) in &[
@@ -2170,5 +2173,55 @@ particles:
         let validated_extreme = ValidatedConfig::try_from(extreme).unwrap();
         let mut esim = CpuSimulation::new(&validated_extreme, 1);
         esim.step(1);
+    }
+}
+
+#[test]
+fn reaction_barrier_uses_relative_kinetic_energy_for_unequal_masses() {
+    use hive_core::{AuxParticleGpu, ParticleGpu};
+
+    let mut cfg = parse_yaml_config(
+        r#"
+simulation:
+  count: 2
+  dT: 0.001
+  minGridSize: 5
+  size: { width: 20, height: 20 }
+  conversionRate: 1
+  thermostat: none
+particles:
+  A: { color: "ffffff", radius: 1, distribution: 1, mass: 2 }
+  B: { color: "ffffff", radius: 1, distribution: 1, mass: 8 }
+reactions:
+  - reactants: [A, B]
+    products: [B, B]
+    cutoff: 4
+    probability: 1
+"#,
+    )
+    .unwrap();
+    let mut particles = Vec::new();
+    let mut aux = Vec::new();
+    for (i, (x, vx, inv_mass)) in [(5.0, 1.0, 0.5), (7.0, -1.0, 0.125)]
+        .into_iter()
+        .enumerate()
+    {
+        particles.push(ParticleGpu {
+            pos_radius: [x, 5.0, 0.0, 1.0],
+            vel_inv_mass: [vx, 0.0, 0.0, inv_mass],
+            force_pot: [0.0; 4],
+            meta: [i as u32, i as u32, u32::MAX, 0],
+        });
+        aux.push(AuxParticleGpu {
+            unwrapped_local: [x, 5.0, 0.0, 0.0],
+        });
+    }
+    // Relative kinetic energy = 0.5 * 2² / (0.5 + 0.125) = 3.2.
+    for (barrier, expected_products) in [(2.0, 2), (4.0, 1)] {
+        cfg.reactions[0].energy_barrier = barrier;
+        let mut sim = CpuSimulation::from_particles(&cfg, particles.clone(), aux.clone(), 13);
+        sim.step(1);
+        let product_count = sim.snapshot().types.iter().filter(|&&t| t == 1).count();
+        assert_eq!(product_count, expected_products, "barrier {barrier}");
     }
 }

@@ -61,62 +61,25 @@ pub fn border() -> Color32 {
     pal().border
 }
 
-const CJK_FONT_CANDIDATES: &[&str] = &[
-    // Windows
-    r"C:\Windows\Fonts\msyh.ttc",
-    r"C:\Windows\Fonts\msyhbd.ttc",
-    r"C:\Windows\Fonts\Deng.ttf",
-    r"C:\Windows\Fonts\simhei.ttf",
-    r"C:\Windows\Fonts\simsun.ttc",
-    // macOS
-    "/System/Library/Fonts/PingFang.ttc",
-    "/System/Library/Fonts/STHeiti Medium.ttc",
-    "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    "/Library/Fonts/Arial Unicode.ttf",
-    // Linux
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-    "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-];
-
-/// Probes OS CJK font paths and installs the first available font as a fallback for both
-/// `Proportional` and `Monospace` while preserving egui's built-in Latin/Monospace fonts first.
-pub fn install_cjk_fonts(ctx: &egui::Context) -> Option<&'static str> {
-    for &path in CJK_FONT_CANDIDATES {
-        if let Ok(bytes) = std::fs::read(path) {
-            if bytes.is_empty() {
-                continue;
-            }
-            let mut fonts = FontDefinitions::default();
-            fonts.font_data.insert(
-                "cjk_fallback".to_owned(),
-                Arc::new(FontData::from_owned(bytes)),
-            );
-            fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .push("cjk_fallback".to_owned());
-            fonts
-                .families
-                .entry(FontFamily::Monospace)
-                .or_default()
-                .push("cjk_fallback".to_owned());
-            ctx.set_fonts(fonts);
-            log::info!("Loaded CJK fallback font from `{path}`");
-            return Some(path);
-        }
-    }
-    log::warn!("No OS CJK fallback font found; Chinese glyphs may rely on system font provider");
-    None
-}
-
-/// Installs the fonts (CJK fallback) once at startup.
+/// Shared by ordinary controls, plots and the monospaced YAML editor. The built-in
+/// Latin faces keep their metrics. Han characters resolve to the bundled Kai face.
 pub fn install_fonts(ctx: &egui::Context) {
-    let _ = install_cjk_fonts(ctx);
+    const NAME: &str = "LXGW WenKai";
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        NAME.to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../assets/fonts/LXGWWenKai-Regular.ttf"
+        ))),
+    );
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(1, NAME.to_owned());
+    }
+    ctx.set_fonts(fonts);
 }
 
 /// Applies a palette to egui: translucent controls meant to sit on glass, large radii, text in
@@ -445,5 +408,31 @@ mod tests {
                 "compact_button({label:?}) too small: {rect:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    #[test]
+    fn both_text_families_resolve_han_to_wenkai_and_cover_ukrainian() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.fonts_mut(|fonts| {
+                for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                    assert!(fonts.has_glyphs(
+                        &egui::FontId::new(13.5, family.clone()),
+                        "Українська Ґґ Єє Іі Її"
+                    ));
+                    let faces = fonts.characters(&family);
+                    for han in "分子动力学势能軌跡".chars() {
+                        assert_eq!(faces[&han][0], "LXGW WenKai");
+                    }
+                }
+            });
+        });
+        output.textures_delta.clear();
     }
 }

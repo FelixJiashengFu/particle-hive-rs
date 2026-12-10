@@ -1,5 +1,6 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use hive_core::{parse_yaml_config, CpuSimulation};
 
@@ -44,12 +45,15 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 
 fn assert_steady_state_zero_allocs(pool: &rayon::ThreadPool, label: &str, yaml: &str) {
     let cfg = parse_yaml_config(yaml).expect("valid config");
-    let mut sim = CpuSimulation::new(&cfg, 42);
+    // Both initialization and stepping use this pool. Otherwise construction can
+    // start the global Rayon workers while this test is about to count allocations.
+    let mut sim = pool.install(|| {
+        let mut sim = CpuSimulation::new(&cfg, 42);
+        sim.step(5);
+        sim
+    });
 
     pool.install(|| {
-        // Warm up worker deques and persistent workspace buffers.
-        sim.step(5);
-
         ALLOC_COUNT.store(0, Ordering::SeqCst);
         ALLOC_BYTES.store(0, Ordering::SeqCst);
         COUNTING_ENABLED.store(true, Ordering::SeqCst);
@@ -71,6 +75,12 @@ fn steady_state_steps_perform_zero_heap_allocations() {
         .num_threads(4)
         .build()
         .expect("rayon pool");
+
+    // Visit every worker, then give the idle pool a chance to park. On macOS its
+    // first park lazily allocates the worker's pthread mutex and condition variable.
+    // Running warm-up steps continuously can leave some workers on that cold path.
+    pool.broadcast(|_| {});
+    std::thread::sleep(Duration::from_millis(50));
 
     // 1. Pairwise Morse above PARALLEL_GRID_THRESHOLD (parallel grid + parallel forces + write-back)
     let morse_parallel = r#"
@@ -148,7 +158,7 @@ interactions:
 "#;
     assert_steady_state_zero_allocs(&pool, "tersoff_2d_parallel_2500", tersoff_parallel);
 
-    // 4. Stillinger-Weber 3D (requires_local_count() == true && has_stillinger_weber() == true)
+    // 4. Stillinger-Weber 3D (three-body scratch buffers)
     let sw_3d = r#"
 simulation:
   count: 128

@@ -2520,3 +2520,24 @@ fn test_markdown_table_preserves_caveats_drift_err_and_provenance() {
         "must include preset provenance"
     );
 }
+
+#[test]
+fn fluctuation_classification_uses_the_integrators_active_thermostat() {
+    use hive_analytics::pipeline::{ensemble_of, non_canonical_reason};
+    use hive_core::{IntegratorMode, ThermostatMode};
+
+    let mut cfg = SimulationConfig::default();
+    cfg.simulation.integrator = IntegratorMode::Minimize;
+    cfg.simulation.thermostat = ThermostatMode::NoseHoover;
+    assert!(!ensemble_of(&cfg, false).1);
+    assert!(non_canonical_reason(&cfg, false)
+        .unwrap()
+        .contains("minimization"));
+
+    cfg.simulation.integrator = IntegratorMode::Langevin;
+    cfg.simulation.langevin_gamma = 0.0;
+    assert!(!ensemble_of(&cfg, false).1);
+    cfg.simulation.langevin_gamma = 0.5;
+    assert!(ensemble_of(&cfg, false).1);
+    assert!(!ensemble_of(&cfg, true).1);
+}

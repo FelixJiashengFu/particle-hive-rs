@@ -6,7 +6,9 @@ use hive_analytics::{
     OrderMetrics, RdfResult, RdfShells, SeriesStats, StructureFactor, ThermoHistory, ThermoPoint,
     ThermoSummary, VelocityHistogram,
 };
-use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
+use hive_core::ParticleSnapshot;
+#[cfg(test)]
+use hive_core::{IntegratorMode, ThermostatMode};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::UiLang;
@@ -32,11 +34,15 @@ fn heavy_analytics_notice_text(
     hint_zh: &str,
     hint_en: &str,
 ) -> String {
-    let zh = format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_zh}；{hint_zh}");
-    let en = format!(
-        "Automatic {metric_en} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_en}"
-    );
-    lang.tr(&zh, &en).to_string()
+    match lang {
+        UiLang::Zh => format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_zh}；{hint_zh}"),
+        UiLang::En => format!("Automatic {metric_en} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_en}"),
+        UiLang::Uk => format!(
+            "Понад {HEAVY_ANALYTICS_LIMIT} частинок. Автооновлення ({}) призупинено. {}",
+            lang.tr(metric_zh, metric_en),
+            lang.tr(hint_zh, hint_en)
+        ),
+    }
 }
 
 fn show_heavy_analytics_notice(
@@ -438,24 +444,7 @@ impl AnalyticsCache {
     }
 }
 
-/// The ensemble a configuration samples, and whether its energy fluctuations are canonical
-/// enough for a heat capacity: Berendsen damps them, annealing moves the target.
-pub fn ensemble_of(cfg: &SimulationConfig, annealing: bool) -> (Ensemble, bool) {
-    let sim = &cfg.simulation;
-    let nve = sim.integrator == IntegratorMode::VelocityVerlet
-        && sim.thermostat == ThermostatMode::None
-        && !annealing;
-    if nve {
-        return (Ensemble::Nve, true);
-    }
-    let canonical = !annealing
-        && (sim.integrator == IntegratorMode::Langevin
-            || matches!(
-                sim.thermostat,
-                ThermostatMode::Langevin | ThermostatMode::NoseHoover
-            ));
-    (Ensemble::Nvt, canonical)
-}
+pub use hive_analytics::ensemble_of;
 
 /// `value ± error` with as many digits as the error deserves.
 pub fn format_pm(value: f64, err: f64) -> String {
@@ -1037,6 +1026,13 @@ fn rdf_section(
                 sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}")),
                 sh.coordination.map_or("—".into(), |v| format!("{v:.2}")),
             ),
+            UiLang::Uk => format!(
+                "1-й пік r={:.3}  g={:.2}   1-й мін. r={}   координація n={}",
+                sh.first_peak_r,
+                sh.first_peak_g,
+                sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}")),
+                sh.coordination.map_or("—".into(), |v| format!("{v:.2}")),
+            ),
         };
         ui.label(RichText::new(txt).size(11.0).monospace().color(text_secondary()))
             .on_hover_text(lang.tr(
@@ -1119,6 +1115,10 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                         "3D Steinhardt:  q4 = {:.4}   q6 = {:.4}",
                         ord.q4_global, ord.q6_global
                     ),
+                    UiLang::Uk => format!(
+                        "3D, параметри Штайнгардта: q4 = {:.4}   q6 = {:.4}",
+                        ord.q4_global, ord.q6_global
+                    ),
                 }
             } else {
                 match lang {
@@ -1128,6 +1128,10 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                     ),
                     UiLang::En => format!(
                         "2D Bond-Orient:  psi4 = {:.4}   psi6 = {:.4}",
+                        ord.psi4_global, ord.psi6_global
+                    ),
+                    UiLang::Uk => format!(
+                        "2D, орієнтація зв’язків: psi4 = {:.4}   psi6 = {:.4}",
                         ord.psi4_global, ord.psi6_global
                     ),
                 }
@@ -1162,6 +1166,10 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                 ),
                 UiLang::En => format!(
                     "MSD = {:.4}   Diffusion D = {:.5}",
+                    msd.msd, msd.diffusion_coeff
+                ),
+                UiLang::Uk => format!(
+                    "MSD = {:.4}   Коефіцієнт дифузії D = {:.5}",
                     msd.msd, msd.diffusion_coeff
                 ),
             };
@@ -1257,6 +1265,10 @@ fn order_msd_section(
                 "fit D = {:.5}  (R² = {:.3})   α = {alpha_txt}  {regime}",
                 f.d, f.r2
             ),
+            UiLang::Uk => format!(
+                "Оцінка D = {:.5}  (R² = {:.3})   α = {alpha_txt}  {regime}",
+                f.d, f.r2
+            ),
         };
         ui.label(RichText::new(txt).size(11.5).monospace().color(emerald()))
             .on_hover_text(lang.tr(
@@ -1339,7 +1351,7 @@ fn clusters_section(
             .particles
             .get(idx)
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| format!("Species {idx}")),
+            .unwrap_or_else(|| format!("{} {idx}", lang.tr("物种", "Species"))),
     };
 
     ui.horizontal(|ui| {
@@ -1405,14 +1417,17 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
             let cl_txt = match lang {
                 UiLang::Zh => format!("{} 个簇", cl.num_clusters),
                 UiLang::En => format!("{} clusters", cl.num_clusters),
+                UiLang::Uk => format!("Кластерів: {}", cl.num_clusters),
             };
             let noise_txt = match lang {
                 UiLang::Zh => format!("{} 噪声", cl.noise_count),
                 UiLang::En => format!("{} noise", cl.noise_count),
+                UiLang::Uk => format!("Шумових точок: {}", cl.noise_count),
             };
             let max_txt = match lang {
                 UiLang::Zh => format!("最大 {}", cl.largest_cluster),
                 UiLang::En => format!("max {}", cl.largest_cluster),
+                UiLang::Uk => format!("макс. {}", cl.largest_cluster),
             };
             pill_badge(ui, &cl_txt, accent(), accent_dim());
             pill_badge(ui, &noise_txt, amber(), amber_dim());
@@ -1421,6 +1436,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         let mean_txt = match lang {
             UiLang::Zh => format!("平均簇规模: {:.2}", cl.mean_size),
             UiLang::En => format!("Mean cluster size: {:.2}", cl.mean_size),
+            UiLang::Uk => format!("Середній розмір кластера: {:.2}", cl.mean_size),
         };
         ui.label(
             RichText::new(mean_txt)
@@ -1528,8 +1544,10 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
         ui.add_space(3.0);
         let ens = match (ensemble, lang) {
             (Ensemble::Nve, UiLang::Zh) => "NVE · 动能涨落 (Lebowitz)",
+            (Ensemble::Nve, UiLang::Uk) => "NVE · флуктуації кінетичної енергії (Лебовіц)",
             (Ensemble::Nve, UiLang::En) => "NVE · kinetic fluctuations (Lebowitz)",
             (Ensemble::Nvt, UiLang::Zh) => "NVT · 总能涨落",
+            (Ensemble::Nvt, UiLang::Uk) => "NVT · флуктуації повної енергії",
             (Ensemble::Nvt, UiLang::En) => "NVT · total-energy fluctuations",
         };
         let cv = sum
@@ -1561,6 +1579,12 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
                 ),
                 UiLang::En => format!(
                     "{} samples · inefficiency g≈{:.1} · ≈{:.0} independent",
+                    sum.temperature.n,
+                    g,
+                    sum.temperature.n as f64 / g
+                ),
+                UiLang::Uk => format!(
+                    "Спостережень: {} · неефективність g≈{:.1} · незалежних ≈{:.0}",
                     sum.temperature.n,
                     g,
                     sum.temperature.n as f64 / g
@@ -1664,8 +1688,19 @@ fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                             ": within noise"
                         }
                     ),
+                    (UiLang::Uk, Some(err)) => format!(
+                        "Нахил {:.3e} ± {:.1e}{}",
+                        st.drift,
+                        err,
+                        if significant {
+                            ": помітний дрейф, рівновага під питанням"
+                        } else {
+                            ": у межах шуму"
+                        }
+                    ),
                     (UiLang::Zh, None) => format!("斜率 {:.3e}（时间跨度为 0）", st.drift),
                     (UiLang::En, None) => format!("slope {:.3e} (zero time span)", st.drift),
+                    (UiLang::Uk, None) => format!("Нахил {:.3e} (нульова тривалість)", st.drift),
                 });
                 ui.end_row();
             }
@@ -1800,6 +1835,7 @@ fn density_section(
                 &match lang {
                     UiLang::Zh => format!("分离度 {seg:.2}"),
                     UiLang::En => format!("segregation {seg:.2}"),
+                    UiLang::Uk => format!("Розділення {seg:.2}"),
                 },
                 fg,
                 bg,

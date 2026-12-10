@@ -1003,7 +1003,12 @@ impl GpuBuffers {
                 (reaction_cap * std::mem::size_of::<ReactionRuleGpu>()) as u64,
                 false,
             ),
-            reaction_claims: create_rw_storage(device, "reaction_claims", f_bytes, false),
+            reaction_claims: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("reaction_claims_and_dispatch"),
+                size: (12 + f_bytes).max(64),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
+                mapped_at_creation: false,
+            }),
         }
     }
 

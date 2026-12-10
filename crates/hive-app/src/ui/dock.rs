@@ -27,7 +27,6 @@ pub type StudioLayout = DockLayout;
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
 fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
     let lang = state.chrome.lang;
-    let zh = lang == crate::ui::i18n::UiLang::Zh;
     let resp = glass::icon_button(
         ui,
         32.0,
@@ -49,14 +48,14 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                     .color(text_muted()),
             );
             for preset in LayoutPreset::ALL {
-                if ui.button(preset.label(zh)).clicked() {
+                if ui.button(preset.label(lang)).clicked() {
                     *action = StudioAction::ApplyLayout(preset);
                     ui.close();
                 }
             }
             ui.separator();
             for id in PanelId::ALL {
-                ui.label(RichText::new(id.label(zh)).size(11.5).color(text_muted()));
+                ui.label(RichText::new(id.label(lang)).size(11.5).color(text_muted()));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let current = state.chrome.panels.get(id).side;
@@ -67,21 +66,16 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                         DockSide::Bottom,
                         DockSide::Float,
                     ] {
-                        let short = match (side, zh) {
-                            (DockSide::Left, true) => "左",
-                            (DockSide::Right, true) => "右",
-                            (DockSide::Top, true) => "上",
-                            (DockSide::Bottom, true) => "下",
-                            (DockSide::Float, true) => "浮动",
-                            (DockSide::Left, false) => "Left",
-                            (DockSide::Right, false) => "Right",
-                            (DockSide::Top, false) => "Top",
-                            (DockSide::Bottom, false) => "Bottom",
-                            (DockSide::Float, false) => "Float",
+                        let short = match side {
+                            DockSide::Left => lang.tr("左", "Left"),
+                            DockSide::Right => lang.tr("右", "Right"),
+                            DockSide::Top => lang.tr("上", "Top"),
+                            DockSide::Bottom => lang.tr("下", "Bottom"),
+                            DockSide::Float => lang.tr("浮动", "Float"),
                         };
                         if ui
                             .selectable_label(current == side, short)
-                            .on_hover_text(side.label(zh))
+                            .on_hover_text(side.label(lang))
                             .clicked()
                         {
                             *action = StudioAction::DockPanel(id, side);
@@ -557,8 +551,8 @@ pub fn show_top_bar(
                     .corner_radius(14),
                 )
                 .on_hover_text(lang.tr(
-                    "切换界面语言 (中文 / English)",
-                    "Switch UI language (中文 / English)",
+                    "切换界面语言 (中文 / English / Українська)",
+                    "Switch UI language (中文 / English / Українська)",
                 ))
                 .clicked()
             {
@@ -1197,9 +1191,9 @@ fn timeline_row(
         ui.spacing_mut().item_spacing.x = 6.0;
         let is_replay = tl.mode == PlaybackMode::Replay;
         let (badge_col, badge_text) = if is_replay {
-            (amber(), "REPLAY")
+            (amber(), lang.tr("回放", "Replay"))
         } else {
-            (emerald(), "LIVE")
+            (emerald(), lang.tr("实时", "Live"))
         };
         let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
         ui.painter().circle_filled(dot_r.center(), 3.5, badge_col);

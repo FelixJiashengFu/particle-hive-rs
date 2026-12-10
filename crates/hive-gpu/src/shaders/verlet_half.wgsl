@@ -30,20 +30,28 @@ fn wrap_periodic(x: f32, size: f32) -> f32 {
     return clamp(w, 0.0, s - 1e-6);
 }
 
-fn reflect_axis(pos_in: f32, vel_in: f32, size: f32) -> vec2<f32> {
+fn reflect_axis(position: f32, velocity: f32, size: f32) -> vec2<f32> {
     let s = max(size, 1e-3);
-    var p = pos_in;
-    var v = vel_in;
-    if (p < 0.0) {
-        p = -p;
-        v = abs(v);
+    var p = position;
+    var v = velocity;
+    if (p <= 0.0 || p >= s) {
+        var phase = abs(p);
+        if (!is_finite_f32(phase)) {
+            return vec2<f32>(1e-5, -abs(v));
+        }
+        // A remainder is needed only for an overshoot of at least two widths.
+        if (phase - s >= s) {
+            phase %= 2.0 * s;
+        }
+        if (phase >= s) {
+            p = s - (phase - s);
+            v = -abs(v);
+        } else {
+            p = phase;
+            v = abs(v);
+        }
     }
-    if (p >= s) {
-        p = 2.0 * s - p;
-        v = -abs(v);
-    }
-    p = clamp(p, 1e-5, s - 1e-5);
-    return vec2<f32>(p, v);
+    return vec2<f32>(clamp(p, 1e-5, s - 1e-5), v);
 }
 
 fn is_finite_f32(x: f32) -> bool {
@@ -124,7 +132,7 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (integrator == 2u) {
         // Minimize: steepest descent step proportional to force
         let step_vec = force * inv_mass * dt;
-        let max_disp = max(v_max, 1e-3) * dt;
+        let max_disp = min(max(v_max, 1e-3) * dt, uniforms.thermo_params.z);
         let disp = clamp_vec3_finite(step_vec, max_disp);
         pos += disp;
         vel = vec3<f32>(0.0, 0.0, 0.0);

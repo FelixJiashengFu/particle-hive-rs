@@ -105,8 +105,28 @@ jobs:
             libxcb-render0-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
+            libxkbcommon-x11-0 \
             mesa-vulkan-drivers \
-            vulkan-tools
+            vulkan-tools \
+            xvfb xauth
 
       - name: Run full hive-gpu test suite under Mesa Lavapipe
         run: cargo test --locked -p hive-gpu
+
+      - name: Open the Chinese and Ukrainian Studio on a virtual display
+        env:
+          RUST_LOG: particle_hive_rs::studio::automation=info
+        run: |
+          set -euo pipefail
+          cargo build --locked -p hive-app
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/hive-xdg"
+          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          for lang in zh uk; do
+            png="$RUNNER_TEMP/studio-$lang.png"
+            log="$RUNNER_TEMP/studio-$lang.log"
+            timeout 120s xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/particle-hive-rs gui \
+              --fresh --lang "$lang" --preset 02_ab_dimers --ui-demo appearance \
+              --exit-after-frames 8 --screenshot "$png" 2>&1 | tee "$log"
+            grep -F "Saved GUI screenshot" "$log"
+            test -s "$png"
+          done

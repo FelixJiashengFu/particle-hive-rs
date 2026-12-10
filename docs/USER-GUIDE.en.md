@@ -1,0 +1,303 @@
+# Particle HIVE v0.4.0 user guide
+
+This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
+
+## Install and start
+
+Download the archive matching your operating system and architecture from the project's [releases](https://github.com/FelixJiashengFu/particle-rust/releases). Extract the complete archive. Keep its presets and documentation together. Check its SHA-256 against the release's `SHA256SUMS.txt` before running it. macOS uses Metal, Windows uses DirectX 12 or Vulkan, and Linux uses Vulkan. A compatible graphics adapter and driver are required by the GUI and offscreen rendering. CPU simulation commands do not require a GPU unless image rendering is also requested.
+
+On macOS/Linux launch `./particle-hive-rs`; on Windows launch `particle-hive-rs.exe`. If macOS blocks an unsigned download, verify its origin and checksum and use the operating system's explicit Open/Privacy & Security flow. The project does not provide a signing guarantee merely because an archive downloaded successfully.
+
+To build from source, install a Rust toolchain compatible with the workspace dependencies (the repository README records Rust 1.95+), then:
+
+```sh
+cargo build --release -p hive-app
+./target/release/particle-hive-rs --help
+cargo test --workspace
+```
+
+On Debian/Ubuntu the native GUI build also needs `pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`. GPU integration tests require a usable adapter; Mesa Vulkan software drivers can be used for functional checks, with substantially lower throughput. A minimal Ubuntu X11 runtime additionally needs `libxkbcommon-x11-0` (confirmed by a native-window launch test):
+
+```sh
+sudo apt-get update
+sudo apt-get install -y libxkbcommon-x11-0
+```
+
+## First working session
+
+```sh
+./particle-hive-rs presets
+./particle-hive-rs validate presets/01_morse_liquids.yml
+./particle-hive-rs gui --preset 01_morse_liquids --lang en --fresh
+```
+
+Select a preset, pause the run, adjust the live parameters, advance one step, and inspect a particle. Open Analytics to see sampled thermodynamics and structural measurements. Export an analytics bundle when you need both the numeric results and their provenance. Save YAML separately when you want to reproduce the simulation setup.
+
+For a GPU-independent numerical smoke test:
+
+```sh
+./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+  --set simulation.count=64 --steps 20 --thermo-every 2 \
+  --out-dir results/smoke --out-xyz results/smoke.xyz
+```
+
+This short run checks the workflow; it is too short for equilibrium or phase conclusions.
+
+## Command reference
+
+`--help` and `--version` work at the top level. Each subcommand also has `--help`. Running the executable without a subcommand launches the GUI. A YAML filename without a subcommand also launches the GUI. Built-in preset queries accept an ID, its short name, numeric prefix, or substring; use complete IDs in scripts because substring matching selects the first match. If both a file and a preset are given, the file takes precedence.
+
+### `gui [FILE_YML]`
+
+| Option | Meaning |
+| --- | --- |
+| `--preset ID` | Initial built-in preset; default is `01_morse_liquids`. |
+| `--lang zh\|en\|uk` | Override saved/OS interface language. |
+| `--fresh` | Ignore saved interface preferences and do not overwrite them. |
+| `--theme ID` | Initial theme; list choices with `themes`. An unknown GUI theme logs a warning. |
+| `--layout NAME` | `classic`, `mirrored`, `bottom-drawer`, `stacked-right`, `floating`, or `focus`. |
+| `--exit-after-frames N` | QA mode: exit after the requested number of GUI frames. These are render frames, not simulation steps. |
+| `--screenshot PATH` | Save a live-window screenshot before automated exit; use together with `--exit-after-frames`. |
+
+```sh
+./particle-hive-rs presets/07_ionic_nacl_crystal.yml --lang en
+./particle-hive-rs gui --preset 02_ab_dimers --theme rice_paper --layout bottom-drawer
+./particle-hive-rs gui --fresh --exit-after-frames 30 --screenshot results/studio.png
+```
+
+Automated-exit sessions do not persist preferences. If native window capture is unavailable, QA mode can fall back to a scene-only PNG after a grace period; inspect the actual image before treating it as a full-interface screenshot. The hidden `--ui-demo` QA flag can open `palette`, `help`, `analytics`, `brush`, `inspect`, `appearance`, or `stats`; it is not needed for ordinary use.
+
+### `run [CONFIG_YML]`
+
+Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length is `1000` steps.
+
+| Option | Meaning |
+| --- | --- |
+| `--backend cpu\|gpu` | Simulation execution backend. |
+| `--steps N`, `--seed N` | Step count and deterministic random seed. |
+| `--set PATH=VALUE` | Repeatable numeric parameter override. |
+| `--out-xyz PATH` | Final Extended XYZ snapshot, or trajectory with `--xyz-every K`. |
+| `--xyz-every K` | Write the initial frame and every K steps, plus the final frame. A zero value behaves as final-only. |
+| `--out-csv PATH` | Thermodynamics time series. |
+| `--thermo-every K` | Sample interval; default aims for about 400 intervals. Zero selects automatic sampling. |
+| `--out-json PATH` | Run summary and statistics. |
+| `--out-speeds PATH` | Speed histogram and Maxwell–Boltzmann reference curve. |
+| `--out-rdf PATH` | Total and species-pair radial distribution curves. |
+| `--out-msd PATH` | Mean squared displacement versus elapsed time. |
+| `--out-clusters PATH` | DBSCAN assignments indexed by original particle ID. |
+| `--out-sq PATH` | Static structure factor. |
+| `--out-density PATH` | Density profile. |
+| `--out-dir DIR` | Complete analytics bundle with manifest, summary, and available curve CSVs. |
+| `--include-curves` | Include raw curve arrays inside the summary JSON. |
+| `--equilibration-discard FRAC` | Fraction of thermodynamic samples discarded initially; default `0.2`, allowed `0..=0.9`. Alias: `--stats-discard`. |
+| `--msd-fit-skip FRAC` | Fraction of the MSD time span skipped before fitting; default `0.3`, allowed `0..=0.9`. |
+| `--render-png PATH` | Render the final state; requires a GPU even with CPU stepping. |
+| `--width W`, `--height H` | Final PNG size, default `1280 × 720`; each dimension `1..=16384`, subject to adapter limits. |
+
+```sh
+./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+  --set simulation.count=128 --set simulation.targetVelocity=1.5 \
+  --steps 1000 --seed 7 --thermo-every 10 --xyz-every 100 \
+  --out-xyz results/liquid.xyz --out-dir results/liquid --include-curves
+```
+
+Simulation time is the accumulated integration timestep, not wall-clock time. XYZ cadence and thermodynamic cadence are independent. `--steps 0` exports the initial state. A single state cannot provide a meaningful diffusion fit or time-series uncertainty.
+
+### `sweep [CONFIG_YML]`
+
+Run a Cartesian product of numeric parameter values and random seeds. A file or preset and `--out-dir DIR` are required. CPU is the default backend; default run length is `1000` and default seed is `42`.
+
+| Option | Meaning |
+| --- | --- |
+| `--param PATH=V1,V2,...` | Repeatable explicit axis. |
+| `--linspace PATH=START:END:N` | Repeatable evenly spaced axis including endpoints. `N=1` uses START. |
+| `--set PATH=VALUE` | Fixed override; a sweep axis on the same path takes precedence. |
+| `--seeds S1,S2,...` | Explicit unique seeds. |
+| `--seed-count N --seed-start S` | N sequential seeds, starting at S (default start `1`); conflicts with `--seeds`. |
+| `--steps N --backend cpu\|gpu` | Per-run simulation controls. |
+| `--out-dir DIR` | Destination for per-run JSON, `sweep_summary.json`, and `sweep_table.csv`. |
+
+```sh
+./particle-hive-rs sweep --preset 01_morse_liquids --backend cpu \
+  --set simulation.count=64 --param simulation.targetVelocity=1,2 \
+  --seed-count 3 --seed-start 1 --steps 100 --out-dir results/sweep
+```
+
+This produces six runs. CPU jobs use Rayon in parallel; GPU jobs run sequentially. Duplicate axis paths, duplicate seeds, zero seed counts and overflowing seed sequences are rejected. Every combination must validate. A failed job can leave earlier output files, so use a new directory for each experiment. Reusing a directory can overwrite matching run names and leave unrelated older runs there. Sweeps without axes are valid multi-seed ensembles.
+
+### `compare BASELINE_PATH... --against CANDIDATE_PATH...`
+
+Compare ensembles of run-summary JSON files. Each side accepts explicit files or directories; directory scans are nonrecursive. Run-summary JSONs contribute numeric thermodynamic, order, statistics and cluster observables; manifests and sweep aggregate JSON are not independent runs. Supply optional `--out-json PATH` and `--out-csv PATH` to save reports.
+
+```sh
+./particle-hive-rs compare results/liquid/summary.json \
+  --against results/sweep --out-json results/comparison.json --out-csv results/comparison.csv
+```
+
+Use disjoint files on each side and avoid overlapping directory/file arguments. The command aggregates available numeric observables and reports candidate/baseline differences; it does not establish causality, verify equilibrium, or automatically match physical conditions. Compare ensembles with the same units, duration, sampling and analysis settings.
+
+### `bench`
+
+`--backend gpu|cpu` defaults to GPU. `--counts N1,N2,...` defaults to `1000,10000,50000,100000`; `--steps` defaults to `300`; `--seed` defaults to `42`; `--preset ID` defaults to `10_benchmark_100k`. Box dimensions scale with particle count to approximately preserve density, subject to a minimum box size. A warmup precedes timing. Output reports wall milliseconds, milliseconds per step, and millions of particle-steps per second. GPU timing waits for completion. Small systems measure dispatch overhead as well as physical calculation cost.
+
+```sh
+./particle-hive-rs bench --backend cpu --counts 64,128 --steps 10
+```
+
+### `render [CONFIG_YML]`
+
+GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset ID` and required `--out PATH`. There is no CPU-backend option for this command.
+
+| Option | Default / choices |
+| --- | --- |
+| `--steps N`, `--seed N` | `500`, `42`. |
+| `--width W --height H` | `1440 × 900`; dimensions `1..=16384`, adapter limits also apply. |
+| `--color-mode MODE` | `type` (default), `speed`, `force`, `energy`, `neighbors`, `cluster`, `order`. |
+| `--colormap MAP` | `inferno` (default), `viridis`, `plasma`, `magma`, `turbo`, `coolwarm`. |
+| `--bonds` | Draw configured dynamic bond cylinders. |
+| `--camera VIEW` | `iso`, `xy`, `xz`, `yz`; otherwise selected for dimensionality. |
+| `--backdrop MODE` | `solid` (default) or `gradient`. |
+| `--theme ID` | Theme backdrop override; list IDs with `themes`. |
+| `--set PATH=VALUE` | Repeatable numeric override. |
+
+```sh
+./particle-hive-rs render --preset 02_ab_dimers --steps 100 \
+  --set simulation.count=128 --bonds --camera xy --theme nebula \
+  --width 1280 --height 800 --out results/dimers.png
+```
+
+### `validate`, `presets`, `themes`
+
+`validate FILE...` parses and validates one or more UTF-8 YAML files and reports errors/warnings. It does not run a simulation or guarantee numerical stability. `presets` lists IDs, dimensionality, counts, boundaries and descriptions. `themes` lists the built-in appearance choices. These discovery commands are useful before a long run.
+
+## Built-in presets
+
+| ID | Intended exploration |
+| --- | --- |
+| `01_morse_liquids` | 2D Morse liquid and two-species mixing. |
+| `02_ab_dimers` | 2D selective A–B dimer formation. |
+| `03_water_hexagonal_ice` | Five independently mobile site species coupled by Morse potentials during annealing. |
+| `04_rocksalt_striped` | 2D colloidal square/striped ordering. |
+| `05_tersoff_covalent` | 2D simplified Tersoff coordination network. |
+| `06_stillinger_weber_3d` | 3D angular tetrahedral interactions. |
+| `07_ionic_nacl_crystal` | 3D screened ionic interactions and ordering. |
+| `08_gravity_sedimentation` | 2D heavy/light sedimentation under gravity. |
+| `09_catalytic_reaction` | 2D proximity reactions and spontaneous conversion. |
+| `10_benchmark_100k` | Large 2D Morse throughput benchmark. |
+
+The names describe model intent. Visible ordering or a preset name alone does not demonstrate the thermodynamic phase or reproduce a published result. CPU/GPU trajectories can diverge numerically even with the same seed.
+
+## Use the Scientific Studio
+
+The scene fills the window. The workbench contains Presets, Live Parameters, Annealing and YAML tabs. The inspector contains Visuals, Analytics and Appearance. The command palette (`Ctrl/⌘ K`) exposes actions that may be hidden by the current panel arrangement. `F1` opens the current shortcut sheet.
+
+### Play, edit and reset
+
+Pause/play with Space or the transport button. `.` advances one simulation step; `R` rebuilds the simulation from its current setup. Passes per frame control how many integration steps run in each displayed frame, not the integrator timestep. More passes can make the scene advance faster while lowering UI responsiveness.
+
+Live Parameters exposes simulation controls and numeric force/species parameters. Fields declared with YAML `!param` tags receive their configured slider range. Timestep, velocity and force caps affect physics, whereas camera settings and coloring affect display. Some structural changes require a rebuild. Read validation messages and status toasts after applying a change.
+
+In YAML, edit the source and explicitly apply/reload it. Invalid YAML should be corrected before it can replace the simulation. Saving a dirty editor saves that editor text, including unapplied edits; otherwise Save YAML serializes the effective setup including active overrides. YAML saves configuration, not a restart checkpoint containing positions, random-generator state or complete thermostat state.
+
+Annealing stages set a target velocity-squared schedule over simulation steps. Use the Annealing tab to enable and inspect it. Time in the schedule follows simulated steps, not rendering or recording frame count. Thermostatted and annealed runs are not NVE energy-conservation experiments.
+
+### Camera and particle tools
+
+| Key | Tool / interaction |
+| --- | --- |
+| `1` | Orbit; drag in 3D to rotate, in 2D to pan. |
+| `2` | Inspect; click a particle for its original ID and properties. |
+| `3` | Attract brush. |
+| `4` | Repel brush. |
+| `5` | Vortex brush. |
+| `6` | Heat brush. |
+| `7` | Freeze brush. |
+| `8` | Spawn particles of the selected species. |
+
+Hold the primary button over the scene to apply a brush; the brush uses a camera-facing interaction plane in 3D. Scroll adjusts brush radius while a brush is selected, and zooms otherwise. Secondary/middle dragging orbits in 3D and pans in 2D. Spawn is rate-limited while held. Paused force brushes take effect when stepping; spawn changes the particle collection directly.
+
+`F` fits the scene, `O` toggles orthographic projection, `+/-` zoom, arrow keys orbit in 3D or pan in 2D, and Shift+arrows pan. Camera view buttons/palette provide isometric, XY, XZ and YZ views. `A` toggles auto-rotation; `N`/Shift+N cycle selected particles; `G` toggles following the selected particle.
+
+### Layout, appearance and shortcuts
+
+Drag a panel's grip toward an edge to dock it, or away to float it. Resize the edge facing the scene. Two panels sharing an edge have a movable divider. A flick toward an edge collapses a panel to a peek tab. `[`/`]` toggle the two panels. Alt+arrows resize the active panel; Alt+`,` / Alt+`.` adjust the shared split. Layout presets and panel actions are also available through the palette.
+
+Appearance offers themes, light/dark tone (`T`), accent colors, custom backdrops, transparency and motion preferences. These are interface settings, separate from simulation YAML. `--fresh` is useful when recovering an inconvenient saved layout. The three languages apply to the GUI; command-line help and many command-line diagnostics remain English. The GUI embeds the repository's `crates/hive-app/assets/fonts/LXGWWenKai-Regular.ttf` (LXGW WenKai, SIL Open Font License; see `OFL.txt`). The language button cycles **EN → 中文 → УКР → EN**; alternatively start with `--lang en`, `--lang zh`, or `--lang uk` (Ukrainian).
+
+Single-character shortcuts can be Enabled, Require Alt, or Disabled in the interface. Require Alt adds Alt to tool/play/reset/fit and other character shortcuts; comma step-back remains available as a plain shortcut only in Enabled mode because Alt+comma controls the divider. Character shortcuts do not run while typing in a focused text editor. `Ctrl/⌘ K`, `Ctrl/⌘ O`, `Ctrl/⌘ S`, `Ctrl/⌘ Shift+S` and `F1` remain available regardless of the single-key mode. `Ctrl/⌘ O` opens YAML/trajectory; `Ctrl/⌘ S` opens Save YAML; `Ctrl/⌘ Shift+S` saves a full studio screenshot.
+
+### Visuals and linked analytics
+
+Visuals controls particle coloring, colormap, scalar range, range lock/filtering, species visibility, rendering, bonds and scene appearance. A locked range makes successive images comparable; without it a scalar color can change because the displayed range changed. Cluster and order colors require corresponding computed observables. Bonds are geometric render rules; drawing a cylinder does not create a new force or chemical bond.
+
+Analytics includes thermodynamics, speed histograms, RDF, MSD/diffusion, order metrics, clustering, structure factor and slab density. Adjust bin counts, RDF extent, density axis and DBSCAN radius/minimum points to suit the scale. Use explicit compute controls when automatic heavy calculations are limited. Linked plot selections can filter/highlight particles in the viewport; clear the selection/filter before concluding particles disappeared physically.
+
+## Statistics and interpretation
+
+Thermodynamic plots include kinetic/potential/total energy, temperature, mean squared velocity and pressure. The summary records analysis settings, effective configuration and provenance. Statistical cards include sample counts, means, standard deviations/block estimates, drift diagnostics and ensemble-dependent quantities such as heat capacity. Samples from nearby steps are correlated; many samples do not automatically imply many independent observations.
+
+The default equilibration discard is 20% of thermodynamic samples. Increase it only with a physical reason and inspect drift. MSD uses unwrapped motion across periodic boundaries. Diffusion is derived from a late-window linear fit with the dimensional factor; the default skips the first 30% of the time span. Inspect slope, fit quality and anomalous exponent before interpreting a diffusion coefficient. Very short runs, ballistic motion, confinement, changing populations and strong driven motion can make it misleading.
+
+2D order uses ψ4/ψ6, and 3D uses Steinhardt q4/q6. Local and global order answer different questions: differently oriented crystallites can have high local order but low global order. The neighbor cutoff matters. RDF shells and coordination numbers depend on binning and cutoff; structure factor depends on the sampled spatial arrangement. DBSCAN is a geometric grouping with noise labels, not a chemical species detector.
+
+Values use the configuration's simulation units. The program does not infer SI conversions from names such as water or NaCl. Consult [the equations and conventions](../README.md#mathematical-formulation) and [architecture](ARCHITECTURE.md) before using results quantitatively.
+
+## Rewind, trajectories, saves and exports
+
+The live timeline captures snapshots with a default stride of 50 simulation steps and a 256 MiB ring-buffer budget. Old frames are evicted; it is not an unlimited recording of every integration step. Comma steps backward, the timeline seeks recorded frames, and Play in replay mode advances buffered frames at approximately 30 fps. Return/Resume Live restores the live tip. Historical viewing does not append replayed frames to live thermodynamic/MSD history.
+
+Open or drag `.xyz` / `.extxyz` files to replay trajectories. Loaded coordinates do not reconstruct the original complete force field or all stochastic/integrator state. Treat a loaded trajectory as a visualization/analysis source; use the original YAML and provenance for the physical setup. Replay loading is limited to 256 MiB of trajectory data and the in-memory history budget can further limit retained frames.
+
+| Save/export | What it preserves |
+| --- | --- |
+| YAML | Setup and parameter values; dirty editor text takes precedence. |
+| Extended XYZ snapshot | Current coordinates, IDs/species and supported particle properties. Optional cached analysis columns are included after recomputation for the exported coordinates, within the size guard. |
+| Extended XYZ trajectory | Available buffered or loaded frames; not missing/evicted steps. |
+| Thermodynamics CSV | Recorded time series. |
+| Individual analytics CSV | The corresponding computed curve or assignments; compute/refresh first. |
+| JSON summary | Configuration/provenance, current observables and available history statistics. |
+| Analytics bundle | `manifest.json`, `summary.json` and available CSV measurements. Inspect the manifest and warnings for omissions. |
+| Scene PNG | Offscreen particle scene, normally `1920 × 1080` from the GUI Save PNG action. |
+| Studio screenshot | The full interface including panels. |
+| PNG recording | A sequence of scene images, not an encoded video or restart file. |
+
+GUI analytics bundle/JSON export refreshes missing or stale observables subject to size guards, even when Analytics is closed. Individual CSV exports use their currently computed curves. Snapshot observables and history statistics have different time coverage; inspect provenance and sample counts.
+
+PNG recording asks for a directory, starts playback, and captures every second rendered frame, up to 600 accepted frames by default. Encoding uses a bounded queue of six frames; capture skips frames under backpressure. Stopping drains pending writes and reports success or a disk error. Recording pauses with the simulation. Use an empty directory: frame names start at `frame_00000.png` and can overwrite matching previous names. Constant simulation time between recorded images is not guaranteed. For a deterministic time cadence, export XYZ with `run --xyz-every` instead.
+
+## Configuration and parameter paths
+
+Start from a shipped preset and validate the edited copy. Important YAML groups are:
+
+- `simulation`: `count`, `dT`, `size`, `threeDimensions`, `passesPerFrame`, boundary, integrator, thermostat, velocity/force limits and thermostat targets.
+- `particles`: named species with color, radius, mass, charge, distribution and optional spontaneous `convertTo`.
+- `interactions`: pair potentials and external forces. Supported pair families are Lennard-Jones, Morse, simplified Tersoff, Yukawa/Coulomb, WCA, Buckingham, Harmonic, Mie and Gaussian. Stillinger–Weber adds three-body angular interactions. External forces include gravity, electric/magnetic fields, vortex and harmonic trap.
+- `annealing`: named stages with `duration_steps`, `start_target_v2`, `end_target_v2` and `strength`.
+- `reactions`: reactants/products, cutoff, probability and energy barrier.
+- `bond_rules`: pair names, cutoff, cylinder style/color/radius for rendering.
+
+Boundary choices are `periodic`, `softWall`, `reflect`; integrators are `velocityVerlet`, `langevin`, `minimize`; thermostats are `none`, `berendsen`, `langevin`, `noseHoover`. Minimize is energy relaxation rather than thermal real-time dynamics. Do not interpret minimized steps as a physical diffusion trajectory.
+
+Numeric CLI overrides use canonical dotted paths. Examples:
+
+```sh
+./particle-hive-rs run --preset 01_morse_liquids --backend cpu --steps 10 \
+  --set simulation.count=32 --set simulation.dT=0.002 \
+  --set particles.ligand.mass=2 \
+  --set interactions.morse.ligand-monomer.De=8
+```
+
+CLI `--set` is numeric; change string/enum settings such as boundary or thermostat in YAML/the GUI. Quote paths or filenames containing shell-special characters. `!param;min=0.1;max=15.0 2.5` makes a numeric field a live slider with bounds and default 2.5. A slider range is not proof that every combination is stable. See the shipped presets and [README YAML example](../README.md#yaml-configuration-guide-param-annealing-reactions--bonds) for complete configurations.
+
+## Limits and troubleshooting
+
+- Limits in this source include one million particles, 256 species, one MiB YAML input, 200 passes per frame, and GPU spatial-grid capacity checks. Adapter memory/texture/storage limits can fail below these bounds. Validation errors explain invalid sizes, species references and parameter combinations.
+- Automatic periodic heavy analytics is guarded above 12,000 particles. Full export heavy analytics is omitted above 20,000 by default. Missing measurements should be read as unavailable, not as zero. Explicit individual analysis/export behavior can differ from the bundle's guard.
+- No automatic GPU-to-CPU fallback is promised. If the GUI/GPU command cannot create an adapter, update the graphics driver and verify Metal/Vulkan/DX12 availability. Use `run --backend cpu` for numerical work; omit PNG options on GPU-less systems.
+- If the GUI is hidden or panels are awkward, restart with `gui --fresh --layout classic`. Use `F1` and the palette if character shortcuts are disabled or conflict with the current input focus.
+- On a GPU lock/readback failure the studio pauses and reports a fault. Save useful setup data and reset/restart after checking the driver. A failed readback must not be taken as a successful export.
+- If a YAML file fails, run `validate FILE`; check UTF-8 encoding, indentation, force names and species-pair spelling. Files above the YAML size limit are rejected. Warnings still deserve review even when validation succeeds.
+- Exploding energies, capped velocities or unstable patterns call for a smaller timestep, less extreme forces, sensible initialization and thermostat review. Force/velocity caps change the modeled dynamics and can obscure a bad setup.
+- Empty/short histories and omitted large-system measurements cannot support uncertainty or diffusion claims. Increase run duration and inspect equilibration, drift and fit diagnostics.
+- Output paths are relative to the working directory. Use writable destinations and separate directories per run. Existing CLI outputs may be overwritten. A failed export can leave partial files; check the status, manifest and actual file contents.
+- Enable diagnostic logging with `RUST_LOG=info ./particle-hive-rs ...` on macOS/Linux, or `$env:RUST_LOG='info'` before launching from PowerShell. Include the command, YAML, backend, adapter, seed and full error text when reporting a bug.

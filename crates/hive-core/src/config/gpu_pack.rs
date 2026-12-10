@@ -69,7 +69,7 @@ impl SimulationConfig {
             thermo_params: [
                 self.simulation.target_velocity,
                 self.simulation.target_velocity_strength,
-                0.0,
+                self.simulation.min_grid_size * 0.25,
                 100.0,
             ],
             wall_cutoff: [

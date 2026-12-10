@@ -40,3 +40,7 @@ and the way the interface follows a light or dark background come from the readi
 of **Yejian PDF** (<https://github.com/FelixJiashengFu/Yejian-PDF>), MIT License,
 Copyright (c) 2026 Yejian PDF Contributors. The patterns are redrawn as procedural shaders in
 `crates/hive-gpu/src/shaders/background.wgsl`; no images are copied.
+
+## LXGW WenKai
+
+The executable embeds the unmodified Regular face of LXGW WenKai v1.530 by the LXGW WenKai and Klee project authors. Its license is the SIL Open Font License 1.1. The upstream copyright and license text are shipped as `LXGW-WenKai-OFL.txt` in release archives. The upstream TTF has SHA-256 `2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b`. [Font release](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) · [Bundled license](https://github.com/lxgw/LxgwWenKai/blob/v1.530/OFL.txt)

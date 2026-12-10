@@ -37,6 +37,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                     name: match lang {
                         UiLang::Zh => format!("阶段 {idx}"),
                         UiLang::En => format!("Stage {idx}"),
+                        UiLang::Uk => format!("Етап {idx}"),
                     },
                     duration_steps: 500,
                     start_target_v2: state
@@ -95,6 +96,9 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                 ),
                 UiLang::En => format!(
                     "step {current_step}  |  target <v^2> = {target_v2:.3}  |  strength = {strength:.2}"
+                ),
+                UiLang::Uk => format!(
+                    "Крок {current_step}  |  цільове ⟨v²⟩ = {target_v2:.3}  |  інтенсивність = {strength:.2}"
                 ),
             };
             ui.label(
@@ -263,6 +267,13 @@ fn annealing_stage_checkbox_label(lang: UiLang, idx: usize, name: &str) -> Strin
                 format!("Enable annealing stage #{n}")
             } else {
                 format!("Enable annealing stage #{n}: {trimmed}")
+            }
+        }
+        UiLang::Uk => {
+            if trimmed.is_empty() {
+                format!("Увімкнути етап відпалу №{n}")
+            } else {
+                format!("Увімкнути етап відпалу №{n}: {trimmed}")
             }
         }
     }
