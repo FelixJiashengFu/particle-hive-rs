@@ -913,12 +913,21 @@ pub fn show_palette(
 }
 
 /// Builds the rows for the keyboard shortcut sheet according to the active single-key mode.
-pub fn help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'static str)> {
+pub fn help_rows(
+    mode: SingleKeyShortcutMode,
+    lang: UiLang,
+) -> Vec<(String, &'static str, &'static str)> {
     let help_key = match mode {
         SingleKeyShortcutMode::Enabled => "F1  ?".to_string(),
         SingleKeyShortcutMode::RequireAlt => "F1  Alt+?".to_string(),
         SingleKeyShortcutMode::Disabled => "F1".to_string(),
     };
+    let alt = if cfg!(target_os = "macos") {
+        "Option"
+    } else {
+        "Alt"
+    };
+    let left_drag = lang.tr("左键拖动", "Left drag");
     let candidates: Vec<(String, &'static str, &'static str)> = vec![
         (mode.format_hint("Space"), "运行 / 暂停", "Play / pause"),
         (
@@ -1003,14 +1012,41 @@ pub fn help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'st
             "Save studio screenshot",
         ),
         (
-            "LMB / RMB".to_string(),
-            "旋转 / 平移（画刷：施加）",
-            "Orbit / pan (brush: apply)",
+            left_drag.to_string(),
+            "用「视角」在三维环绕、二维平移，用「点选」平移，或施加画刷",
+            "Orbit in 3D or pan in 2D with Orbit, pan with Inspect, or apply a brush",
         ),
         (
-            "Scroll".to_string(),
+            lang.tr("右键拖动", "Right drag").to_string(),
+            "平移，使用三维画刷时环绕",
+            "Pan, or orbit with a 3D brush",
+        ),
+        (
+            lang.tr("中键拖动", "Middle drag").to_string(),
+            "平移相机",
+            "Pan camera",
+        ),
+        (format!("Shift + {left_drag}"), "平移相机", "Pan camera"),
+        (
+            format!("{alt} + {left_drag}"),
+            "上下拖动可拉近或拉远",
+            "Drag up or down to zoom",
+        ),
+        (
+            format!("Shift + {alt} + {left_drag}"),
+            "左右拖动可在屏幕平面内旋转",
+            "Drag left or right to rotate in the screen plane",
+        ),
+        (
+            lang.tr("鼠标滚轮", "Mouse wheel").to_string(),
             "缩放（画刷：半径）",
             "Zoom (brush: radius)",
+        ),
+        (
+            lang.tr("触控板双指手势", "Two-finger trackpad gestures")
+                .to_string(),
+            "滑动可平移，捏合可缩放，扭转可在屏幕平面内旋转",
+            "Slide to pan, pinch to zoom, twist to rotate in the screen plane",
         ),
         (
             "Drop .yml/.xyz".to_string(),
@@ -1057,7 +1093,7 @@ pub fn show_help(
         // Prevent egui's built-in focus navigation from shifting focus before `trap_modal_focus`.
         ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
     }
-    let rows = help_rows(*mode);
+    let rows = help_rows(*mode, lang);
     let disabled_note_h = if *mode == SingleKeyShortcutMode::Disabled {
         24.0
     } else {
@@ -1083,7 +1119,7 @@ pub fn show_help(
         |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(lang.tr("键盘快捷键", "Keyboard shortcuts"))
+                    RichText::new(lang.tr("快捷键与手势", "Shortcuts and gestures"))
                         .size(17.0)
                         .strong()
                         .color(strong()),
@@ -1165,29 +1201,29 @@ mod tests {
 
     #[test]
     fn fuzzy_prefers_word_starts_and_rejects_missing_letters() {
-        assert!(fuzzy_score("wat", "03 · Water Hexagonal Ice (3D)").is_some());
+        assert!(fuzzy_score("oled", "18 · OLED Host–Guest Dispersion (3D)").is_some());
         assert!(fuzzy_score("xyz", "Export Extended XYZ").is_some());
         assert!(fuzzy_score("zzq", "Reset simulation").is_none());
-        let word = fuzzy_score("ice", "Water Hexagonal Ice").unwrap();
-        let scattered = fuzzy_score("ice", "particles in cell grid entries").unwrap();
+        let word = fuzzy_score("ion", "Ion Traps").unwrap();
+        let scattered = fuzzy_score("ion", "simulation options").unwrap();
         assert!(word > scattered);
         assert_eq!(fuzzy_score("   ", "anything"), Some(0));
     }
 
     #[test]
     fn search_finds_presets_in_either_language_and_keeps_everything_for_empty_query() {
-        let preset = &builtin_presets()[2];
+        let preset = hive_core::find_preset("20_oled_emitter_aggregation").unwrap();
         let state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En)
                 .unwrap();
         let all = entries(&state);
         assert_eq!(search(&all, "").len(), all.len());
-        let ice = search(&all, "ice");
+        let emitter = search(&all, "emitter aggregation");
         assert!(
-            matches!(ice.first().map(|e| e.action), Some(StudioAction::SelectPreset(p)) if p.id == preset.id)
+            matches!(emitter.first().map(|e| e.action), Some(StudioAction::SelectPreset(p)) if p.id == preset.id)
         );
         // Chinese title of the same preset, typed while the UI is in English.
-        let zh = search(&all, "冰");
+        let zh = search(&all, "发光体聚集");
         assert!(zh
             .iter()
             .any(|e| matches!(e.action, StudioAction::SelectPreset(p) if p.id == preset.id)));
@@ -1268,17 +1304,17 @@ mod tests {
             "F1"
         );
 
-        let rows_en = help_rows(SingleKeyShortcutMode::Enabled);
+        let rows_en = help_rows(SingleKeyShortcutMode::Enabled, UiLang::En);
         assert!(rows_en.iter().any(|(k, _, _)| k == "Space"));
         assert!(rows_en.iter().any(|(k, _, _)| k == "F1  ?"));
 
-        let rows_alt = help_rows(SingleKeyShortcutMode::RequireAlt);
+        let rows_alt = help_rows(SingleKeyShortcutMode::RequireAlt, UiLang::En);
         assert!(rows_alt.iter().any(|(k, _, _)| k == "Alt+Space"));
         assert!(rows_alt.iter().any(|(k, _, _)| k == "Alt+1 – Alt+8"));
         assert!(rows_alt.iter().any(|(k, _, _)| k == "Alt+[   Alt+]"));
         assert!(rows_alt.iter().any(|(k, _, _)| k == "F1  Alt+?"));
 
-        let rows_dis = help_rows(SingleKeyShortcutMode::Disabled);
+        let rows_dis = help_rows(SingleKeyShortcutMode::Disabled, UiLang::En);
         assert!(!rows_dis.iter().any(|(k, _, _)| k.contains("Space")));
         assert!(!rows_dis.iter().any(|(k, _, _)| k.contains('?')));
         assert!(rows_dis.iter().any(|(k, _, _)| k == "F1"));

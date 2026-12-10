@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use egui::Rect;
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Vec2};
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, GlassCompositor, GlassFrame, GlassShape,
     OffscreenRenderContext, SceneRenderer, VisualOptions,
@@ -91,12 +91,160 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
     }
 }
 
+/// Camera movement and brush sizing from one viewport input event.
+#[derive(Debug, PartialEq)]
+enum ViewportMotion {
+    Pan(Vec2),
+    Orbit(Vec2),
+    Roll(f32),
+    Zoom(f32),
+    ResizeBrush(f32),
+}
+
+impl ViewportMotion {
+    fn from_gesture(event: &Event, viewport_height: f32, brush: bool) -> Option<Self> {
+        match *event {
+            Event::Zoom(magnification) if magnification.is_finite() && magnification > 0.0 => {
+                Some(Self::Zoom(magnification.recip()))
+            }
+            Event::Rotate(radians) if radians.is_finite() => Some(Self::Roll(radians)),
+            Event::MouseWheel {
+                unit,
+                delta,
+                source,
+                modifiers,
+                ..
+            } if delta != Vec2::ZERO => {
+                let precise = match source {
+                    MouseWheelSource::Trackpad | MouseWheelSource::Momentum => true,
+                    MouseWheelSource::Wheel => false,
+                    MouseWheelSource::Unknown => unit == MouseWheelUnit::Point,
+                };
+                let points = delta
+                    * match unit {
+                        MouseWheelUnit::Point => 1.0,
+                        MouseWheelUnit::Line => 40.0,
+                        MouseWheelUnit::Page => viewport_height,
+                    };
+                // Also accept platforms that convey pinch as Ctrl+wheel.
+                if modifiers.ctrl || modifiers.command {
+                    Some(Self::Zoom((-points.y * 0.0022).exp()))
+                } else if precise {
+                    Some(Self::Pan(points))
+                } else if brush {
+                    Some(Self::ResizeBrush((-points.y * 0.002).exp()))
+                } else {
+                    Some(Self::Zoom((-points.y * 0.0022).exp()))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn apply(self, camera: &mut CameraController, state: &mut StudioState, size: Vec2) {
+        match self {
+            Self::Pan(points) => {
+                state.chrome.follow_selected = false;
+                camera
+                    .camera
+                    .pan_screen(points.x / size.x, points.y / size.y, size.x / size.y);
+            }
+            Self::Orbit(points) => {
+                // Orbit axes are world-aligned. Undo the current screen roll so a drag
+                // still turns the model in the direction of the pointer.
+                let (sin, cos) = camera.camera.roll.sin_cos();
+                let dx = cos * points.x + sin * points.y;
+                let dy = cos * points.y - sin * points.x;
+                camera.camera.orbit(-dx * 0.008, dy * 0.008);
+            }
+            Self::Roll(radians) => camera.camera.roll += radians,
+            Self::Zoom(factor) => camera.camera.zoom(factor),
+            Self::ResizeBrush(factor) => {
+                state.tool.brush_radius = (state.tool.brush_radius * factor).clamp(1.0, 200.0);
+                return;
+            }
+        }
+        camera.cancel_glide();
+    }
+}
+
+/// The scene fills the window behind the floating controls. Only the uncovered viewport
+/// owns wheel/pinch/rotate events; scrolling a YAML editor must not also move the camera.
+fn handle_viewport_gestures(
+    response: &egui::Response,
+    camera: &mut CameraController,
+    state: &mut StudioState,
+    size: Vec2,
+) {
+    if response.hovered() {
+        response.ctx.input(|input| {
+            for event in &input.events {
+                if let Some(motion) =
+                    ViewportMotion::from_gesture(event, size.y, state.tool.active_tool.is_brush())
+                {
+                    motion.apply(camera, state, size);
+                }
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CameraDrag {
+    Orbit,
+    Pan,
+    Zoom,
+    Roll,
+}
+
+impl CameraDrag {
+    fn from_modifiers(modifiers: Modifiers) -> Option<Self> {
+        match (modifiers.shift, modifiers.alt) {
+            (true, true) => Some(Self::Roll),
+            (true, false) => Some(Self::Pan),
+            (false, true) => Some(Self::Zoom),
+            (false, false) => None,
+        }
+    }
+
+    fn from_button(
+        button: PointerButton,
+        tool: InteractiveTool,
+        is_3d: bool,
+        primary_override: Option<Self>,
+    ) -> Option<Self> {
+        match button {
+            PointerButton::Primary => primary_override.or(match tool {
+                InteractiveTool::Orbit if is_3d => Some(Self::Orbit),
+                InteractiveTool::Orbit | InteractiveTool::Inspect => Some(Self::Pan),
+                _ => None,
+            }),
+            PointerButton::Secondary if tool.is_brush() && is_3d => Some(Self::Orbit),
+            PointerButton::Secondary | PointerButton::Middle => Some(Self::Pan),
+            _ => None,
+        }
+    }
+
+    fn motion(self, delta: Vec2) -> ViewportMotion {
+        match self {
+            Self::Orbit => ViewportMotion::Orbit(delta),
+            Self::Pan => ViewportMotion::Pan(delta),
+            Self::Zoom => ViewportMotion::Zoom((delta.y * 0.01).exp()),
+            Self::Roll => ViewportMotion::Roll(delta.x * 0.008),
+        }
+    }
+}
+
 /// Owns `egui_wgpu` render state, viewport interaction, visual options, and offscreen PNG export.
 pub struct ViewportController {
     render_state: Option<egui_wgpu::RenderState>,
     /// Of the last frame: the backdrop's patterns are drawn in physical pixels.
     pub pixels_per_point: f32,
     last_spawn_time: Instant,
+    /// Latch camera modifiers at mouse-down so releasing one cannot start painting mid-drag.
+    primary_override: Option<CameraDrag>,
+    /// A button held during a modal must be released before the scene can use it again.
+    suspend_until_release: bool,
 }
 
 impl ViewportController {
@@ -105,6 +253,8 @@ impl ViewportController {
             render_state,
             pixels_per_point,
             last_spawn_time: Instant::now(),
+            primary_override: None,
+            suspend_until_release: false,
         }
     }
 
@@ -198,40 +348,94 @@ impl ViewportController {
         .map_err(|e| anyhow::anyhow!("{e}"))?
     }
 
+    fn input_response(
+        &mut self,
+        ui: &mut egui::Ui,
+        modal_owns_input: bool,
+    ) -> Option<egui::Response> {
+        let suspended = modal_owns_input || self.suspend_until_release;
+        self.suspend_until_release = suspended && ui.input(|i| i.pointer.any_down());
+        if suspended {
+            self.primary_override = None;
+            return None;
+        }
+        Some(ui.allocate_rect(ui.max_rect(), egui::Sense::click_and_drag()))
+    }
+
     /// Viewport interaction (camera, brushes, picking) over the whole window, under the glass.
     pub fn viewport(
         &mut self,
         ui: &mut egui::Ui,
-        rect: Rect,
+        modal_owns_input: bool,
         state: &mut StudioState,
         sim: &GpuSimHandle,
         camera: &mut CameraController,
         analytics: &mut AnalyticsController,
     ) {
-        let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
-        let aspect = (rect.width() / rect.height().max(1.0)).max(1e-3);
+        let rect = ui.max_rect();
+        let (brush_preview, active_brush) = self
+            .input_response(ui, modal_owns_input)
+            .map(|response| self.interact(&response, state, sim, camera, analytics))
+            .unwrap_or_default();
+        if let Err(err) = sim.set_brush(active_brush) {
+            sim.report_lock_error(state, &err);
+        }
+        let glass_layer = glass::take_layer(ui.ctx());
+        let ppp = ui.ctx().pixels_per_point();
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            ScenePaintCallback {
+                sim: sim.clone(),
+                camera: camera.camera,
+                visual: self.build_visual_options(
+                    state,
+                    brush_preview,
+                    analytics.cache.clusters.as_ref(),
+                ),
+                glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
+                pixels_per_point: ppp,
+                frost_taps: state.chrome.glass.frost_taps,
+                surface: state.appearance.backdrop().stops[1],
+            },
+        ));
+    }
+
+    fn interact(
+        &mut self,
+        resp: &egui::Response,
+        state: &mut StudioState,
+        sim: &GpuSimHandle,
+        camera: &mut CameraController,
+        analytics: &mut AnalyticsController,
+    ) -> (Option<BrushPreview>, BrushState) {
+        let rect = resp.rect;
+        let size = rect.size().max(Vec2::splat(1.0));
+        let aspect = size.x / size.y;
+        if let Some(modifiers) = resp.ctx.input(|i| {
+            i.events.iter().rev().find_map(|event| match event {
+                Event::PointerButton {
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(*modifiers),
+                _ => None,
+            })
+        }) {
+            self.primary_override = CameraDrag::from_modifiers(modifiers);
+        }
+
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
 
         let mut brush_preview: Option<BrushPreview> = None;
         let mut active_brush = BrushState::default();
 
+        handle_viewport_gestures(resp, camera, state, size);
         if let Some(hover_pos) = resp.hover_pos() {
             let uv = [
                 ((hover_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
                 ((hover_pos.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0),
             ];
-            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll_y.abs() > 0.01 {
-                if state.tool.active_tool.is_brush() {
-                    let factor = (1.0 - scroll_y * 0.002).clamp(0.75, 1.35);
-                    state.tool.brush_radius = (state.tool.brush_radius * factor).clamp(1.0, 200.0);
-                } else {
-                    camera.cancel_glide();
-                    let zoom_factor = (1.0 - scroll_y * 0.0022).clamp(0.65, 1.45);
-                    camera.camera.zoom(zoom_factor);
-                }
-            }
-
             if state.tool.active_tool.is_brush() {
                 if let Some(hit) = camera.camera.brush_plane_hit(uv, aspect, is_3d) {
                     let gpu_mode = match state.tool.active_tool {
@@ -249,9 +453,10 @@ impl ViewportController {
                         radius: state.tool.brush_radius,
                         strength: state.tool.brush_strength,
                     });
-                    let primary_down = ui.input(|i| i.pointer.primary_down());
-                    if (primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
-                        || resp.clicked()
+                    let primary_down = resp.ctx.input(|i| i.pointer.primary_down());
+                    if self.primary_override.is_none()
+                        && ((primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
+                            || resp.clicked())
                     {
                         if state.tool.active_tool == InteractiveTool::Spawn {
                             if resp.clicked()
@@ -279,45 +484,29 @@ impl ViewportController {
             }
         }
 
-        if let Err(err) = sim.set_brush(active_brush) {
-            sim.report_lock_error(state, &err);
-        }
-
         let drag = resp.drag_delta();
-        if resp.dragged_by(egui::PointerButton::Secondary)
-            || resp.dragged_by(egui::PointerButton::Middle)
-        {
-            camera.cancel_glide();
-            if is_3d
-                && resp.dragged_by(egui::PointerButton::Secondary)
-                && state.tool.active_tool.is_brush()
+        if drag != Vec2::ZERO {
+            if let Some(button) = [
+                PointerButton::Secondary,
+                PointerButton::Middle,
+                PointerButton::Primary,
+            ]
+            .into_iter()
+            .find(|&button| resp.dragged_by(button))
             {
-                camera.camera.orbit(-drag.x * 0.008, drag.y * 0.008);
-            } else {
-                state.chrome.follow_selected = false;
-                camera.camera.pan_screen(
-                    drag.x / rect.width().max(1.0),
-                    drag.y / rect.height().max(1.0),
-                    aspect,
-                );
-            }
-        } else if resp.dragged_by(egui::PointerButton::Primary)
-            && !state.tool.active_tool.is_brush()
-        {
-            camera.cancel_glide();
-            if is_3d && state.tool.active_tool == InteractiveTool::Orbit {
-                camera.camera.orbit(-drag.x * 0.008, drag.y * 0.008);
-            } else {
-                state.chrome.follow_selected = false;
-                camera.camera.pan_screen(
-                    drag.x / rect.width().max(1.0),
-                    drag.y / rect.height().max(1.0),
-                    aspect,
-                );
+                if let Some(mode) = CameraDrag::from_button(
+                    button,
+                    state.tool.active_tool,
+                    is_3d,
+                    self.primary_override,
+                ) {
+                    mode.motion(drag).apply(camera, state, size);
+                }
             }
         }
 
         if resp.clicked()
+            && self.primary_override.is_none()
             && matches!(
                 state.tool.active_tool,
                 InteractiveTool::Orbit | InteractiveTool::Inspect
@@ -346,24 +535,7 @@ impl ViewportController {
             }
         }
 
-        let glass_layer = glass::take_layer(ui.ctx());
-        let ppp = ui.ctx().pixels_per_point();
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-            rect,
-            ScenePaintCallback {
-                sim: sim.clone(),
-                camera: camera.camera,
-                visual: self.build_visual_options(
-                    state,
-                    brush_preview,
-                    analytics.cache.clusters.as_ref(),
-                ),
-                glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
-                pixels_per_point: ppp,
-                frost_taps: state.chrome.glass.frost_taps,
-                surface: state.appearance.backdrop().stops[1],
-            },
-        ));
+        (brush_preview, active_brush)
     }
 }
 
@@ -418,6 +590,177 @@ fn resolve_plot_brush(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wheel(unit: MouseWheelUnit, source: MouseWheelSource, delta: Vec2) -> Event {
+        Event::MouseWheel {
+            unit,
+            delta,
+            source,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn native_gestures_only_move_the_uncovered_viewport() {
+        use crate::ui::i18n::UiLang;
+        use egui::{pos2, vec2, Area, Context, Pos2, RawInput, Rect, Sense};
+
+        let ctx = Context::default();
+        let size = vec2(640.0, 480.0);
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        let mut state = StudioState::from_yaml(
+            hive_core::builtin_presets()[0].yaml,
+            None,
+            None,
+            1,
+            UiLang::En,
+        )
+        .unwrap();
+        state.tool.active_tool = InteractiveTool::Attract;
+        state.chrome.follow_selected = true;
+        let mut camera = CameraController::new([50.0, 50.0, 0.0], false);
+        let mut viewport = ViewportController::new(None, 1.0);
+        let mut frame =
+            |events, modal: bool, camera: &mut CameraController, state: &mut StudioState| {
+                let input = RawInput {
+                    events,
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut accepts_input = false;
+                let mut output = ctx.run_ui(input, |ui| {
+                    Area::new(egui::Id::unique("controls"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(pos2(20.0, 20.0))
+                        .show(ui.ctx(), |panel| {
+                            panel.allocate_exact_size(vec2(200.0, 200.0), Sense::click_and_drag());
+                        });
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        if let Some(response) = viewport.input_response(ui, modal) {
+                            accepts_input = true;
+                            handle_viewport_gestures(&response, camera, state, size);
+                        }
+                    });
+                });
+                output.textures_delta.clear();
+                accepts_input
+            };
+        let covered = Event::PointerMoved(pos2(50.0, 50.0));
+        frame(vec![covered.clone()], false, &mut camera, &mut state);
+        frame(vec![covered.clone()], false, &mut camera, &mut state);
+        let before = camera.camera;
+        let radius = state.tool.brush_radius;
+        let pan = wheel(
+            MouseWheelUnit::Point,
+            MouseWheelSource::Trackpad,
+            vec2(12.0, -7.0),
+        );
+        frame(
+            vec![covered, Event::Zoom(2.0), Event::Rotate(0.3), pan.clone()],
+            false,
+            &mut camera,
+            &mut state,
+        );
+        assert_eq!(camera.camera, before);
+
+        let free = Event::PointerMoved(pos2(400.0, 300.0));
+        let button = |pressed| Event::PointerButton {
+            pos: pos2(400.0, 300.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // The pointer is outside the card. A modal still owns the entire window,
+        // including a held drag and release after it closes.
+        assert!(!frame(
+            vec![
+                free.clone(),
+                button(true),
+                Event::Zoom(2.0),
+                Event::Rotate(0.3),
+                pan.clone()
+            ],
+            true,
+            &mut camera,
+            &mut state
+        ));
+        assert!(!frame(
+            vec![Event::PointerMoved(pos2(425.0, 300.0))],
+            false,
+            &mut camera,
+            &mut state
+        ));
+        assert!(!frame(vec![button(false)], false, &mut camera, &mut state));
+        assert_eq!(camera.camera, before);
+
+        frame(vec![free.clone()], false, &mut camera, &mut state);
+        frame(
+            vec![free, Event::Zoom(2.0), Event::Rotate(0.3), pan],
+            false,
+            &mut camera,
+            &mut state,
+        );
+        let mut expected = before;
+        expected.zoom(0.5);
+        expected.roll = 0.3;
+        expected.pan_screen(12.0 / size.x, -7.0 / size.y, size.x / size.y);
+        assert_eq!(camera.camera, expected);
+        assert!(!state.chrome.follow_selected);
+        assert_eq!(state.tool.brush_radius, radius);
+    }
+
+    #[test]
+    fn wheel_and_drag_keep_brush_and_camera_controls_distinct() {
+        let scroll = egui::vec2(0.0, 1.0);
+        let wheel_tick = wheel(MouseWheelUnit::Line, MouseWheelSource::Unknown, scroll);
+        assert!(
+            matches!(ViewportMotion::from_gesture(&wheel_tick, 500.0, true), Some(ViewportMotion::ResizeBrush(f)) if f < 1.0)
+        );
+        assert!(
+            matches!(ViewportMotion::from_gesture(&wheel_tick, 500.0, false), Some(ViewportMotion::Zoom(f)) if f < 1.0)
+        );
+        assert_eq!(
+            ViewportMotion::from_gesture(
+                &wheel(MouseWheelUnit::Point, MouseWheelSource::Unknown, scroll),
+                500.0,
+                false
+            ),
+            Some(ViewportMotion::Pan(scroll))
+        );
+
+        let primary = PointerButton::Primary;
+        let orbit = InteractiveTool::Orbit;
+        let brush = InteractiveTool::Spawn;
+        assert_eq!(
+            CameraDrag::from_button(primary, orbit, true, None),
+            Some(CameraDrag::Orbit)
+        );
+        assert_eq!(
+            CameraDrag::from_button(primary, orbit, false, None),
+            Some(CameraDrag::Pan)
+        );
+        assert_eq!(CameraDrag::from_button(primary, brush, true, None), None);
+        assert_eq!(
+            CameraDrag::from_button(PointerButton::Secondary, brush, true, None),
+            Some(CameraDrag::Orbit)
+        );
+        assert_eq!(
+            CameraDrag::from_button(PointerButton::Middle, brush, true, None),
+            Some(CameraDrag::Pan)
+        );
+        for (modifiers, mode) in [
+            (Modifiers::SHIFT, CameraDrag::Pan),
+            (Modifiers::ALT, CameraDrag::Zoom),
+            (Modifiers::SHIFT | Modifiers::ALT, CameraDrag::Roll),
+        ] {
+            let drag = CameraDrag::from_modifiers(modifiers);
+            assert_eq!(
+                CameraDrag::from_button(primary, brush, false, drag),
+                Some(mode)
+            );
+        }
+    }
 
     #[test]
     fn resolve_plot_brush_maps_cluster_sizes_to_contiguous_cid_range() {

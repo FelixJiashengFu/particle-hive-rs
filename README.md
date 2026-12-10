@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.5.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
 
 ## How particles order and disperse
 
@@ -18,7 +18,7 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 | 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](presets/13_colloid_demixing.yml) |
 | 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](presets/14_argon_film.yml) |
 
-**v0.4.1 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md)
+**v0.5.0 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md)
 
 <details>
 <summary>Show all four three-frame sequences</summary>
@@ -55,15 +55,15 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 17 YAML presets, the bilingual user guide and license notices. [Release v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1)
+Download the archive for your platform. Each package contains the executable, 17 YAML presets, the bilingual user guide and license notices. [Release v0.5.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0)
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.4.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.5.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.5.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.5.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.5.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -71,15 +71,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.4.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.4.1-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.5.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.5.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf particle-hive-rs-v0.4.1-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.4.1-macos-aarch64
+tar -xzf particle-hive-rs-v0.5.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.5.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -156,17 +156,27 @@ flowchart LR
 
 </details>
 
-### High-Resolution Physics Renders (`1440×900`, RTX 2080)
+### OLED film morphology
 
-| A–B Selective Dimers (2D, `800 steps`) | Five-site water-inspired scene (`1500 steps`) |
-| :---: | :---: |
-| ![A-B Dimers](docs/assets/ab_dimers.png) | ![Water Hexagonal Ice](docs/assets/water_ice.png) |
-| Strong short-range A–B Morse bond + wide A–A/B–B steric shield forming discrete AB dimers (`02_ab_dimers.yml`) | Five species (O, H1, H2, L1, L2) interacting through Morse potentials during annealing (`03_water_hexagonal_ice.yml`) |
+Search **OLED** in the Studio Presets panel for three reduced-unit bead models. Each particle represents a material component. The outputs describe spatial organization and contacts. Predicting light output or device efficiency requires electronic and optical models.
 
-| Colloidal Rocksalt → Striped (2D, `1500 steps`) | Ionic NaCl Crystal Self-Assembly (3D, `1500 steps`) |
-| :---: | :---: |
-| ![Rocksalt to Striped](docs/assets/rocksalt_striped.png) | ![Ionic NaCl Crystal](docs/assets/ionic_nacl.png) |
-| Scene inspired by Pretti et al. (2019) for studying square and striped ordering (`04_rocksalt_striped.yml`) | Charged Na⁺/Cl⁻ ions with WCA hard cores and screened Yukawa electrostatics crystallizing under PBC (`07_ionic_nacl_crystal.yml`) |
+| 18 · Host–guest emissive layer | 19 · Transport-layer interface | 20 · Emitter aggregation |
+| :---: | :---: | :---: |
+| ![Host and guest beads in the emissive-layer model](docs/assets/oled_host_guest.webp) | ![Two transport materials across the prepared interface](docs/assets/oled_bilayer_interface.webp) | ![Emitter contacts in the host matrix](docs/assets/oled_emitter_aggregation.webp) |
+| Examine the distribution of dilute guests in a host matrix. [YAML](presets/18_oled_host_guest.yml) | Start from a mixture and drive the two species toward opposite sides of a confined film to form an interface. [YAML](presets/19_oled_bilayer_interface.yml) | Vary the attraction between emitters and compare their nearest-neighbor contacts. [YAML](presets/20_oled_emitter_aggregation.yml) |
+
+All three images show step 2,000 on an Apple M2 GPU with seed 42. Colors identify the bead species. Lines in preset 20 mark emitter pairs within 1.5 reduced length units. Experimental context for guest aggregation is available in [Role of Guest Materials in the Lower Stability of Solution-Coated versus Vacuum-Deposited Phosphorescent OLEDs](https://pubmed.ncbi.nlm.nih.gov/35119829/).
+
+In a paired CPU run at seed 42, the mean ETL minus HTL position along y after 2,400 steps was 4.53 reduced length units with the preparation forces and 0.12 with both forces set to zero. Allow the initially random configurations to relax before sampling.
+
+<details>
+<summary>Ionic NaCl crystal from preset 07</summary>
+
+![Ionic NaCl crystal from preset 07](docs/assets/ionic_nacl.png)
+
+[Preset 07](presets/07_ionic_nacl_crystal.yml), 1,500 steps on the RTX 2080.
+
+</details>
 
 ---
 
@@ -477,7 +487,9 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - `Ctrl/⌘ K` command palette — fuzzy search over presets, tools, colour modes and actions, in the active interface language.
 - `F` fit the camera into the space the panels leave free · `A` auto-rotate (turntable) · `G` follow the selected particle · `[` / `]` hide or show the workbench / inspector · `T` light or dark panels.
 - `Ctrl/⌘ O` open YAML · `Ctrl/⌘ S` save YAML · `Ctrl/⌘ Shift S` save a screenshot of the whole studio, glass included.
-- **3D viewport**: left-drag orbits, right/middle-drag pans, the wheel zooms; with a brush tool active the wheel sets the brush radius and right-drag orbits. Camera presets glide instead of jumping.
+- **Trackpad:** two-finger slide pans, pinch zooms and twist rotates in the screen plane on supported devices. Select Orbit and click-drag to orbit a 3D model.
+- **Mouse:** middle-drag or Shift+left-drag pans. Alt/Option+left-drag up or down zooms. Shift+Alt/Option+left-drag sideways rotates in the screen plane. The wheel zooms, or adjusts the radius of an active brush. Right-drag pans, or orbits with a 3D brush.
+- **YAML editor:** Clear empties the draft for pasting. Revert restores the active configuration. Apply a valid draft to reload the simulation.
 - **Panels** dock to any edge or float: drag the grip on their top edge (double-click it to float or re-dock, right-click for a menu), drag the divider between two panels on one edge, resize from the edge facing the scene, flick one toward an edge to put it away and pull its peek tab to bring it back. The ▦ button holds ready-made arrangements and the tool rail's side. Layout, theme, colours and glass settings are remembered between sessions (`--fresh` ignores them).
 - **Themes**: the ◐ button opens *Appearance* — 30 themes on swatch cards, filtered by group, eight accents, light/dark panels, texture and glow strength, a custom three-stop backdrop with any of 13 patterns, and the glass settings.
 - **Recording**: the ● button in the dock writes a PNG frame sequence of the scene to a folder you pick; turn it into a video with `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4`.
@@ -494,11 +506,11 @@ particle-hive-rs presets
 particle-hive-rs validate presets/*.yml custom.yml
 
 # Run headless simulation and export Extended XYZ (OVITO), thermo CSV, summary JSON, and PNG
-particle-hive-rs run presets/03_water_hexagonal_ice.yml \
+particle-hive-rs run presets/18_oled_host_guest.yml \
   --steps 1500 --backend gpu --seed 42 \
-  --out-xyz water.xyz --xyz-every 100 \
+  --out-xyz oled.xyz --xyz-every 100 \
   --out-csv thermo.csv --out-json summary.json \
-  --render-png water.png --width 1440 --height 900
+  --render-png oled.png --width 1440 --height 900
 
 # Render a high-res PNG with custom coloring mode & colormap
 particle-hive-rs render --preset 07_ionic_nacl_crystal \
@@ -524,9 +536,6 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | ID | Dim | Default $`N`$ | Physics & Highlights |
 | --- | :---: | ---: | --- |
 | `01_morse_liquids` | 2D | 2,048 | Ligand–monomer Morse liquid mixing with `!param` sliders & dynamic bonds |
-| `02_ab_dimers` | 2D | 512 | Selective discrete A–B diatomic molecules via steric-shielded Morse attraction |
-| `03_water_hexagonal_ice` | 3D | 500 | Five mobile site types coupled by Morse interactions for an illustrative annealing run. |
-| `04_rocksalt_striped` | 2D | 512 | A 2D colloidal mixture for tracking square and sixfold order. |
 | `05_tersoff_covalent` | 2D | 800 | Bond-order simplified Tersoff covalent network with live $`\beta, n, A, B`$ sliders |
 | `06_stillinger_weber_3d` | 3D | 512 | True 3-body angular Stillinger–Weber 3D tetrahedral network assembly |
 | `07_ionic_nacl_crystal` | 3D | 512 | Charged Na⁺/Cl⁻ screened Yukawa + WCA ionic crystal self-assembly |
@@ -540,10 +549,11 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [15_electrolyte_dilute](presets/15_electrolyte_dilute.yml) | 3D | 512 | Measure anion and solvent neighbors around cations at the lower salt fraction. |
 | [16_electrolyte_concentrated](presets/16_electrolyte_concentrated.yml) | 3D | 512 | Repeat the electrolyte experiment at higher salt fraction in the same box and thermal bath. |
 | [17_dynamic_ion_traps](presets/17_dynamic_ion_traps.yml) | 2D | 96 | Vary binding strength and compare tracer contacts with mobile sites and finite-lag displacement. |
+| [18_oled_host_guest](presets/18_oled_host_guest.yml) | 3D | 216 | Tune host–guest affinity and inspect the neighbors of the 16 guest beads. |
+| [19_oled_bilayer_interface](presets/19_oled_bilayer_interface.yml) | 3D | 240 | Prepare an interface between 120 HTL and 120 ETL beads using opposite forces along y. |
+| [20_oled_emitter_aggregation](presets/20_oled_emitter_aggregation.yml) | 2D | 256 | Vary emitter–emitter attraction at a fixed 25% emitter number fraction. |
 
 ---
-
-Preset `03` has independently mobile species and Morse interactions. The original TIP5P model specifies rigid, nonpolarizable five-site molecules. Identifying an ice phase or transition temperature requires structural measurements across equilibrated runs. [Mahoney & Jorgensen (2000)](https://doi.org/10.1063/1.481505)
 
 ## YAML Configuration Guide (`!param`, Annealing, Reactions & Bonds)
 
@@ -620,7 +630,7 @@ bond_rules:
 - *GPU readback failures panicked* (e.g. after a lost device); they are now logged, and growing the particle buffer for a spawn is skipped instead of losing every particle.
 - *Initial overlaps:* the initializer rejected overlaps using only the new particle's radius, so a small particle could spawn inside a large one placed before it; it now uses the larger of the two radii (regression test `hive-core/tests/init_overlap.rs`). Same seeds therefore give different starting configurations than v0.2.
 - *Per-frame GPU stalls:* selecting a particle made the renderer read the whole particle buffer back every frame to draw the selection ring; the halo is now drawn by the sphere shader on the GPU, trail snapshots are re-read only when the step changes, and the inspector polls at 20 Hz instead of every frame.
-- *Thermo plot ruined by the first sample:* random starts of presets such as `03_water_hexagonal_ice` begin around 10²⁰ in potential energy, flattening every later point; the plot now ignores such start-up spikes (toggleable).
+- *Thermo plot ruined by the first sample:* overlapping particles in a random starting configuration can produce a large potential-energy spike, flattening every later point; the plot now ignores such start-up spikes (toggleable).
 - *Inspector order parameter:* it was looked up by snapshot index in metrics computed on an older snapshot, which is wrong once particles are spawned; it is now looked up by `orig_id`.
 - *Colour legend:* it always read `min (0.0) / max (1.0)`; it now shows the live range (or the species for *Type*).
 - *Reset:* the velocity histogram and order parameters are refreshed on reset, so a paused reset no longer shows stale distributions.

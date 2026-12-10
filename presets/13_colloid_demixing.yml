@@ -1,5 +1,5 @@
 name: "Binary colloid: mixing to same-species domains (2D)"
-description: "Preset-04-inspired illustrative binary colloid. Like species attract via Morse; unlike species are WCA-repulsive. Not a rocksalt-to-striped reproduction."
+description: "Illustrative binary colloid with Morse attraction within each species and WCA repulsion between species."
 simulation:
   count: 512
   minGridSize: 8.0

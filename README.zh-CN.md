@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-[English](README.md) · **简体中文** · [下载 v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+[English](README.md) · **简体中文** · [下载 v0.5.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
 
 ## 粒子怎样成序，又怎样散开？
 
@@ -18,7 +18,7 @@
 | 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](presets/13_colloid_demixing.yml) |
 | 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](presets/14_argon_film.yml) |
 
-**v0.4.1 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md)
+**v0.5.0 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md)
 
 <details>
 <summary>展开四组实验的三帧图</summary>
@@ -55,15 +55,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ## ⬇️ Release 下载与快速启动
 
-下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、中英文使用说明书及许可声明。[v0.4.1 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1)
+下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、中英文使用说明书及许可声明。[v0.5.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0)
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.4.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.5.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.5.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.5.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.5.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/SHA256SUMS.txt) |
 
 在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
 
@@ -71,15 +71,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.4.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.4.1-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.5.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.5.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
-tar -xzf particle-hive-rs-v0.4.1-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.4.1-macos-aarch64
+tar -xzf particle-hive-rs-v0.5.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.5.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -119,7 +119,7 @@ flowchart LR
 
 ![particle-hive-rs 中文液态玻璃工作室](docs/assets/studio_gui_zh.png)
 
-*仿真画面铺满整个窗口；顶部 Dock、工具栏、面板、相机胶囊与状态栏都以磨砂玻璃悬浮其上，折射并映出下方与周围的粒子（`02_ab_dimers`，`--lang zh`，右侧为分析页的统计摘要：块平均误差、漂移检验与热容）。本节截图在 Mesa 软件光栅器（`llvmpipe`）上录制，因此帧率读数只有个位数；实际帧率取决于设备、场景和每帧模拟步数。*
+*仿真画面铺满整个窗口；顶部 Dock、工具栏、面板、相机胶囊与状态栏都以磨砂玻璃悬浮其上，折射并映出下方与周围的粒子（`--lang zh`，右侧为分析页的统计摘要：块平均误差、漂移检验与热容）。本节截图在 Mesa 软件光栅器（`llvmpipe`）上录制，因此帧率读数只有个位数；实际帧率取决于设备、场景和每帧模拟步数。*
 
 #### 30 款主题，浅色深色皆可
 
@@ -156,17 +156,27 @@ flowchart LR
 
 </details>
 
-### 自组装与相变高清渲染（`1440×900`，RTX 2080）
+### OLED 薄膜形貌
 
-| A–B 选择性二聚体 (2D, `800 steps`) | 五类位点水模型场景 (`1500 steps`) |
-| :---: | :---: |
-| ![A-B Dimers](docs/assets/ab_dimers.png) | ![Water Hexagonal Ice](docs/assets/water_ice.png) |
-| 强短程 A–B 莫尔斯成键 + 宽程同种空间位阻屏蔽，自发形成离散 A–B 双原子分子 (`02_ab_dimers.yml`) | O、H1、H2、L1、L2 五类位点以 Morse 势相互作用，图示退火中的一个构型 (`03_water_hexagonal_ice.yml`) |
+在工作室的预设面板搜索 **OLED**，可找到三个采用约化单位的粗粒化模型。每个粒子代表一种材料组分，模拟输出可用于观察空间分布和近邻接触。亮度和器件效率需要电子与光学模型另行计算。
 
-| 胶体岩石盐 → 条纹六方相变 (2D, `1500 steps`) | NaCl 离子晶体自组装 (3D, `1500 steps`) |
-| :---: | :---: |
-| ![Rocksalt to Striped](docs/assets/rocksalt_striped.png) | ![Ionic NaCl Crystal](docs/assets/ionic_nacl.png) |
-| 参考 Pretti 等人（2019）的二维胶体模型，用于观察方形排列和条纹有序化 (`04_rocksalt_striped.yml`) | Na⁺/Cl⁻ WCA 硬核 + 屏蔽 Yukawa 静电相互作用在周期盒中自发结晶 (`07_ionic_nacl_crystal.yml`) |
+| 18 · 主体与客体发光层 | 19 · 传输层界面 | 20 · 发光体聚集 |
+| :---: | :---: | :---: |
+| ![发光层主体与客体粒子的分布](docs/assets/oled_host_guest.webp) | ![形成界面后的两种传输材料](docs/assets/oled_bilayer_interface.webp) | ![主体材料中发光体的近邻接触](docs/assets/oled_emitter_aggregation.webp) |
+| 观察稀释的客体在主体基质中的分布。[YAML](presets/18_oled_host_guest.yml) | 从混合态出发，对两类粒子施加方向相反的制备力，观察它们在受限薄膜中分层。[YAML](presets/19_oled_bilayer_interface.yml) | 调节发光体之间的吸引强度，比较近邻接触。[YAML](presets/20_oled_emitter_aggregation.yml) |
+
+三图均取自 Apple M2 GPU 上种子为 42 的第 2,000 步。颜色区分粒子种类，预设 20 中的线表示相距小于 1.5 个约化长度单位的发光体。关于真实薄膜中的客体聚集，可参阅[磷光 OLED 客体材料实验](https://pubmed.ncbi.nlm.nih.gov/35119829/)。
+
+用 CPU 和相同种子 42 推进 2,400 步，预设 19 中 ETL 与 HTL 的平均 y 坐标之差为 4.53 个约化长度单位。把两个制备力都设为零，对照值为 0.12。采样前请先让随机初始构型弛豫。
+
+<details>
+<summary>预设 07 的 NaCl 离子晶体</summary>
+
+![预设 07 的 NaCl 离子晶体](docs/assets/ionic_nacl.png)
+
+[预设 07](presets/07_ionic_nacl_crystal.yml)，RTX 2080 上推进 1,500 步。
+
+</details>
 
 ---
 
@@ -477,7 +487,9 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - `Ctrl/⌘ K` 命令面板——中英文模糊搜索预设、工具、着色模式与各项操作。
 - `F` 将相机取景到面板之间的空白区域 · `A` 自动旋转（转台） · `G` 相机跟随选中粒子 · `[` / `]` 隐藏或显示工作台 / 检视器 · `T` 切换浅色 / 深色面板。
 - `Ctrl/⌘ O` 打开 YAML · `Ctrl/⌘ S` 保存 YAML · `Ctrl/⌘ Shift S` 保存含玻璃界面的整窗截图。
-- **3D 视口**：左键拖拽旋转，右键/中键平移，滚轮缩放；画刷工具下滚轮调节画刷半径、右键旋转视角。相机预设视角平滑过渡。
+- **触控板**：在支持原生手势的设备上，双指滑动平移、捏合缩放、扭转可在屏幕平面内旋转。选「视角」后按下并拖动，可从不同角度查看三维模型。
+- **鼠标**：中键拖动或 Shift 加左键拖动平移；Alt（Mac 上为 Option）加左键上下拖动缩放；Shift 和 Alt 加左键左右拖动可在屏幕平面内旋转。滚轮缩放，使用笔刷时调整半径。右键拖动平移，使用三维笔刷时改为环绕。
+- **YAML 编辑器**：「清空」清除草稿，方便粘贴新配置；「还原」找回当前配置。点击「热重载」可应用有效草稿。
 - **面板**可停靠到任意边缘或悬浮：拖动顶端把手（双击在悬浮与停靠间切换，右键弹出菜单），拖动同侧两面板间的分隔条，从朝向场景的一边调整大小，把面板甩向边缘即收起、拉动边缘小标签即展开。顶栏 ▦ 按钮提供预设布局与工具栏位置。布局、主题、颜色与玻璃设置在会话之间自动保存（`--fresh` 忽略）。
 - **主题**：顶栏 ◐ 按钮打开“外观”页——30 款主题色卡（可按分组筛选）、8 种强调色、浅色 / 深色面板、纹理与柔光强度、可自定义三段渐变与 13 种图案的背景，以及玻璃参数。
 - **录制**：点击 Dock 中的 ● 按钮，将场景 PNG 帧序列写入所选文件夹；可用 `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4` 合成视频。
@@ -494,11 +506,11 @@ particle-hive-rs presets
 particle-hive-rs validate presets/*.yml custom.yml
 
 # 无头运行并导出 Extended XYZ (OVITO)、热力学 CSV、汇总 JSON 与最终 PNG
-particle-hive-rs run presets/03_water_hexagonal_ice.yml \
+particle-hive-rs run presets/18_oled_host_guest.yml \
   --steps 1500 --backend gpu --seed 42 \
-  --out-xyz water.xyz --xyz-every 100 \
+  --out-xyz oled.xyz --xyz-every 100 \
   --out-csv thermo.csv --out-json summary.json \
-  --render-png water.png --width 1440 --height 900
+  --render-png oled.png --width 1440 --height 900
 
 # 渲染高分辨率 PNG（支持自定义着色模式与科学色表）
 particle-hive-rs render --preset 07_ionic_nacl_crystal \
@@ -523,9 +535,6 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | ID | 维度 | 默认 $`N`$ | 物理机制与亮点 |
 | --- | :---: | ---: | --- |
 | `01_morse_liquids` | 2D | 2,048 | 配体–单体双组分 Morse 液体混合 + `!param` 实时滑块 + 成键渲染 |
-| `02_ab_dimers` | 2D | 512 | 短程强 A–B Morse 成键 + 宽程同种位阻屏蔽，形成离散 A–B 二聚体 |
-| `03_water_hexagonal_ice` | 3D | 500 | 五类自由位点通过 Morse 势作用，研究退火时的局部有序化。 |
-| `04_rocksalt_striped` | 2D | 512 | 二维胶体混合物，可跟踪方形和六重对称序参量。 |
 | `05_tersoff_covalent` | 2D | 800 | 键序简化 Tersoff 共价网络，支持 $`\beta, n, A, B`$ 实时调参 |
 | `06_stillinger_weber_3d` | 3D | 512 | 真三体角势 Stillinger–Weber 驱动 3D 四面体网络自组装 |
 | `07_ionic_nacl_crystal` | 3D | 512 | Na⁺/Cl⁻ 离子 WCA 硬核 + 屏蔽 Yukawa 静电结晶 + 发光键 |
@@ -539,10 +548,11 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [15_electrolyte_dilute](presets/15_electrolyte_dilute.yml) | 3D | 512 | 在较低盐占比下测量阳离子周围的阴离子及溶剂近邻数。 |
 | [16_electrolyte_concentrated](presets/16_electrolyte_concentrated.yml) | 3D | 512 | 保持盒子和热浴不变，提高盐占比后重复同一配位实验。 |
 | [17_dynamic_ion_traps](presets/17_dynamic_ion_traps.yml) | 2D | 96 | 改变结合强度，比较示踪离子与可动位点的接触比例和给定时间间隔内的位移。 |
+| [18_oled_host_guest](presets/18_oled_host_guest.yml) | 3D | 216 | 调节主体与客体之间的亲和力，观察 16 个客体周围的近邻。 |
+| [19_oled_bilayer_interface](presets/19_oled_bilayer_interface.yml) | 3D | 240 | 用沿 y 方向的反向制备力，让 120 个 HTL 粒子和 120 个 ETL 粒子形成界面。 |
+| [20_oled_emitter_aggregation](presets/20_oled_emitter_aggregation.yml) | 2D | 256 | 保持发光体粒子数占比为 25%，比较不同吸引强度下的发光体接触。 |
 
 ---
-
-预设 `03` 中每类位点独立运动，配置使用 Morse 相互作用。经典 TIP5P 使用刚性、非极化五位点分子。单幅渲染图无法确定冰相或相变温度。 [Mahoney & Jorgensen (2000)](https://doi.org/10.1063/1.481505)
 
 ## YAML 配置指南（`!param`、退火、反应与成键）
 
@@ -620,7 +630,7 @@ bond_rules:
 - *GPU 回读失败会直接崩溃*（例如设备丢失后）；现在记录日志，生成粒子时若扩容回读失败则跳过，而不是丢失全部粒子。
 - *初始重叠：* 初始化器的防重叠检查只用了新粒子自身的半径，小粒子可能生成在先前放置的大粒子内部；现改用两者中较大的半径（回归测试 `hive-core/tests/init_overlap.rs`）。因此相同随机种子得到的初始构型与 v0.2 不同。
 - *逐帧 GPU 阻塞：* 选中粒子后，渲染器为画选中圆环每帧回读整个粒子缓冲；现在光环由球体着色器在 GPU 上直接绘制，轨迹快照仅在步数变化时回读，检视卡片以 20 Hz 轮询而非每帧回读。
-- *热力学曲线被首个样本压扁：* `03_water_hexagonal_ice` 等预设的随机初始构型势能约为 10²⁰，导致之后的曲线全被压平；现在纵轴忽略此类启动尖峰（可关闭）。
+- *热力学曲线被首个样本压扁：* 随机初始构型中的粒子重叠可能产生很大的势能尖峰，导致之后的曲线全被压平；现在纵轴忽略此类启动尖峰（可关闭）。
 - *检视卡片序参量：* 之前按快照下标查询旧快照上计算的序参量，生成新粒子后会错位；现改为按 `orig_id` 查询。
 - *色标图例：* 之前始终显示 `min (0.0) / max (1.0)`；现显示实时数据范围（“物种类型”模式下显示物种列表）。
 - *重置：* 重置时同步刷新速率直方图与序参量，暂停状态下重置不再显示过期分布。

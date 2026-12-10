@@ -81,6 +81,7 @@ fn validation_status_summary(
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
 pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
     let mut action = YamlAction::None;
+    let mut focus_editor = false;
     let lang = state.chrome.lang;
 
     section_header(
@@ -116,6 +117,21 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     );
                 }
             }
+        }
+        if ui
+            .add_enabled(
+                !state.yaml.text.is_empty(),
+                egui::Button::new(lang.tr("清空", "Clear")),
+            )
+            .on_hover_text(lang.tr(
+                "清空编辑框中的 YAML 草稿",
+                "Clear the YAML draft in the editor",
+            ))
+            .clicked()
+        {
+            state.yaml.text.clear();
+            state.revalidate_yaml_buffer();
+            focus_editor = true;
         }
         if ui
             .add_enabled(state.yaml.dirty, egui::Button::new(lang.tr("还原", "Revert")))
@@ -263,6 +279,9 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     .desired_width(f32::INFINITY)
                     .desired_rows(26),
             );
+            if focus_editor {
+                resp.request_focus();
+            }
             if resp.changed() {
                 state.revalidate_yaml_buffer();
             }
@@ -275,6 +294,69 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
 mod tests {
     use super::*;
     use hive_core::{builtin_presets, ValidationMessage};
+
+    #[test]
+    fn clear_button_empties_only_the_draft_and_accepts_a_paste() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let active = serialize_yaml_config(&state.sim.effective_config).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let frame = |state: &mut StudioState, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                assert_eq!(show_yaml_tab(ui, state), YamlAction::None);
+            });
+            output.textures_delta.clear();
+            output
+        };
+        let tree = frame(&mut state, vec![])
+            .platform_output
+            .accesskit_update
+            .unwrap();
+        let clear = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Clear"))
+            .unwrap();
+        let bounds = clear.1.bounds().unwrap();
+        let center = egui::pos2(
+            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+        );
+        for pressed in [true, false] {
+            frame(
+                &mut state,
+                vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(state.yaml.text.is_empty());
+        assert!(state.yaml.dirty);
+        assert!(!state.yaml_can_apply());
+        assert_eq!(
+            serialize_yaml_config(&state.sim.effective_config).unwrap(),
+            active
+        );
+
+        frame(
+            &mut state,
+            vec![egui::Event::Paste(preset.yaml.to_string())],
+        );
+        assert_eq!(state.yaml.text, preset.yaml);
+        assert!(state.yaml_can_apply());
+    }
 
     #[test]
     fn yaml_validation_banner_emits_accesskit_status_and_alert() {

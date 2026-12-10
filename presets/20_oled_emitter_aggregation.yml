@@ -1,0 +1,37 @@
+name: "OLED | Emitter aggregation in a model film (2D)"
+description: "A planar host film with 25% emitter beads by number. Vary the emitter–emitter attraction at fixed loading and compare emitter contact clusters."
+# Neutral isotropic beads in reduced units. WCA maintains excluded volume at De = 0.
+# Use emitter–emitter distances < 1.5 for the contact graph (periodic minimum image).
+# The displayed lines indicate neighbours within that cutoff; they are not chemical bonds.
+simulation:
+  count: 256
+  threeDimensions: false
+  size: { width: 24.0, height: 24.0, depth: 1.0 }
+  boundary: periodic
+  minGridSize: 3.0
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.2
+  initTemperature: 0.45
+  targetVelocity: 0.90
+  maxVelocity: 12
+  maxForce: 500
+  passesPerFrame: 30
+particles:
+  Host:    { color: "8092ab", radius: 0.48, mass: 1.0, distribution: 192 }
+  Emitter: { color: "ec58ad", radius: 0.58, mass: 1.0, distribution: 64 }
+interactions:
+  wca:
+    Host-Host:       { sigma: 0.92, epsilon: 0.8 }
+    Host-Emitter:    { sigma: 0.94, epsilon: 0.8 }
+    Emitter-Emitter: { sigma: 0.96, epsilon: 0.8 }
+  morse:
+    Host-Host:    { De: 0.40, a: 2.8, re: 1.15 }
+    Host-Emitter: { De: 0.25, a: 2.8, re: 1.18 }
+    Emitter-Emitter:
+      De: !param;min=0;max=5 3.0
+      a: 3.2
+      re: 1.20
+bond_rules:
+  - { pair: "Emitter-Emitter", cutoff: 1.5, style: glow, color: "#fb93ce", radius: 0.055 }

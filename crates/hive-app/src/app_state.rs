@@ -1137,9 +1137,10 @@ mod tests {
 
     #[test]
     fn carrying_the_interface_keeps_widths_and_toasts_but_not_bonds() {
-        let a = &builtin_presets()[2]; // water: has bond rules
-        let b = &builtin_presets()[9]; // benchmark: none
+        let a = hive_core::find_preset("07_ionic_nacl_crystal").unwrap();
+        let b = hive_core::find_preset("10_benchmark_100k").unwrap();
         let mut old = StudioState::from_yaml(a.yaml, None, None, 1, UiLang::En).unwrap();
+        assert!(old.visuals.show_bonds);
         old.chrome.panels.workbench.width = 300.0;
         old.appearance.theme_id = "linen".into();
         old.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;

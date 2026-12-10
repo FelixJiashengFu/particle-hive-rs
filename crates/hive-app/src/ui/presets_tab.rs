@@ -92,6 +92,9 @@ fn build_search_text(preset: &PresetInfo, force_summary: &str) -> String {
     ) {
         text.push_str(" battery batteries electrolyte lithium 电池 电解液 锂离子 батарея батареї акумулятор електроліт");
     }
+    if preset.id.contains("_oled_") {
+        text.push_str(" organic light-emitting diode organic semiconductor 有机发光二极管 有机半导体 органічний світлодіод");
+    }
     text.to_lowercase()
 }
 
@@ -340,6 +343,26 @@ mod tests {
                 ]
             );
         }
+        for query in [
+            "OLED",
+            "organic light-emitting diode",
+            "有机发光二极管",
+            "органічний світлодіод",
+        ] {
+            let ids: Vec<_> = cache
+                .iter()
+                .filter(|meta| matches_query(meta, &query_terms(query)))
+                .map(|meta| meta.preset.id)
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    "18_oled_host_guest",
+                    "19_oled_bilayer_interface",
+                    "20_oled_emitter_aggregation"
+                ]
+            );
+        }
         let ids: Vec<_> = cache
             .iter()
             .filter(|meta| matches_query(meta, &query_terms("17 lithium")))
@@ -352,10 +375,9 @@ mod tests {
     fn search_exposes_last_preset_as_a_focusable_localized_card() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        ctx.data_mut(|d| {
-            d.insert_temp(egui::Id::unique("builtin_preset_search"), "17".to_string())
-        });
         let preset = builtin_presets().last().unwrap();
+        let query = preset.id.to_string();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("builtin_preset_search"), query.clone()));
         let mut out = ctx.run_ui(Default::default(), |ui| {
             show_presets_tab(ui, UiLang::Uk, Some(preset.id));
         });
@@ -376,7 +398,7 @@ mod tests {
         next.textures_delta.clear();
         assert_eq!(
             ctx.data_mut(|data| data.get_temp::<String>(egui::Id::unique("builtin_preset_search"))),
-            Some("17".to_string())
+            Some(query)
         );
     }
 

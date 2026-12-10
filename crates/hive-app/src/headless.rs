@@ -488,7 +488,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
     let loaded = load_config_source(
         args.config.as_deref(),
         args.preset.as_deref(),
-        "03_water_hexagonal_ice",
+        "18_oled_host_guest",
     )?;
     let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
     let cfg = loaded.config.apply_overrides(&overrides);

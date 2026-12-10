@@ -125,7 +125,7 @@ jobs:
             png="$RUNNER_TEMP/studio-$lang.png"
             log="$RUNNER_TEMP/studio-$lang.log"
             timeout 120s xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/particle-hive-rs gui \
-              --fresh --lang "$lang" --preset 02_ab_dimers --ui-demo appearance \
+              --fresh --lang "$lang" --preset 18_oled_host_guest --ui-demo appearance \
               --exit-after-frames 8 --screenshot "$png" 2>&1 | tee "$log"
             grep -F "Saved GUI screenshot" "$log"
             test -s "$png"
