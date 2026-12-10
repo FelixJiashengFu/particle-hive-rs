@@ -26,6 +26,8 @@ pub struct Camera3D {
     pub target: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    /// Clockwise rotation of the scene about the viewing axis, in radians.
+    pub roll: f32,
     pub distance: f32,
     pub fov_y_rad: f32,
     pub orthographic: bool,
@@ -40,6 +42,7 @@ impl Default for Camera3D {
             target: Vec3::new(80.0, 80.0, 0.0),
             yaw: 0.0,
             pitch: 0.0,
+            roll: 0.0,
             distance,
             fov_y_rad,
             orthographic: false,
@@ -89,6 +92,7 @@ impl Camera3D {
 
     /// Applies one of the standard camera presets (`Iso`, `TopXY`, `FrontXZ`, `SideYZ`, `AutoFit`).
     pub fn apply_preset(&mut self, preset: CameraPreset, box_size: [f32; 3], is_3d: bool) {
+        self.roll = 0.0;
         match preset {
             CameraPreset::Iso => {
                 self.yaw = 0.65;
@@ -152,17 +156,15 @@ impl Camera3D {
     /// Interpolates between two cameras (`t` in 0..=1), turning the shorter way round.
     pub fn lerp(a: &Self, b: &Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
-        let tau = std::f32::consts::TAU;
-        let mut dyaw = (b.yaw - a.yaw) % tau;
-        if dyaw > std::f32::consts::PI {
-            dyaw -= tau;
-        } else if dyaw < -std::f32::consts::PI {
-            dyaw += tau;
-        }
+        let mix_angle = |start: f32, end: f32| {
+            let delta = end - start;
+            start + delta.sin().atan2(delta.cos()) * t
+        };
         let mix = |x: f32, y: f32| x + (y - x) * t;
         Self {
             target: a.target.lerp(b.target, t),
-            yaw: a.yaw + dyaw * t,
+            yaw: mix_angle(a.yaw, b.yaw),
+            roll: mix_angle(a.roll, b.roll),
             pitch: mix(a.pitch, b.pitch),
             // Zoom feels even when the distance moves geometrically.
             distance: (a.distance.max(1e-3).ln()
@@ -221,7 +223,13 @@ impl Camera3D {
         let view_dir = -from_target;
         let right = Vec3::new(cy, 0.0, -sy).normalize();
         let up = right.cross(view_dir).normalize();
-        (view_dir, right, up, eye)
+        let (sin, cos) = self.roll.sin_cos();
+        (
+            view_dir,
+            right * cos + up * sin,
+            up * cos - right * sin,
+            eye,
+        )
     }
 
     pub fn clip_planes(&self) -> (f32, f32) {
@@ -503,6 +511,23 @@ mod tests {
     }
 
     #[test]
+    fn clockwise_twist_keeps_a_2d_scene_flat_and_brush_hits_aligned() {
+        let mut cam = Camera3D::for_box([80.0, 80.0, 0.0], false);
+        let (view, right, _, eye) = cam.basis();
+        let original = cam;
+        cam.roll = std::f32::consts::FRAC_PI_2;
+        let (turned_view, _, up, turned_eye) = cam.basis();
+        assert_eq!(turned_view, view);
+        assert_eq!(turned_eye, eye);
+        assert!((up + right).length() < 1e-5);
+        let before = original.brush_plane_hit([0.75, 0.5], 1.0, false).unwrap();
+        let after = cam.brush_plane_hit([0.5, 0.75], 1.0, false).unwrap();
+        assert!((Vec3::from(before) - Vec3::from(after)).length() < 1e-4);
+        cam.apply_preset(CameraPreset::AutoFit, [80.0, 80.0, 0.0], false);
+        assert_eq!(cam.roll, 0.0);
+    }
+
+    #[test]
     fn perspective_depth_range_is_zero_to_one() {
         let cam = Camera3D::default();
         let proj = cam.proj_matrix(16.0 / 9.0);
@@ -518,6 +543,7 @@ mod tests {
         for ortho in [false, true] {
             let mut cam = Camera3D::for_box([80.0, 80.0, 80.0], true);
             cam.orthographic = ortho;
+            cam.roll = 0.8;
             let aspect = 1.6;
             let uv = [0.73, 0.29];
             let ray = cam.screen_ray(uv, aspect);

@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.5.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
 
 ## How particles order and disperse
 
@@ -18,7 +18,7 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 | 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](presets/13_colloid_demixing.yml) |
 | 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](presets/14_argon_film.yml) |
 
-**v0.4.1 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md)
+**v0.5.0 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md)
 
 <details>
 <summary>Show all four three-frame sequences</summary>
@@ -55,15 +55,15 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 17 YAML presets, the bilingual user guide and license notices. [Release v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1)
+Download the archive for your platform. Each package contains the executable, 17 YAML presets, the bilingual user guide and license notices. [Release v0.5.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0)
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.4.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.5.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.5.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.5.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.5.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -71,15 +71,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.4.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.4.1-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.5.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.5.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf particle-hive-rs-v0.4.1-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.4.1-macos-aarch64
+tar -xzf particle-hive-rs-v0.5.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.5.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -477,7 +477,9 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - `Ctrl/⌘ K` command palette — fuzzy search over presets, tools, colour modes and actions, in the active interface language.
 - `F` fit the camera into the space the panels leave free · `A` auto-rotate (turntable) · `G` follow the selected particle · `[` / `]` hide or show the workbench / inspector · `T` light or dark panels.
 - `Ctrl/⌘ O` open YAML · `Ctrl/⌘ S` save YAML · `Ctrl/⌘ Shift S` save a screenshot of the whole studio, glass included.
-- **3D viewport**: left-drag orbits, right/middle-drag pans, the wheel zooms; with a brush tool active the wheel sets the brush radius and right-drag orbits. Camera presets glide instead of jumping.
+- **Trackpad:** two-finger slide pans, pinch zooms and twist rotates in the screen plane on supported devices. Select Orbit and click-drag to orbit a 3D model.
+- **Mouse:** middle-drag or Shift+left-drag pans. Alt/Option+left-drag up or down zooms. Shift+Alt/Option+left-drag sideways rotates in the screen plane. The wheel zooms, or adjusts the radius of an active brush. Right-drag pans, or orbits with a 3D brush.
+- **YAML editor:** Clear empties the draft for pasting. Revert restores the active configuration. Apply a valid draft to reload the simulation.
 - **Panels** dock to any edge or float: drag the grip on their top edge (double-click it to float or re-dock, right-click for a menu), drag the divider between two panels on one edge, resize from the edge facing the scene, flick one toward an edge to put it away and pull its peek tab to bring it back. The ▦ button holds ready-made arrangements and the tool rail's side. Layout, theme, colours and glass settings are remembered between sessions (`--fresh` ignores them).
 - **Themes**: the ◐ button opens *Appearance* — 30 themes on swatch cards, filtered by group, eight accents, light/dark panels, texture and glow strength, a custom three-stop backdrop with any of 13 patterns, and the glass settings.
 - **Recording**: the ● button in the dock writes a PNG frame sequence of the scene to a folder you pick; turn it into a video with `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4`.

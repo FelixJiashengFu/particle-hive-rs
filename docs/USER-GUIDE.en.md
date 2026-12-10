@@ -1,4 +1,4 @@
-# Particle HIVE v0.4.1 user guide
+# Particle HIVE v0.5.0 user guide
 
 This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
@@ -206,7 +206,7 @@ Pause/play with Space or the transport button. `.` advances one simulation step;
 
 Live Parameters exposes simulation controls and numeric force/species parameters. Fields declared with YAML `!param` tags receive their configured slider range. Timestep, velocity and force caps affect physics, whereas camera settings and coloring affect display. Some structural changes require a rebuild. Read validation messages and status toasts after applying a change.
 
-In YAML, edit the source and explicitly apply/reload it. Invalid YAML should be corrected before it can replace the simulation. Saving a dirty editor saves that editor text, including unapplied edits; otherwise Save YAML serializes the effective setup including active overrides. YAML saves configuration, not a restart checkpoint containing positions, random-generator state or complete thermostat state.
+Use **Clear** in the YAML tab to empty the draft and paste a new configuration. **Revert** restores the active YAML. The simulation keeps running with its current configuration until you apply a valid draft. Saving a dirty editor saves that editor text, including unapplied edits; otherwise Save YAML serializes the effective setup including active overrides. YAML saves configuration, not a restart checkpoint containing positions, random-generator state or complete thermostat state.
 
 Annealing stages set a target velocity-squared schedule over simulation steps. Use the Annealing tab to enable and inspect it. Time in the schedule follows simulated steps, not rendering or recording frame count. Thermostatted and annealed runs are not NVE energy-conservation experiments.
 
@@ -223,7 +223,9 @@ Annealing stages set a target velocity-squared schedule over simulation steps. U
 | `7` | Freeze brush. |
 | `8` | Spawn particles of the selected species. |
 
-Hold the primary button over the scene to apply a brush; the brush uses a camera-facing interaction plane in 3D. Scroll adjusts brush radius while a brush is selected, and zooms otherwise. Secondary/middle dragging orbits in 3D and pans in 2D. Spawn is rate-limited while held. Paused force brushes take effect when stepping; spawn changes the particle collection directly.
+Over the scene on a Mac trackpad, slide two fingers to pan, pinch to zoom and twist to rotate the view in its plane. Click and drag with Orbit selected to orbit a 3D scene. Native gesture availability on other devices depends on the driver.
+
+With a mouse, drag the middle button or Shift+left to pan. Drag Alt/Option+left vertically to zoom, or Shift+Alt/Option+left horizontally to rotate in the view plane. The wheel zooms. Right-drag pans except with a 3D brush, where it orbits. With a brush selected, the wheel changes its radius and the unmodified primary button applies the brush. Spawn is rate-limited while held. Paused force brushes take effect when stepping; spawn changes the particle collection directly.
 
 `F` fits the scene, `O` toggles orthographic projection, `+/-` zoom, arrow keys orbit in 3D or pan in 2D, and Shift+arrows pan. Camera view buttons/palette provide isometric, XY, XZ and YZ views. `A` toggles auto-rotation; `N`/Shift+N cycle selected particles; `G` toggles following the selected particle.
 

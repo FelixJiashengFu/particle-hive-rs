@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-[English](README.md) · **简体中文** · [下载 v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+[English](README.md) · **简体中文** · [下载 v0.5.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
 
 ## 粒子怎样成序，又怎样散开？
 
@@ -18,7 +18,7 @@
 | 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](presets/13_colloid_demixing.yml) |
 | 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](presets/14_argon_film.yml) |
 
-**v0.4.1 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md)
+**v0.5.0 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md)
 
 <details>
 <summary>展开四组实验的三帧图</summary>
@@ -55,15 +55,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ## ⬇️ Release 下载与快速启动
 
-下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、中英文使用说明书及许可声明。[v0.4.1 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1)
+下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、中英文使用说明书及许可声明。[v0.5.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.0)
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.4.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.5.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.5.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.5.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.5.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/particle-hive-rs-v0.5.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.0/SHA256SUMS.txt) |
 
 在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
 
@@ -71,15 +71,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.4.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.4.1-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.5.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.5.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
-tar -xzf particle-hive-rs-v0.4.1-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.4.1-macos-aarch64
+tar -xzf particle-hive-rs-v0.5.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.5.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -477,7 +477,9 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - `Ctrl/⌘ K` 命令面板——中英文模糊搜索预设、工具、着色模式与各项操作。
 - `F` 将相机取景到面板之间的空白区域 · `A` 自动旋转（转台） · `G` 相机跟随选中粒子 · `[` / `]` 隐藏或显示工作台 / 检视器 · `T` 切换浅色 / 深色面板。
 - `Ctrl/⌘ O` 打开 YAML · `Ctrl/⌘ S` 保存 YAML · `Ctrl/⌘ Shift S` 保存含玻璃界面的整窗截图。
-- **3D 视口**：左键拖拽旋转，右键/中键平移，滚轮缩放；画刷工具下滚轮调节画刷半径、右键旋转视角。相机预设视角平滑过渡。
+- **触控板**：在支持原生手势的设备上，双指滑动平移、捏合缩放、扭转可在屏幕平面内旋转。选「视角」后按下并拖动，可从不同角度查看三维模型。
+- **鼠标**：中键拖动或 Shift 加左键拖动平移；Alt（Mac 上为 Option）加左键上下拖动缩放；Shift 和 Alt 加左键左右拖动可在屏幕平面内旋转。滚轮缩放，使用笔刷时调整半径。右键拖动平移，使用三维笔刷时改为环绕。
+- **YAML 编辑器**：「清空」清除草稿，方便粘贴新配置；「还原」找回当前配置。点击「热重载」可应用有效草稿。
 - **面板**可停靠到任意边缘或悬浮：拖动顶端把手（双击在悬浮与停靠间切换，右键弹出菜单），拖动同侧两面板间的分隔条，从朝向场景的一边调整大小，把面板甩向边缘即收起、拉动边缘小标签即展开。顶栏 ▦ 按钮提供预设布局与工具栏位置。布局、主题、颜色与玻璃设置在会话之间自动保存（`--fresh` 忽略）。
 - **主题**：顶栏 ◐ 按钮打开“外观”页——30 款主题色卡（可按分组筛选）、8 种强调色、浅色 / 深色面板、纹理与柔光强度、可自定义三段渐变与 13 种图案的背景，以及玻璃参数。
 - **录制**：点击 Dock 中的 ● 按钮，将场景 PNG 帧序列写入所选文件夹；可用 `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4` 合成视频。

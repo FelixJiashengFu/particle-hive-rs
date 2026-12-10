@@ -737,8 +737,8 @@ pub fn show_tool_rail(
                 }
                 ui.label(
                     RichText::new(lang.tr(
-                        "滚轮调节半径 · 右键旋转/平移",
-                        "Scroll: radius · RMB: orbit/pan",
+                        "鼠标滚轮调半径 · 触控板双指滑动平移",
+                        "Wheel: brush radius · Two-finger slide: pan",
                     ))
                     .size(11.0)
                     .color(text_muted()),
