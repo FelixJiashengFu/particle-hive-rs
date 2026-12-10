@@ -105,6 +105,7 @@ jobs:
             libxcb-render0-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
+            libxkbcommon-x11-0 \
             mesa-vulkan-drivers \
             vulkan-tools \
             xvfb xauth

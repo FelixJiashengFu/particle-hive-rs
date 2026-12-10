@@ -18,7 +18,7 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download a prebuilt archive from [**GitHub Releases (v0.4.0)**](https://github.com/FelixJiashengFu/particle-rust/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
+Download the archive for your platform. Each package contains the executable, ten YAML presets, the bilingual user guide and license notices. [Release v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0)
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
@@ -28,7 +28,9 @@ Download a prebuilt archive from [**GitHub Releases (v0.4.0)**](https://github.c
 | **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.4.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-linux-x86_64.tar.gz) |
 | **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/SHA256SUMS.txt) |
 
-**Unzip & Launch:**
+On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
+
+**Unzip and launch**
 
 ```powershell
 # Windows (PowerShell)
@@ -365,7 +367,7 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r)\,dr, \qquad S_{\text{2D}}(q) = 1 + 2\pi\rho\int_0^{R} r\,[g(r)-1]\,J_0(qr)\,w(r)\,dr
 ```
 
-- **Density profiles**: slab number densities per species along $`x`$, $`y`$ or $`z`$, and a segregation index (0 for a perfect mix, 1 for complete separation) from how far each slab's composition strays from the global one. Global $`\psi_6`$ / $`q_6`$ is also plotted over time, which tracks changes in orientational order during annealing. All of it lands in the summary JSON under `statistics`.
+- **Density profiles**: slab number densities per species along $`x`$, $`y`$ or $`z`$, and a segregation index (0 for a perfect mix, 1 for complete separation) from how far each slab's composition strays from the global one. Global $`\psi_6`$ / $`q_6`$ is also plotted over time, which tracks changes in orientational order during annealing. The JSON fields `density_profile` and `order_history` summarize these measurements. Add `--include-curves` to export the sampled values under `curves`.
 - **Universal DBSCAN Clustering** ([clustering.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/clustering.rs)): MIC spatial-grid DBSCAN supporting `species_filter: None` (all species) or specific species, returning cluster IDs ordered descending by size (`0` = largest cluster, `-1` = noise) and cluster size histograms.
 
 ---
@@ -378,7 +380,7 @@ S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r
 - **Linux Desktop Dependencies (Ubuntu/Debian)**:
   ```bash
   sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-    pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+    pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
     libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
   ```
 

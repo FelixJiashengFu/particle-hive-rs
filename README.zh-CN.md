@@ -18,7 +18,7 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ## ⬇️ Release 下载与快速启动
 
-可直接从 [**GitHub Releases (v0.4.0)**](https://github.com/FelixJiashengFu/particle-rust/releases/latest) 下载预编译压缩包——每个包均已包含 `particle-hive-rs` 可执行文件、全部 10 个精选 `presets/*.yml` 预设、说明文档与 `LICENSE` 协议。
+下载对应平台的压缩包即可获得可执行文件、全部 10 个 YAML 预设、中英文使用说明书及许可声明。[v0.4.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0)
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
@@ -28,7 +28,9 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 | **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.4.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-linux-x86_64.tar.gz) |
 | **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/SHA256SUMS.txt) |
 
-**解压即运行：**
+在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
+
+**解压与启动**
 
 ```powershell
 # Windows (PowerShell)
@@ -365,7 +367,7 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r)\,dr, \qquad S_{\text{2D}}(q) = 1 + 2\pi\rho\int_0^{R} r\,[g(r)-1]\,J_0(qr)\,w(r)\,dr
 ```
 
-- **密度剖面**：沿 $`x`$ / $`y`$ / $`z`$ 分层统计各物种数密度，并给出分离度（0 为均匀混合，1 为完全分相）。全局 $`\psi_6`$ / $`q_6`$ 随时间的曲线可一眼看出退火中的结晶过程。以上结果均写入汇总 JSON 的 `statistics` 字段。
+- **密度剖面**：沿 $`x`$ / $`y`$ / $`z`$ 分层统计各物种数密度，并给出分离度（0 为均匀混合，1 为完全分相）。全局 $`\psi_6`$ / $`q_6`$ 的时间序列可用于跟踪退火过程中取向有序度的变化。汇总 JSON 中的 `density_profile` 和 `order_history` 分别记录密度剖面和有序度摘要。添加 `--include-curves` 可在 `curves` 中导出采样值。
 - **通用 DBSCAN 聚类**（[clustering.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/clustering.rs)）：MIC 空间网格加速的 DBSCAN，支持 `species_filter: None`（全物种）或指定物种，返回按簇大小降序编号（`0` 为最大簇，`-1` 为噪声）以及簇尺寸直方图。
 
 ---
@@ -378,7 +380,7 @@ S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r
 - **Linux 桌面编译依赖（Ubuntu / Debian）**：
   ```bash
   sudo apt-get update && sudo apt-get install -y --no-install-recommends \
-    pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev \
+    pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 \
     libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
   ```
 

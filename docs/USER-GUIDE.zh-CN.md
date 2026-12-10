@@ -16,7 +16,12 @@ cargo build --release -p hive-app
 cargo test --workspace
 ```
 
-Debian/Ubuntu 的原生 GUI 构建还需要 `pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`。GPU 集成测试需要可用的图形适配器；Mesa Vulkan 软件驱动可用于功能检查，但运行速度会明显下降。
+Debian/Ubuntu 的原生 GUI 构建还需要 `pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`。GPU 集成测试需要可用的图形适配器；Mesa Vulkan 软件驱动可用于功能检查，但运行速度会明显下降。 精简 Ubuntu X11 运行环境还需要 `libxkbcommon-x11-0`（原生窗口启动测试已确认）：
+
+```sh
+sudo apt-get update
+sudo apt-get install -y libxkbcommon-x11-0
+```
 
 ## 第一次完整操作
 
@@ -172,7 +177,7 @@ Debian/Ubuntu 的原生 GUI 构建还需要 `pkg-config libfontconfig1-dev libwa
 | --- | --- |
 | `01_morse_liquids` | 二维 Morse 液体与双物种混合。 |
 | `02_ab_dimers` | 二维选择性 A–B 二聚体。 |
-| `03_water_hexagonal_ice` | 三维五位点 TIP5P 风格水与退火。 |
+| `03_water_hexagonal_ice` | 五类自由位点通过 Morse 势相互作用，在退火中观察局部有序化。 |
 | `04_rocksalt_striped` | 二维胶体方形／条纹有序结构。 |
 | `05_tersoff_covalent` | 二维简化 Tersoff 配位网络。 |
 | `06_stillinger_weber_3d` | 三维带角度的四面体相互作用。 |

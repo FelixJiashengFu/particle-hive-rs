@@ -1,6 +1,6 @@
 # Particle HIVE v0.4.0 user guide
 
-This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use ` .\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
+This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
 ## Install and start
 
@@ -16,7 +16,12 @@ cargo build --release -p hive-app
 cargo test --workspace
 ```
 
-On Debian/Ubuntu the native GUI build also needs `pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`. GPU integration tests require a usable adapter; Mesa Vulkan software drivers can be used for functional checks, with substantially lower throughput.
+On Debian/Ubuntu the native GUI build also needs `pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`. GPU integration tests require a usable adapter; Mesa Vulkan software drivers can be used for functional checks, with substantially lower throughput. A minimal Ubuntu X11 runtime additionally needs `libxkbcommon-x11-0` (confirmed by a native-window launch test):
+
+```sh
+sudo apt-get update
+sudo apt-get install -y libxkbcommon-x11-0
+```
 
 ## First working session
 
@@ -40,7 +45,7 @@ This short run checks the workflow; it is too short for equilibrium or phase con
 
 ## Command reference
 
-`--help` and `--version` work at the top level. Each subcommand also has `--help`. No subcommand launches the GUI. A YAML filename without a subcommand also launches the GUI. Built-in preset queries accept an ID, its short name, numeric prefix, or substring; use complete IDs in scripts because substring matching selects the first match. If both a file and a preset are given, the file takes precedence.
+`--help` and `--version` work at the top level. Each subcommand also has `--help`. Running the executable without a subcommand launches the GUI. A YAML filename without a subcommand also launches the GUI. Built-in preset queries accept an ID, its short name, numeric prefix, or substring; use complete IDs in scripts because substring matching selects the first match. If both a file and a preset are given, the file takes precedence.
 
 ### `gui [FILE_YML]`
 
@@ -171,7 +176,7 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | --- | --- |
 | `01_morse_liquids` | 2D Morse liquid and two-species mixing. |
 | `02_ab_dimers` | 2D selective A–B dimer formation. |
-| `03_water_hexagonal_ice` | 3D five-site TIP5P-style water with annealing. |
+| `03_water_hexagonal_ice` | Five independently mobile site species coupled by Morse potentials during annealing. |
 | `04_rocksalt_striped` | 2D colloidal square/striped ordering. |
 | `05_tersoff_covalent` | 2D simplified Tersoff coordination network. |
 | `06_stillinger_weber_3d` | 3D angular tetrahedral interactions. |
