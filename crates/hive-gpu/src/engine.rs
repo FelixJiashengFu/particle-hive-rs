@@ -204,6 +204,7 @@ impl GpuSimulation {
         };
 
         sim.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        sim.refresh_snapshot_stats();
         Ok(sim)
     }
 
@@ -296,6 +297,7 @@ impl GpuSimulation {
         self.local_count_fresh = false;
 
         self.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        self.refresh_snapshot_stats();
         Ok(())
     }
 
@@ -480,6 +482,18 @@ impl GpuSimulation {
         cpass.dispatch_workgroups(1, 1, 1);
     }
 
+    fn refresh_snapshot_stats(&self) {
+        if self.particle_count == 0 {
+            return;
+        }
+        // Snapshots carry velocity and potential energy, but no pair virials. Discard
+        // any virials left over from the previous state before reducing the upload.
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(&self.buffers.virial, 0, None);
+        self.encode_reduce_stats(&mut encoder, 0);
+        self.queue.submit(Some(encoder.finish()));
+    }
+
     fn initialize_forces(&mut self) {
         if self.particle_count == 0 {
             self.queue.write_buffer(
@@ -593,8 +607,12 @@ impl GpuSimulation {
                 let dyn_off = i * (stride as u32);
                 let cur_step = self.step_count + i as u64;
                 let final_substep = is_final_substep(remaining, chunk, i);
-                let stats_schedule =
-                    substep_stats_schedule(need_thermostat, need_thermostat_stats, final_substep);
+                let reaction_step = can_mutate_species && (cur_step + 1).is_multiple_of(conv_rate);
+                let stats_schedule = substep_stats_schedule(
+                    need_thermostat,
+                    need_thermostat_stats,
+                    final_substep && !reaction_step,
+                );
 
                 // 1. Half-step / drift / BAOAB / Minimize
                 {
@@ -665,7 +683,7 @@ impl GpuSimulation {
                 }
 
                 // 7. Chemical reactions every `conversion_rate` steps
-                if can_mutate_species && (cur_step + 1).is_multiple_of(conv_rate) {
+                if reaction_step {
                     encoder.copy_buffer_to_buffer(
                         &self.buffers.particles_a,
                         0,
@@ -687,6 +705,29 @@ impl GpuSimulation {
                     if self.has_convert_to {
                         cpass.set_pipeline(&self.pipelines.apply_convert_to);
                         cpass.dispatch_workgroups(part_wg, 1, 1);
+                    }
+                    drop(cpass);
+                    // The grid order still matches the unchanged positions. Refresh the
+                    // sorted force input with the new species and inverse masses.
+                    encoder.copy_buffer_to_buffer(
+                        &self.buffers.particles_a,
+                        0,
+                        &self.buffers.particles_b,
+                        0,
+                        p_bytes,
+                    );
+                    {
+                        let mut refresh =
+                            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                                label: Some("refresh_product_forces"),
+                                timestamp_writes: None,
+                            });
+                        refresh.set_pipeline(&self.pipelines.compute_forces_only);
+                        refresh.set_bind_group(0, &self.buffers.bg_forces, &[dyn_off]);
+                        refresh.dispatch_workgroups_indirect(&self.buffers.reaction_claims, 0);
+                    }
+                    if final_substep {
+                        self.encode_reduce_stats(&mut encoder, dyn_off);
                     }
                 }
             }
@@ -711,12 +752,16 @@ impl GpuSimulation {
     }
 
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        if self.overrides == *overrides {
+            return;
+        }
         let Ok(effective) = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
         else {
             log::warn!("Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides");
             return;
         };
         let effective = effective.into_inner();
+        let refresh_forces = self.effective_config.force_parameters_differ(&effective);
         let (_, cells) = effective.effective_grid();
         let total_cells = cells[0].saturating_mul(cells[1]).saturating_mul(cells[2]);
         // Resize the grid scan first: if the device cannot take the new cell count, the
@@ -755,10 +800,13 @@ impl GpuSimulation {
             self.queue
                 .write_buffer(&self.buffers.reactions, 0, bytemuck::cast_slice(&reactions));
         }
-        let u = self.build_step_uniforms(self.step_count);
-        self.queue
-            .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
-        self.local_count_fresh = false;
+        if refresh_forces {
+            self.initialize_forces();
+        } else {
+            let u = self.build_step_uniforms(self.step_count);
+            self.queue
+                .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
+        }
     }
 
     pub fn set_brush(&mut self, brush: BrushState) {

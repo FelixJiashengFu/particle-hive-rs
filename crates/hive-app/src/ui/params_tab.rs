@@ -43,6 +43,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
             let badge_txt = match lang {
                 UiLang::Zh => format!("已修改 {count} 项"),
                 UiLang::En => format!("{count} modified"),
+                UiLang::Uk => format!("Змінено: {count}"),
             };
             pill_badge(ui, &badge_txt, amber(), amber_dim());
         } else {
@@ -98,6 +99,7 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                             let def_txt = match lang {
                                 UiLang::Zh => format!("默认 {:.3}", spec.default),
                                 UiLang::En => format!("def {:.3}", spec.default),
+                                UiLang::Uk => format!("тип. {:.3}", spec.default),
                             };
                             ui.label(
                                 RichText::new(def_txt)

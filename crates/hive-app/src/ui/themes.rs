@@ -8,6 +8,7 @@
 
 use std::cell::Cell;
 
+use crate::ui::i18n::UiLang;
 use egui::Color32;
 use hive_gpu::{BackdropPattern, BackdropStyle};
 use serde::{Deserialize, Serialize};
@@ -31,18 +32,13 @@ impl ThemeGroup {
         Self::Atmosphere,
     ];
 
-    pub fn label(self, zh: bool) -> &'static str {
-        match (self, zh) {
-            (Self::Studio, true) => "工作室",
-            (Self::Studio, false) => "Studio",
-            (Self::Solid, true) => "素色",
-            (Self::Solid, false) => "Solid",
-            (Self::Gradient, true) => "渐变",
-            (Self::Gradient, false) => "Gradient",
-            (Self::Texture, true) => "纹理",
-            (Self::Texture, false) => "Texture",
-            (Self::Atmosphere, true) => "氛围",
-            (Self::Atmosphere, false) => "Ambient",
+    pub fn label(self, lang: UiLang) -> &'static str {
+        match self {
+            Self::Studio => lang.tr("工作室", "Studio"),
+            Self::Solid => lang.tr("素色", "Solid"),
+            Self::Gradient => lang.tr("渐变", "Gradient"),
+            Self::Texture => lang.tr("纹理", "Texture"),
+            Self::Atmosphere => lang.tr("氛围", "Ambient"),
         }
     }
 }
@@ -75,24 +71,16 @@ impl Accent {
         Self::Graphite,
     ];
 
-    pub fn label(self, zh: bool) -> &'static str {
-        match (self, zh) {
-            (Self::Auto, true) => "跟随主题",
-            (Self::Auto, false) => "Theme",
-            (Self::Blue, true) => "冰蓝",
-            (Self::Blue, false) => "Glass blue",
-            (Self::Vermilion, true) => "朱砂",
-            (Self::Vermilion, false) => "Vermilion",
-            (Self::Jade, true) => "翡翠",
-            (Self::Jade, false) => "Jade",
-            (Self::Amber, true) => "琥珀",
-            (Self::Amber, false) => "Amber",
-            (Self::Violet, true) => "紫晶",
-            (Self::Violet, false) => "Violet",
-            (Self::Rose, true) => "海棠",
-            (Self::Rose, false) => "Rose",
-            (Self::Graphite, true) => "石墨",
-            (Self::Graphite, false) => "Graphite",
+    pub fn label(self, lang: UiLang) -> &'static str {
+        match self {
+            Self::Auto => lang.tr("跟随主题", "Theme"),
+            Self::Blue => lang.tr("冰蓝", "Glass blue"),
+            Self::Vermilion => lang.tr("朱砂", "Vermilion"),
+            Self::Jade => lang.tr("翡翠", "Jade"),
+            Self::Amber => lang.tr("琥珀", "Amber"),
+            Self::Violet => lang.tr("紫晶", "Violet"),
+            Self::Rose => lang.tr("海棠", "Rose"),
+            Self::Graphite => lang.tr("石墨", "Graphite"),
         }
     }
 

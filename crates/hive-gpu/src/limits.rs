@@ -306,7 +306,7 @@ impl GpuLimitsValidator {
         self.validate_storage_buffer("order_params", f_bytes.max(64))?;
         self.validate_storage_buffer("cluster_upload", f_bytes.max(64))?;
         self.validate_storage_buffer("virial", f_bytes.max(64))?;
-        self.validate_storage_buffer("reaction_claims", f_bytes.max(64))?;
+        self.validate_storage_buffer("reaction_claims", (12 + f_bytes).max(64))?;
 
         let partial_stats_bytes =
             Self::checked_buffer_bytes(num_wg_256, 16, "partial_stats")?.max(64);

@@ -96,6 +96,25 @@ enum ParamTarget<'a> {
 }
 
 impl SimulationConfig {
+    /// Whether replacing this configuration invalidates cached forces at fixed positions.
+    pub fn force_parameters_differ(&self, other: &Self) -> bool {
+        let prev = &self.simulation;
+        let next = &other.simulation;
+        prev.size != next.size
+            || prev.boundary != next.boundary
+            || prev.three_dimensions != next.three_dimensions
+            || prev.min_grid_size != next.min_grid_size
+            || prev.max_force != next.max_force
+            || prev.wall_sigma != next.wall_sigma
+            || prev.wall_epsilon != next.wall_epsilon
+            || prev.cutoff_r != next.cutoff_r
+            || prev.cutoff_d != next.cutoff_d
+            || self.particles != other.particles
+            || self.pairwise != other.pairwise
+            || self.three_body != other.three_body
+            || self.individual != other.individual
+    }
+
     pub fn apply_overrides(&self, overrides: &RuntimeOverrides) -> Self {
         let mut cfg = self.clone();
         let s = &mut cfg.simulation;

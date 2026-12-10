@@ -9,7 +9,6 @@ use crate::ui::annealing_tab::show_annealing_tab;
 use crate::ui::appearance_tab::show_appearance_tab;
 use crate::ui::dock::{self, StudioLayout, GAP};
 use crate::ui::glass::{self, GlassKind};
-use crate::ui::i18n::UiLang;
 use crate::ui::inspect_overlay::{show_inspector, InspectAction};
 use crate::ui::palette::{show_help, show_palette, ModalFocusState, PaletteState};
 use crate::ui::panels::{self, DockSide, PanelId};
@@ -136,9 +135,9 @@ impl PanelController {
                 &mut events,
             );
         }
-        let zh = state.chrome.lang == UiLang::Zh;
+        let lang = state.chrome.lang;
         if let Some((side, r)) = layout.divider {
-            if let Some(d) = panels::divider(ctx, side, r, zh) {
+            if let Some(d) = panels::divider(ctx, side, r, lang) {
                 let a = layout.frame(PanelId::Workbench).home;
                 let b = layout.frame(PanelId::Inspector).home;
                 let len = if side.is_vertical_edge() {
@@ -158,7 +157,7 @@ impl PanelController {
             }
         }
         for (id, r, side) in layout.peek_tabs(&state.chrome.panels) {
-            if panels::peek_tab(ctx, id, r, side, zh) {
+            if panels::peek_tab(ctx, id, r, side, lang) {
                 state.chrome.panels.get_mut(id).open = true;
                 self.front_panel = id;
             }
@@ -346,7 +345,7 @@ impl PanelController {
         });
         let home = Self::animated_rect(ctx, id, frame.home, snap || dragging_me || resizing);
         let rect = home.translate(frame.rect.min - frame.home.min);
-        let zh = state.chrome.lang == UiLang::Zh;
+        let lang = state.chrome.lang;
         let area_id = egui::Id::unique(("panel_card", id.index()));
         if self.front_panel == id {
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, area_id));
@@ -375,7 +374,7 @@ impl PanelController {
                         out.color_mode_changed |= color_mode_changed;
                     }
                 }
-                panels::chrome(ui, id, rect, frame.side, shares_edge, zh)
+                panels::chrome(ui, id, rect, frame.side, shares_edge, lang)
             },
         )
         .inner;
@@ -454,7 +453,7 @@ impl PanelController {
                     state.notify(
                         format!(
                             "{}{}",
-                            id.label(lang == UiLang::Zh),
+                            id.label(lang),
                             lang.tr(
                                 "已收起：从窗口边缘的小标签拉回",
                                 " put away: pull it back from the edge tab"

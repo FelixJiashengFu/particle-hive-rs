@@ -1,5 +1,5 @@
 name: "Colloidal Rocksalt -> Striped (2D)"
-description: "Reproduces Pretti et al. (Science Advances 2019) fluid -> square rocksalt -> striped hexagonal phase transition."
+description: "Two-component colloidal ordering scenario inspired by Pretti et al. (Science Advances 2019)."
 simulation:
   count: 512
   minGridSize: 10.0

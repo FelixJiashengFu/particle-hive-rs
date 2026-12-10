@@ -168,7 +168,7 @@ fn filter_chips(ui: &mut Ui, lang: UiLang, filter: &mut Option<ThemeGroup>) {
             *filter = None;
         }
         for g in ThemeGroup::ALL {
-            if chip(ui, g.label(lang == UiLang::Zh), *filter == Some(g)) {
+            if chip(ui, g.label(lang), *filter == Some(g)) {
                 *filter = Some(g);
             }
         }
@@ -576,7 +576,7 @@ fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             } else {
                 acc.color(dark)
             };
-            let label = acc.label(lang == UiLang::Zh);
+            let label = acc.label(lang);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
             let resp = resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)

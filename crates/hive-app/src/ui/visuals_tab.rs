@@ -334,6 +334,11 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     state.timing.fps_smoothed,
                     state.sim.effective_config.simulation.passes_per_frame
                 ),
+                UiLang::Uk => format!(
+                    "Зараз {:.1} FPS · кроків на кадр: {}",
+                    state.timing.fps_smoothed,
+                    state.sim.effective_config.simulation.passes_per_frame
+                ),
             };
             ui.label(
                 RichText::new(perf_txt)

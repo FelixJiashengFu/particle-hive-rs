@@ -137,7 +137,11 @@ fn entry(
 /// Everything the palette offers, in the order shown for an empty query.
 pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     let lang = state.chrome.lang;
-    let other = lang.toggle();
+    let other = if lang == UiLang::En {
+        UiLang::Zh
+    } else {
+        UiLang::En
+    };
     let shortcut_mode = state.chrome.single_key_shortcuts;
     let both = |zh: &str, en: &str| (lang.tr(zh, en).to_string(), other.tr(zh, en).to_string());
     let group_action = lang.tr("操作", "Action");
@@ -389,14 +393,10 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     for preset in LayoutPreset::ALL {
         out.push(entry(
             StudioAction::ApplyLayout(preset),
-            format!(
-                "{}: {}",
-                lang.tr("布局", "Layout"),
-                preset.label(lang == UiLang::Zh)
-            ),
+            format!("{}: {}", lang.tr("布局", "Layout"), preset.label(lang)),
             group_layout,
             "",
-            format!("{} dock panels 停靠 面板", preset.label(lang != UiLang::Zh)),
+            format!("{} dock panels 停靠 面板", preset.label(other)),
         ));
     }
     for id in PanelId::ALL {
@@ -409,18 +409,10 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         ] {
             out.push(entry(
                 StudioAction::DockPanel(id, side),
-                format!(
-                    "{}: {}",
-                    id.label(lang == UiLang::Zh),
-                    side.label(lang == UiLang::Zh)
-                ),
+                format!("{}: {}", id.label(lang), side.label(lang)),
                 group_layout,
                 "",
-                format!(
-                    "{} {} dock 停靠",
-                    id.label(lang != UiLang::Zh),
-                    side.label(lang != UiLang::Zh)
-                ),
+                format!("{} {} dock 停靠", id.label(other), side.label(other)),
             ));
         }
         for (act, zh, en, keys) in [
@@ -455,10 +447,10 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
                 "",
             ),
         ] {
-            let title = format!("{}: {}", id.label(lang == UiLang::Zh), lang.tr(zh, en));
+            let title = format!("{}: {}", id.label(lang), lang.tr(zh, en));
             let alias = format!(
                 "{} {} resize panel 调整 尺寸",
-                id.label(lang != UiLang::Zh),
+                id.label(other),
                 other.tr(zh, en)
             );
             out.push(entry(act, title, group_layout, keys, alias));
@@ -524,7 +516,7 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
                 other.tr(t.name_zh, t.name_en),
                 t.id,
                 lang.tr(t.desc_zh, t.desc_en),
-                t.group.label(lang != UiLang::Zh)
+                t.group.label(other)
             ),
         ));
     }
@@ -545,7 +537,7 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         e.0,
         group_view,
         "",
-        e.1 + " 中文 English",
+        e.1 + " 中文 English Українська",
     ));
     let e = both("键盘快捷键", "Keyboard shortcuts");
     out.push(entry(
@@ -566,7 +558,11 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     for mode in SingleKeyShortcutMode::ALL {
         let zh = format!("单键快捷键：{}", mode.label(UiLang::Zh));
         let en = format!("Single-key shortcuts: {}", mode.label(UiLang::En));
-        let title = if lang == UiLang::Zh { &zh } else { &en };
+        let title = format!(
+            "{}: {}",
+            lang.tr("单键快捷键", "Single-key shortcuts"),
+            mode.label(lang)
+        );
         let alt_title = if lang == UiLang::Zh { &en } else { &zh };
         out.push(entry(
             StudioAction::SetSingleKeyShortcutMode(mode),
@@ -639,12 +635,6 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
             StudioAction::ExportJson,
             "导出汇总 JSON",
             "Export summary JSON",
-            "",
-        ),
-        (
-            StudioAction::ExportBundle,
-            "导出完整分析包（目录）",
-            "Export analytics bundle (folder)",
             "",
         ),
         (

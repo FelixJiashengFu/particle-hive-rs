@@ -25,6 +25,7 @@ pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
 pub enum LangChoice {
     Zh,
     En,
+    Uk,
 }
 
 impl LangChoice {
@@ -32,6 +33,7 @@ impl LangChoice {
         match self {
             Self::Zh => UiLang::Zh,
             Self::En => UiLang::En,
+            Self::Uk => UiLang::Uk,
         }
     }
 }
@@ -199,7 +201,7 @@ pub struct GuiArgs {
     #[arg(long, value_name = "PATH")]
     pub screenshot: Option<PathBuf>,
 
-    /// Interface display language (`zh` or `en`); defaults to the last session's, then the OS locale
+    /// Interface display language (`zh`, `en` or `uk`); defaults to the last session's, then the OS locale
     #[arg(long, value_enum)]
     pub lang: Option<LangChoice>,
 
@@ -604,24 +606,14 @@ mod tests {
 
     #[test]
     fn parse_gui_lang_override() {
-        let cli_zh =
-            Cli::try_parse_from(["particle-hive-rs", "gui", "--lang", "zh"]).expect("parse zh");
-        match cli_zh.command {
-            Some(Command::Gui(g)) => {
-                assert_eq!(g.lang, Some(LangChoice::Zh));
-                assert_eq!(g.lang.unwrap().to_ui_lang(), UiLang::Zh);
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        let cli_en =
-            Cli::try_parse_from(["particle-hive-rs", "gui", "--lang", "en"]).expect("parse en");
-        match cli_en.command {
-            Some(Command::Gui(g)) => {
-                assert_eq!(g.lang, Some(LangChoice::En));
-                assert_eq!(g.lang.unwrap().to_ui_lang(), UiLang::En);
-            }
-            other => panic!("unexpected command: {other:?}"),
+        for (arg, lang) in [("zh", UiLang::Zh), ("en", UiLang::En), ("uk", UiLang::Uk)] {
+            let cli = Cli::try_parse_from(["particle-hive-rs", "gui", "--lang", arg]).unwrap();
+            let Some(Command::Gui(gui)) = cli.command else {
+                panic!("expected the gui subcommand");
+            };
+            assert_eq!(gui.lang.unwrap().to_ui_lang(), lang);
+            let cli = Cli::try_parse_from(["particle-hive-rs", "--lang", arg]).unwrap();
+            assert_eq!(cli.gui.lang.unwrap().to_ui_lang(), lang);
         }
     }
 

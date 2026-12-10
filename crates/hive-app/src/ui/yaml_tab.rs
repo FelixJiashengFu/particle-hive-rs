@@ -27,6 +27,7 @@ fn validation_status_summary(
         let summary = match lang {
             UiLang::Zh => format!("语法错误：{err}"),
             UiLang::En => format!("SYNTAX ERROR: {err}"),
+            UiLang::Uk => format!("СИНТАКСИЧНА ПОМИЛКА: {err}"),
         };
         return (summary, true);
     }
@@ -40,17 +41,20 @@ fn validation_status_summary(
         let mut summary = match lang {
             UiLang::Zh => format!("{err_count} 个错误"),
             UiLang::En => format!("{err_count} ERROR(S)"),
+            UiLang::Uk => format!("Помилок: {err_count}"),
         };
         if warn_count > 0 {
             match lang {
                 UiLang::Zh => summary.push_str(&format!("，{warn_count} 个警告")),
                 UiLang::En => summary.push_str(&format!(", {warn_count} WARN")),
+                UiLang::Uk => summary.push_str(&format!(", попереджень: {warn_count}")),
             }
         }
         if let Some(msg) = first_err {
             match lang {
                 UiLang::Zh => summary.push_str(&format!("：{msg}")),
                 UiLang::En => summary.push_str(&format!(": {msg}")),
+                UiLang::Uk => summary.push_str(&format!(": {msg}")),
             }
         }
         return (summary, true);
@@ -61,12 +65,14 @@ fn validation_status_summary(
         match lang {
             UiLang::Zh => summary.push_str(&format!("，{warn_count} 个警告")),
             UiLang::En => summary.push_str(&format!(", {warn_count} WARN")),
+            UiLang::Uk => summary.push_str(&format!(", попереджень: {warn_count}")),
         }
     }
     if state.yaml.dirty {
         match lang {
             UiLang::Zh => summary.push_str("，已修改"),
             UiLang::En => summary.push_str(", MODIFIED"),
+            UiLang::Uk => summary.push_str(", ЗМІНЕНО"),
         }
     }
     (summary, false)
@@ -171,12 +177,14 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                 let err_txt = match lang {
                     UiLang::Zh => format!("{err_count} 个错误"),
                     UiLang::En => format!("{err_count} ERROR(S)"),
+                    UiLang::Uk => format!("Помилок: {err_count}"),
                 };
                 pill_badge(ui, &err_txt, rose(), rose_dim());
                 if warn_count > 0 {
                     let w_txt = match lang {
                         UiLang::Zh => format!("{warn_count} 个警告"),
                         UiLang::En => format!("{warn_count} WARN"),
+                        UiLang::Uk => format!("Попереджень: {warn_count}"),
                     };
                     pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
@@ -193,6 +201,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     let w_txt = match lang {
                         UiLang::Zh => format!("{warn_count} 个警告"),
                         UiLang::En => format!("{warn_count} WARN"),
+                        UiLang::Uk => format!("Попереджень: {warn_count}"),
                     };
                     pill_badge(ui, &w_txt, amber(), amber_dim());
                 }

@@ -524,6 +524,71 @@ interactions:
 }
 
 #[test]
+fn unequal_mass_reaction_threshold_and_product_state() {
+    let template = r#"
+simulation:
+  count: 0
+  dT: 0.001
+  conversionRate: 1
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "ff4444", mass: 2, distribution: 1 }
+  B: { color: "44ff44", mass: 8, distribution: 1 }
+  C: { color: "4444ff", mass: 4, distribution: 1 }
+interactions:
+  gravity:
+    C: { fx: 3, fy: 0, fz: 0 }
+reactions:
+  - { reactants: [A, B], products: [C, C], cutoff: 4, probability: 1, energyBarrier: BARRIER }
+"#;
+    for (barrier, reacts) in [(2, true), (4, false)] {
+        let cfg = parse_yaml_config(&template.replace("BARRIER", &barrier.to_string())).unwrap();
+        let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
+        gpu.spawn_particle(0, [10., 10., 0.], [1., 0., 0.]);
+        gpu.spawn_particle(1, [12., 10., 0.], [-1., 0., 0.]);
+        gpu.step(1);
+        let snap = gpu.readback_snapshot().unwrap();
+        let stats = gpu.readback_stats().unwrap();
+        if reacts {
+            assert_eq!(snap.types, [2, 2]);
+            assert!(snap.forces.iter().all(|f| f[0] > 0.0));
+            assert!((stats.sum_ke - 4.0).abs() < 1e-5);
+        } else {
+            assert_eq!(snap.types, [0, 1]);
+            assert!((stats.sum_ke - 5.0).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn minimize_respects_quarter_cell_displacement_cap() {
+    let yaml = r#"
+simulation:
+  count: 1
+  minGridSize: 2
+  dT: 0.1
+  maxVelocity: 100
+  maxForce: 1000
+  integrator: minimize
+  boundary: periodic
+  size: { width: 40, height: 40, depth: 40 }
+particles:
+  A: { color: "ff4444", mass: 1, distribution: 1 }
+interactions:
+  gravity:
+    A: { fx: 100, fy: 0, fz: 0 }
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
+    let x0 = gpu.readback_snapshot().unwrap().unwrapped_positions[0][0];
+    gpu.step(1);
+    let x1 = gpu.readback_snapshot().unwrap().unwrapped_positions[0][0];
+    assert!((x1 - x0 - 0.5).abs() < 1e-4);
+}
+
+#[test]
 fn gpu_vs_cpu_parity_reactions_and_convert_to_mutual_exclusion() {
     let yaml = r#"
 simulation:
@@ -1764,6 +1829,23 @@ fn snapshot_upload_matches_cpu_and_renders_png() {
     assert_eq!(gpu.sim_time(), cpu_snap.sim_time);
     assert_eq!(gpu.particle_count() as usize, cpu_snap.len());
 
+    let cpu_stats = cpu.stats();
+    let check_upload_stats = |gpu: &GpuSimulation| {
+        let stats = gpu.readback_stats().unwrap();
+        for (actual, expected) in [
+            (stats.sum_v2, cpu_stats.sum_v2),
+            (stats.sum_ke, cpu_stats.sum_ke),
+            (stats.sum_pe, cpu_stats.sum_pe),
+        ] {
+            assert!((actual - expected).abs() < 1e-4 * expected.abs().max(1.0));
+        }
+        assert_eq!(stats.sum_virial, 0.0);
+    };
+    check_upload_stats(&gpu);
+    gpu.step(1);
+    gpu.upload_snapshot(&cpu_snap).unwrap();
+    check_upload_stats(&gpu);
+
     let gpu_snap = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(gpu_snap.step, cpu_snap.step);
     assert_eq!(gpu_snap.sim_time, cpu_snap.sim_time);
@@ -2575,4 +2657,115 @@ interactions:
       cosTheta0: -0.3333333
 "#;
     compare_gpu_vs_cpu_parity(sw_3d_yaml, 20, 202, 5e-3, 5e-3);
+}
+
+#[test]
+fn live_force_override_refreshes_the_first_half_kick_on_both_backends() {
+    let cfg = ValidatedConfig::try_from(
+        parse_yaml_config(
+            r#"
+simulation:
+  count: 1
+  dT: 0.125
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 40, height: 40 }
+particles:
+  A: { color: "ffffff", radius: 1, mass: 1, distribution: 1 }
+interactions:
+  gravity:
+    A: { fx: 0, fy: 0, fz: 0 }
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut cpu = CpuSimulation::new(&cfg, 123);
+    let mut gpu = GpuSimulation::new_headless(&cfg, 123).unwrap();
+    let x0 = cpu.snapshot().positions[0][0];
+    let mut overrides = RuntimeOverrides::default();
+    overrides
+        .params
+        .insert("interactions.gravity.A.fx".into(), 4.0);
+    cpu.update_overrides(&overrides);
+    gpu.update_overrides(&overrides);
+
+    assert_eq!(cpu.snapshot().forces[0][0], 4.0);
+    assert_eq!(gpu.readback_snapshot().unwrap().forces[0][0], 4.0);
+    cpu.step(1);
+    gpu.step(1);
+
+    // Starting at rest under acceleration 4, x - x0 = 1/2 * 4 * dt^2.
+    for snap in [cpu.snapshot(), gpu.readback_snapshot().unwrap()] {
+        assert!((snap.positions[0][0] - x0 - 0.03125).abs() < 1e-5);
+        assert!((snap.velocities[0][0] - 0.5).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn reflect_folds_multiple_wall_crossings_on_both_backends() {
+    use hive_core::{AuxParticleGpu, ParticleGpu};
+
+    let cfg = ValidatedConfig::try_from(
+        parse_yaml_config(
+            r#"
+simulation:
+  count: 0
+  dT: 0.5
+  boundary: reflect
+  maxVelocity: 100
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 10, height: 10 }
+particles:
+  A: { color: "ffffff", radius: 1, mass: 1, distribution: 1 }
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Initial position, velocity, reflected position, and reflected velocity.
+    let cases = [
+        (3.0, 4.0, 5.0, 4.0),
+        (9.0, 6.0, 8.0, -6.0),
+        (1.0, -6.0, 2.0, 6.0),
+        (3.0, 92.0, 9.0, 92.0),
+        (2.0, -62.0, 9.0, 62.0),
+        (3.0, -68.0, 9.0, -68.0),
+        (2.0, -84.0, 1e-5, 84.0),
+        (2.0, 96.0, 10.0 - 1e-5, -96.0),
+    ];
+    let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
+    let mut particles = Vec::new();
+    let mut aux = Vec::new();
+    for (id, &(x, vx, _, _)) in cases.iter().enumerate() {
+        gpu.spawn_particle(0, [x, 5.0, 0.0], [vx, 0.0, 0.0]);
+        particles.push(ParticleGpu {
+            pos_radius: [x, 5.0, 0.0, 1.0],
+            vel_inv_mass: [vx, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [0, id as u32, u32::MAX, 0],
+        });
+        aux.push(AuxParticleGpu {
+            unwrapped_local: [x, 5.0, 0.0, 0.0],
+        });
+    }
+    let mut cpu = CpuSimulation::from_particles(&cfg, particles, aux, 1);
+    cpu.step(1);
+    gpu.step(1);
+    for snap in [cpu.snapshot(), gpu.readback_snapshot().unwrap()] {
+        assert_eq!(snap.len(), cases.len());
+        for (i, &id) in snap.orig_ids.iter().enumerate() {
+            let (_, _, expected_x, expected_vx) = cases[id as usize];
+            assert!(
+                (snap.positions[i][0] - expected_x).abs() < 1e-6,
+                "position for {id}"
+            );
+            assert_eq!(snap.velocities[i][0], expected_vx, "velocity for {id}");
+            assert_eq!(snap.unwrapped_positions[i], snap.positions[i]);
+        }
+    }
 }

@@ -8,11 +8,11 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 authors = ["FelixJiashengFu"]
-repository = "https://github.com/FelixJiashengFu/particle-hive-rs"
+repository = "https://github.com/FelixJiashengFu/particle-rust"
 
 [workspace.dependencies]
 hive-core = { path = "crates/hive-core" }

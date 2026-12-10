@@ -258,11 +258,15 @@ pub fn ensemble_of(cfg: &SimulationConfig, annealing: bool) -> (Ensemble, bool) 
         return (Ensemble::Nve, true);
     }
     let canonical = !annealing
-        && (sim.integrator == IntegratorMode::Langevin
-            || matches!(
-                sim.thermostat,
-                ThermostatMode::Langevin | ThermostatMode::NoseHoover
-            ));
+        && match sim.integrator {
+            IntegratorMode::Langevin => sim.langevin_gamma > 0.0,
+            IntegratorMode::VelocityVerlet => match sim.thermostat {
+                ThermostatMode::Langevin => sim.langevin_gamma > 0.0,
+                ThermostatMode::NoseHoover => true,
+                ThermostatMode::None | ThermostatMode::Berendsen => false,
+            },
+            IntegratorMode::Minimize => false,
+        };
     (Ensemble::Nvt, canonical)
 }
 
@@ -273,7 +277,11 @@ pub fn non_canonical_reason(cfg: &SimulationConfig, annealing: bool) -> Option<S
         return None;
     }
     let sim = &cfg.simulation;
-    let berendsen = sim.thermostat == ThermostatMode::Berendsen;
+    if sim.integrator == IntegratorMode::Minimize {
+        return Some("energy minimization does not sample thermal fluctuations".to_string());
+    }
+    let berendsen = sim.integrator == IntegratorMode::VelocityVerlet
+        && sim.thermostat == ThermostatMode::Berendsen;
     match (annealing, berendsen) {
         (true, true) => Some(
             "annealing schedule moves target temperature and Berendsen thermostat suppresses canonical energy fluctuations"

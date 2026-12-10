@@ -19,6 +19,7 @@ use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::replay;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::dock::StudioLayout;
+use crate::ui::i18n::UiLang;
 use crate::ui::theme::BG_OBSIDIAN;
 use crate::ui::toasts::ToastKind;
 
@@ -102,14 +103,14 @@ impl IoWorker {
 
     /// Opens a non-blocking native dialog on a background thread using `rfd::AsyncFileDialog`
     /// and `pollster::block_on`. Prevents duplicate concurrent dialogs of the same kind.
-    pub fn open_dialog(&mut self, kind: DialogKind, ctx: &egui::Context) -> bool {
+    pub fn open_dialog(&mut self, kind: DialogKind, ctx: &egui::Context, lang: UiLang) -> bool {
         if !self.active_dialogs.insert(kind) {
             return false;
         }
         let tx = self.tx.clone();
         let ctx_c = ctx.clone();
         std::thread::spawn(move || {
-            let outcome = pollster::block_on(run_async_dialog(kind));
+            let outcome = pollster::block_on(run_async_dialog(kind, lang));
             let _ = tx.send(outcome);
             ctx_c.request_repaint();
         });
@@ -129,7 +130,7 @@ impl IoWorker {
     /// Stops an active recording immediately, or opens the folder picker asynchronously.
     pub fn toggle_recording(&mut self, state: &mut StudioState, ctx: &egui::Context) {
         if !self.stop_recording(state) {
-            self.open_dialog(DialogKind::PickRecordingDir, ctx);
+            self.open_dialog(DialogKind::PickRecordingDir, ctx, state.chrome.lang);
         }
     }
 
@@ -304,16 +305,31 @@ impl IoWorker {
             }
             DialogKind::ExportXyz => {
                 if let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) {
+                    // A native dialog may stay open while the simulation advances. Compute
+                    // optional per-particle annotations on the exact snapshot being written.
+                    let within_guard = snap.len() <= hive_analytics::DEFAULT_MAX_HEAVY_PARTICLES;
+                    let order = (within_guard && analytics.cache.order.is_some())
+                        .then(|| hive_analytics::compute_order_metrics(&snap, None));
+                    let clusters =
+                        (within_guard && analytics.cache.clusters.is_some()).then(|| {
+                            hive_analytics::dbscan_clusters(
+                                &snap,
+                                &hive_analytics::ClusterOptions {
+                                    species_filter: state
+                                        .analytics
+                                        .dbscan_species
+                                        .map(|s| vec![s as u32]),
+                                    radius: state.analytics.dbscan_radius,
+                                    min_points: state.analytics.dbscan_min_points,
+                                },
+                            )
+                        });
                     match save_xyz(
                         &path,
                         &snap,
                         &state.sim.effective_config,
-                        analytics
-                            .cache
-                            .order
-                            .as_ref()
-                            .filter(|_| analytics.cache.order_orig_ids == snap.orig_ids),
-                        analytics.cache.clusters.as_ref(),
+                        order.as_ref(),
+                        clusters.as_ref(),
                         false,
                     ) {
                         Ok(()) => state.notify(
@@ -586,49 +602,58 @@ impl IoWorker {
     }
 }
 
-async fn run_async_dialog(kind: DialogKind) -> DialogOutcome {
+async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
     let picked = match kind {
         DialogKind::OpenYaml => rfd::AsyncFileDialog::new()
             .add_filter(
-                "YAML Config / Extended XYZ",
+                lang.tr("YAML 配置 / 扩展 XYZ", "YAML Config / Extended XYZ"),
                 &["yml", "yaml", "xyz", "extxyz"],
             )
-            .add_filter("YAML Config", &["yml", "yaml"])
-            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
+            .add_filter(lang.tr("YAML 配置", "YAML Config"), &["yml", "yaml"])
+            .add_filter(
+                lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
+                &["xyz", "extxyz"],
+            )
             .pick_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::OpenTrajectory => rfd::AsyncFileDialog::new()
-            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
+            .add_filter(
+                lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
+                &["xyz", "extxyz"],
+            )
             .pick_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::SaveYaml => rfd::AsyncFileDialog::new()
-            .add_filter("YAML Config", &["yml", "yaml"])
+            .add_filter(lang.tr("YAML 配置", "YAML Config"), &["yml", "yaml"])
             .set_file_name("simulation.yml")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::SavePng => rfd::AsyncFileDialog::new()
-            .add_filter("PNG Image", &["png"])
+            .add_filter(lang.tr("PNG 图像", "PNG Image"), &["png"])
             .set_file_name("render.png")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::SaveStudioScreenshot => rfd::AsyncFileDialog::new()
-            .add_filter("PNG Image", &["png"])
+            .add_filter(lang.tr("PNG 图像", "PNG Image"), &["png"])
             .set_file_name("studio.png")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::ExportXyz => rfd::AsyncFileDialog::new()
-            .add_filter("Extended XYZ", &["xyz"])
+            .add_filter(lang.tr("扩展 XYZ", "Extended XYZ"), &["xyz"])
             .set_file_name("particles.xyz")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::ExportTrajectoryXyz => rfd::AsyncFileDialog::new()
-            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
+            .add_filter(
+                lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
+                &["xyz", "extxyz"],
+            )
             .set_file_name("trajectory.xyz")
             .save_file()
             .await
@@ -753,7 +778,6 @@ fn build_and_sync_export_bundle(
 mod tests {
     use super::*;
     use crate::studio::sim_backend::mock::MockSimBackend;
-    use crate::ui::i18n::UiLang;
     use hive_core::builtin_presets;
     use hive_gpu::GpuStatsOut;
 
@@ -774,7 +798,7 @@ mod tests {
         // Duplicate dialog kind is rejected while active.
         worker.active_dialogs.insert(DialogKind::SaveYaml);
         assert!(worker.is_dialog_active(DialogKind::SaveYaml));
-        assert!(!worker.open_dialog(DialogKind::SaveYaml, &ctx));
+        assert!(!worker.open_dialog(DialogKind::SaveYaml, &ctx, UiLang::En));
 
         // Sending an outcome clears the active flag and executes the save.
         let tmp = std::env::temp_dir().join("hive_io_worker_save_test.yml");
@@ -826,6 +850,53 @@ mod tests {
         );
         assert!(worker.stop_recording(&mut state));
         assert!(state.chrome.recording.is_none());
+    }
+
+    #[test]
+    fn xyz_export_recomputes_annotations_after_dialog_simulation_advances() {
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
+        let initial = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 0);
+        let current = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 8, 10);
+        let sim = MockSimBackend::new(current);
+        let is_3d = state.sim.effective_config.simulation.three_dimensions;
+        let mut camera = CameraController::new(
+            state.sim.effective_config.simulation.size.as_array(is_3d),
+            is_3d,
+        );
+        let mut analytics =
+            AnalyticsController::new(&state, initial.clone(), GpuStatsOut::default());
+        let mut stale_order = hive_analytics::compute_order_metrics(&initial, None);
+        stale_order.per_particle_psi6.fill(12345.0);
+        analytics.cache.set_order(stale_order, &initial);
+        let mut stale_clusters = hive_analytics::dbscan_clusters(&initial, &Default::default());
+        stale_clusters.assignments_by_orig_id.fill(12345);
+        analytics.cache.set_clusters(Some(stale_clusters));
+        let path = std::env::temp_dir().join(format!(
+            "hive_xyz_annotation_test_{}.xyz",
+            std::process::id()
+        ));
+        IoWorker::new().apply_dialog_outcome(
+            DialogOutcome::Selected {
+                kind: DialogKind::ExportXyz,
+                path: path.clone(),
+            },
+            &egui::Context::default(),
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            |_, _, _| Ok(()),
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Step=10"));
+        assert!(text.contains("psi6:R:1"));
+        assert!(
+            !text.contains("12345"),
+            "stale annotations must not accompany current coordinates"
+        );
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

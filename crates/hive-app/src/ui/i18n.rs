@@ -1,3 +1,6 @@
+#[path = "uk.rs"]
+mod uk;
+
 use hive_core::{BondStyle, BoundaryMode, IntegratorMode, ThermostatMode};
 
 use crate::app_state::InteractiveTool;
@@ -9,60 +12,48 @@ pub enum UiLang {
     Zh,
     #[default]
     En,
+    Uk,
 }
 
 impl UiLang {
-    /// Returns `zh` when Simplified Chinese is active, otherwise `en`.
+    /// Selects the translation of a Studio message. The English text is the Ukrainian catalog key.
     #[inline]
     pub fn tr<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
         match self {
             Self::Zh => zh,
             Self::En => en,
+            Self::Uk => uk::text(en),
         }
     }
 
     pub fn toggle(self) -> Self {
         match self {
-            Self::Zh => Self::En,
             Self::En => Self::Zh,
+            Self::Zh => Self::Uk,
+            Self::Uk => Self::En,
         }
     }
 
     /// Label shown on the top-bar language toggle button.
     pub fn toggle_label(self) -> &'static str {
         match self {
-            Self::Zh => "中文 / EN",
-            Self::En => "EN / 中文",
+            Self::Zh => "中文",
+            Self::En => "EN",
+            Self::Uk => "УКР",
         }
     }
 
-    /// Detects system UI language from Windows API or POSIX locale environment variables.
-    pub fn detect_system() -> Self {
-        #[cfg(target_os = "windows")]
-        {
-            #[link(name = "kernel32")]
-            extern "system" {
-                fn GetUserDefaultUILanguage() -> u16;
-            }
-            // SAFETY: `GetUserDefaultUILanguage` takes no pointers and returns a Win32 LANGID.
-            let lang_id = unsafe { GetUserDefaultUILanguage() };
-            if (lang_id & 0x3FF) == 0x04 {
-                return Self::Zh;
-            }
-        }
+    pub fn from_locale(locale: &str) -> Option<Self> {
+        let language = locale.trim().split(['-', '_', '.', '@']).next()?;
+        [("en", Self::En), ("zh", Self::Zh), ("uk", Self::Uk)]
+            .into_iter()
+            .find_map(|(tag, lang)| language.eq_ignore_ascii_case(tag).then_some(lang))
+    }
 
-        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-            if let Ok(val) = std::env::var(key) {
-                let low = val.trim().to_ascii_lowercase();
-                if low.starts_with("zh") {
-                    return Self::Zh;
-                }
-                if !low.is_empty() && low != "c" && low != "posix" {
-                    return Self::En;
-                }
-            }
-        }
-        Self::En
+    pub fn detect_system() -> Self {
+        sys_locale::get_locales()
+            .find_map(|locale| Self::from_locale(&locale))
+            .unwrap_or_default()
     }
 }
 
@@ -99,10 +90,7 @@ pub fn thermostat_label(lang: UiLang, mode: ThermostatMode) -> &'static str {
 }
 
 pub fn color_mode_label(lang: UiLang, mode: ColorModeChoice) -> &'static str {
-    if lang == UiLang::En {
-        return mode.label();
-    }
-    match mode {
+    let zh = match mode {
         ColorModeChoice::Type => "物种类型",
         ColorModeChoice::Speed => "速率 |v|",
         ColorModeChoice::Force => "受力 |F|",
@@ -110,7 +98,8 @@ pub fn color_mode_label(lang: UiLang, mode: ColorModeChoice) -> &'static str {
         ColorModeChoice::Neighbors => "局部配位数",
         ColorModeChoice::Cluster => "簇编号",
         ColorModeChoice::Order => "序参量",
-    }
+    };
+    lang.tr(zh, mode.label())
 }
 
 pub fn colormap_label(lang: UiLang, map: ColormapChoice) -> &'static str {
@@ -121,15 +110,12 @@ pub fn colormap_label(lang: UiLang, map: ColormapChoice) -> &'static str {
         (UiLang::Zh, ColormapChoice::Magma) => "Magma (岩浆)",
         (UiLang::Zh, ColormapChoice::Turbo) => "Turbo (彩虹)",
         (UiLang::Zh, ColormapChoice::Coolwarm) => "Coolwarm (冷暖)",
-        (UiLang::En, _) => map.label(),
+        (UiLang::En | UiLang::Uk, _) => map.label(),
     }
 }
 
 pub fn tool_label(lang: UiLang, tool: InteractiveTool) -> &'static str {
-    if lang == UiLang::En {
-        return tool.label();
-    }
-    match tool {
+    let zh = match tool {
         InteractiveTool::Orbit => "视角",
         InteractiveTool::Inspect => "点选",
         InteractiveTool::Attract => "吸引",
@@ -138,7 +124,8 @@ pub fn tool_label(lang: UiLang, tool: InteractiveTool) -> &'static str {
         InteractiveTool::Heat => "加热",
         InteractiveTool::Freeze => "冻结",
         InteractiveTool::Spawn => "发射",
-    }
+    };
+    lang.tr(zh, tool.label())
 }
 
 pub fn bond_style_label(lang: UiLang, style: BondStyle) -> &'static str {
@@ -156,8 +143,10 @@ pub fn preset_text<'a>(
     en_name: &'a str,
     en_summary: &'a str,
 ) -> (&'a str, &'a str) {
-    if lang == UiLang::En {
-        return (en_name, en_summary);
+    match lang {
+        UiLang::En => return (en_name, en_summary),
+        UiLang::Uk => return (uk::text(en_name), uk::text(en_summary)),
+        UiLang::Zh => {}
     }
     match id {
         "01_morse_liquids" => (
@@ -170,11 +159,11 @@ pub fn preset_text<'a>(
         ),
         "03_water_hexagonal_ice" => (
             "03 · 六方冰水分子自组装 (3D)",
-            "五位点 TIP5P 3D 水模型通过多阶段退火凝结成四面体六方冰 (Ice Ih)",
+            "用五类位点和莫尔斯势演示多阶段退火下的局部有序化",
         ),
         "04_rocksalt_striped" => (
             "04 · 胶体岩盐-条纹相变 (2D)",
-            "复现 Pretti 等人 (2019) 流体 → 正方岩盐相 → 六方条纹相转变",
+            "参考 Pretti 等人 (2019) 的二维胶体研究，观察退火后的局部排列",
         ),
         "05_tersoff_covalent" => (
             "05 · Tersoff 共价键级网络 (2D)",
@@ -213,8 +202,27 @@ mod tests {
     fn tr_selects_expected_language() {
         assert_eq!(UiLang::Zh.tr("中文", "English"), "中文");
         assert_eq!(UiLang::En.tr("中文", "English"), "English");
-        assert_eq!(UiLang::Zh.toggle(), UiLang::En);
+        assert_eq!(UiLang::Zh.toggle(), UiLang::Uk);
+        assert_eq!(UiLang::Uk.toggle(), UiLang::En);
+        assert_eq!(UiLang::Uk.tr("运行", "Play"), "Пуск");
+        assert_eq!(UiLang::from_locale("uk_UA.UTF-8"), Some(UiLang::Uk));
+        assert_eq!(UiLang::from_locale("UK-ua"), Some(UiLang::Uk));
+        assert_eq!(UiLang::from_locale("zh-Hans"), Some(UiLang::Zh));
+        assert_eq!(UiLang::from_locale("unknown"), None);
         assert_eq!(UiLang::En.toggle(), UiLang::Zh);
+    }
+
+    #[test]
+    fn builtin_presets_and_themes_have_ukrainian_names_and_descriptions() {
+        for preset in builtin_presets() {
+            let (name, desc) = preset_text(UiLang::Uk, preset.id, preset.name, preset.summary);
+            assert_ne!(name, preset.name, "{}", preset.id);
+            assert_ne!(desc, preset.summary, "{}", preset.id);
+        }
+        for theme in crate::ui::themes::THEMES {
+            assert_ne!(UiLang::Uk.tr(theme.name_zh, theme.name_en), theme.name_en);
+            assert_ne!(UiLang::Uk.tr(theme.desc_zh, theme.desc_en), theme.desc_en);
+        }
     }
 
     #[test]

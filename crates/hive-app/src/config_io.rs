@@ -160,7 +160,7 @@ pub fn cmd_themes() -> Result<()> {
         println!(
             "{:<18} {:<10} {:<6} {:<18} {} / {}",
             t.id,
-            t.group.label(false),
+            t.group.label(crate::ui::i18n::UiLang::En),
             if t.dark { "dark" } else { "light" },
             format!("{:?}", t.pattern),
             t.name_en,

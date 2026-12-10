@@ -17,7 +17,18 @@ struct ReactionRuleGpu {
 @group(0) @binding(4) var<storage, read> reactions: array<ReactionRuleGpu>;
 @group(0) @binding(5) var<storage, read> cell_offsets: array<u32>;
 @group(0) @binding(6) var<storage, read> cell_counts: array<u32>;
-@group(0) @binding(7) var<storage, read_write> claims: array<atomic<u32>>;
+// The first three words are the indirect dispatch size for refreshing product forces.
+struct ReactionState {
+    workgroups_x: atomic<u32>,
+    workgroups_y: u32,
+    workgroups_z: u32,
+    claims: array<atomic<u32>>,
+};
+@group(0) @binding(7) var<storage, read_write> reaction_state: ReactionState;
+
+fn mark_species_changed() {
+    atomicStore(&reaction_state.workgroups_x, (uniforms.counts.x + 63u) / 64u);
+}
 
 @compute @workgroup_size(64, 1, 1)
 fn zero_claims(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -25,7 +36,12 @@ fn zero_claims(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (id >= uniforms.counts.x) {
         return;
     }
-    atomicStore(&claims[id], 0u);
+    atomicStore(&reaction_state.claims[id], 0u);
+    if (id == 0u) {
+        atomicStore(&reaction_state.workgroups_x, 0u);
+        reaction_state.workgroups_y = 1u;
+        reaction_state.workgroups_z = 1u;
+    }
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -106,7 +122,7 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let barrier = rxn.params.z;
                         if (barrier > 0.0) {
                             let dv = pi.vel_inv_mass.xyz - pj.vel_inv_mass.xyz;
-                            let ke_rel = 0.25 * dot(dv, dv);
+                            let ke_rel = 0.5 * dot(dv, dv) / (pi.vel_inv_mass.w + pj.vel_inv_mass.w);
                             if (ke_rel < barrier) {
                                 continue;
                             }
@@ -114,17 +130,17 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
 
                         salt += 1u;
                         let u = rand_f32(pi.p_meta.y ^ (pj.p_meta.y * 1664525u) ^ (step_idx * 747796405u) ^ rng_seed ^ salt);
-                        if (u > rxn.params.y) {
+                        if (rxn.params.y <= 0.0 || u > rxn.params.y) {
                             continue;
                         }
 
-                        let c_i = atomicCompareExchangeWeak(&claims[id], 0u, 1u);
+                        let c_i = atomicCompareExchangeWeak(&reaction_state.claims[id], 0u, 1u);
                         if (!c_i.exchanged) {
                             return;
                         }
-                        let c_j = atomicCompareExchangeWeak(&claims[j], 0u, 1u);
+                        let c_j = atomicCompareExchangeWeak(&reaction_state.claims[j], 0u, 1u);
                         if (!c_j.exchanged) {
-                            atomicStore(&claims[id], 0u);
+                            atomicStore(&reaction_state.claims[id], 0u);
                             continue;
                         }
 
@@ -142,6 +158,9 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
                         out_j.pos_radius.w = sp_j.phys.x;
                         out_j.vel_inv_mass.w = sp_j.phys.z;
                         particles_out[j] = out_j;
+                        if (prod_i != ti || prod_j != tj) {
+                            mark_species_changed();
+                        }
                         return;
                     }
                 }
@@ -156,7 +175,7 @@ fn apply_convert_to(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (id >= uniforms.counts.x) {
         return;
     }
-    if (atomicLoad(&claims[id]) != 0u) {
+    if (atomicLoad(&reaction_state.claims[id]) != 0u) {
         return;
     }
     var p = particles_out[id];
@@ -184,5 +203,8 @@ fn apply_convert_to(@builtin(global_invocation_id) gid: vec3<u32>) {
         p.pos_radius.w = sp_new.phys.x;
         p.vel_inv_mass.w = sp_new.phys.z;
         particles_out[id] = p;
+        if (target_u != tid) {
+            mark_species_changed();
+        }
     }
 }

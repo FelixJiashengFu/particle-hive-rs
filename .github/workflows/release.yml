@@ -57,6 +57,16 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
+      - name: Check the tag against the workspace version
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["workspace"]["package"]["version"]
+          if os.environ["TAG"] != f"v{version}":
+              raise SystemExit(f"Expected tag v{version}, got {os.environ['TAG']}")
+          PY
+
       - name: Verify release tag exists on origin
         if: inputs.tag != ''
         shell: bash
@@ -216,6 +226,7 @@ jobs:
           "$BIN" --version
           "$BIN" presets
           "$BIN" validate presets/*.yml
+          "$BIN" run --preset 02_ab_dimers --backend cpu --set simulation.count=32 --steps 2 --out-json "$RUNNER_TEMP/smoke-summary.json"
 
       - name: Smoke-test Windows binary
         if: runner.os == 'Windows'
@@ -227,6 +238,8 @@ jobs:
           & $bin presets
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $presetFiles = Get-ChildItem presets\*.yml | ForEach-Object { $_.FullName }
+          & $bin run --preset 02_ab_dimers --backend cpu --set simulation.count=32 --steps 2 --out-json "$env:RUNNER_TEMP\smoke-summary.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $bin validate @presetFiles
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -239,6 +252,7 @@ jobs:
           "$BIN" --version
           "$BIN" presets
           "$BIN" validate presets/*.yml
+          "$BIN" run --preset 02_ab_dimers --backend cpu --set simulation.count=32 --steps 2 --out-json "$RUNNER_TEMP/smoke-summary.json"
 
       - name: Verify cross-compiled macOS Intel binary architecture
         if: matrix.platform == 'macos-x86_64'
@@ -276,6 +290,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
           Copy-Item -Recurse "presets" "$stage\presets"
+          Copy-Item -Recurse "docs" "$stage\docs"
+          Copy-Item "crates/hive-app/assets/fonts/OFL.txt" "$stage\LXGW-WenKai-OFL.txt"
           Copy-Item "README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md" "$stage\"
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
           $zipPath = "dist\$pkgName.zip"
@@ -307,7 +323,8 @@ jobs:
           mkdir -p "$STAGE" dist
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
-          cp -R presets "${STAGE}/presets"
+          cp -R presets docs "${STAGE}/"
+          cp crates/hive-app/assets/fonts/OFL.txt "${STAGE}/LXGW-WenKai-OFL.txt"
           cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
           tar -C "$(dirname "$STAGE")" -czf "dist/${PKG_NAME}.tar.gz" "$(basename "$STAGE")"
 
@@ -365,7 +382,8 @@ jobs:
         working-directory: release-assets
         run: |
           set -euo pipefail
-          sha256sum particle-hive-rs-* > SHA256SUMS.txt
+          cp ../docs/Particle-HIVE-User-Guide.pdf .
+          sha256sum particle-hive-rs-* Particle-HIVE-User-Guide.pdf > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Write bilingual release notes
@@ -389,60 +407,15 @@ jobs:
             cp "$NOTES_PATH" release-notes.md
             exit 0
           fi
-          python3 - <<'PY'
-          import os, textwrap
-          tag = os.environ["TAG"]
-          notes = textwrap.dedent(f"""\
-          # particle-hive-rs {tag}
+          cat > release-notes.md <<EOF
+          ## Particle HIVE ${TAG}
 
-          **Next-generation GPU force-field & molecular dynamics simulator in Rust (`wgpu 30` + `egui 0.38`)**
-          **基于 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台**
+          Download the archive for your platform and check its SHA-256 digest against SHA256SUMS.txt. The archive contains the executable, presets, bilingual user guide and license notices.
 
-          ---
+          下载对应平台的压缩包，用 SHA256SUMS.txt 核对校验值。压缩包内含程序、预设、中英文使用手册和许可声明。
 
-          ## Downloads & Quickstart / 下载与快速启动
-
-          Each archive contains the `particle-hive-rs` executable, all 10 curated `presets/*.yml`, `README.md`, `README.zh-CN.md`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`.
-
-          | Platform | Architecture | Archive |
-          | --- | --- | --- |
-          | **Windows** | x86_64 (Vulkan / DX12) | `particle-hive-rs-{tag}-windows-x86_64.zip` |
-          | **macOS** | Apple Silicon M1–M4 (Metal) | `particle-hive-rs-{tag}-macos-aarch64.tar.gz` |
-          | **macOS** | Intel x86_64 (Metal) | `particle-hive-rs-{tag}-macos-x86_64.tar.gz` |
-          | **Linux** | x86_64 (Vulkan) | `particle-hive-rs-{tag}-linux-x86_64.tar.gz` |
-          | **Checksums** | SHA-256 | `SHA256SUMS.txt` |
-
-          ### Quick Run / 解压即运行
-
-          ```powershell
-          # Windows (PowerShell)
-          Expand-Archive particle-hive-rs-{tag}-windows-x86_64.zip -DestinationPath .
-          cd particle-hive-rs-{tag}-windows-x86_64
-          .\\particle-hive-rs.exe
-          ```
-
-          ```bash
-          # macOS / Linux
-          tar -xzf particle-hive-rs-{tag}-<platform>.tar.gz
-          cd particle-hive-rs-{tag}-<platform>
-          ./particle-hive-rs
-          ```
-
-          ---
-
-          ## Highlights / 核心亮点
-
-          - **9 Pairwise + True 3-Body Stillinger–Weber + 5 External Forces** with exact analytical gradients verified against central finite differences and a Rayon CPU reference engine.
-          - **Full GPU Spatial-Hash & Tree Reduction** via a 3-level Blelloch exclusive prefix sum (up to 262,144 cells, zero CPU roundtrip) — sustaining **71.01 M particle-steps/s** at 100,000 particles on an NVIDIA RTX 2080 (**5.30×** faster than 32-thread Ryzen 9 9950X3D CPU at 10,000 particles).
-          - **Pro Scientific Studio GUI & Headless CLI**: analytic ray-cast 3D spheres, solid/dashed/glow dynamic bonds, 7 coloring modes × 6 scientific colormaps, live `!param` & annealing editors, real-time thermodynamics / Maxwell–Boltzmann / MIC `g(r)` / MSD / ψ₄, ψ₆, q₄, q₆ / universal DBSCAN, and Extended XYZ / CSV / JSON / PNG export.
-          - **Live Bilingual GUI / 中英双语界面**: one-click `中文 / EN` toolbar toggle, OS-locale auto-detection, `--lang zh|en` override, and cross-platform CJK font fallback; custom app icon embedded in the window and Windows `.exe`.
-          - **100% YAML Compatibility** with `0ffz/particle-hive` configs (plus UTF-8 BOM & multilingual comments).
-
-          See [README.md](https://github.com/FelixJiashengFu/particle-hive-rs/blob/{tag}/README.md) ([简体中文](https://github.com/FelixJiashengFu/particle-hive-rs/blob/{tag}/README.zh-CN.md)) and [docs/ARCHITECTURE.md](https://github.com/FelixJiashengFu/particle-hive-rs/blob/{tag}/docs/ARCHITECTURE.md) for full mathematical derivations and documentation.
-          """)
-          with open("release-notes.md", "w", encoding="utf-8") as f:
-              f.write(notes)
-          PY
+          [English](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.md) · [简体中文](https://github.com/${GITHUB_REPOSITORY}/blob/${TAG}/README.zh-CN.md)
+          EOF
 
       - name: Create immutable GitHub Release
         shell: bash
@@ -467,6 +440,7 @@ jobs:
           fi
           CREATE_ARGS=(
             "$TAG"
+            --verify-tag
             release-assets/*
             --title "particle-hive-rs ${TAG}"
             --notes-file release-notes.md

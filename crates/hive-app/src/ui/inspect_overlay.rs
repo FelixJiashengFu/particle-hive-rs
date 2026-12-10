@@ -143,6 +143,7 @@ pub fn show_inspector(
                 let title = match lang {
                     UiLang::Zh => format!("粒子 #{sel_oid} · {sp_name}"),
                     UiLang::En => format!("Particle #{sel_oid} · {sp_name}"),
+                    UiLang::Uk => format!("Частинка №{sel_oid} · {sp_name}"),
                 };
                 ui.label(RichText::new(title).strong().size(13.5).color(strong()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

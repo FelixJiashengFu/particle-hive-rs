@@ -21,13 +21,13 @@ static PRESETS: &[PresetInfo] = &[
     PresetInfo {
         id: "03_water_hexagonal_ice",
         name: "03 · Water Hexagonal Ice (3D)",
-        summary: "5-site TIP5P 3D water condensing via annealing into tetrahedral Ice Ih",
+        summary: "Five-site, Morse-based water scene for exploring local order during annealing",
         yaml: include_str!("../../../presets/03_water_hexagonal_ice.yml"),
     },
     PresetInfo {
         id: "04_rocksalt_striped",
         name: "04 · Colloidal Rocksalt -> Striped (2D)",
-        summary: "Pretti et al. (2019) fluid -> square rocksalt -> striped hexagonal transition",
+        summary: "Annealing a model colloidal mixture inspired by Pretti et al. (2019)",
         yaml: include_str!("../../../presets/04_rocksalt_striped.yml"),
     },
     PresetInfo {

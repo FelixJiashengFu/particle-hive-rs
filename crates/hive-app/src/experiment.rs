@@ -141,15 +141,24 @@ pub fn resolve_seeds(
         if list.is_empty() {
             bail!("`--seeds` must contain at least one seed.");
         }
+        let unique: BTreeSet<_> = list.iter().copied().collect();
+        if unique.len() != list.len() {
+            bail!(
+                "`--seeds` must not contain duplicate seeds (each run needs a unique output file)."
+            );
+        }
         return Ok(list.to_vec());
     }
     if let Some(n) = seed_count {
         if n == 0 {
             bail!("`--seed-count` must be >= 1.");
         }
-        return Ok((0..n)
-            .map(|i| seed_start.saturating_add(i as u64))
-            .collect());
+        let last_offset =
+            u64::try_from(n - 1).context("`--seed-count` exceeds the supported seed range")?;
+        seed_start
+            .checked_add(last_offset)
+            .context("`--seed-start` + `--seed-count` exceeds the u64 seed range")?;
+        return Ok((0..n).map(|i| seed_start + i as u64).collect());
     }
     Ok(vec![42])
 }
@@ -806,6 +815,23 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn seed_sequences_are_unique_and_do_not_overflow() {
+        assert!(super::resolve_seeds(Some(&[7, 7]), None, 1).is_err());
+        assert!(super::resolve_seeds(None, Some(2), u64::MAX).is_err());
+        assert_eq!(
+            super::resolve_seeds(None, Some(1), u64::MAX).unwrap(),
+            vec![u64::MAX]
+        );
+        assert_eq!(
+            super::resolve_seeds(None, Some(2), u64::MAX - 1).unwrap(),
+            vec![u64::MAX - 1, u64::MAX]
+        );
+        assert_eq!(
+            super::resolve_seeds(Some(&[9, 2]), None, 1).unwrap(),
+            vec![9, 2]
+        );
+    }
     use super::*;
     use hive_core::{find_preset, parse_yaml_config};
 

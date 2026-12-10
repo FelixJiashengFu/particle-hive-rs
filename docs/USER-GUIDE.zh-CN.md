@@ -1,0 +1,299 @@
+# Particle HIVE v0.4.0 完整使用指南
+
+本指南对应 `crates/hive-app` 中实现的原生程序 `particle-hive-rs`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-hive-rs` 换为 `.\particle-hive-rs.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
+
+## 安装与启动
+
+从项目的 [Releases](https://github.com/FelixJiashengFu/particle-rust/releases) 下载与你的操作系统和处理器架构匹配的压缩包，完整解压，保留预设与文档。运行前，将下载文件的 SHA-256 与该版本的 `SHA256SUMS.txt` 核对。macOS 使用 Metal，Windows 使用 DirectX 12 或 Vulkan，Linux 使用 Vulkan。GUI 与离屏绘图需要兼容的显卡和驱动；只进行数值计算的 CPU 命令不需要 GPU，但同时要求导出渲染图片时仍需要 GPU。
+
+macOS/Linux 运行 `./particle-hive-rs`；Windows 运行 `particle-hive-rs.exe`。若 macOS 拦截未签名下载，请核实来源与校验和，再使用系统的“打开”或“隐私与安全性”明确放行流程。成功下载并不代表应用经过了签名认证。
+
+从源码构建，需要安装与工作区依赖兼容的 Rust 工具链；仓库 README 记录的最低要求为 Rust 1.95+：
+
+```sh
+cargo build --release -p hive-app
+./target/release/particle-hive-rs --help
+cargo test --workspace
+```
+
+Debian/Ubuntu 的原生 GUI 构建还需要 `pkg-config libfontconfig1-dev libwayland-dev libxkbcommon-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev`。GPU 集成测试需要可用的图形适配器；Mesa Vulkan 软件驱动可用于功能检查，但运行速度会明显下降。
+
+## 第一次完整操作
+
+```sh
+./particle-hive-rs presets
+./particle-hive-rs validate presets/01_morse_liquids.yml
+./particle-hive-rs gui --preset 01_morse_liquids --lang zh --fresh
+```
+
+选择预设，暂停模拟，调节实时参数，单步前进，并点击检查一个粒子。打开“分析”查看采样的热力学与结构指标。需要数值结果和来源信息时导出分析包；需要重建模拟设置时另存 YAML。
+
+无需 GPU 的数值冒烟测试：
+
+```sh
+./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+  --set simulation.count=64 --steps 20 --thermo-every 2 \
+  --out-dir results/smoke --out-xyz results/smoke.xyz
+```
+
+这个短算例用于确认运行与导出流程，不足以判断平衡态或物相。
+
+## 命令行完整参考
+
+顶层支持 `--help`、`--version`，各子命令也支持 `--help`。不写子命令时启动 GUI；直接提供一个 YAML 文件名也会启动 GUI。内置预设支持完整 ID、短名称、数字前缀和子串查询；脚本中建议写完整 ID，因为子串查询会选择第一个匹配项。同时给文件与预设时，文件优先。
+
+### `gui [FILE_YML]`：交互工作室
+
+| 选项 | 含义 |
+| --- | --- |
+| `--preset ID` | 初始内置预设，默认为 `01_morse_liquids`。 |
+| `--lang zh\|en\|uk` | 指定中文、英文或乌克兰语，覆盖保存的语言或系统语言。 |
+| `--fresh` | 忽略已保存的界面偏好，并且不覆盖它们。 |
+| `--theme ID` | 启动主题；用 `themes` 列出。GUI 遇到未知主题会记录警告。 |
+| `--layout NAME` | `classic`、`mirrored`、`bottom-drawer`、`stacked-right`、`floating`、`focus`。 |
+| `--exit-after-frames N` | 自动检查模式：显示指定数量的 GUI 帧后退出。这里是绘制帧数，不是积分步数。 |
+| `--screenshot PATH` | 自动退出前保存窗口截图；需要与 `--exit-after-frames` 一起使用。 |
+
+```sh
+./particle-hive-rs presets/07_ionic_nacl_crystal.yml --lang zh
+./particle-hive-rs gui --preset 02_ab_dimers --theme rice_paper --layout bottom-drawer
+./particle-hive-rs gui --fresh --exit-after-frames 30 --screenshot results/studio.png
+./particle-hive-rs gui --lang uk
+```
+
+自动退出会话不保存界面偏好。若原生窗口截图不可用，自动检查流程在宽限帧后可能退回仅场景的 PNG；应检查实际图片，确认它是否包含完整界面。隐藏的 `--ui-demo` 参数供检查使用，可打开 `palette`、`help`、`analytics`、`brush`、`inspect`、`appearance`、`stats`，普通用户无需使用。
+
+### `run [CONFIG_YML]`：无窗口模拟
+
+必须提供配置文件或 `--preset ID`。默认 GPU 后端，随机种子 `42`，运行 `1000` 步。
+
+| 选项 | 含义 |
+| --- | --- |
+| `--backend cpu\|gpu` | 数值模拟后端。 |
+| `--steps N`、`--seed N` | 积分步数与确定性随机种子。 |
+| `--set PATH=VALUE` | 数值参数覆盖，可重复。 |
+| `--out-xyz PATH` | 最终 Extended XYZ 快照；配合 `--xyz-every K` 导出轨迹。 |
+| `--xyz-every K` | 保存初始帧、每 K 步以及最终帧。零值表示只导出最终帧。 |
+| `--out-csv PATH` | 热力学时间序列。 |
+| `--thermo-every K` | 采样间隔；默认约 400 个采样间隔，零值使用自动间隔。 |
+| `--out-json PATH` | 运行摘要与统计。 |
+| `--out-speeds PATH` | 速率直方图与 Maxwell–Boltzmann 参考分布。 |
+| `--out-rdf PATH` | 总体和分物种对的径向分布函数。 |
+| `--out-msd PATH` | 均方位移随时间变化。 |
+| `--out-clusters PATH` | 按原始粒子 ID 索引的 DBSCAN 聚类分配。 |
+| `--out-sq PATH` | 静态结构因子。 |
+| `--out-density PATH` | 密度剖面。 |
+| `--out-dir DIR` | 完整分析包，包括清单、摘要与可用的曲线 CSV。 |
+| `--include-curves` | 在摘要 JSON 内嵌入原始曲线数组。 |
+| `--equilibration-discard FRAC` | 丢弃开头热力学样本的比例，默认 `0.2`，范围 `0..=0.9`；别名 `--stats-discard`。 |
+| `--msd-fit-skip FRAC` | MSD 拟合跳过的前期时间跨度比例，默认 `0.3`，范围 `0..=0.9`。 |
+| `--render-png PATH` | 渲染最终状态；即便 CPU 积分也需要 GPU。 |
+| `--width W`、`--height H` | 最终图片尺寸，默认 `1280 × 720`；每维 `1..=16384`，还受适配器限制。 |
+
+```sh
+./particle-hive-rs run --preset 01_morse_liquids --backend cpu \
+  --set simulation.count=128 --set simulation.targetVelocity=1.5 \
+  --steps 1000 --seed 7 --thermo-every 10 --xyz-every 100 \
+  --out-xyz results/liquid.xyz --out-dir results/liquid --include-curves
+```
+
+模拟时间由积分时间步长累积，不是现实中的运行秒数。XYZ 与热力学采样间隔独立。`--steps 0` 导出初始状态；单个状态不能给出有意义的扩散拟合或时间序列误差。
+
+### `sweep [CONFIG_YML]`：参数扫描与多种子实验
+
+对数值参数取值和种子运行笛卡尔积。必须提供配置文件或预设，以及 `--out-dir DIR`。默认 CPU 后端，每次 `1000` 步，默认种子 `42`。
+
+| 选项 | 含义 |
+| --- | --- |
+| `--param PATH=V1,V2,...` | 显式扫描轴，可重复。 |
+| `--linspace PATH=START:END:N` | 等距扫描轴，包含两端，可重复；`N=1` 使用 START。 |
+| `--set PATH=VALUE` | 固定参数覆盖；同一路径的扫描轴优先。 |
+| `--seeds S1,S2,...` | 显式指定互不重复的种子。 |
+| `--seed-count N --seed-start S` | 从 S 起连续 N 个种子，默认起点 `1`；与 `--seeds` 冲突。 |
+| `--steps N --backend cpu\|gpu` | 每次运行的长度与后端。 |
+| `--out-dir DIR` | 各运行 JSON、`sweep_summary.json`、`sweep_table.csv` 的目录。 |
+
+```sh
+./particle-hive-rs sweep --preset 01_morse_liquids --backend cpu \
+  --set simulation.count=64 --param simulation.targetVelocity=1,2 \
+  --seed-count 3 --seed-start 1 --steps 100 --out-dir results/sweep
+```
+
+此例产生六次运行。CPU 作业使用 Rayon 并行，GPU 作业串行。重复轴路径、重复种子、零种子数量或超出种子整数范围的序列会被拒绝。每个组合必须通过校验。某个作业失败时，先前的输出可能已经写入，因此每次实验应使用新目录。重用目录可能覆盖同名运行文件，并留下旧实验的其他文件。无扫描轴时也可运行多种子集合。
+
+### `compare BASELINE_PATH... --against CANDIDATE_PATH...`：比较集合
+
+比较两组运行摘要 JSON。每侧可以提供文件或目录；目录扫描不递归。运行摘要中的数值热力学、序参量、统计与聚类指标参与分析；清单和扫描总摘要不作为独立运行。可用 `--out-json PATH`、`--out-csv PATH` 保存报告。
+
+```sh
+./particle-hive-rs compare results/liquid/summary.json \
+  --against results/sweep --out-json results/comparison.json --out-csv results/comparison.csv
+```
+
+每侧输入应互不重复，避免同时指定一个目录和其中的文件。命令汇总可用数值指标，报告候选组相对基线的差异，不会自动验证平衡、匹配物理条件或建立因果关系。比较时应统一单位、时长、采样与分析参数。
+
+### `bench`：吞吐性能测试
+
+`--backend gpu|cpu` 默认为 GPU。`--counts N1,N2,...` 默认为 `1000,10000,50000,100000`；`--steps` 默认 `300`；`--seed` 默认 `42`；`--preset ID` 默认 `10_benchmark_100k`。盒子尺寸随粒子数缩放以大致保持密度，但受最小盒子尺寸约束。计时前先预热，输出总毫秒数、每步毫秒数和每秒百万粒子步。GPU 计时会等待计算完成。小系统也会计入任务派发开销。
+
+```sh
+./particle-hive-rs bench --backend cpu --counts 64,128 --steps 10
+```
+
+### `render [CONFIG_YML]`：离屏图片
+
+使用 GPU 模拟后离屏输出 PNG。必须提供文件或 `--preset ID`，以及 `--out PATH`。本命令没有 CPU 后端选项。
+
+| 选项 | 默认值或取值 |
+| --- | --- |
+| `--steps N`、`--seed N` | `500`、`42`。 |
+| `--width W --height H` | `1440 × 900`；每维 `1..=16384`，适配器限制也适用。 |
+| `--color-mode MODE` | `type`（默认）、`speed`、`force`、`energy`、`neighbors`、`cluster`、`order`。 |
+| `--colormap MAP` | `inferno`（默认）、`viridis`、`plasma`、`magma`、`turbo`、`coolwarm`。 |
+| `--bonds` | 绘制配置的动态键圆柱。 |
+| `--camera VIEW` | `iso`、`xy`、`xz`、`yz`；未指定时根据维数选择。 |
+| `--backdrop MODE` | `solid`（默认）或 `gradient`。 |
+| `--theme ID` | 指定主题背景；用 `themes` 列出。 |
+| `--set PATH=VALUE` | 数值参数覆盖，可重复。 |
+
+```sh
+./particle-hive-rs render --preset 02_ab_dimers --steps 100 \
+  --set simulation.count=128 --bonds --camera xy --theme nebula \
+  --width 1280 --height 800 --out results/dimers.png
+```
+
+### `validate`、`presets`、`themes`：检查与发现
+
+`validate FILE...` 解析并验证一个或多个 UTF-8 YAML，报告错误与警告；它不进行模拟，也不保证数值稳定。`presets` 列出预设 ID、维数、粒子数、边界和简介。`themes` 列出内置界面主题。长时间计算前，建议先运行这些检查命令。
+
+## 十个内置预设
+
+| ID | 用途 |
+| --- | --- |
+| `01_morse_liquids` | 二维 Morse 液体与双物种混合。 |
+| `02_ab_dimers` | 二维选择性 A–B 二聚体。 |
+| `03_water_hexagonal_ice` | 三维五位点 TIP5P 风格水与退火。 |
+| `04_rocksalt_striped` | 二维胶体方形／条纹有序结构。 |
+| `05_tersoff_covalent` | 二维简化 Tersoff 配位网络。 |
+| `06_stillinger_weber_3d` | 三维带角度的四面体相互作用。 |
+| `07_ionic_nacl_crystal` | 三维屏蔽离子作用与有序化。 |
+| `08_gravity_sedimentation` | 二维重轻物种在重力下沉降。 |
+| `09_catalytic_reaction` | 二维邻近反应与自发转化。 |
+| `10_benchmark_100k` | 大规模二维 Morse 吞吐测试。 |
+
+预设名描述模型意图。看到有序图像或使用某个预设，不足以证明热力学物相或复现某篇论文。同一种子下 CPU 与 GPU 轨迹也可能由于数值差异逐渐分离。
+
+## 图形工作室操作
+
+场景充满窗口。“工作台”包含预设、实时参数、退火和 YAML 页签；“检查器”包含视觉、分析和外观。命令面板 `Ctrl/⌘ K` 可以访问被当前布局隐藏的功能。`F1` 打开当前快捷键帮助。
+
+### 播放、编辑与重置
+
+Space 或播放按钮切换暂停／运行；`.` 前进一步；`R` 根据当前设置重建模拟。每帧迭代次数决定每个显示帧执行多少积分步，不等于积分时间步长。提高它可以加速场景变化，但也可能降低界面响应。
+
+实时参数页提供模拟、物种和力场的数值控制；使用 YAML `!param` 标记的字段会按声明范围生成滑块。时间步长、力／速度上限会影响物理过程，摄像机和颜色只影响显示。部分结构性修改需要重建。应用修改后应查看校验信息和状态提示。
+
+YAML 编辑后需要明确应用／重新载入；无效内容应先修正。保存时，如果编辑器存在未应用修改，保存的是编辑器原文；否则序列化包含当前覆盖值的有效设置。YAML 保存配置，不保存粒子坐标、随机发生器状态及完整恒温器内部状态，不能当作精确续算检查点。
+
+退火阶段在模拟步数上定义目标速度平方的变化；在退火页启用并检查。计划按积分步推进，不按截图帧或录制帧推进。带恒温器或退火的运行不属于 NVE 能量守恒实验。
+
+### 摄像机与八种粒子工具
+
+| 按键 | 工具与交互 |
+| --- | --- |
+| `1` | 环绕：三维拖动旋转，二维拖动平移。 |
+| `2` | 检查：点击粒子查看原始 ID 和属性。 |
+| `3` | 吸引笔刷。 |
+| `4` | 排斥笔刷。 |
+| `5` | 旋涡笔刷。 |
+| `6` | 加热笔刷。 |
+| `7` | 冻结笔刷。 |
+| `8` | 生成所选物种的粒子。 |
+
+在场景上按住主按钮应用笔刷；三维笔刷在朝向摄像机的交互平面上定位。选择笔刷时滚动调整半径，否则滚动缩放视图。右键／中键拖动在三维环绕、二维平移。按住生成工具时有生成速率限制。暂停时施加的力笔刷需要积分推进才影响运动，生成则直接改变粒子集合。
+
+`F` 适配场景，`O` 切换正交投影，`+/-` 缩放；方向键在三维环绕、二维平移，Shift+方向键平移。视角按钮或命令面板可选择等轴、XY、XZ、YZ。`A` 切换自动旋转；`N`／Shift+N 向前／后切换所选粒子；`G` 切换跟随所选粒子。
+
+### 布局、外观与快捷键模式
+
+拖动面板握柄靠近边缘可停靠，移开可悬浮；面向场景的边缘可以调整大小。同一边缘的两个面板共享可移动分隔线。快速向边缘甩动可收起为展开标签。`[`／`]` 切换两个面板；Alt+方向键调整活动面板尺寸；Alt+`,`／Alt+`.` 调整共享分隔比例。布局与面板操作也可从命令面板执行。
+
+外观提供主题、明暗色调（`T`）、强调色、自定义背景、透明度和动效偏好。这些属于界面设置，与模拟 YAML 分开保存。恢复不方便的旧布局时可使用 `--fresh`。三语切换适用于 GUI；命令行帮助和许多命令行诊断仍为英文。GUI 嵌入仓库内的 `crates/hive-app/assets/fonts/LXGWWenKai-Regular.ttf`（霞鹜文楷，SIL Open Font License，见同目录 `OFL.txt`）。语言按钮依次循环 **EN → 中文 → УКР → EN**，也可启动时使用 `--lang en`、`--lang zh`、`--lang uk`；`uk` 表示乌克兰语。
+
+单字符快捷键支持“启用”“需要 Alt”“禁用”三种模式。“需要 Alt”为工具、播放、重置、适配等字符快捷键增加 Alt；逗号回退只在普通“启用”模式有直接键位，因为 Alt+逗号用于调整分隔线。文本框输入期间不触发字符快捷键。`Ctrl/⌘ K`、`Ctrl/⌘ O`、`Ctrl/⌘ S`、`Ctrl/⌘ Shift+S`、`F1` 不受单字符模式影响。`Ctrl/⌘ O` 打开 YAML／轨迹，`Ctrl/⌘ S` 打开 YAML 保存对话框，`Ctrl/⌘ Shift+S` 保存完整工作室截图。
+
+### 视觉与联动分析
+
+视觉页控制粒子着色、色图、标量范围、范围锁定／过滤、物种显隐、渲染、键和场景外观。锁定范围便于比较连续图片；不锁定时，颜色变化也可能仅因显示范围改变。聚类色和序参量色需要对应分析结果。键圆柱是几何绘制规则，不会凭空添加作用力或化学键。
+
+分析页包含热力学、速率直方图、RDF、MSD／扩散、序参量、聚类、结构因子和分层密度。根据尺度调整分箱、RDF 最大距离、密度轴和 DBSCAN 半径／最小点数。自动重计算受限时，使用明确的计算按钮。图表选区可以联动过滤或高亮场景粒子；判断粒子是否物理消失前，先清除选区与过滤。
+
+## 统计与科学解释
+
+热力学图表包括动能、势能、总能量、温度、均方速度和压力。摘要记录分析参数、有效配置与来源信息。统计卡片显示样本数、均值、标准差／分块估计、漂移诊断，以及与系综有关的热容等指标。相邻步样本往往相关，样本多不等于独立信息多。
+
+默认丢弃开头 20% 热力学样本作为平衡化部分；应结合物理理由与漂移检查调整。MSD 使用连续展开坐标处理周期边界穿越；扩散系数由后期线性拟合结合维数因子得到，默认跳过前 30% 时间跨度。解释扩散前应检查斜率、拟合质量和反常扩散指数。过短轨迹、弹道运动、受限运动、粒子数变化及强驱动都可能使结果失去意义。
+
+二维使用 ψ4／ψ6，三维使用 Steinhardt q4／q6。局部和全局序参量回答不同问题：取向不同的晶粒可有很高局部序，但全局序较低；邻居截断也会改变结果。RDF 壳层与配位数受分箱和截断影响，结构因子反映采样构型。DBSCAN 是几何分组，带有噪声标签，不等于化学物种识别。
+
+数值单位由配置定义。程序不会根据 water、NaCl 等名字自动转换 SI 单位。定量使用前请阅读 [公式与约定](../README.md#mathematical-formulation) 和 [架构说明](ARCHITECTURE.md)。
+
+## 回退、轨迹、保存与导出
+
+实时历史默认每 50 个模拟步捕获快照，使用 256 MiB 环形内存预算。旧帧会被淘汰，不会无限记录每个积分步。逗号回退，时间轴定位历史帧；回放模式播放时约每秒推进 30 个缓冲帧。返回／恢复实时可还原实时末端。查看历史不会把回放帧追加到实时热力学／MSD 序列。
+
+打开或拖入 `.xyz`／`.extxyz` 可回放轨迹。坐标文件不能重建原始完整力场和全部随机／积分器状态，应作为可视化与分析输入；物理设置仍应保留原始 YAML 和来源信息。加载文件上限为 256 MiB，内存历史预算还可能进一步限制保留帧数。
+
+| 保存／导出类型 | 保留的内容 |
+| --- | --- |
+| YAML | 模型与参数；有未应用编辑时优先保存编辑器原文。 |
+| Extended XYZ 快照 | 当前坐标、ID／物种与支持的粒子属性；已有可选分析列在大小限制内按导出坐标重算。 |
+| Extended XYZ 轨迹 | 当前可用的缓冲／已载入帧，不含已淘汰或从未记录的步。 |
+| 热力学 CSV | 已采样时间序列。 |
+| 独立分析 CSV | 相应已计算曲线或分配；先计算／刷新再导出。 |
+| JSON 摘要 | 配置、来源信息、当前指标与已有历史统计。 |
+| 分析包 | `manifest.json`、`summary.json` 和可用 CSV；查看清单与警告确认缺失项。 |
+| 场景 PNG | 离屏粒子场景；GUI“保存 PNG”通常输出 `1920 × 1080`。 |
+| 工作室截图 | 包括面板的完整界面。 |
+| PNG 录制 | 场景图片序列，不是编码视频，也不是续算文件。 |
+
+GUI 分析包／JSON 导出会在大小保护允许时刷新缺失或过期指标，即便分析页没有打开；独立 CSV 导出当前已计算曲线。快照指标与历史统计覆盖时间不同，应查看来源信息和样本数。
+
+PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一次，最多接受 600 帧。后台编码队列最多六帧，积压时跳过捕获；停止时清空待写队列并报告完成或磁盘错误。暂停模拟也暂停录制。请使用空目录：文件从 `frame_00000.png` 起命名，可能覆盖上次同名文件。相邻图片之间不保证相同模拟时间；需要固定积分间隔时，改用 `run --xyz-every`。
+
+## YAML 配置与参数路径
+
+建议复制已带预设再修改，并验证副本。主要配置组：
+
+- `simulation`：`count`、`dT`、`size`、`threeDimensions`、`passesPerFrame`、边界、积分器、恒温器、力／速度上限与目标速度。
+- `particles`：物种名称、颜色、半径、质量、电荷、分布，以及可选自发 `convertTo`。
+- `interactions`：二体势与外力。二体势支持 Lennard-Jones、Morse、简化 Tersoff、Yukawa／Coulomb、WCA、Buckingham、Harmonic、Mie、Gaussian；Stillinger–Weber 加入三体角作用。外力包括重力、电／磁场、旋涡与谐振子阱。
+- `annealing`：包含 `duration_steps`、`start_target_v2`、`end_target_v2`、`strength` 的命名阶段。
+- `reactions`：反应物／产物、截断、概率、能垒。
+- `bond_rules`：物种对、截断及显示圆柱的样式／颜色／半径。
+
+边界选择 `periodic`、`softWall`、`reflect`；积分器为 `velocityVerlet`、`langevin`、`minimize`；恒温器为 `none`、`berendsen`、`langevin`、`noseHoover`。Minimize 用于能量弛豫，不能把最小化步数当作热运动时间解释扩散。
+
+数值 CLI 覆盖使用规范点分路径，例如：
+
+```sh
+./particle-hive-rs run --preset 01_morse_liquids --backend cpu --steps 10 \
+  --set simulation.count=32 --set simulation.dT=0.002 \
+  --set particles.ligand.mass=2 \
+  --set interactions.morse.ligand-monomer.De=8
+```
+
+`--set` 只接受数值；边界、恒温器等字符串／枚举设置请在 YAML 或 GUI 修改。路径或文件名带 shell 特殊字符时应加引号。`!param;min=0.1;max=15.0 2.5` 将数值字段声明为有上下限、默认值 2.5 的实时滑块。滑块范围不保证任意参数组合都稳定。完整配置参见预设和 [README YAML 示例](../README.md#yaml-configuration-guide-param-annealing-reactions--bonds)。
+
+## 真实限制与排错
+
+- 本源码限制包括一百万粒子、256 物种、一 MiB YAML、每帧 200 步，以及 GPU 空间网格容量校验。适配器内存、纹理与存储限制可能使更小规模也失败。校验消息会解释尺寸、物种引用和参数组合问题。
+- 超过 12,000 粒子时，周期自动重分析受保护；完整导出默认超过 20,000 粒子时省略重指标。缺失值表示不可用，不应当作零。明确触发的独立分析与导出行为可能与分析包的保护不同。
+- 不保证 GPU 失败后自动回退 CPU。适配器创建失败时检查驱动与 Metal／Vulkan／DX12；数值计算可使用 `run --backend cpu`，无 GPU 环境不要同时要求 PNG 渲染。
+- 界面隐藏或布局不方便时，用 `gui --fresh --layout classic` 重启。字符快捷键被禁用或输入焦点冲突时，用 `F1` 与命令面板访问功能。
+- GPU 锁或读取失败时工作室会暂停并显示故障。保存有用配置、检查驱动后重置／重启。读取失败不能算成功导出。
+- YAML 失败时运行 `validate FILE`，检查 UTF-8、缩进、力名称、物种对拼写；超出大小限制会拒绝载入。通过校验后的警告也值得检查。
+- 能量爆炸、速度持续触顶或不稳定构型，应检查更小时间步、较温和作用力、初始化与恒温器设置。力／速度裁剪会改变动力学，也可能掩盖设置问题。
+- 历史过短或大系统指标被省略时，不能据此作误差或扩散结论。延长运行，检查平衡化、漂移与拟合诊断。
+- 相对输出路径以工作目录为基准。使用可写目录，每次实验单独保存。CLI 可能覆盖已有文件，失败可能留下部分结果；请核对状态、清单与文件内容。
+- macOS/Linux 可用 `RUST_LOG=info ./particle-hive-rs ...` 开启日志；PowerShell 先设置 `$env:RUST_LOG='info'`。报告问题时附命令、YAML、后端、适配器、种子和完整错误信息。

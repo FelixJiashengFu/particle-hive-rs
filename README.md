@@ -2,60 +2,85 @@
 
 # particle-hive-rs
 
-🌐 **English** | [简体中文](README.zh-CN.md) | [Architecture Guide](docs/ARCHITECTURE.md) | [⬇️ Download v0.3.1 Release](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
 
-[![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-hive-rs?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest)
-[![CI](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-hive-rs/actions/workflows/ci.yml)
+[![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-rust?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-rust/releases/latest)
+[![CI](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Next-generation GPU force-field & molecular dynamics simulator in pure Rust (`wgpu 30` + `egui 0.38`), featuring analytic 3D ray-cast rendering, true 3-body angular potentials, and real-time statistical mechanics.**  
-**基于纯 Rust (`wgpu 30` + `egui 0.38`) 的新一代 GPU 力场与分子动力学交互式仿真平台，内置解析 3D 光线追踪球体渲染、真三体角势与实时统计物理分析。**
+Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio to inspect particles, adjust forces and plot measurements, or run the same YAML from the CLI for CPU/GPU simulations, parameter sweeps and comparisons across independent runs.
 
-> **New in v0.3.0 — Liquid Glass Studio:** **30 themes** in the manner of [Yejian PDF](https://github.com/FelixJiashengFu/Yejian-PDF)'s reading backgrounds (solid, gradient, texture and atmosphere backdrops drawn by a procedural shader, light *and* dark glass panels, 8 accents, a custom backdrop editor) · **dockable panels** that snap to any edge or float, share an edge with a divider, resize from the side facing the scene and flick away to a peek tab · a **statistics** layer (block-averaged error bars, drift tests, heat capacity, diffusion fit with the anomalous exponent, coordination numbers, `S(q)`, density profiles) — and the whole interface rebuilt as floating **liquid glass** over a full-window simulation. The glass is a WGSL port of the lens shader of [Liquid Glass UI](https://liquidglass.onemorethink.dev/docs) (MIT): refraction with an RGB split at the rim, frost read from a mip chain of the live scene, rim light, fresnel, inner shading, a warm caustic, a rim that mirrors the particles beside it, and a soft drop shadow — all in one instanced draw. Tabs and the tool rail select with a glass **lens that travels on a spring**; a **command palette** (`Ctrl/⌘ K`), a **shortcut sheet** (`F1`), **glass toasts**, resizable side cards, saved preferences, *Reduce transparency* / *Reduce motion*, a camera **turntable**, **follow-the-particle**, smooth camera glides, a live **colour legend** with range lock, a **gradient backdrop**, **PNG frame-sequence recording**, an NVE **energy-drift** readout — and a round of fixes (see [What changed in v0.3.0](#what-changed-in-v030)).
->
-> *v0.2.0:* live bilingual `EN / 中文` interface with OS-locale detection, `--lang zh|en`, CJK font fallback and a custom app icon.
+**v0.4.0** adds Ukrainian. The toolbar cycles through EN → 中文 → УКР. Studio bundles LXGW WenKai for Chinese text in panels, plots and the YAML editor. Use `gui --lang en`, `gui --lang zh` or `gui --lang uk` to override the saved preference. CLI help and some low-level diagnostics use English.
+
+[English user guide](docs/USER-GUIDE.en.md) · [中文操作手册](docs/USER-GUIDE.zh-CN.md) · [Mathematical derivations](docs/THEORY.md) · [Architecture and shaders](docs/ARCHITECTURE.md)
 
 ---
 
 ## ⬇️ Release Download & Quickstart
 
-Download a prebuilt archive from [**GitHub Releases (v0.3.1)**](https://github.com/FelixJiashengFu/particle-hive-rs/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
+Download a prebuilt archive from [**GitHub Releases (v0.4.0)**](https://github.com/FelixJiashengFu/particle-rust/releases/latest) — each package bundles the `particle-hive-rs` binary, all 10 curated `presets/*.yml`, documentation, and `LICENSE`.
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.3.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.3.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.3.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.3.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/particle-hive-rs-v0.3.1-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-hive-rs/releases/download/v0.3.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.4.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/SHA256SUMS.txt) |
 
 **Unzip & Launch:**
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.3.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.3.1-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.4.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.4.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
-# macOS / Linux
-tar -xzf particle-hive-rs-v0.3.1-<platform>.tar.gz
-cd particle-hive-rs-v0.3.1-<platform>
+# Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
+tar -xzf particle-hive-rs-v0.4.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.4.0-macos-aarch64
 ./particle-hive-rs
 ```
 
-> **Dive Deeper:** See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 4-crate design, WGSL compute/render pipeline, GPU Blelloch prefix-sum spatial hash, and memory layout. Inspired by [0ffz/particle-hive](https://github.com/0ffz/particle-hive) with **100% backward YAML compatibility**.
 
----
+## How the simulator is organized
+
+Edges group responsibilities. During a run, `hive-app` loads YAML and `hive-core` validates and initializes the model. The CPU backend advances this state directly. The GPU backend packs the model for `hive-gpu`. `hive-analytics` computes observables from snapshots, stable particle IDs or reduced statistics for the Studio and CLI exports.
+
+```mermaid
+flowchart LR
+    A["Particle HIVE"]
+    A --> B["Inputs and configuration"]
+    B --> C["YAML, !param, presets<br/>Parse, validate, apply overrides"]
+    B --> D["Seeded initialization<br/>Particle state and stable IDs"]
+    A --> E["Simulation step"]
+    E --> F["CPU reference · Rayon<br/>Grid, forces, integrator, reactions"]
+    E --> G["GPU compute · WGSL<br/>Grid counts, scan, scatter, neighbor forces<br/>Update state and reduce statistics"]
+    A --> H["Measurement"]
+    H --> I["Statistics and snapshots<br/>Kinetic energy, potential energy, virial"]
+    H --> J["Structure and transport<br/>RDF, order, MSD, clusters, density"]
+    A --> K["Interaction and output"]
+    K --> L["Native Studio · egui and wgpu<br/>Camera, brushes, replay, plots"]
+    K --> M["CLI and export<br/>Runs, sweeps, comparison, benchmarks<br/>XYZ, CSV, JSON and PNG"]
+```
+
+[Model and physics](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/src/lib.rs) · [GPU dispatch](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-gpu/src/engine.rs) · [Analysis pipeline](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/pipeline.rs) · [Application entry point](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-app/src/main.rs)
+
 
 ## Visual & Physics Gallery
+
+| Chinese · appearance panel in WenKai | Ukrainian · analytics panel |
+| --- | --- |
+| ![中文](docs/assets/studio-v040-zh.jpg) | ![Українська](docs/assets/studio-v040-uk.jpg) |
+
 
 ### Liquid Glass Studio (v0.3.0)
 
 ![particle-hive-rs Liquid Glass Studio](docs/assets/studio_gui.png)
 
-*The simulation fills the window; the dock, the tool rail, the panels, the camera capsule and the status bar float over it as dark frosted glass that refracts and mirrors the particles beneath and beside it (`01_morse_liquids`, command palette open). Screenshots in this section were captured on Mesa's software rasterizer (`llvmpipe`), hence the single-digit FPS readout; on a desktop GPU the studio runs at display rate.*
+*The simulation fills the window; the dock, the tool rail, the panels, the camera capsule and the status bar float over it as dark frosted glass that refracts and mirrors the particles beneath and beside it (`01_morse_liquids`, command palette open). Screenshots in this section were captured on Mesa's software rasterizer (`llvmpipe`), hence the single-digit FPS readout; display rate depends on the device, scene and passes per frame.*
 
 #### 30 themes, light or dark
 
@@ -94,44 +119,32 @@ cd particle-hive-rs-v0.3.1-<platform>
 
 ### High-Resolution Physics Renders (`1440×900`, RTX 2080)
 
-| A–B Selective Dimers (2D, `800 steps`) | TIP5P 3D Hexagonal Ice Ih (`1500 steps`) |
+| A–B Selective Dimers (2D, `800 steps`) | Five-site water-inspired scene (`1500 steps`) |
 | :---: | :---: |
 | ![A-B Dimers](docs/assets/ab_dimers.png) | ![Water Hexagonal Ice](docs/assets/water_ice.png) |
-| Strong short-range A–B Morse bond + wide A–A/B–B steric shield forming discrete AB dimers (`02_ab_dimers.yml`) | 5-site TIP5P water (O + H1/H2 + hidden lone pairs L1/L2) annealing into a tetrahedral H-bond network (`03_water_hexagonal_ice.yml`) |
+| Strong short-range A–B Morse bond + wide A–A/B–B steric shield forming discrete AB dimers (`02_ab_dimers.yml`) | Five species (O, H1, H2, L1, L2) interacting through Morse potentials during annealing (`03_water_hexagonal_ice.yml`) |
 
 | Colloidal Rocksalt → Striped (2D, `1500 steps`) | Ionic NaCl Crystal Self-Assembly (3D, `1500 steps`) |
 | :---: | :---: |
 | ![Rocksalt to Striped](docs/assets/rocksalt_striped.png) | ![Ionic NaCl Crystal](docs/assets/ionic_nacl.png) |
-| Reproduces Pretti et al. (*Science Advances*, 2019): fluid → square rocksalt → striped hexagonal phase (`04_rocksalt_striped.yml`) | Charged Na⁺/Cl⁻ ions with WCA hard cores and screened Yukawa electrostatics crystallizing under PBC (`07_ionic_nacl_crystal.yml`) |
+| Scene inspired by Pretti et al. (2019) for studying square and striped ordering (`04_rocksalt_striped.yml`) | Charged Na⁺/Cl⁻ ions with WCA hard cores and screened Yukawa electrostatics crystallizing under PBC (`07_ionic_nacl_crystal.yml`) |
 
 ---
 
-## Capability Comparison vs `0ffz/particle-hive`
+## Simulation capabilities
 
-| Capability | `0ffz/particle-hive` | `particle-hive-rs` |
-| --- | --- | --- |
-| **Architecture & UI Stack** | Kotlin Multiplatform + Kool (JVM Vulkan/OpenGL & JS WebGPU) | **Pure Rust (`wgpu 30` + `eframe`/`egui 0.38` + `egui_plot 0.39`)**, native studio GUI + headless CLI |
-| **Compute Backends** | GPU shader simulation | **WGSL GPU compute + Rayon multi-core CPU reference (`CpuSimulation`)** with cross-backend parity tests |
-| **Pairwise Potentials** | Core pairwise potentials (LJ, Morse, simplified Tersoff, etc.) | **9 full pairwise potentials**: Lennard-Jones, Morse, TersoffSimple, Yukawa/Coulomb, WCA, Buckingham (with $`C^1`$ short-range wall guard), Harmonic, Mie $`(n, m)`$, Gaussian |
-| **Many-Body Angular Potential** | Coordination-based simplified Tersoff | **True 3-body Stillinger–Weber** (exact analytical gradients, lock-free 32-neighbor cache) |
-| **External / Individual Forces** | Gravity / constant force | **5 external forces**: Gravity, ElectricField, MagneticField (Lorentz), Vortex, HarmonicTrap |
-| **Boundary Conditions** | Box constraints / soft walls | **Periodic (MIC + continuous unwrapped coordinates)**, **SoftWall (WCA)**, **Reflect (specular)** |
-| **Integrators & Thermostats** | Velocity Verlet + target $`\langle v^2 \rangle`$ scaling | **VelocityVerlet / Langevin (BAOAB) / Minimize**; **None (NVE) / Berendsen / Langevin / Nose–Hoover** + multi-stage annealing |
-| **Reactions** | Spontaneous per-species `convertTo` | **`convertTo` + proximity pair reactions (`A + B → C + D`)** with dual-end atomic CAS claims & energy barriers |
-| **Spatial Grid & Reductions** | CPU-assisted / full-frame stats readback (issue #11) | **On-GPU 3-level Blelloch exclusive prefix sum** (up to `262,144` cells, zero CPU roundtrip) + **GPU tree reduction** (`16 B` stats readback) |
-| **Small $`N`$ Safety** | `< 64` particle dispatch bounds hazard (issue #8) | Explicit `id >= particle_count` guards on all compute entry points; **`N ∈ {0, 1, 2, 7, 31}` verified panic-free & NaN-free** |
-| **3D Rendering** | Kool 2D/3D particle rendering | **Analytic view-space ray-sphere impostors (`frag_depth`)**, dual-light Blinn-Phong + Fresnel + AO + fog, **indirect 3D bond cylinders** (`Solid` / `Dashed` / `Glow`) |
-| **Coloring & Colormaps** | Basic species/property coloring | **7 coloring modes** (`Type`, `Speed`, `Force`, `PotentialEnergy`, `Neighbors`, `Cluster`, `OrderParam`) × **6 scientific colormaps** (`Inferno`, `Viridis`, `Plasma`, `Magma`, `Turbo`, `Coolwarm`) |
-| **Analytics & Clustering** | Hardcoded `"monomer"` cluster target | Live $`E_k, E_p, E_{\text{tot}}, T, \langle v^2 \rangle, P`$; speed histogram + 2D/3D Maxwell–Boltzmann; MIC $`g(r)`$; MSD & $`D`$; **2D ψ₄/ψ₆ & 3D Steinhardt q₄/q₆**; **universal spatial-grid DBSCAN** |
-| **GUI Localization** | English-only interface | **Live bilingual English / 简体中文 UI**: one-click toolbar toggle, OS-locale auto-detection, `--lang zh\|en` override, cross-platform CJK font fallback |
-| **Interface** | Panels over a viewport | **Liquid glass over a full-window scene** (WGSL port of Liquid Glass UI): spring-driven lens tabs and tool rail, command palette, toasts, inspector card, saved preferences, Reduce transparency / motion |
-| **Config & Export** | YAML scenes + `!param` sliders | **100% `0ffz/particle-hive` YAML compatibility** (with UTF-8 BOM & multilingual comments) + live YAML hot-reload + **Extended XYZ / CSV / JSON / PNG** |
+| Component | Implemented behavior |
+| --- | --- |
+| Force field | Nine radial interaction types, including simplified coordination-dependent Tersoff, plus angular Stillinger–Weber and five external fields. The theory section specifies derivatives, cutoffs and clamping. |
+| Integration | Velocity Verlet, Langevin BAOAB and energy minimization. Boundary choices are periodic, reflecting or soft wall. The model supports annealing, mass-dependent reaction barriers and species conversion. |
+| Backends | The Studio advances on a compute-capable GPU. Headless runs and sweeps offer a Rayon CPU reference. Benchmarks report the selected backend and particle count. |
+| Rendering | Analytic sphere impostors, dynamic bond cylinders, three bond styles, seven color modes, six colormaps, clipping and species visibility. Rendered bonds follow the YAML distance rules. |
+| Measurement | Energy, temperature, virial pressure, speed distributions, RDF, MSD, bond-orientational order, DBSCAN, structure factors and density profiles. |
+| Experiment records | Seeded runs, parameter sweeps, ensemble comparisons, Extended XYZ trajectories, curve CSVs, summary JSON, offscreen PNGs and Studio frame sequences. |
 
----
+## Historical Performance Benchmarks (RTX 2080 vs Rayon CPU)
 
-## Measured Performance Benchmarks (RTX 2080 vs Rayon CPU)
-
-Measured directly with `target\release\particle-hive-rs.exe bench` on `10_benchmark_100k` (constant-density 2D Morse argon, box scaled by $`\sqrt{N}`$). Hardware: **NVIDIA GeForce RTX 2080** GPU vs **AMD Ryzen 9 9950X3D (16 cores / 32 threads)** Rayon CPU.
+Historical measurements from the project, recorded with `target\release\particle-hive-rs.exe bench` on `10_benchmark_100k` (constant-density 2D Morse argon, box scaled by $`\sqrt{N}`$). Hardware: **NVIDIA GeForce RTX 2080** GPU vs **AMD Ryzen 9 9950X3D (16 cores / 32 threads)** Rayon CPU.
 
 | Particle Count $`N`$ | Backend | Steps | Wall Time (ms) | ms / step | Throughput (M particle-steps/s) | GPU vs CPU Speedup (Same $`N`$) |
 | ---: | :---: | ---: | ---: | ---: | ---: | :---: |
@@ -146,7 +159,7 @@ Measured directly with `target\release\particle-hive-rs.exe bench` on `10_benchm
 
 ## Mathematical Formulation
 
-All equations below are verified directly against [potentials.rs](crates/hive-core/src/potentials.rs), [cpu_sim.rs](crates/hive-core/src/cpu_sim.rs), [forces_and_step.wgsl](crates/hive-gpu/src/shaders/forces_and_step.wgsl), [verlet_half.wgsl](crates/hive-gpu/src/shaders/verlet_half.wgsl), [reduce_stats.wgsl](crates/hive-gpu/src/shaders/reduce_stats.wgsl), and [crates/hive-analytics/src](crates/hive-analytics/src).
+The equations below describe the implemented models in reduced MD units. [Theory and source guide](docs/THEORY.md) gives the derivations, CPU/WGSL correspondence, and limits of the numerical and statistical conventions.
 
 ### 1. Sign & Minimum Image Convention
 
@@ -162,6 +175,8 @@ Positive scalar force $`F(r) \gt 0`$ is **repulsive** (pushes $`i`$ along $`+\ha
 F(r) = -\frac{\mathrm{d}V(r)}{\mathrm{d}r}, \qquad \mathbf{F}_{ij} = F(r)\,\hat{\mathbf{r}}_{ij}, \qquad U_i \mathrel{+}= \frac{1}{2}V(r), \qquad W_i \mathrel{+}= \frac{1}{2}r F(r)
 ```
 
+For a radial potential, the chain rule gives $\nabla_i V=(dV/dr)\hat{\mathbf r}_{ij}$. The half factors count each symmetric pair once in the energy and virial sums. The force pass searches the same and adjacent cells, so an unbounded term such as Lennard–Jones has a grid-dependent evaluated range. A finite radial cutoff should fit inside the shortest active cell width. Distance and exponent guards and force clipping can change the applied force–energy relationship.
+
 ### 2. All 9 Pairwise Potentials
 
 1. **Lennard-Jones (12-6)** (`lennardJones`):
@@ -170,7 +185,7 @@ F(r) = -\frac{\mathrm{d}V(r)}{\mathrm{d}r}, \qquad \mathbf{F}_{ij} = F(r)\,\hat{
 V_{\text{LJ}}(r) = 4\varepsilon\left[\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right], \qquad F_{\text{LJ}}(r) = \frac{24\varepsilon}{r}\left[2\left(\frac{\sigma}{r}\right)^{12} - \left(\frac{\sigma}{r}\right)^6\right]
 ```
 
-*(Clamped with $`r \ge 10^{-4}`$; the WGSL kernel additionally caps $`\sigma/r \le 20.0`$ to avoid single-precision overflow.)*
+Both backends guard the radius with $r\ge10^{-4}$ and cap $\sigma/r$ at 20.
 
 2. **Morse** (`morse`, shifted by $`-D_e`$ so $`V(\infty) = 0`$ and $`V(r_e) = -D_e`$):
 
@@ -191,7 +206,7 @@ f_c(r) = \begin{cases} 1, & r \le R - D \\ \dfrac{1}{2} - \dfrac{1}{2}\sin\left(
 V_{\text{Tersoff}}(r, z_i) = f_c(r)\left(A e^{-\lambda_1 r} - b_{ij}(z_i) B e^{-\lambda_2 r}\right), \qquad F_{\text{Tersoff}}(r, z_i) = -\left.\frac{\partial V_{\text{Tersoff}}}{\partial r}\right|_{z_i}
 ```
 
-   *(Evaluates the radial derivative at fixed $`z_i`$, matching `0ffz/particle-hive`.)*
+   The coordination sum uses the global cutoff parameters, while the pair potential may use its own cutoff. Holding $z_i$ fixed omits its chain-rule contribution. If $z_i\ne z_j$, the two directed forces can have different magnitudes.
 
 4. **Screened Coulomb / Yukawa** (`yukawa` / `coulomb`):  
    When YAML specifies `coulomb: { k }` without an explicit `strength`, `hive-core` sets $`S = k q_a q_b`$ and $`\kappa = 0`$.
@@ -215,7 +230,7 @@ r_{\text{cut}} = 2^{1/6}\sigma, \qquad V_{\text{WCA}}(r) = \begin{cases} V_{\tex
 V_{\text{Buck}}(r) = A e^{-Br} - \frac{C}{r^6}, \qquad F_{\text{Buck}}(r) = A B e^{-Br} - \frac{6C}{r^7}
 ```
 
-   When $`r_{\min} \gt 0`$ and $`r \lt r_{\min}`$, the potential switches to a $`C^1`$-continuous quadratic wall ($`F_0 = \max(F_{\text{Buck}}(r_{\min}), 10)`$) to prevent short-range collapse from $`-C/r^6`$:
+   Below a positive guard radius $r_{\min}$, a quadratic wall uses $F_0=\max(F_{\rm Buck}(r_{\min}),10)$. The energy joins continuously. Its derivative also joins continuously when $F_{\rm Buck}(r_{\min})\ge10$.
 
 ```math
 V_{\text{wall}}(r) = V_{\text{Buck}}(r_{\min}) + F_0(r_{\min} - r) + 250(r_{\min} - r)^2, \qquad F_{\text{wall}}(r) = F_0 + 500(r_{\min} - r)
@@ -251,13 +266,21 @@ V_2(r) = \varepsilon A \left[B\left(\frac{r}{\sigma}\right)^{-p} - \left(\frac{r
 V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\left(\frac{\gamma\sigma}{r_{ij} - a\sigma} + \frac{\gamma\sigma}{r_{ik} - a\sigma}\right)\left(\cos\theta_{jik} - \cos\theta_0\right)^2
 ```
 
-Both `CpuSimulation` and `forces_and_step.wgsl` evaluate exact analytical gradients $`\mathbf{F}_j = -\nabla_{\mathbf{u}} V_3`$, $`\mathbf{F}_k = -\nabla_{\mathbf{v}} V_3`$, and $`\mathbf{F}_i = -(\mathbf{F}_j + \mathbf{F}_k)`$, conserving linear momentum and NVE energy (`< 0.3%` drift in tests; virial $`W_3 = \mathbf{u}\cdot\mathbf{F}_j + \mathbf{v}\cdot\mathbf{F}_k`$, PE split $`V_3/3`$ per atom).
+Let $c=\hat{\mathbf u}\cdot\hat{\mathbf v}$, $r_u=\lVert\mathbf u\rVert$, $r_c=a\sigma$, and $C$ be the prefactor in $V_3=C(c-\cos\theta_0)^2$. Since $\nabla_{\mathbf u}c=(\hat{\mathbf v}-c\hat{\mathbf u})/r_u$, the product rule gives
+
+```math
+\nabla_{\mathbf u} V_3 =
+- V_3\frac{\gamma\sigma}{(r_u-r_c)^2}\hat{\mathbf u}
++2C(c-\cos\theta_0)\frac{\hat{\mathbf v}-c\hat{\mathbf u}}{r_u}.
+```
+
+The second gradient exchanges the arms. Before clipping, the force on the apex is the negative sum of the arm forces. The virial is $W_3=\mathbf u\cdot\mathbf F_j+\mathbf v\cdot\mathbf F_k$, and each particle contributes $V_3/3$ to the energy tally. One global parameter set gives a common model across both backends. Mixed-species scopes are packed by the first two names, so they cannot express arbitrary triplet-specific terms. A CPU test compares the forces against a finite-difference gradient and checks a particular NVE trajectory against a 0.3% drift tolerance. [Physics tests](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs)
 
 ### 4. All 5 Individual / External Forces
 
 1. **Gravity** (`gravity`): $`\mathbf{F} = m\mathbf{g}`$, $`V = -m\mathbf{g}\cdot\mathbf{x}`$ (scalar `force` acts along $`Y`$ for `ConstantForce` compatibility).
 2. **Electric Field** (`electric_field`): $`\mathbf{F} = q_{\text{eff}}\mathbf{E}`$, $`V = -q_{\text{eff}}\mathbf{E}\cdot\mathbf{x}`$, where $`q_{\text{eff}} = q`$ if $`|q| \gt 10^{-6}`$, else $`1`$.
-3. **Magnetic Field** (`magnetic_field`): Lorentz force $`\mathbf{F} = q_{\text{eff}}(\mathbf{v}\times\mathbf{B})`$, $`V = 0`$ (zero work; preserves kinetic energy).
+3. **Magnetic field** (`magnetic_field`) applies $\mathbf F=q_{\rm eff}(\mathbf v\times\mathbf B)$ and contributes zero potential energy. The continuous force does zero work. The explicit velocity update can still change the discrete kinetic energy.
 4. **Vortex** (`vortex`): Swirls around the $`Z`$ axis centered at $`\mathbf{c}`$, with $`\mathbf{d}_{xy} = (x - c_x, y - c_y, 0)`$ and $`\rho = \sqrt{\max(\|\mathbf{d}_{xy}\|^2, 1)}`$:
 
 ```math
@@ -268,16 +291,16 @@ Both `CpuSimulation` and `forces_and_step.wgsl` evaluate exact analytical gradie
 
 ### 5. Integrators & Thermostats
 
-All units are reduced MD units ($`k_B = 1`$). Following `0ffz/particle-hive`, `targetVelocity` specifies target mean-squared velocity $`v_{\text{target}}^2 = \langle v^2 \rangle = d \cdot k_B T`$ ($`d \in \{2, 3\}`$).
+With $k_B=1$ and $d\in\{2,3\}$, `targetVelocity` is the target unweighted mean squared speed for Berendsen coupling. BAOAB and Nosé–Hoover use the same setting to define temperature $T_*=\texttt{targetVelocity}/d$. At this temperature a species of mass $m$ has expected squared speed $dT_*/m$.
 
-- **`VelocityVerlet`**: Symplectic two-half-kick + drift (`< 1%` NVE drift).
+- **`VelocityVerlet`** applies a half-kick, full drift, and a half-kick using the newly evaluated force. For conservative position-dependent forces with inactive guards, this is the conventional second-order symplectic integrator.
 - **`Langevin` (BAOAB)**: Splitting $`\text{B}(\Delta t/2) \to \text{A}(\Delta t/2) \to \text{O} \to \text{A}(\Delta t/2) \to \text{B}(\Delta t/2)`$, where the O-step applies exact Ornstein–Uhlenbeck noise:
 
 ```math
-c_1 = e^{-\gamma \Delta t}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{k_B T}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
+c_1 = e^{-\operatorname{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{T_*}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
 ```
 
-- **`Minimize`**: Steepest descent $`\Delta\mathbf{x} = \operatorname{clip}\left(\frac{\Delta t}{m}\mathbf{F},\, v_{\max}\Delta t\right)`$, $`\mathbf{v} = \mathbf{0}`$.
+- **`Minimize`** moves along $\Delta t\mathbf F/m$, caps the displacement at $\min(v_{\max}\Delta t,\texttt{minGridSize}/4)$, and sets $\mathbf v=\mathbf 0$.
 - **Thermostats** (active under `VelocityVerlet`):
   - **Berendsen**:
 
@@ -288,7 +311,7 @@ c_1 = e^{-\gamma \Delta t}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(
   - **Nose–Hoover**:
 
 ```math
-Q = \max\left(d N \max(k_B T, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N k_B T}{Q}, \qquad \xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
+Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N T_*}{Q}, \qquad \xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
 ```
 
 ```math
@@ -297,56 +320,60 @@ Q = \max\left(d N \max(k_B T, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \fra
 
   - **Langevin**: Applies the OU velocity update at the end of each Verlet step.
 
+Pair reactions with an energy barrier compare it with the energy of relative motion. Writing $\mu=(1/m_i+1/m_j)^{-1}$ gives $K_{\rm rel}=\mu\lVert\mathbf v_i-\mathbf v_j\rVert^2/2$. A regression test places a pair of masses 2 and 8 in range with relative speed 2. The pair reacts at barrier 2 and remains unchanged at barrier 4, consistent with $K_{\rm rel}=3.2$. [CPU regression test](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-core/tests/physics_and_yaml.rs#L2179)
+
 ### 6. Statistical Mechanics & Structural Analytics
 
-- **Thermodynamics & Virial Pressure** ([thermo.rs](crates/hive-analytics/src/thermo.rs)):
+- **Thermodynamics & Virial Pressure** ([thermo.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/thermo.rs)):
 
 ```math
 K = \frac{1}{2}\sum_{i=1}^N m_i \|\mathbf{v}_i\|^2, \qquad T = \frac{2K}{d N}, \qquad P = \frac{2K + W}{d V}
 ```
 
-- **Maxwell–Boltzmann Speed Distribution** ([velocity.rs](crates/hive-analytics/src/velocity.rs)): For species mass $`m_s`$ ($`T_{\text{eff}} = T / m_s`$):
+  Here $W$ is the pair and angular virial, with no contribution from wall stress or external fields. The DOF count is $dN$ and includes center-of-mass motion.
+
+- **Maxwell–Boltzmann Speed Distribution** ([velocity.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/velocity.rs)): For species mass $`m_s`$ ($`T_{\text{eff}} = T / m_s`$):
 
 ```math
 f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right), \qquad f_{\text{3D}}(v) = \sqrt{\frac{2}{\pi}}\frac{v^2}{T_{\text{eff}}^{3/2}} \exp\left(-\frac{v^2}{2 T_{\text{eff}}}\right)
 ```
 
-- **Radial Distribution Function $`g(r)`$** ([rdf.rs](crates/hive-analytics/src/rdf.rs)): Spatial-grid MIC histogram normalized by exact 2D shell $`2\pi r_{\text{mid}}\Delta r`$ or 3D shell $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ (samples up to `8,000` reference centers when $`N \gt 8,000`$).
-- **Mean Squared Displacement & Diffusion** ([msd.rs](crates/hive-analytics/src/msd.rs)): Keyed by persistent `orig_id` over unwrapped coordinates:
+- **Radial Distribution Function $`g(r)`$** ([rdf.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/rdf.rs)): Spatial-grid MIC histogram normalized by exact 2D shell $`2\pi r_{\text{mid}}\Delta r`$ or 3D shell $`\frac{4}{3}\pi(r_{\text{hi}}^3 - r_{\text{lo}}^3)`$ (samples up to `8,000` reference centers when $`N \gt 8,000`$). The histogram divides the directed pair count by the reference-center count, bulk number density and shell measure. Under periodic boundaries, use radii at most half the shortest box length for complete shells. Nonperiodic boxes have no edge correction.
+- **Mean Squared Displacement & Diffusion** ([msd.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/msd.rs)): Keyed by persistent `orig_id` over unwrapped coordinates:
 
 ```math
-\operatorname{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D = \frac{\operatorname{MSD}(t)}{2 d (t - t_0)}
+\operatorname{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\operatorname{MSD}(t)}{2 d (t - t_0)}
 ```
 
-- **Orientational Order Parameters** ([order.rs](crates/hive-analytics/src/order.rs)): Automatic first-shell cutoff $`r_c = 1.30 \cdot \operatorname{median}(d_{\min})`$:
+- **Orientational Order Parameters** ([order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)): Automatic first-shell cutoff $`r_c = 1.30 \cdot \operatorname{median}(d_{\min})`$:
 
 ```math
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
-- **Error bars that respect correlations** ([stats.rs](crates/hive-analytics/src/stats.rs)): neighbouring MD samples are correlated, so $`\sigma/\sqrt{n}`$ is far too optimistic. The standard error of each mean comes from Flyvbjerg–Petersen blocking (pairwise averaging until the estimate plateaus), which also gives the statistical inefficiency $`g = (\mathrm{SEM}/\mathrm{SEM}_{\text{naive}})^2`$ (≈ samples per independent sample). A least-squares drift is flagged when it exceeds three of its standard errors $`\mathrm{SEM}\sqrt{12}/\Delta t`$ — a sign the run has not equilibrated. The first part of the history (20 % by default) is discarded as equilibration.
-- **Heat capacity from fluctuations**: canonical runs (Langevin, Nosé–Hoover) use total-energy fluctuations, microcanonical ones the Lebowitz–Percus–Verlet kinetic-energy formula; Berendsen and annealing runs are marked as not canonical:
+- **Correlated samples and drift**. Adjacent samples are repeatedly averaged in pairs. The estimated SEM is the largest among eligible blocking levels, with the independent-sample SEM as a floor. Statistical inefficiency is $(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2$. The code flags a least-squares drift over three times the heuristic slope error $\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}$. The first 20% of finite samples are discarded by default. [Statistics implementation](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
+- **Heat capacity from fluctuations**. The first estimator follows from differentiating the canonical mean energy with respect to temperature. The second uses the microcanonical Lebowitz–Percus–Verlet kinetic fluctuation relation. Interpret them under the stated ensemble assumptions. Export flags include Berendsen coupling, annealing, minimization, and zero-friction Langevin.
 
 ```math
 \frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
 ```
 
 - **Diffusion from the MSD slope**: $`D`$ is fitted on the long-time linear part ($`\operatorname{MSD} = 2dDt`$, skipping the ballistic start), with $`R^2`$ and the anomalous exponent $`\alpha`$ of $`\operatorname{MSD} \propto t^\alpha`$ (≈ 2 ballistic, 1 diffusive, < 1 caged).
-- **Shells, coordination and structure factor**: the first peak and first minimum of $`g(r)`$, the coordination number $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$ (2D: $`2\pi\rho\int g\,r\,dr`$), and $`S(q)`$ by a Lorch-windowed transform of $`g(r)`$ with its main peak $`q^*`$ (Hansen–Verlet: $`S(q^*) \gtrsim 2.8`$ at freezing in 3D):
+- **Shells, coordination and structure factor**: the first peak and first minimum of $`g(r)`$, the coordination number $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$ (2D: $`2\pi\rho\int g\,r\,dr`$), and $`S(q)`$ by a Lorch-windowed transform of $`g(r)`$ with its main peak $`q^*`$.
 
 ```math
 S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r)\,dr, \qquad S_{\text{2D}}(q) = 1 + 2\pi\rho\int_0^{R} r\,[g(r)-1]\,J_0(qr)\,w(r)\,dr
 ```
 
-- **Density profiles**: slab number densities per species along $`x`$, $`y`$ or $`z`$, and a segregation index (0 for a perfect mix, 1 for complete separation) from how far each slab's composition strays from the global one. Global $`\psi_6`$ / $`q_6`$ is also plotted over time, which shows crystallisation during annealing at a glance. All of it lands in the summary JSON under `statistics`.
-- **Universal DBSCAN Clustering** ([clustering.rs](crates/hive-analytics/src/clustering.rs)): MIC spatial-grid DBSCAN supporting `species_filter: None` (all species) or specific species, returning cluster IDs ordered descending by size (`0` = largest cluster, `-1` = noise) and cluster size histograms.
+- **Density profiles**: slab number densities per species along $`x`$, $`y`$ or $`z`$, and a segregation index (0 for a perfect mix, 1 for complete separation) from how far each slab's composition strays from the global one. Global $`\psi_6`$ / $`q_6`$ is also plotted over time, which tracks changes in orientational order during annealing. All of it lands in the summary JSON under `statistics`.
+- **Universal DBSCAN Clustering** ([clustering.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/clustering.rs)): MIC spatial-grid DBSCAN supporting `species_filter: None` (all species) or specific species, returning cluster IDs ordered descending by size (`0` = largest cluster, `-1` = noise) and cluster size histograms.
 
 ---
 
 ## Build from Source
 
 ### Prerequisites
-- **Rust Toolchain**: **Rust 1.95+** (required by `eframe`/`egui 0.38` & `egui_plot 0.39`; verified on `rustc 1.99.1`), including `rustfmt` and `clippy`.
+- **Rust Toolchain**: **Rust 1.95+** (required by `eframe`/`egui 0.38` & `egui_plot 0.39`; built locally with `rustc 1.100.1`), including `rustfmt` and `clippy`.
 - **GPU**: Vulkan, DirectX 12, or Metal compatible GPU for `hive-gpu` and the GUI (`hive-core` and `hive-analytics` also run headless on CPU without a GPU).
 - **Linux Desktop Dependencies (Ubuntu/Debian)**:
   ```bash
@@ -358,15 +385,15 @@ S_{\text{3D}}(q) = 1 + 4\pi\rho\int_0^{R} r^2\,[g(r)-1]\,\frac{\sin qr}{qr}\,w(r
 ### Compile & Test
 
 ```bash
-git clone https://github.com/FelixJiashengFu/particle-hive-rs.git
-cd particle-hive-rs
+git clone https://github.com/FelixJiashengFu/particle-rust.git
+cd particle-rust
 
 # Build optimized release binary
-cargo build --release -p hive-app
+cargo build --locked --release -p hive-app
 
 # Run the full workspace test suite (hive-gpu integration tests need a GPU adapter;
 # Mesa's lavapipe works: `sudo apt-get install mesa-vulkan-drivers`)
-cargo test --workspace
+cargo test --locked --workspace
 
 # GPU-free checks CI runs on Linux, Windows, and macOS: WGSL validation + all hive-gpu CPU unit tests
 cargo test -p hive-gpu --test wgsl_validation
@@ -390,9 +417,10 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice
 ./target/release/particle-hive-rs path/to/config.yml
 
-# Force the interface language (default: auto-detect from the OS locale)
+# Force the interface language (priority: command line, saved preference, then system locale)
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang zh
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang en
+./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang uk
 
 # Automated headless-style window screenshot & clean exit
 ./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
@@ -407,7 +435,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 **Keyboard Shortcuts & Viewport Controls** (`F1` shows them in the studio):
 - `Space` play / pause · `.` step one pass · `R` reset · `Esc` clear the selection or close an overlay.
 - `1`–`8` switch tool (`1` Orbit, `2` Inspect, `3` Attract, `4` Repel, `5` Vortex, `6` Heat, `7` Freeze, `8` Spawn), or click it on the glass tool rail.
-- `Ctrl/⌘ K` command palette — fuzzy search over presets, tools, colour modes and actions, in either language.
+- `Ctrl/⌘ K` command palette — fuzzy search over presets, tools, colour modes and actions, in the active interface language.
 - `F` fit the camera into the space the panels leave free · `A` auto-rotate (turntable) · `G` follow the selected particle · `[` / `]` hide or show the workbench / inspector · `T` light or dark panels.
 - `Ctrl/⌘ O` open YAML · `Ctrl/⌘ S` save YAML · `Ctrl/⌘ Shift S` save a screenshot of the whole studio, glass included.
 - **3D viewport**: left-drag orbits, right/middle-drag pans, the wheel zooms; with a brush tool active the wheel sets the brush radius and right-drag orbits. Camera presets glide instead of jumping.
@@ -415,7 +443,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 - **Themes**: the ◐ button opens *Appearance* — 30 themes on swatch cards, filtered by group, eight accents, light/dark panels, texture and glow strength, a custom three-stop backdrop with any of 13 patterns, and the glass settings.
 - **Recording**: the ● button in the dock writes a PNG frame sequence of the scene to a folder you pick; turn it into a video with `ffmpeg -framerate 30 -i frame_%05d.png -vf "pad=ceil(iw/2)*2:ceil(ih/2)*2" -pix_fmt yuv420p out.mp4`.
 - **Drag & Drop**: drop any `.yml` / `.yaml` file onto the window to hot-load it.
-- **Language**: the **`EN / 中文`** button switches every card, plot and label live; the window title follows.
+- **Language**. Click the current language in the top dock to cycle through English, 简体中文 and Українська. Saved sessions remember the selection.
 
 ### 2. Headless CLI Subcommands
 
@@ -458,8 +486,8 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | --- | :---: | ---: | --- |
 | `01_morse_liquids` | 2D | 2,048 | Ligand–monomer Morse liquid mixing with `!param` sliders & dynamic bonds |
 | `02_ab_dimers` | 2D | 512 | Selective discrete A–B diatomic molecules via steric-shielded Morse attraction |
-| `03_water_hexagonal_ice` | 3D | 500 | 5-site TIP5P water (`O + H1/H2 + hidden L1/L2`) annealing into Ice Ih |
-| `04_rocksalt_striped` | 2D | 512 | Pretti et al. (2019) fluid → square rocksalt → striped hexagonal phase transition |
+| `03_water_hexagonal_ice` | 3D | 500 | Five mobile site types coupled by Morse interactions for an illustrative annealing run. |
+| `04_rocksalt_striped` | 2D | 512 | A 2D colloidal mixture for tracking square and sixfold order. |
 | `05_tersoff_covalent` | 2D | 800 | Bond-order simplified Tersoff covalent network with live $`\beta, n, A, B`$ sliders |
 | `06_stillinger_weber_3d` | 3D | 512 | True 3-body angular Stillinger–Weber 3D tetrahedral network assembly |
 | `07_ionic_nacl_crystal` | 3D | 512 | Charged Na⁺/Cl⁻ screened Yukawa + WCA ionic crystal self-assembly |
@@ -469,9 +497,11 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
+Preset `03` has independently mobile species and Morse interactions. The original TIP5P model specifies rigid, nonpolarizable five-site molecules. Identifying an ice phase or transition temperature requires structural measurements across equilibrated runs. [Mahoney & Jorgensen (2000)](https://doi.org/10.1063/1.481505)
+
 ## YAML Configuration Guide (`!param`, Annealing, Reactions & Bonds)
 
-`particle-hive-rs` natively reads all `0ffz/particle-hive` YAML files (both `interactions -> force -> pair` and `interactions -> pair -> force` layouts, `coulomb` aliases, and hex colors) alongside extended multi-stage annealing, pair reactions, and bond rules:
+`particle-hive-rs` natively supports the following `0ffz/particle-hive` YAML conventions (both `interactions -> force -> pair` and `interactions -> pair -> force` layouts, `coulomb` aliases, and hex colors) alongside extended multi-stage annealing, pair reactions, and bond rules:
 
 ```yaml
 name: "Custom Reactive Crystal"
@@ -557,4 +587,4 @@ bond_rules:
 
 - Licensed under the **MIT License** — see [LICENSE](LICENSE) (Copyright © 2026 FelixJiashengFu).
 - The liquid glass shading is ported from [Liquid Glass UI](https://github.com/bilalgursen/liquid-glass) by Bilal Abdullah Gürşen (MIT; [docs](https://liquidglass.onemorethink.dev/docs)) — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- Inspired by [0ffz/particle-hive](https://github.com/0ffz/particle-hive), whose pioneering YAML-driven force-field sandbox design made this Rust + `wgpu` + `egui` implementation possible while preserving full YAML compatibility.
+- Inspired by [0ffz/particle-hive](https://github.com/0ffz/particle-hive), whose pioneering YAML-driven force-field sandbox design made this Rust + `wgpu` + `egui` implementation possible with support for both documented YAML interaction layouts.
