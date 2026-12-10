@@ -1164,7 +1164,7 @@ fn reactions_and_metadata_uploads_work() {
 
 #[test]
 fn headless_render_to_png_produces_valid_non_black_image() {
-    let yaml = find_preset("03_water_hexagonal_ice").unwrap().yaml;
+    let yaml = include_str!("../../../tests/fixtures/water_hexagonal_ice.yml");
     let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 42).unwrap();
     gpu.step(150);
@@ -1816,7 +1816,7 @@ bond_rules:
 
 #[test]
 fn snapshot_upload_matches_cpu_and_renders_png() {
-    let yaml = find_preset("03_water_hexagonal_ice").unwrap().yaml;
+    let yaml = include_str!("../../../tests/fixtures/water_hexagonal_ice.yml");
     let cfg = parse_yaml_config(yaml).unwrap();
     let mut cpu = CpuSimulation::new(&cfg, 42);
     cpu.step(60);

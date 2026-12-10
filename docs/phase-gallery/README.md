@@ -48,9 +48,9 @@ Coordination counts neighbors at **r < 2.8**. For each site, take its four neare
 
 ![Binary colloid: prepared mixture, growing domains, locally hexagonal domains](images/colloid-demixing.webp)
 
-512 particles, equal A/B populations, 78 × 78 box, dt=0.003. Like species attract through Morse interactions, unlike species repel through WCA, and like-species WCA cores limit collapse. The cooling protocol grows same-color domains and local sixfold order. This preset-04-inspired model uses a modified interaction balance to show demixing and local hexagonal order.
+512 particles, equal A/B populations, 78 × 78 box, dt=0.003. Like species attract through Morse interactions, unlike species repel through WCA, and like-species WCA cores limit collapse. The cooling protocol grows same-color domains and local sixfold order.
 
-512 粒子、等比例 A/B、78 × 78 盒子、dt=0.003。同类 Morse 吸引、异类 WCA 排斥，同类另有 WCA 短程核。降温使同色团簇长大、局部六角有序增强。这是受预设 04 启发、修改相互作用比例后展示分相与局部六角序的模型。
+512 粒子、等比例 A/B、78 × 78 盒子、dt=0.003。同类 Morse 吸引、异类 WCA 排斥，同类另有 WCA 短程核。降温使同色团簇长大、局部六角有序增强。
 
 | Stage / 阶段 | Step | Measured T / 实测温度 | Unlike neighbor fraction / 异类邻居比例 | Local ψ6 / 局部六角序 | Qualified sites / 合格位点 | Largest same-species domain / 最大同类区域 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

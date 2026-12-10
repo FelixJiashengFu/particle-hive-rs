@@ -1201,29 +1201,29 @@ mod tests {
 
     #[test]
     fn fuzzy_prefers_word_starts_and_rejects_missing_letters() {
-        assert!(fuzzy_score("wat", "03 · Water Hexagonal Ice (3D)").is_some());
+        assert!(fuzzy_score("oled", "18 · OLED Host–Guest Dispersion (3D)").is_some());
         assert!(fuzzy_score("xyz", "Export Extended XYZ").is_some());
         assert!(fuzzy_score("zzq", "Reset simulation").is_none());
-        let word = fuzzy_score("ice", "Water Hexagonal Ice").unwrap();
-        let scattered = fuzzy_score("ice", "particles in cell grid entries").unwrap();
+        let word = fuzzy_score("ion", "Ion Traps").unwrap();
+        let scattered = fuzzy_score("ion", "simulation options").unwrap();
         assert!(word > scattered);
         assert_eq!(fuzzy_score("   ", "anything"), Some(0));
     }
 
     #[test]
     fn search_finds_presets_in_either_language_and_keeps_everything_for_empty_query() {
-        let preset = &builtin_presets()[2];
+        let preset = hive_core::find_preset("20_oled_emitter_aggregation").unwrap();
         let state =
             StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En)
                 .unwrap();
         let all = entries(&state);
         assert_eq!(search(&all, "").len(), all.len());
-        let ice = search(&all, "ice");
+        let emitter = search(&all, "emitter aggregation");
         assert!(
-            matches!(ice.first().map(|e| e.action), Some(StudioAction::SelectPreset(p)) if p.id == preset.id)
+            matches!(emitter.first().map(|e| e.action), Some(StudioAction::SelectPreset(p)) if p.id == preset.id)
         );
         // Chinese title of the same preset, typed while the UI is in English.
-        let zh = search(&all, "冰");
+        let zh = search(&all, "发光体聚集");
         assert!(zh
             .iter()
             .any(|e| matches!(e.action, StudioAction::SelectPreset(p) if p.id == preset.id)));

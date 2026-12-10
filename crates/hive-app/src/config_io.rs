@@ -258,10 +258,10 @@ mod tests {
         assert_eq!(def.preset_id.as_deref(), Some("01_morse_liquids"));
         assert_eq!(def.config.simulation.count, 2048);
 
-        let ice = load_config_source(None, Some("water_hexagonal_ice"), "01_morse_liquids")
-            .expect("water preset");
-        assert_eq!(ice.preset_id.as_deref(), Some("03_water_hexagonal_ice"));
-        assert!(ice.config.simulation.three_dimensions);
+        let oled = load_config_source(None, Some("oled_host_guest"), "01_morse_liquids")
+            .expect("OLED host–guest preset");
+        assert_eq!(oled.preset_id.as_deref(), Some("18_oled_host_guest"));
+        assert!(oled.config.simulation.three_dimensions);
     }
 
     #[test]

@@ -1,0 +1,34 @@
+name: "OLED | Formation of a transport-layer interface (3D)"
+description: "Initially mixed hole- and electron-transport beads sort toward opposite y walls under artificial preparation biases. Use the two species' y-density profiles to track formation of the interface."
+# HTL and ETL beads are electrically neutral. The biases prepare the layers.
+# For an unbiased control set BOTH gravity forces to zero and restart with the same seed.
+simulation:
+  count: 240
+  threeDimensions: true
+  size: { width: 10.0, height: 8.0, depth: 6.0 }
+  boundary: reflect
+  minGridSize: 3.0
+  dT: 0.005
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.3
+  initTemperature: 0.45
+  targetVelocity: 1.35
+  maxVelocity: 12
+  maxForce: 500
+  passesPerFrame: 30
+particles:
+  HTL: { color: "ff8064", radius: 0.54, mass: 1.0, distribution: 120 }
+  ETL: { color: "66baff", radius: 0.54, mass: 1.0, distribution: 120 }
+interactions:
+  gravity:
+    HTL: { force: !param;min=-2;max=0 -1.25 }
+    ETL: { force: !param;min=0;max=2 1.25 }
+  wca:
+    HTL-HTL: { sigma: 0.92, epsilon: 0.8 }
+    HTL-ETL: { sigma: 0.92, epsilon: 0.8 }
+    ETL-ETL: { sigma: 0.92, epsilon: 0.8 }
+  morse:
+    HTL-HTL: { De: 0.45, a: 2.8, re: 1.15 }
+    HTL-ETL: { De: 0.35, a: 2.8, re: 1.15 }
+    ETL-ETL: { De: 0.45, a: 2.8, re: 1.15 }

@@ -20,10 +20,8 @@ struct Rig {
     target: wgpu::Texture,
 }
 
-fn rig(preset: &str) -> Rig {
-    let cfg =
-        ValidatedConfig::try_from(parse_yaml_config(find_preset(preset).unwrap().yaml).unwrap())
-            .unwrap();
+fn rig(yaml: &str) -> Rig {
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
     let mut sim = GpuSimulation::new_headless(&cfg, 3).expect("GPU adapter");
     sim.step(40);
     let is_3d = cfg.simulation.three_dimensions;
@@ -196,7 +194,9 @@ fn studio_visual() -> VisualOptions {
 
 #[test]
 fn no_shapes_leaves_the_scene_untouched() {
-    let mut rig = rig("03_water_hexagonal_ice");
+    let mut rig = rig(include_str!(
+        "../../../tests/fixtures/water_hexagonal_ice.yml"
+    ));
     let visual = studio_visual();
     let a = draw(&mut rig, &visual, &[]);
     assert_eq!(rig.glass.shape_count(), 0);
@@ -207,7 +207,9 @@ fn no_shapes_leaves_the_scene_untouched() {
 
 #[test]
 fn frosted_panel_smooths_tints_and_casts_a_shadow() {
-    let mut rig = rig("03_water_hexagonal_ice");
+    let mut rig = rig(include_str!(
+        "../../../tests/fixtures/water_hexagonal_ice.yml"
+    ));
     let visual = studio_visual();
     let plain = draw(&mut rig, &visual, &[]);
     let panel = GlassShape::new(
@@ -249,7 +251,7 @@ fn frosted_panel_smooths_tints_and_casts_a_shadow() {
 
 #[test]
 fn clear_lens_bends_and_a_press_lights_it() {
-    let mut rig = rig("07_ionic_nacl_crystal");
+    let mut rig = rig(find_preset("07_ionic_nacl_crystal").unwrap().yaml);
     let visual = studio_visual();
     let plain = draw(&mut rig, &visual, &[]);
     let lens = GlassShape::new([140.0, 120.0, 340.0, 200.0], 40.0, GlassMaterial::lens());
@@ -284,7 +286,7 @@ fn clear_lens_bends_and_a_press_lights_it() {
 
 #[test]
 fn opacity_zero_draws_nothing_and_shapes_past_the_limit_are_dropped() {
-    let mut rig = rig("01_morse_liquids");
+    let mut rig = rig(find_preset("01_morse_liquids").unwrap().yaml);
     let visual = VisualOptions::default();
     let plain = draw(&mut rig, &visual, &[]);
     let mut ghost = GlassShape::new(
@@ -303,7 +305,7 @@ fn opacity_zero_draws_nothing_and_shapes_past_the_limit_are_dropped() {
 
 #[test]
 fn gradient_backdrop_differs_from_solid_and_selection_halo_draws() {
-    let mut rig = rig("07_ionic_nacl_crystal");
+    let mut rig = rig(find_preset("07_ionic_nacl_crystal").unwrap().yaml);
     let solid = draw(&mut rig, &VisualOptions::default(), &[]);
     let gradient = draw(&mut rig, &studio_visual(), &[]);
     // Top-left corner: solid background colour vs the gradient's lighter top.

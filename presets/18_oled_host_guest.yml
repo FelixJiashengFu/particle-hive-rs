@@ -1,0 +1,34 @@
+name: "OLED | Host–guest dispersion in an emissive layer (3D)"
+description: "A periodic bulk sample of a model emissive layer, with 16 guest beads dispersed among 200 host beads. Tune host–guest affinity and measure the local host environment of a guest."
+# One neutral, isotropic bead represents each molecule. All quantities are reduced.
+# Compare Host–Guest and Guest–Guest partial RDFs at the same bead fraction and seed.
+simulation:
+  count: 216
+  threeDimensions: true
+  size: { width: 10.0, height: 10.0, depth: 10.0 }
+  boundary: periodic
+  minGridSize: 3.0
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.0
+  initTemperature: 0.55
+  targetVelocity: 1.65
+  maxVelocity: 12
+  maxForce: 500
+  passesPerFrame: 30
+particles:
+  Host:  { color: "6388b4", radius: 0.53, mass: 1.0, distribution: 200 }
+  Guest: { color: "ffd16a", radius: 0.60, mass: 1.2, distribution: 16 }
+interactions:
+  wca:
+    Host-Host:   { sigma: 0.92, epsilon: 0.8 }
+    Host-Guest:  { sigma: 0.96, epsilon: 0.8 }
+    Guest-Guest: { sigma: 1.00, epsilon: 0.8 }
+  morse:
+    Host-Host: { De: 0.45, a: 2.8, re: 1.15 }
+    Host-Guest:
+      De: !param;min=0;max=2.5 1.2
+      a: 2.8
+      re: 1.20
+    Guest-Guest: { De: 0.25, a: 2.8, re: 1.25 }

@@ -583,7 +583,7 @@ mod tests {
             "particle-hive-rs",
             "gui",
             "--preset",
-            "water_hexagonal_ice",
+            "oled_host_guest",
             "--exit-after-frames",
             "20",
             "--screenshot",
@@ -592,7 +592,7 @@ mod tests {
         .expect("parse gui");
         match cli.command {
             Some(Command::Gui(g)) => {
-                assert_eq!(g.preset.as_deref(), Some("water_hexagonal_ice"));
+                assert_eq!(g.preset.as_deref(), Some("oled_host_guest"));
                 assert_eq!(g.exit_after_frames, Some(20));
                 assert_eq!(
                     g.screenshot,
@@ -682,7 +682,7 @@ mod tests {
             "particle-hive-rs",
             "run",
             "--preset",
-            "02_ab_dimers",
+            "18_oled_host_guest",
             "--steps",
             "1000",
             "--xyz-every",
@@ -693,7 +693,7 @@ mod tests {
         .expect("parse run with thermo-every");
         match cli.command {
             Some(Command::Run(r)) => {
-                assert_eq!(r.preset.as_deref(), Some("02_ab_dimers"));
+                assert_eq!(r.preset.as_deref(), Some("18_oled_host_guest"));
                 assert_eq!(r.steps, 1000);
                 assert_eq!(r.xyz_every, Some(500));
                 assert_eq!(r.thermo_every, Some(5));
@@ -818,11 +818,11 @@ mod tests {
             "particle-hive-rs",
             "render",
             "--preset",
-            "03_water_hexagonal_ice",
+            "19_oled_bilayer_interface",
             "--steps",
             "1500",
             "--out",
-            "docs/assets/water_ice.png",
+            "docs/assets/oled_interface.png",
             "--color-mode",
             "order",
             "--colormap",
@@ -833,7 +833,7 @@ mod tests {
         match cli.command {
             Some(Command::Render(r)) => {
                 assert!(r.config.is_none());
-                assert_eq!(r.preset.as_deref(), Some("03_water_hexagonal_ice"));
+                assert_eq!(r.preset.as_deref(), Some("19_oled_bilayer_interface"));
                 assert_eq!(r.steps, 1500);
                 assert_eq!(r.width, 1440);
                 assert_eq!(r.height, 900);
@@ -881,7 +881,7 @@ mod tests {
             "particle-hive-rs",
             "validate",
             "presets/01_morse_liquids.yml",
-            "presets/02_ab_dimers.yml",
+            "presets/18_oled_host_guest.yml",
         ])
         .expect("parse validate");
         match cli.command {

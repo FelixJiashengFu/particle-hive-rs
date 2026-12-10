@@ -61,7 +61,7 @@ sudo apt-get install -y libxkbcommon-x11-0
 
 ```sh
 ./particle-hive-rs presets/07_ionic_nacl_crystal.yml --lang zh
-./particle-hive-rs gui --preset 02_ab_dimers --theme rice_paper --layout bottom-drawer
+./particle-hive-rs gui --preset 18_oled_host_guest --theme rice_paper --layout bottom-drawer
 ./particle-hive-rs gui --fresh --exit-after-frames 30 --screenshot results/studio.png
 ./particle-hive-rs gui --lang uk
 ```
@@ -162,9 +162,9 @@ sudo apt-get install -y libxkbcommon-x11-0
 | `--set PATH=VALUE` | 数值参数覆盖，可重复。 |
 
 ```sh
-./particle-hive-rs render --preset 02_ab_dimers --steps 100 \
-  --set simulation.count=128 --bonds --camera xy --theme nebula \
-  --width 1280 --height 800 --out results/dimers.png
+./particle-hive-rs render --preset 20_oled_emitter_aggregation --steps 100 \
+  --bonds --camera xy --theme nebula \
+  --width 1280 --height 800 --out results/oled-emitters.png
 ```
 
 ### `validate`、`presets`、`themes`：检查与发现
@@ -176,9 +176,6 @@ sudo apt-get install -y libxkbcommon-x11-0
 | ID | 用途 |
 | --- | --- |
 | `01_morse_liquids` | 二维 Morse 液体与双物种混合。 |
-| `02_ab_dimers` | 二维选择性 A–B 二聚体。 |
-| `03_water_hexagonal_ice` | 五类自由位点通过 Morse 势相互作用，在退火中观察局部有序化。 |
-| `04_rocksalt_striped` | 二维胶体方形／条纹有序结构。 |
 | `05_tersoff_covalent` | 二维简化 Tersoff 配位网络。 |
 | `06_stillinger_weber_3d` | 三维带角度的四面体相互作用。 |
 | `07_ionic_nacl_crystal` | 三维屏蔽离子作用与有序化。 |
@@ -192,10 +189,21 @@ sudo apt-get install -y libxkbcommon-x11-0
 | `15_electrolyte_dilute` | 在较低盐占比下测量阳离子周围的阴离子及溶剂近邻数。 |
 | `16_electrolyte_concentrated` | 保持盒子和热浴不变，提高盐占比后重复同一配位实验。 |
 | `17_dynamic_ion_traps` | 改变结合强度，比较示踪离子与可动位点的接触比例和给定时间间隔内的位移。 |
+| `18_oled_host_guest` | 三维周期发光层，含 200 个主体和 16 个客体粒子。 |
+| `19_oled_bilayer_interface` | 三维受限双层界面，含 120 个 HTL 和 120 个 ETL 粒子。 |
+| `20_oled_emitter_aggregation` | 二维周期薄膜，含 192 个主体和 64 个发光体粒子。 |
 
 打开工作室的「预设」面板，按编号载入卡片。命令行也可用 `particle-hive-rs gui --preset 15_electrolyte_dilute` 直接打开。比较 15 和 16 时采用相同的随机种子。加载 17 后，可在「参数」中调节 Li–Site 的 Morse 势阱深度。[图库与轨迹快照](phase-gallery/README.md) · [电解液实验](ELECTROLYTE-PRESETS.md) · [离子捕获实验](ION-TRAPS.md)
 
 预设名描述模型意图。看到有序图像或使用某个预设，不足以证明热力学物相或复现某篇论文。同一种子下 CPU 与 GPU 轨迹也可能由于数值差异逐渐分离。
+
+### OLED 薄膜形貌
+
+- **18 · 主客体分散**　调节主客体之间的 Morse 势阱深度 `De`（默认 1.2，范围 0–2.5），在相同客体掺杂比例下比较主–客和客–客两条径向分布函数。可在「分析」页勾选「显示分对曲线」，点击「计算 g(r)」。
+- **19 · 双层界面**　空穴传输层（HTL）和电子传输层（ETL）的粒子从混合状态开始，在受限盒中受到沿 **y 轴**、方向相反的外力作用。这些机械力用于制备界面。将两个物种的重力项都设为零，并用相同随机种子重启，可得到无外力对照。打开工作室「分析」中的密度剖面，选择 **y** 轴，比较两个物种的分布和重叠区域。命令行导出的密度 CSV 默认沿 x 轴分箱。要查看 y 方向，可按物种和 y 坐标统计 Extended XYZ 快照。
+- **20 · 发光体聚集**　保持发光体数目分数为 25%，改变发光体间 Morse 势阱深度 `De`（默认 3.0，范围 0–5），比较发光体–发光体径向分布函数。也可用周期边界下的最小镜像距离，统计 XYZ 快照中相距小于 1.5 的发光体对。界面中的连线表示这种近邻接触。将势阱深度调到零，可保留 WCA 排斥核作对照。
+
+这三个模型使用约化单位，以中性、各向同性的粗粒化粒子描述薄膜的堆积与混合。模型未计算电子态、载流子或激子输运、发射光谱和器件效率。
 
 ## 图形工作室操作
 

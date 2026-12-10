@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use glam::Vec3;
 use hive_core::potentials::{
     buckingham, gaussian, harmonic, lennard_jones, mie, morse, stillinger_weber_three_body,
@@ -563,24 +561,28 @@ interactions:
     let eff = cfg.apply_overrides(&ov);
     assert!((eff.get_param_by_path(&sig_param.path).unwrap() - 4.25).abs() < 1e-6);
 
-    // 3. Parse the 3 challenge YAMLs if present on disk
-    let challenge_dir =
-        Path::new(r"C:\Users\fujia\.gemini\antigravity\scratch\particle-hive-challenges");
-    if challenge_dir.exists() {
-        for fname in [
-            "01_easy_ab_dimers.yml",
-            "02_medium_water_hexagonal_ice.yml",
-            "03_hard_rocksalt_striped.yml",
-        ] {
-            let p = challenge_dir.join(fname);
-            let txt = std::fs::read_to_string(&p).unwrap();
-            let c = parse_yaml_config(&txt).unwrap();
-            let errs: Vec<_> = validate_config(&c)
-                .into_iter()
-                .filter(|m| m.level == ValidationLevel::Error)
-                .collect();
-            assert!(errs.is_empty(), "Challenge `{fname}` errors: {errs:?}");
-        }
+    // Legacy inputs stay valid even after removal from the built-in catalog.
+    for (id, yaml) in [
+        (
+            "ab_dimers",
+            include_str!("../../../tests/fixtures/ab_dimers.yml"),
+        ),
+        (
+            "water_hexagonal_ice",
+            include_str!("../../../tests/fixtures/water_hexagonal_ice.yml"),
+        ),
+        (
+            "rocksalt_striped",
+            include_str!("../../../tests/fixtures/rocksalt_striped.yml"),
+        ),
+    ] {
+        let mut cfg = parse_yaml_config(yaml).unwrap();
+        cfg.simulation.count = cfg.simulation.count.min(120);
+        let cfg = ValidatedConfig::try_from(cfg).unwrap();
+        let mut sim = CpuSimulation::new(&cfg, 1);
+        sim.step(10);
+        let stats = sim.stats();
+        assert!(stats.sum_ke.is_finite() && stats.sum_pe.is_finite(), "{id}");
     }
 }
 
@@ -742,7 +744,10 @@ interactions:
     assert!(pe1 < pe0, "Minimize did not lower PE: {pe0} -> {pe1}");
 
     // 4. Nose-Hoover + Annealing schedule check
-    let ice_cfg = parse_yaml_config(find_preset("water_hexagonal_ice").unwrap().yaml).unwrap();
+    let ice_cfg = parse_yaml_config(include_str!(
+        "../../../tests/fixtures/water_hexagonal_ice.yml"
+    ))
+    .unwrap();
     let (v2_start, _, s0, _) = ice_cfg.anneal_target_at_step(0).unwrap();
     let (v2_mid, _, s1, _) = ice_cfg.anneal_target_at_step(800).unwrap();
     assert_eq!(s0, 0);
@@ -759,8 +764,8 @@ interactions:
     let nh_v2 = nh_sim.stats().sum_v2 / 80.0;
     assert!(nh_v2.is_finite() && nh_v2 > 0.2);
 
-    // 5. All presets 01..=09 step cleanly on CPU without NaN
-    for p in &builtin_presets()[..9] {
+    // 5. All catalog models step cleanly on CPU without NaN at reduced particle count.
+    for p in builtin_presets() {
         let mut c = parse_yaml_config(p.yaml).unwrap();
         c.simulation.count = c.simulation.count.min(120);
         let c = ValidatedConfig::try_from(c).unwrap();

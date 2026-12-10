@@ -61,7 +61,7 @@ This short run checks the workflow; it is too short for equilibrium or phase con
 
 ```sh
 ./particle-hive-rs presets/07_ionic_nacl_crystal.yml --lang en
-./particle-hive-rs gui --preset 02_ab_dimers --theme rice_paper --layout bottom-drawer
+./particle-hive-rs gui --preset 18_oled_host_guest --theme rice_paper --layout bottom-drawer
 ./particle-hive-rs gui --fresh --exit-after-frames 30 --screenshot results/studio.png
 ```
 
@@ -161,9 +161,9 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | `--set PATH=VALUE` | Repeatable numeric override. |
 
 ```sh
-./particle-hive-rs render --preset 02_ab_dimers --steps 100 \
-  --set simulation.count=128 --bonds --camera xy --theme nebula \
-  --width 1280 --height 800 --out results/dimers.png
+./particle-hive-rs render --preset 20_oled_emitter_aggregation --steps 100 \
+  --bonds --camera xy --theme nebula \
+  --width 1280 --height 800 --out results/oled-emitters.png
 ```
 
 ### `validate`, `presets`, `themes`
@@ -175,9 +175,6 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | ID | Intended exploration |
 | --- | --- |
 | `01_morse_liquids` | 2D Morse liquid and two-species mixing. |
-| `02_ab_dimers` | 2D selective A–B dimer formation. |
-| `03_water_hexagonal_ice` | Five independently mobile site species coupled by Morse potentials during annealing. |
-| `04_rocksalt_striped` | 2D colloidal square/striped ordering. |
 | `05_tersoff_covalent` | 2D simplified Tersoff coordination network. |
 | `06_stillinger_weber_3d` | 3D angular tetrahedral interactions. |
 | `07_ionic_nacl_crystal` | 3D screened ionic interactions and ordering. |
@@ -191,10 +188,21 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | `15_electrolyte_dilute` | Measure anion and solvent neighbors around cations at the lower salt fraction. |
 | `16_electrolyte_concentrated` | Repeat the electrolyte experiment at higher salt fraction in the same box and thermal bath. |
 | `17_dynamic_ion_traps` | Vary binding strength and compare tracer contacts with mobile sites and finite-lag displacement. |
+| `18_oled_host_guest` | 3D periodic emitting layer with 200 host and 16 guest beads. |
+| `19_oled_bilayer_interface` | 3D confined interface with 120 HTL and 120 ETL beads. |
+| `20_oled_emitter_aggregation` | 2D periodic film with 192 host and 64 emitter beads. |
 
 In Studio, open **Presets** and load a card by its number. From the CLI, run `particle-hive-rs gui --preset 15_electrolyte_dilute`. Use the same seed when comparing presets 15 and 16. For 17, vary the Li–Site Morse well depth in Live Parameters. [Gallery and snapshots](phase-gallery/README.md) · [Electrolyte experiment](ELECTROLYTE-PRESETS.md) · [Ion trapping experiment](ION-TRAPS.md)
 
 The names describe model intent. Visible ordering or a preset name alone does not demonstrate the thermodynamic phase or reproduce a published result. CPU/GPU trajectories can diverge numerically even with the same seed.
+
+### OLED film morphology
+
+- **18 · Host–guest dispersion.** Change the Host–Guest Morse well depth `De` (default 1.2, range 0–2.5) and compare the Host–Guest and Guest–Guest radial distribution functions at the same guest loading. In Analytics, enable **Per-pair** and click **Compute g(r)**.
+- **19 · Bilayer interface.** Initially mixed hole-transport-layer (HTL) and electron-transport-layer (ETL) beads experience opposite forces along the **y** axis in a confined box. These forces prepare the interface. For a control, set both species’ gravity-force controls to zero and restart with the same seed. In Studio, choose **Analytics → Density → y** and compare the species profiles to see where the two populations overlap. The CLI density CSV uses the x axis. For y profiles from a CLI run, bin the Extended XYZ coordinates by species and y.
+- **20 · Emitter aggregation.** Vary the Emitter–Emitter Morse well depth `De` (default 3.0, range 0–5) at the fixed 25% emitter number fraction. Compare the Emitter–Emitter radial distribution function, or count emitter pairs with a periodic minimum-image separation below 1.5 in XYZ snapshots. The bond overlay draws these contacts as lines. A zero well depth gives a control with the WCA repulsive core retained.
+
+These models represent the film with neutral, isotropic beads in reduced units. They describe packing and mixing. The layer-preparation forces are mechanical. Electronic states, charge and exciton transport, emission spectra and device efficiency are outside the model.
 
 ## Use the Scientific Studio
 

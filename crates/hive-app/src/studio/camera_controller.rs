@@ -325,7 +325,6 @@ mod tests {
     use super::*;
     use crate::studio::sim_backend::mock::MockSimBackend;
     use crate::ui::i18n::UiLang;
-    use hive_core::builtin_presets;
 
     #[test]
     fn apply_camera_step_updates_camera_and_follow_flag() {
@@ -403,7 +402,7 @@ mod tests {
 
     #[test]
     fn animate_camera_glides_rotates_and_follows_particle() {
-        let preset_3d = &builtin_presets()[2]; // 3D water preset
+        let preset_3d = hive_core::find_preset("06_stillinger_weber_3d").unwrap();
         let mut state =
             StudioState::from_yaml(preset_3d.yaml, None, None, 1, UiLang::En).expect("state");
         let is_3d = state.sim.effective_config.simulation.three_dimensions;

@@ -13,24 +13,6 @@ static PRESETS: &[PresetInfo] = &[
         yaml: include_str!("../../../presets/01_morse_liquids.yml"),
     },
     PresetInfo {
-        id: "02_ab_dimers",
-        name: "02 · A-B Dimers (2D)",
-        summary: "Selective discrete A-B diatomic molecules via steric-shielded Morse bonds",
-        yaml: include_str!("../../../presets/02_ab_dimers.yml"),
-    },
-    PresetInfo {
-        id: "03_water_hexagonal_ice",
-        name: "03 · Water Hexagonal Ice (3D)",
-        summary: "Five-site, Morse-based water scene for exploring local order during annealing",
-        yaml: include_str!("../../../presets/03_water_hexagonal_ice.yml"),
-    },
-    PresetInfo {
-        id: "04_rocksalt_striped",
-        name: "04 · Colloidal Rocksalt -> Striped (2D)",
-        summary: "Annealing a model colloidal mixture inspired by Pretti et al. (2019)",
-        yaml: include_str!("../../../presets/04_rocksalt_striped.yml"),
-    },
-    PresetInfo {
         id: "05_tersoff_covalent",
         name: "05 · Tersoff Covalent Network (2D)",
         summary: "Bond-order simplified Tersoff network with tunable coordination parameters",
@@ -108,6 +90,24 @@ static PRESETS: &[PresetInfo] = &[
         summary: "Vary mobile-site affinity and compare Li-like tracer contacts and finite-lag displacement",
         yaml: include_str!("../../../presets/17_dynamic_ion_traps.yml"),
     },
+    PresetInfo {
+        id: "18_oled_host_guest",
+        name: "18 · OLED Host–Guest Dispersion (3D)",
+        summary: "Compare guest dispersion and host–guest coordination as the host–guest attraction changes",
+        yaml: include_str!("../../../presets/18_oled_host_guest.yml"),
+    },
+    PresetInfo {
+        id: "19_oled_bilayer_interface",
+        name: "19 · OLED Transport-Layer Interface (3D)",
+        summary: "Track formation of a transport-layer interface under opposing preparation forces along y",
+        yaml: include_str!("../../../presets/19_oled_bilayer_interface.yml"),
+    },
+    PresetInfo {
+        id: "20_oled_emitter_aggregation",
+        name: "20 · OLED Emitter Aggregation (2D)",
+        summary: "Vary emitter–emitter attraction in a host film and compare emitter contacts and clusters",
+        yaml: include_str!("../../../presets/20_oled_emitter_aggregation.yml"),
+    },
 ];
 
 pub fn builtin_presets() -> &'static [PresetInfo] {
@@ -119,12 +119,20 @@ pub fn find_preset(query: &str) -> Option<&'static PresetInfo> {
     if q.is_empty() {
         return None;
     }
+    if q.bytes().all(|b| b.is_ascii_digit()) {
+        let number = q.parse::<u32>().ok()?;
+        return PRESETS.iter().find(|p| {
+            p.id.split_once('_')
+                .and_then(|(prefix, _)| prefix.parse::<u32>().ok())
+                == Some(number)
+        });
+    }
     PRESETS
         .iter()
         .find(|p| {
             let id = p.id.to_lowercase();
-            let (num, short) = id.split_once('_').unwrap_or(("", &id));
-            id == q || short == q || num == q
+            let (_, short) = id.split_once('_').unwrap_or(("", &id));
+            id == q || short == q
         })
         .or_else(|| PRESETS.iter().find(|p| p.id.to_lowercase().contains(&q)))
 }
@@ -176,9 +184,26 @@ mod tests {
             "15_electrolyte_dilute",
             "16_electrolyte_concentrated",
             "17_dynamic_ion_traps",
+            "18_oled_host_guest",
+            "19_oled_bilayer_interface",
+            "20_oled_emitter_aggregation",
         ] {
             assert!(ids.contains(id), "new model {id} is missing");
         }
+        for retired in [
+            "02",
+            "2",
+            "03",
+            "3",
+            "04",
+            "4",
+            "02_ab_dimers",
+            "03_water_hexagonal_ice",
+            "04_rocksalt_striped",
+        ] {
+            assert!(find_preset(retired).is_none(), "{retired}");
+        }
+        assert_eq!(find_preset("5").unwrap().id, "05_tersoff_covalent");
         assert!(find_preset("  ").is_none());
     }
 }
