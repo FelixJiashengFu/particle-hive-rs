@@ -55,7 +55,7 @@ pub(crate) fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> bool {
 /// Renders the Visuals tab: colouring and its legend, lighting, bonds and overlays, the camera
 /// turntable and FPS calibration. (Themes, the backdrop and the glass live in Appearance.)
 pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRange) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     ScrollArea::vertical()
         .id_salt("visuals_scroll")
@@ -232,7 +232,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                         0.25..=2.5,
                     ));
                 });
-                let rules = state.effective_config.resolve_bond_rules();
+                let rules = state.sim.effective_config.resolve_bond_rules();
                 if rules.is_empty() {
                     ui.label(
                         RichText::new(lang.tr(
@@ -244,8 +244,8 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     );
                 } else {
                     for br in &rules {
-                        let a = &state.effective_config.particles[br.species_a].name;
-                        let b = &state.effective_config.particles[br.species_b].name;
+                        let a = &state.sim.effective_config.particles[br.species_a].name;
+                        let b = &state.sim.effective_config.particles[br.species_b].name;
                         ui.label(
                             RichText::new(format!(
                                 "{a}–{b}  r ≤ {:.2}  {}",
@@ -295,12 +295,15 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                 lang.tr("空间哈希网格", "Spatial hash grid"),
             );
             ui.checkbox(
-                &mut state.auto_rotate,
+                &mut state.chrome.auto_rotate,
                 lang.tr("自动旋转（转台）  A", "Auto-rotate (turntable)  A"),
             );
-            if state.auto_rotate {
+            if state.chrome.auto_rotate {
                 row(ui, lang.tr("转速 °/s", "Speed °/s"), |ui| {
-                    ui.add(Slider::new(&mut state.auto_rotate_speed, -60.0..=60.0));
+                    ui.add(Slider::new(
+                        &mut state.chrome.auto_rotate_speed,
+                        -60.0..=60.0,
+                    ));
                 });
             }
 
@@ -308,7 +311,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
 
             section_header(ui, lang.tr("帧率自适应校准", "FPS calibration"));
             ui.checkbox(
-                &mut state.fps_calibration,
+                &mut state.timing.fps_calibration,
                 lang.tr(
                     "自动调节每帧步数以维持目标帧率",
                     "Auto-calibrate passes/frame to target FPS",
@@ -316,18 +319,20 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
             );
             row(ui, lang.tr("目标帧率", "Target FPS"), |ui| {
                 ui.add_enabled(
-                    state.fps_calibration,
-                    Slider::new(&mut state.target_fps, 24.0..=144.0).step_by(1.0),
+                    state.timing.fps_calibration,
+                    Slider::new(&mut state.timing.target_fps, 24.0..=144.0).step_by(1.0),
                 );
             });
             let perf_txt = match lang {
                 UiLang::Zh => format!(
                     "当前 {:.1} FPS · {} 步/帧",
-                    state.fps_smoothed, state.effective_config.simulation.passes_per_frame
+                    state.timing.fps_smoothed,
+                    state.sim.effective_config.simulation.passes_per_frame
                 ),
                 UiLang::En => format!(
                     "Now {:.1} FPS · {} passes/frame",
-                    state.fps_smoothed, state.effective_config.simulation.passes_per_frame
+                    state.timing.fps_smoothed,
+                    state.sim.effective_config.simulation.passes_per_frame
                 ),
             };
             ui.label(
@@ -342,9 +347,9 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
 
 /// Axis-aligned X/Y/Z slab slice controls under `Viewport & camera`.
 fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.lang;
-    let is_3d = state.effective_config.simulation.three_dimensions;
-    let box_arr = state.effective_config.simulation.size.as_array(is_3d);
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let box_arr = state.sim.effective_config.simulation.size.as_array(is_3d);
     let extents = [
         box_arr[0].max(1.0),
         box_arr[1].max(1.0),
@@ -412,15 +417,15 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
 
 /// Interactive species visibility toggle chips (click to hide/show, Alt-click to isolate).
 fn species_legend(ui: &mut Ui, state: &mut StudioState) {
-    let lang = state.lang;
-    let num_species = state.effective_config.particles.len();
+    let lang = state.chrome.lang;
+    let num_species = state.sim.effective_config.particles.len();
     let alt_held = ui.input(|i| i.modifiers.alt);
     let mut clicked_toggle: Option<usize> = None;
     let mut clicked_isolate: Option<usize> = None;
 
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
-        for (idx, sp) in state.effective_config.particles.iter().enumerate() {
+        for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
             let visible = state.visuals.is_species_visible(idx);
             let c = sp.def.color_rgba();
             let col = Color32::from_rgb(

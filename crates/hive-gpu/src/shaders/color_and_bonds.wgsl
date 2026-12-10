@@ -1,63 +1,9 @@
 // GPU particle colorizer supporting all 7 coloring modes and 6 scientific colormaps
 // with GPU workgroup min/max auto-ranging.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
-};
-
-struct VisualUniformsGpu {
-    modes: vec4<u32>,        // [color_mode, colormap, show_bonds, show_hidden_sites]
-    select_meta: vec4<u32>,  // [selected_orig_id, has_selected, max_bonds, 0]
-    range_params: vec4<f32>, // [color_min, color_max, use_manual_range, bond_radius_scale]
-    lighting: vec4<f32>,     // [ambient, fog_strength, sphere_scale, cam_distance]
-    bg_color: vec4<f32>,
-    filter_meta: vec4<u32>,  // [species_lo, species_hi, filter_flags, isolate_cluster_id]
-    filter_bounds: vec4<f32>,// [scalar_min, scalar_max, brush_min, brush_max]
-    slab_min: vec4<f32>,     // [min_x, min_y, min_z, 0]
-    slab_max: vec4<f32>,     // [max_x, max_y, max_z, 0]
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
-};
-
-struct SpeciesGpu {
-    color: vec4<f32>,
-    phys: vec4<f32>,
-    convert_meta: vec4<i32>,
-    convert_params: vec4<f32>,
-    gravity_vec: vec4<f32>,
-    electric_vec: vec4<f32>,
-    magnetic_vec: vec4<f32>,
-    vortex_params: vec4<f32>,
-    trap_params: vec4<f32>,
-};
-
-struct ThermoStateGpu {
-    state: vec4<f32>,
-    bounds: vec4<f32>, // [min_val, max_val, 0, 0]
-};
+// #include "common/sim_types.wgsl"
+// #include "common/render_types.wgsl"
+// #include "common/generated_colormaps.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<uniform> visual: VisualUniformsGpu;
@@ -87,77 +33,6 @@ fn scalar_metric(id: u32, mode: u32) -> f32 {
         return order_params[oid];
     }
     return 0.0;
-}
-
-fn eval_ramp(stops: array<vec3<f32>, 6>, t: f32) -> vec3<f32> {
-    let x = clamp(t, 0.0, 1.0) * 5.0;
-    let idx = min(u32(floor(x)), 4u);
-    let f = x - f32(idx);
-    return mix(stops[idx], stops[idx + 1u], f);
-}
-
-fn eval_colormap(cmap: u32, t: f32) -> vec3<f32> {
-    if (cmap == 0u) {
-        let s = array<vec3<f32>, 6>(
-            vec3<f32>(0.001, 0.000, 0.014),
-            vec3<f32>(0.258, 0.039, 0.406),
-            vec3<f32>(0.578, 0.148, 0.404),
-            vec3<f32>(0.865, 0.317, 0.226),
-            vec3<f32>(0.988, 0.645, 0.039),
-            vec3<f32>(0.988, 0.998, 0.645)
-        );
-        return eval_ramp(s, t);
-    } else if (cmap == 1u) {
-        let s = array<vec3<f32>, 6>(
-            vec3<f32>(0.267, 0.005, 0.329),
-            vec3<f32>(0.283, 0.141, 0.458),
-            vec3<f32>(0.207, 0.372, 0.553),
-            vec3<f32>(0.128, 0.567, 0.551),
-            vec3<f32>(0.369, 0.789, 0.383),
-            vec3<f32>(0.993, 0.906, 0.144)
-        );
-        return eval_ramp(s, t);
-    } else if (cmap == 2u) {
-        let s = array<vec3<f32>, 6>(
-            vec3<f32>(0.050, 0.030, 0.528),
-            vec3<f32>(0.417, 0.001, 0.658),
-            vec3<f32>(0.693, 0.165, 0.565),
-            vec3<f32>(0.881, 0.393, 0.383),
-            vec3<f32>(0.988, 0.653, 0.211),
-            vec3<f32>(0.940, 0.975, 0.131)
-        );
-        return eval_ramp(s, t);
-    } else if (cmap == 3u) {
-        let s = array<vec3<f32>, 6>(
-            vec3<f32>(0.001, 0.000, 0.014),
-            vec3<f32>(0.233, 0.059, 0.438),
-            vec3<f32>(0.549, 0.161, 0.506),
-            vec3<f32>(0.870, 0.289, 0.407),
-            vec3<f32>(0.994, 0.624, 0.427),
-            vec3<f32>(0.987, 0.991, 0.749)
-        );
-        return eval_ramp(s, t);
-    } else if (cmap == 4u) {
-        let s = array<vec3<f32>, 6>(
-            vec3<f32>(0.190, 0.072, 0.232),
-            vec3<f32>(0.172, 0.470, 0.937),
-            vec3<f32>(0.101, 0.855, 0.641),
-            vec3<f32>(0.642, 0.989, 0.235),
-            vec3<f32>(0.985, 0.533, 0.114),
-            vec3<f32>(0.480, 0.018, 0.010)
-        );
-        return eval_ramp(s, t);
-    } else {
-        let s = array<vec3<f32>, 6>(
-            vec3<f32>(0.230, 0.299, 0.754),
-            vec3<f32>(0.440, 0.573, 0.949),
-            vec3<f32>(0.672, 0.780, 0.992),
-            vec3<f32>(0.865, 0.865, 0.865),
-            vec3<f32>(0.958, 0.604, 0.482),
-            vec3<f32>(0.706, 0.016, 0.150)
-        );
-        return eval_ramp(s, t);
-    }
 }
 
 @compute @workgroup_size(256, 1, 1)
@@ -305,7 +180,6 @@ fn write_colors(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var col = vec4<f32>(1.0, 1.0, 1.0, 1.0);
     var should_dim = false;
-
     if (p.pos_radius.w <= 0.0 && show_hidden) {
         col = vec4<f32>(0.25, 0.85, 1.0, 0.45);
     } else if (mode == 0u) {

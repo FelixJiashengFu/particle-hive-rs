@@ -1,36 +1,9 @@
 // View-space analytic ray-sphere impostor shader with exact perspective frag_depth
 // and Blinn-Phong + Fresnel + hemisphere AO + atmospheric fog shading.
 
-struct CameraUniformsGpu {
-    view: mat4x4<f32>,
-    proj: mat4x4<f32>,
-    view_proj: mat4x4<f32>,
-    inv_proj: mat4x4<f32>,
-    cam_pos: vec4<f32>,
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,
-    cam_forward: vec4<f32>,
-    viewport: vec4<f32>,
-};
-
-struct VisualUniformsGpu {
-    modes: vec4<u32>,
-    select_meta: vec4<u32>,
-    range_params: vec4<f32>,
-    lighting: vec4<f32>,
-    bg_color: vec4<f32>,
-    filter_meta: vec4<u32>,
-    filter_bounds: vec4<f32>,
-    slab_min: vec4<f32>,
-    slab_max: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common/render_types.wgsl"
+// #include "common/color_space.wgsl"
 
 @group(0) @binding(0) var<uniform> camera: CameraUniformsGpu;
 @group(0) @binding(1) var<uniform> visual: VisualUniformsGpu;
@@ -50,19 +23,6 @@ struct FsOut {
     @location(0) color: vec4<f32>,
     @builtin(frag_depth) depth: f32,
 };
-
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let low = c / 12.92;
-    let high = pow(max((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(0.0)), vec3<f32>(2.4));
-    return select(high, low, c <= vec3<f32>(0.04045));
-}
-
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped * 12.92;
-    let high = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(high, low, clamped <= vec3<f32>(0.0031308));
-}
 
 fn species_visible(tid: u32) -> bool {
     if (tid >= 64u) {
