@@ -123,6 +123,27 @@ impl ViewportController {
         )
     }
 
+    /// Renders the scene offscreen at `size` and returns tightly packed RGBA8 pixels.
+    pub fn render_scene_rgba(
+        &self,
+        state: &StudioState,
+        sim: &GpuSimHandle,
+        camera: Camera3D,
+        size: [u32; 2],
+    ) -> Result<Vec<u8>> {
+        let vis = self.build_visual_options(state, None);
+        let rs = self.render_state.as_ref().context("No render_state")?;
+        let mut guard = rs.renderer.write();
+        let gpu = guard
+            .callback_resources
+            .get_mut::<StudioGpu>()
+            .context("Studio GPU resources missing")?;
+        sim.with_sim("render_scene_rgba", |s| {
+            gpu.scene.render_to_rgba(s, &camera, &vis, size[0], size[1])
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+    }
+
     /// Renders the scene offscreen at `size` and writes it to `path`.
     pub fn render_scene_png(
         &self,

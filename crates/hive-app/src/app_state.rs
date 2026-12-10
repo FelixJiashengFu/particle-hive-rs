@@ -559,7 +559,6 @@ impl StudioState {
         next.chrome.auto_rotate_speed = self.chrome.auto_rotate_speed;
         next.chrome.single_key_shortcuts = self.chrome.single_key_shortcuts;
         next.chrome.glass = self.chrome.glass;
-        next.chrome.recording = self.chrome.recording.clone();
         next.chrome.toasts = self.chrome.toasts.clone();
         next.chrome.next_toast_id = self.chrome.next_toast_id;
         next.chrome.toast_prefs = self.chrome.toast_prefs;
@@ -917,6 +916,13 @@ mod tests {
         old.chrome.panels.workbench.width = 300.0;
         old.appearance.theme_id = "linen".into();
         old.chrome.single_key_shortcuts = SingleKeyShortcutMode::Disabled;
+        old.chrome.recording = Some(RecordingState {
+            dir: PathBuf::from("/tmp/rec"),
+            every: 2,
+            frames_written: 12,
+            frame_counter: 24,
+            max_frames: 600,
+        });
         old.set_status("hello", false);
         old.chrome.toast_prefs.timeout_scale = 5.0;
         let mut next = StudioState::from_yaml(b.yaml, None, None, 1, UiLang::En).unwrap();
@@ -929,6 +935,10 @@ mod tests {
         );
         assert_eq!(next.chrome.toasts.len(), 1);
         assert_eq!(next.chrome.toast_prefs.timeout_scale, 5.0);
+        assert!(
+            next.chrome.recording.is_none(),
+            "active recording must not be carried across YAML reloads"
+        );
         assert!(!next.visuals.show_bonds, "no bond rules in the new YAML");
     }
 

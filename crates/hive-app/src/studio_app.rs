@@ -313,16 +313,17 @@ impl StudioApp {
         if self.state.chrome.recording.is_some() {
             let ppp = ctx.pixels_per_point();
             let size = [
-                (screen.width() * ppp).round() as u32,
-                (screen.height() * ppp).round() as u32,
+                (screen.width().max(0.0) * ppp).round() as u32,
+                (screen.height().max(0.0) * ppp).round() as u32,
             ];
             let state = &mut self.state;
             let sim = &self.sim;
             let viewport = &self.viewport;
-            self.io.record_frame(state, size, |st, path, sz| {
-                viewport.render_scene_png(st, sim, export_cam, path, sz)
+            self.io.record_frame(state, size, |st, sz| {
+                viewport.render_scene_rgba(st, sim, export_cam, sz)
             });
         }
+        self.io.finalize_recording(&mut self.state);
         let frame_count = self.state.timing.frame_count;
         let state = &self.state;
         let sim = &self.sim;
@@ -343,6 +344,11 @@ impl eframe::App for StudioApp {
             c.b() as f32 / 255.0,
             1.0,
         ]
+    }
+
+    fn on_exit(&mut self) {
+        self.state.chrome.recording = None;
+        self.io.finalize_recording(&mut self.state);
     }
 
     fn persist_egui_memory(&self) -> bool {

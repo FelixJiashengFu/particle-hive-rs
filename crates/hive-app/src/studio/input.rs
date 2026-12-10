@@ -199,6 +199,8 @@ pub fn reset_simulation(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
+    // A restarted simulation ends any active recording; its worker is drained next frame.
+    state.chrome.recording = None;
     let cfg = state.sim.base_config.clone();
     let ov = effective_overrides_for_gpu(state, 0);
     match sim.reload_config(&cfg, &ov, state.sim.seed) {

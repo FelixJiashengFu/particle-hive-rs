@@ -12,6 +12,7 @@ use crate::export_helpers::{
     save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_summary_json,
     save_thermo_csv, save_velocity_csv, save_xyz, SummaryContext,
 };
+use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::input::reload_simulation_from_yaml;
@@ -19,6 +20,9 @@ use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::dock::StudioLayout;
 use crate::ui::theme::BG_OBSIDIAN;
 use crate::ui::toasts::ToastKind;
+
+/// Default frame limit for interactive Studio PNG sequence recordings.
+const DEFAULT_MAX_RECORDING_FRAMES: u32 = 600;
 
 type PendingShot = Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>;
 
@@ -64,6 +68,8 @@ pub struct IoWorker {
     rx: mpsc::Receiver<DialogOutcome>,
     active_dialogs: HashSet<DialogKind>,
     studio_shot: PendingShot,
+    recording_worker: Option<PngEncodeWorker>,
+    recording_dir: Option<PathBuf>,
 }
 
 impl Default for IoWorker {
@@ -80,6 +86,8 @@ impl IoWorker {
             rx,
             active_dialogs: HashSet::new(),
             studio_shot: Arc::new(Mutex::new(None)),
+            recording_worker: None,
+            recording_dir: None,
         }
     }
 
@@ -116,28 +124,62 @@ impl IoWorker {
 
     /// Stops an active recording immediately, or opens the folder picker asynchronously.
     pub fn toggle_recording(&mut self, state: &mut StudioState, ctx: &egui::Context) {
-        if !Self::stop_recording(state) {
+        if !self.stop_recording(state) {
             self.open_dialog(DialogKind::PickRecordingDir, ctx);
         }
     }
 
-    /// Stops an active recording and emits a summary toast; returns `true` if one was active.
-    pub fn stop_recording(state: &mut StudioState) -> bool {
-        let Some(rec) = state.chrome.recording.take() else {
-            return false;
+    /// Stops an active recording, drains pending background PNG writes and emits a summary
+    /// toast; returns `true` if a recording was active.
+    pub fn stop_recording(&mut self, state: &mut StudioState) -> bool {
+        let was_active = state.chrome.recording.take().is_some() || self.recording_worker.is_some();
+        self.finalize_recording(state);
+        was_active
+    }
+
+    /// Drains the PNG worker once the recording state is gone (stopped, reloaded or reset)
+    /// and reports the outcome. A no-op while a recording is active or no worker exists.
+    pub fn finalize_recording(&mut self, state: &mut StudioState) {
+        if state.chrome.recording.is_some() {
+            return;
+        }
+        let Some(worker) = self.recording_worker.take() else {
+            return;
         };
+        let dir = self.recording_dir.take();
         let lang = state.chrome.lang;
+        let summary = worker.finish();
+        if let Some(err) = summary.error.as_deref() {
+            state.set_status(
+                format!("{}: {err}", lang.tr("录制失败", "Recording failed")),
+                true,
+            );
+            return;
+        }
         state.notify(
             format!(
                 "{} {} {} → {}",
                 lang.tr("录制完成：", "Recorded"),
-                rec.frames_written,
+                summary.frames_written,
                 lang.tr("帧", "frames"),
-                rec.dir.display()
+                dir.map(|d| d.display().to_string()).unwrap_or_default()
             ),
             ToastKind::Success,
         );
-        true
+    }
+
+    /// Aborts the recording after a failure: drops state and drains the worker, keeping the error.
+    fn abort_recording(&mut self, state: &mut StudioState, err: String) {
+        state.chrome.recording = None;
+        self.recording_dir = None;
+        if let Some(worker) = self.recording_worker.take() {
+            let _ = worker.finish();
+        }
+        let lang = state.chrome.lang;
+        state.set_status(
+            format!("{}: {err}", lang.tr("录制失败", "Recording failed")),
+            true,
+        );
     }
 
     /// Schedules an egui window screenshot capture to `path`.
@@ -390,66 +432,107 @@ impl IoWorker {
                     None => {}
                 }
             }
-            DialogKind::PickRecordingDir => {
-                state.chrome.recording = Some(RecordingState {
-                    dir: path.clone(),
-                    every: 2,
-                    frames_written: 0,
-                    frame_counter: 0,
-                    max_frames: 0,
-                });
-                state.sim.paused = false;
-                state.notify(
+            DialogKind::PickRecordingDir => match PngEncodeWorker::spawn(PNG_WORKER_QUEUE_BOUND) {
+                Ok(worker) => {
+                    self.recording_worker = Some(worker);
+                    self.recording_dir = Some(path.clone());
+                    state.chrome.recording = Some(RecordingState {
+                        dir: path.clone(),
+                        every: 2,
+                        frames_written: 0,
+                        frame_counter: 0,
+                        max_frames: DEFAULT_MAX_RECORDING_FRAMES,
+                    });
+                    state.sim.paused = false;
+                    state.notify(
+                        format!(
+                            "{}: {}",
+                            lang.tr("开始录制", "Recording to"),
+                            path.display()
+                        ),
+                        ToastKind::Info,
+                    );
+                }
+                Err(e) => state.set_status(
                     format!(
-                        "{}: {}",
-                        lang.tr("开始录制", "Recording to"),
-                        path.display()
+                        "{}: {e}",
+                        lang.tr("录制启动失败", "Failed to start recording")
                     ),
-                    ToastKind::Info,
-                );
-            }
+                    true,
+                ),
+            },
         }
     }
 
-    /// Writes the next frame of a recording, if one is due.
+    /// Captures and enqueues the next frame of a recording, if one is due. Encoding and disk
+    /// writes happen on the PNG worker thread; frames are skipped while its queue is full.
     pub fn record_frame(
-        &self,
+        &mut self,
         state: &mut StudioState,
         size: [u32; 2],
-        render_png: impl FnOnce(&StudioState, &Path, [u32; 2]) -> Result<()>,
+        render_rgba: impl FnOnce(&StudioState, [u32; 2]) -> Result<Vec<u8>>,
     ) {
-        let Some(rec) = state.chrome.recording.as_mut() else {
+        if state.chrome.recording.is_none() {
             return;
+        }
+        if let Some(err) = self
+            .recording_worker
+            .as_ref()
+            .and_then(PngEncodeWorker::take_error)
+        {
+            self.abort_recording(state, err);
+            return;
+        }
+        if size[0] == 0 || size[1] == 0 || state.sim.paused {
+            return;
+        }
+        if self
+            .recording_worker
+            .as_ref()
+            .is_some_and(PngEncodeWorker::is_full)
+        {
+            return;
+        }
+        let path = {
+            let Some(rec) = state.chrome.recording.as_mut() else {
+                return;
+            };
+            rec.frame_counter += 1;
+            if rec.frame_counter % rec.every.max(1) != 0 {
+                return;
+            }
+            rec.dir.join(format!("frame_{:05}.png", rec.frames_written))
         };
-        if state.sim.paused {
-            return;
-        }
-        rec.frame_counter += 1;
-        if rec.frame_counter % rec.every.max(1) != 0 {
-            return;
-        }
-        let path = rec.dir.join(format!("frame_{:05}.png", rec.frames_written));
         // The window's own size: the scene and glass textures are not reallocated per frame.
-        match render_png(state, &path, size) {
-            Ok(()) => {
-                let done = if let Some(rec) = state.chrome.recording.as_mut() {
+        let pixels = match render_rgba(state, size) {
+            Ok(pixels) => pixels,
+            Err(e) => {
+                self.abort_recording(state, e.to_string());
+                return;
+            }
+        };
+        let enqueued = match self.recording_worker.as_ref() {
+            Some(worker) => worker.try_enqueue(PngEncodeJob {
+                path,
+                width: size[0],
+                height: size[1],
+                pixels,
+            }),
+            None => Err(anyhow::anyhow!("PNG encoder worker not initialized")),
+        };
+        match enqueued {
+            Ok(EnqueueOutcome::Enqueued) => {
+                let reached_cap = state.chrome.recording.as_mut().is_some_and(|rec| {
                     rec.frames_written += 1;
                     rec.max_frames > 0 && rec.frames_written >= rec.max_frames
-                } else {
-                    false
-                };
-                if done {
-                    Self::stop_recording(state);
+                });
+                if reached_cap {
+                    self.stop_recording(state);
                 }
             }
-            Err(e) => {
-                state.chrome.recording = None;
-                let lang = state.chrome.lang;
-                state.set_status(
-                    format!("{}: {e}", lang.tr("录制失败", "Recording failed")),
-                    true,
-                );
-            }
+            // Bounded queue saturated: skip this frame to keep the UI responsive.
+            Ok(EnqueueOutcome::QueueFull) => {}
+            Err(e) => self.abort_recording(state, format!("{e:#}")),
         }
     }
 }
@@ -642,7 +725,7 @@ mod tests {
             state.chrome.recording.as_ref().map(|r| &r.dir),
             Some(&rec_dir)
         );
-        assert!(IoWorker::stop_recording(&mut state));
+        assert!(worker.stop_recording(&mut state));
         assert!(state.chrome.recording.is_none());
     }
 
