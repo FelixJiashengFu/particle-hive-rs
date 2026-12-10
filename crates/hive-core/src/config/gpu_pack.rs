@@ -26,7 +26,14 @@ impl SimulationConfig {
     }
 
     pub fn to_gpu_uniforms(&self, step_index: u64, rng_seed: u32) -> SimUniformsGpu {
-        let (grid_size, cells) = self.effective_grid();
+        // Shaders derive exact per-axis widths from `box_size.xyz / grid_cells.xyz`; the scalar
+        // slot carries the narrowest one.
+        let (cell_size, cells) = self.effective_grid();
+        let grid_size = if self.simulation.three_dimensions {
+            cell_size[0].min(cell_size[1]).min(cell_size[2])
+        } else {
+            cell_size[0].min(cell_size[1])
+        };
         let total_cells = cells[0].saturating_mul(cells[1]).saturating_mul(cells[2]);
         let box_arr = self
             .simulation

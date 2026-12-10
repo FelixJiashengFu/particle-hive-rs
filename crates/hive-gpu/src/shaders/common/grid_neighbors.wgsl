@@ -6,10 +6,38 @@ struct NeighborRange {
     max_off: vec3<i32>,
 };
 
-fn grid_cell_coord(pos: vec3<f32>, grid_cells: vec3<u32>, cell_size: f32, is_3d: bool) -> vec3<i32> {
-    let cx = clamp(i32(floor(pos.x / cell_size)), 0, i32(grid_cells.x) - 1);
-    let cy = clamp(i32(floor(pos.y / cell_size)), 0, i32(grid_cells.y) - 1);
-    let cz = select(0, clamp(i32(floor(pos.z / cell_size)), 0, i32(grid_cells.z) - 1), is_3d);
+// Wraps a periodic coordinate into [0, size), matching the CPU's `wrap_coord`.
+fn grid_wrap_coord(x: f32, size: f32) -> f32 {
+    let s = max(size, 1e-3);
+    let w = x - floor(x / s) * s;
+    return clamp(w, 0.0, max(s - 1e-6, 0.0));
+}
+
+// Bins `pos` into uniform per-axis cells of width `box_size / grid_cells` (the cell counts come
+// from `floor()`, so there is no narrow last cell), wrapping periodic coordinates first; this is
+// exactly the CPU's `pos_to_cell_coords` and the spatial-hash scatter.
+fn grid_cell_coord(
+    pos: vec3<f32>,
+    grid_cells: vec3<u32>,
+    box_size: vec3<f32>,
+    boundary: u32,
+    is_3d: bool,
+) -> vec3<i32> {
+    let bx = max(box_size.x, 1e-3);
+    let by = max(box_size.y, 1e-3);
+    let bz = select(1.0, max(box_size.z, 1e-3), is_3d);
+    var p = pos;
+    if (boundary == 0u) {
+        p.x = grid_wrap_coord(p.x, bx);
+        p.y = grid_wrap_coord(p.y, by);
+        if (is_3d) {
+            p.z = grid_wrap_coord(p.z, bz);
+        }
+    }
+    let cell = vec3<f32>(bx, by, bz) / vec3<f32>(max(grid_cells, vec3<u32>(1u)));
+    let cx = clamp(i32(floor(p.x / cell.x)), 0, i32(grid_cells.x) - 1);
+    let cy = clamp(i32(floor(p.y / cell.y)), 0, i32(grid_cells.y) - 1);
+    let cz = select(0, clamp(i32(floor(p.z / cell.z)), 0, i32(grid_cells.z) - 1), is_3d);
     return vec3<i32>(cx, cy, cz);
 }
 

@@ -48,9 +48,8 @@ fn apply_pair_reactions(@builtin(global_invocation_id) gid: vec3<u32>) {
         max(uniforms.grid_cells.y, 1u),
         max(uniforms.grid_cells.z, 1u),
     );
-    let g = max(uniforms.box_size.w, 1e-3);
 
-    let cell = grid_cell_coord(pi.pos_radius.xyz, grid_cells, g, is_3d);
+    let cell = grid_cell_coord(pi.pos_radius.xyz, grid_cells, uniforms.box_size.xyz, boundary, is_3d);
     let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
     let step_idx = uniforms.modes.z;

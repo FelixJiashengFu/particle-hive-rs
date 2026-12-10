@@ -1558,10 +1558,11 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
             1.0
         };
         let min_grid = cfg.simulation.min_grid_size.max(1e-3);
-        let raw_nx = (bx / min_grid).ceil().max(1.0) as u64;
-        let raw_ny = (by / min_grid).ceil().max(1.0) as u64;
+        // Same `floor()` cell counts as `SimulationConfig::effective_grid`.
+        let raw_nx = (bx / min_grid).floor().max(1.0) as u64;
+        let raw_ny = (by / min_grid).floor().max(1.0) as u64;
         let raw_nz = if is_3d {
-            (bz / min_grid).ceil().max(1.0) as u64
+            (bz / min_grid).floor().max(1.0) as u64
         } else {
             1
         };

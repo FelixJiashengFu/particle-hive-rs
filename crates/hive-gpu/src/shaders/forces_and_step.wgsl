@@ -4,6 +4,7 @@
 // #include "common/sim_types.wgsl"
 // #include "common/generated_constants.wgsl"
 // #include "common_physics.wgsl"
+// #include "common/grid_neighbors.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read> particles_in: array<ParticleGpu>;
@@ -353,9 +354,12 @@ fn accum_sw_arm_for_neighbor(
     let entry_ji = pair_table[type_j * num_species + type_i];
     let sw_cut = entry_ji.sw_two.z * max(entry_ji.sw_two.y, R_SAFE_MIN);
 
-    let jcx = clamp(i32(floor(pos_j.x / g)), 0, i32(nx) - 1);
-    let jcy = clamp(i32(floor(pos_j.y / g)), 0, i32(ny) - 1);
-    let jcz = select(0, clamp(i32(floor(pos_j.z / g)), 0, i32(nz) - 1), is_3d);
+    // `g` (the narrowest cell width) is kept for the call signature; binning uses the exact
+    // per-axis widths so it matches the spatial-hash scatter.
+    let cell_j = grid_cell_coord(pos_j, vec3<u32>(nx, ny, nz), uniforms.box_size.xyz, boundary, is_3d);
+    let jcx = cell_j.x;
+    let jcy = cell_j.y;
+    let jcz = cell_j.z;
 
     var acc_force = vec3<f32>(0.0, 0.0, 0.0);
     var acc_pe = 0.0;
@@ -419,9 +423,10 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     let vel_i = p_i.vel_inv_mass.xyz;
     let type_i = p_i.p_meta.x;
 
-    let cx = clamp(i32(floor(pos_i.x / g)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(pos_i.y / g)), 0, i32(ny) - 1);
-    let cz = select(0, clamp(i32(floor(pos_i.z / g)), 0, i32(nz) - 1), is_3d);
+    let cell_i = grid_cell_coord(pos_i, vec3<u32>(nx, ny, nz), uniforms.box_size.xyz, boundary, is_3d);
+    let cx = cell_i.x;
+    let cy = cell_i.y;
+    let cz = cell_i.z;
 
     let dx_min = select(-1, 0, boundary == 0u && nx < 3u);
     let dx_max = select(1, i32(nx) - 1, boundary == 0u && nx < 3u);

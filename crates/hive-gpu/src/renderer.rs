@@ -637,8 +637,8 @@ impl SceneRenderer {
             push_box_wireframe(&mut verts, box_arr, is_3d);
         }
         if visual.show_grid {
-            let (g_size, cells) = cfg.effective_grid();
-            push_grid_lines(&mut verts, box_arr, g_size, cells, is_3d);
+            let (cell_size, cells) = cfg.effective_grid();
+            push_grid_lines(&mut verts, box_arr, cell_size, cells, is_3d);
         }
         if let Some(bp) = visual.brush_preview {
             if bp.active && bp.radius > 0.0 {
@@ -1130,7 +1130,7 @@ fn push_box_wireframe(verts: &mut Vec<LineVertexGpu>, box_arr: [f32; 3], is_3d: 
 fn push_grid_lines(
     verts: &mut Vec<LineVertexGpu>,
     box_arr: [f32; 3],
-    grid_size: f32,
+    cell_size: [f32; 3],
     cells: [u32; 3],
     is_3d: bool,
 ) {
@@ -1141,18 +1141,18 @@ fn push_grid_lines(
     let step_y = (cells[1].div_ceil(40)).max(1);
 
     for ix in (step_x..cells[0]).step_by(step_x as usize) {
-        let x = (ix as f32 * grid_size).min(w);
+        let x = (ix as f32 * cell_size[0]).min(w);
         push_line(verts, [x, 0.0, 0.0], [x, h, 0.0], c);
     }
     for iy in (step_y..cells[1]).step_by(step_y as usize) {
-        let y = (iy as f32 * grid_size).min(h);
+        let y = (iy as f32 * cell_size[1]).min(h);
         push_line(verts, [0.0, y, 0.0], [w, y, 0.0], c);
     }
     if is_3d {
         let d = box_arr[2];
         let step_z = (cells[2].div_ceil(24)).max(1);
         for iz in (step_z..cells[2]).step_by(step_z as usize) {
-            let z = (iz as f32 * grid_size).min(d);
+            let z = (iz as f32 * cell_size[2]).min(d);
             push_line(verts, [0.0, 0.0, z], [w, 0.0, z], c);
             push_line(verts, [0.0, 0.0, z], [0.0, h, z], c);
         }

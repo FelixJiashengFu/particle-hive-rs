@@ -167,7 +167,10 @@ particles:
         );
         // effective_grid must never panic or loop forever even on unvalidated non-finite configs
         let (g, cells) = cfg.effective_grid();
-        assert!(g.is_finite() && g > 0.0, "Case `{label}`: g={g}");
+        assert!(
+            g.iter().all(|w| w.is_finite() && *w > 0.0),
+            "Case `{label}`: g={g:?}"
+        );
         let total = cells[0] as u128 * cells[1] as u128 * cells[2] as u128;
         assert!(
             total <= MAX_GRID_CELLS as u128,
@@ -203,7 +206,10 @@ particles:
         );
 
         let (g, cells) = raw.effective_grid();
-        assert!(g.is_finite() && g > 0.0, "dim={dim}: g={g}");
+        assert!(
+            g.iter().all(|w| w.is_finite() && *w > 0.0),
+            "dim={dim}: g={g:?}"
+        );
         let total = cells[0] as u128 * cells[1] as u128 * cells[2] as u128;
         assert!(
             total <= MAX_GRID_CELLS as u128,

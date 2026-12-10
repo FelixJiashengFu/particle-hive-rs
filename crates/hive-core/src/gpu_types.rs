@@ -118,7 +118,7 @@ pub struct SimUniformsGpu {
     pub modes: [u32; 4],
     /// `[brush_mode (0=Off,1=Attract,2=Repel,3=Vortex,4=Heat,5=Freeze), sw_enabled (0/1), local_count_needed (0/1), reaction_count]`
     pub flags: [u32; 4],
-    /// `[width, height, depth (0 in 2D), grid_size]`
+    /// `[width, height, depth (0 in 2D), min_cell_size]` (shaders derive per-axis cell widths as `box_size.xyz / grid_cells.xyz`)
     pub box_size: [f32; 4],
     /// `[dt, max_velocity, max_force, langevin_gamma]`
     pub step_params: [f32; 4],

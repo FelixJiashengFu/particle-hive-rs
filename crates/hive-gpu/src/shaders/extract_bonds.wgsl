@@ -108,13 +108,12 @@ fn extract_bonds(@builtin(global_invocation_id) gid: vec3<u32>) {
         max(uniforms.grid_cells.y, 1u),
         max(uniforms.grid_cells.z, 1u),
     );
-    let g = max(uniforms.box_size.w, 1e-3);
     let max_bonds = visual.select_meta.z;
     let rad_scale = max(visual.range_params.w, 0.1);
 
     let pos_i = pi.pos_radius.xyz;
     let type_i = pi.p_meta.x;
-    let cell = grid_cell_coord(pos_i, grid_cells, g, is_3d);
+    let cell = grid_cell_coord(pos_i, grid_cells, uniforms.box_size.xyz, boundary, is_3d);
     let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
     for (var dz = nr.min_off.z; dz <= nr.max_off.z; dz += 1) {

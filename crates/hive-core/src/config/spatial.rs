@@ -77,9 +77,12 @@ impl BoundaryMode {
 }
 
 impl SimulationConfig {
-    /// Computes effective spatial-hash `(grid_size, [nx, ny, nz])`, scaling `grid_size` up if needed
-    /// so that `nx * ny * nz <= MAX_GRID_CELLS` (262,144).
-    pub fn effective_grid(&self) -> (f32, [u32; 3]) {
+    /// Computes effective spatial-hash `(cell_size, [nx, ny, nz])` with uniform per-axis cell
+    /// widths `cell_size = [bx / nx, by / ny, bz / nz]`. Cell counts use `floor()`, so every axis
+    /// with `L_k >= min_grid_size` has `cell_size[k] >= min_grid_size` and no narrow last cell:
+    /// with periodic wrap, the `-1..=1` neighbour search then never misses a pair. Scales
+    /// `min_grid_size` up if needed so that `nx * ny * nz <= MAX_GRID_CELLS` (262,144).
+    pub fn effective_grid(&self) -> ([f32; 3], [u32; 3]) {
         let is_3d = self.simulation.three_dimensions;
         let valid_inputs = self.simulation.min_grid_size.is_finite()
             && self.simulation.min_grid_size > 0.0
@@ -97,7 +100,7 @@ impl SimulationConfig {
             } else {
                 1.0
             };
-            return (fallback_g, [1, 1, 1]);
+            return ([fallback_g; 3], [1, 1, 1]);
         }
 
         let bx = self.simulation.size.width.max(1e-3);
@@ -110,10 +113,10 @@ impl SimulationConfig {
         let mut g = self.simulation.min_grid_size.max(1e-3);
 
         let compute_cells = |cell_size: f32| -> [u32; 3] {
-            let nx = (bx / cell_size).ceil().max(1.0) as u32;
-            let ny = (by / cell_size).ceil().max(1.0) as u32;
+            let nx = (bx / cell_size).floor().max(1.0) as u32;
+            let ny = (by / cell_size).floor().max(1.0) as u32;
             let nz = if is_3d {
-                (bz / cell_size).ceil().max(1.0) as u32
+                (bz / cell_size).floor().max(1.0) as u32
             } else {
                 1
             };
@@ -124,10 +127,10 @@ impl SimulationConfig {
         let max_cells = MAX_GRID_CELLS as u128;
 
         let scale_for_raw = |cell_size: f32| -> f64 {
-            let raw_nx = (bx as f64 / cell_size as f64).ceil().max(1.0);
-            let raw_ny = (by as f64 / cell_size as f64).ceil().max(1.0);
+            let raw_nx = (bx as f64 / cell_size as f64).floor().max(1.0);
+            let raw_ny = (by as f64 / cell_size as f64).floor().max(1.0);
             let raw_nz = if is_3d {
-                (bz as f64 / cell_size as f64).ceil().max(1.0)
+                (bz as f64 / cell_size as f64).floor().max(1.0)
             } else {
                 1.0
             };
@@ -166,11 +169,39 @@ impl SimulationConfig {
                 cells = compute_cells(g);
             }
         }
-        (g, cells)
+        let cell_size = [
+            bx / cells[0] as f32,
+            by / cells[1] as f32,
+            bz / cells[2] as f32,
+        ];
+        (cell_size, cells)
     }
 
+    /// The narrowest active-axis cell width (the scalar the GPU uniforms carry).
     pub fn effective_grid_size(&self) -> f32 {
-        self.effective_grid().0
+        let (cell_size, _) = self.effective_grid();
+        if self.simulation.three_dimensions {
+            cell_size[0].min(cell_size[1]).min(cell_size[2])
+        } else {
+            cell_size[0].min(cell_size[1])
+        }
+    }
+
+    /// Linear spatial-hash cell index of `pos`, binned exactly as the CPU and GPU engines do.
+    pub fn cell_index_for_pos(&self, pos: [f32; 3]) -> usize {
+        let is_3d = self.simulation.three_dimensions;
+        let is_pbc = self.simulation.boundary == crate::BoundaryMode::Periodic;
+        let box_arr = self.simulation.size.as_array(is_3d);
+        let box_size = [box_arr[0], box_arr[1], if is_3d { box_arr[2] } else { 1.0 }];
+        let (cell_size, cells) = self.effective_grid();
+        crate::cpu_sim::pos_to_cell_id(
+            [pos[0], pos[1], pos[2], 0.0],
+            box_size,
+            cell_size,
+            cells,
+            is_3d,
+            is_pbc,
+        )
     }
 
     pub fn effective_grid_cells(&self) -> [u32; 3] {

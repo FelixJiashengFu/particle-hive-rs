@@ -39,13 +39,12 @@ fn compute_local_count(@builtin(global_invocation_id) gid: vec3<u32>) {
         max(uniforms.grid_cells.y, 1u),
         max(uniforms.grid_cells.z, 1u),
     );
-    let g = max(uniforms.box_size.w, 1e-3);
 
     let cutoff_r = uniforms.wall_cutoff.z;
     let cutoff_d = uniforms.wall_cutoff.w;
 
     let pos_i = particles[id].pos_radius.xyz;
-    let cell = grid_cell_coord(pos_i, grid_cells, g, is_3d);
+    let cell = grid_cell_coord(pos_i, grid_cells, uniforms.box_size.xyz, boundary, is_3d);
     let nr = grid_neighbor_range(grid_cells, boundary, is_3d);
 
     var count_acc = 0.0;
