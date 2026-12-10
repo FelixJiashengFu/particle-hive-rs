@@ -1,5 +1,5 @@
 use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
-use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, VLine};
+use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, Polygon, VLine};
 use hive_analytics::{
     density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
     thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, MsdPoint, MsdTracker,
@@ -8,7 +8,7 @@ use hive_analytics::{
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, SimulationConfig, ThermostatMode};
 
-use crate::app_state::StudioState;
+use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim,
@@ -808,8 +808,19 @@ fn velocity_section(
             .map(|(&x, &y)| [x as f64, y as f64])
             .collect();
 
-        Plot::new("velocity_plot")
+        let active_vel_brush = match state.analytics.active_brush {
+            Some(ActivePlotBrush::Velocity { min, max }) => Some((min as f64, max as f64)),
+            _ => None,
+        };
+        brush_status_row(
+            ui,
+            lang,
+            active_vel_brush.map(|(lo, hi)| format!("|v| {lo:.2}–{hi:.2}")),
+            &mut state.analytics.active_brush,
+        );
+        let resp = Plot::new("velocity_plot")
             .height(140.0)
+            .allow_drag(false)
             .legend(Legend::default())
             .show(ui, |plot_ui| {
                 plot_ui.bar_chart(
@@ -824,7 +835,21 @@ fn velocity_section(
                     .color(amber())
                     .width(2.0),
                 );
+                if let Some((lo, hi)) = active_vel_brush {
+                    draw_brush_band(plot_ui, lo, hi);
+                }
             });
+        if let Some((lo, hi)) = read_horizontal_brush(
+            &resp,
+            0,
+            &mut state.analytics.brush_drag_anchor,
+            width * 0.5,
+        ) {
+            state.analytics.active_brush = Some(ActivePlotBrush::Velocity {
+                min: lo as f32,
+                max: hi as f32,
+            });
+        }
     } else {
         ui.label(
             RichText::new(lang.tr("正在采集速率样本...", "Collecting velocity samples..."))
@@ -1251,11 +1276,12 @@ fn clusters_section(
     });
 
     if let Some(cl) = &cache.clusters {
-        cluster_summary_and_plot(ui, lang, cl);
+        cluster_summary_and_plot(ui, state, cl);
     }
 }
 
-fn cluster_summary_and_plot(ui: &mut Ui, lang: UiLang, cl: &ClusterResult) {
+fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterResult) {
+    let lang = state.chrome.lang;
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
@@ -1292,13 +1318,51 @@ fn cluster_summary_and_plot(ui: &mut Ui, lang: UiLang, cl: &ClusterResult) {
         .iter()
         .map(|&(size, count)| Bar::new(size as f64, count as f64).width(0.75))
         .collect();
-    Plot::new("cluster_hist_plot")
+    let active_cl_brush = match state.analytics.active_brush {
+        Some(ActivePlotBrush::ClusterSize { min_size, max_size }) => {
+            Some((min_size as f64, max_size as f64))
+        }
+        _ => None,
+    };
+    brush_status_row(
+        ui,
+        lang,
+        active_cl_brush.map(|(lo, hi)| {
+            format!(
+                "{} {:.0}–{:.0}",
+                lang.tr("簇规模", "size"),
+                lo.ceil().max(1.0),
+                hi.floor().max(1.0)
+            )
+        }),
+        &mut state.analytics.active_brush,
+    );
+    let resp = Plot::new("cluster_hist_plot")
         .height(125.0)
+        .allow_drag(false)
         .show(ui, |plot_ui| {
             plot_ui.bar_chart(
                 BarChart::new(lang.tr("簇大小分布", "Cluster Sizes"), bars).color(accent()),
             );
+            if let Some((lo, hi)) = active_cl_brush {
+                draw_brush_band(plot_ui, lo, hi);
+            }
         });
+    if let Some((lo, hi)) =
+        read_horizontal_brush(&resp, 1, &mut state.analytics.brush_drag_anchor, 0.45)
+    {
+        // Snap single-bar clicks to nearest integer bar width, keep drags inclusive.
+        let (min_s, max_s) = if (hi - lo) <= 1.0 {
+            let center = ((lo + hi) * 0.5).round().max(1.0);
+            (center - 0.45, center + 0.45)
+        } else {
+            (lo, hi)
+        };
+        state.analytics.active_brush = Some(ActivePlotBrush::ClusterSize {
+            min_size: min_s as f32,
+            max_size: max_s as f32,
+        });
+    }
 }
 
 /// The statistics card under the thermodynamics plot: means with block-averaged errors,
@@ -1649,8 +1713,37 @@ fn density_section(
             )
         })
         .collect();
-    Plot::new("density_plot")
+    let cur_axis = state.analytics.density_axis;
+    if let Some(ActivePlotBrush::Density { axis, .. }) = state.analytics.active_brush {
+        if axis != cur_axis {
+            state.analytics.active_brush = None;
+        }
+    }
+    let active_dens_brush = match state.analytics.active_brush {
+        Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
+            Some((min as f64, max as f64))
+        }
+        _ => None,
+    };
+    let axis_name = match cur_axis {
+        0 => "X",
+        1 => "Y",
+        _ => "Z",
+    };
+    brush_status_row(
+        ui,
+        lang,
+        active_dens_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        &mut state.analytics.active_brush,
+    );
+    let bin_half_w = if d.centers.len() >= 2 {
+        (d.centers[1] - d.centers[0]).abs() * 0.5
+    } else {
+        0.5
+    };
+    let resp = Plot::new("density_plot")
         .height(125.0)
+        .allow_drag(false)
         .legend(Legend::default())
         .include_y(0.0)
         .show(ui, |plot_ui| {
@@ -1667,7 +1760,115 @@ fn density_section(
                     );
                 }
             }
+            if let Some((lo, hi)) = active_dens_brush {
+                draw_brush_band(plot_ui, lo, hi);
+            }
         });
+    if let Some((lo, hi)) =
+        read_horizontal_brush(&resp, 2, &mut state.analytics.brush_drag_anchor, bin_half_w)
+    {
+        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+            axis: cur_axis,
+            min: lo as f32,
+            max: hi as f32,
+        });
+    }
+}
+
+/// Renders a translucent cyan vertical selection band over `[x_min, x_max]` on an `egui_plot`.
+fn draw_brush_band(plot_ui: &mut egui_plot::PlotUi<'_>, x_min: f64, x_max: f64) {
+    let bounds = plot_ui.plot_bounds();
+    let y_lo = bounds.min()[1];
+    let y_hi = bounds.max()[1];
+    if !y_lo.is_finite() || !y_hi.is_finite() || y_hi <= y_lo {
+        return;
+    }
+    let pts = PlotPoints::new(vec![
+        [x_min, y_lo],
+        [x_max, y_lo],
+        [x_max, y_hi],
+        [x_min, y_hi],
+    ]);
+    plot_ui.polygon(
+        Polygon::new("", pts)
+            .fill_color(Color32::from_rgba_unmultiplied(64, 224, 255, 42))
+            .stroke(egui::Stroke::new(1.2, Color32::from_rgb(64, 235, 255))),
+    );
+}
+
+/// Shows the active brushed range badge and a `Clear brush` action above a brushable plot.
+fn brush_status_row(
+    ui: &mut Ui,
+    lang: UiLang,
+    active_label: Option<String>,
+    active_brush: &mut Option<ActivePlotBrush>,
+) {
+    ui.horizontal(|ui| {
+        if let Some(label) = active_label {
+            pill_badge(
+                ui,
+                &format!("{} {label}", lang.tr("刷选", "Brush")),
+                Color32::from_rgb(64, 235, 255),
+                Color32::from_rgba_unmultiplied(64, 224, 255, 36),
+            );
+            if ui
+                .small_button(lang.tr("清除刷选", "Clear brush"))
+                .clicked()
+            {
+                *active_brush = None;
+            }
+        } else {
+            ui.label(
+                RichText::new(lang.tr(
+                    "水平拖拽或点击柱条以在 3D 视口高亮匹配粒子",
+                    "Drag horizontally or click a bar to highlight particles in 3D",
+                ))
+                .size(10.5)
+                .color(text_muted()),
+            );
+        }
+    });
+}
+
+/// Reads primary-button horizontal drag ranges or single clicks from a `PlotResponse`.
+fn read_horizontal_brush<R>(
+    resp: &egui_plot::PlotResponse<R>,
+    plot_id: u8,
+    anchor: &mut Option<(u8, f64)>,
+    click_half_width: f64,
+) -> Option<(f64, f64)> {
+    let r = &resp.response;
+    if r.drag_started_by(egui::PointerButton::Primary) {
+        if let Some(pos) = r.interact_pointer_pos() {
+            let x = resp.transform.value_from_position(pos).x;
+            if x.is_finite() {
+                *anchor = Some((plot_id, x));
+            }
+        }
+    }
+    if r.dragged_by(egui::PointerButton::Primary) {
+        if let (Some((id, start_x)), Some(pos)) = (*anchor, r.interact_pointer_pos()) {
+            if id == plot_id {
+                let cur_x = resp.transform.value_from_position(pos).x;
+                if cur_x.is_finite() {
+                    return Some((start_x.min(cur_x), start_x.max(cur_x)));
+                }
+            }
+        }
+    }
+    if r.drag_stopped() && anchor.is_some_and(|(id, _)| id == plot_id) {
+        *anchor = None;
+    }
+    if r.clicked_by(egui::PointerButton::Primary) {
+        if let Some(pos) = r.interact_pointer_pos() {
+            let x = resp.transform.value_from_position(pos).x;
+            if x.is_finite() {
+                let hw = click_half_width.max(1e-3);
+                return Some((x - hw, x + hw));
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]

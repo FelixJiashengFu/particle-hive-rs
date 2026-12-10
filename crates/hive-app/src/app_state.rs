@@ -168,10 +168,89 @@ pub struct VisualSettingsState {
     pub trail_length: u32,
     pub show_box: bool,
     pub show_grid: bool,
+    /// Orthographic projection toggle mirrored to `Camera3D.orthographic`.
+    pub orthographic: bool,
     /// Lock the colormap to `[range_min, range_max]` instead of the live data range.
     pub range_lock: bool,
     pub range_min: f32,
     pub range_max: f32,
+    /// 64-bit species visibility bitmask (bit `i` = 1 means species `i` is visible).
+    pub species_visibility_mask: u64,
+    /// How particles outside the locked scalar range are filtered (`Off`, `Hide`, `Dim`).
+    pub scalar_filter_mode: hive_gpu::ScalarFilterMode,
+    /// Hide DBSCAN noise particles (`cluster_id == u32::MAX`) in Cluster mode.
+    pub hide_cluster_noise: bool,
+    /// Optional single cluster ID to isolate in Cluster mode.
+    pub isolate_cluster_id: Option<u32>,
+    /// Per-axis slab slice enable flags `[X, Y, Z]`.
+    pub slab_enabled: [bool; 3],
+    /// Per-axis slab slice minimum bounds `[X, Y, Z]`.
+    pub slab_min: [f32; 3],
+    /// Per-axis slab slice maximum bounds `[X, Y, Z]`.
+    pub slab_max: [f32; 3],
+}
+
+impl VisualSettingsState {
+    pub fn is_species_visible(&self, idx: usize) -> bool {
+        if idx >= 64 {
+            true
+        } else {
+            ((self.species_visibility_mask >> idx) & 1) != 0
+        }
+    }
+
+    pub fn toggle_species(&mut self, idx: usize) {
+        if idx < 64 {
+            self.species_visibility_mask ^= 1u64 << idx;
+        }
+    }
+
+    /// Alt-click isolation: isolates `idx` (or restores all if `idx` is already the only visible species).
+    pub fn isolate_species(&mut self, idx: usize, num_species: usize) {
+        if idx >= 64 {
+            return;
+        }
+        let all_mask = if num_species >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << num_species).saturating_sub(1)
+        };
+        let target = 1u64 << idx;
+        if (self.species_visibility_mask & all_mask) == target {
+            self.species_visibility_mask = u64::MAX;
+        } else {
+            self.species_visibility_mask = target;
+        }
+    }
+
+    pub fn any_species_hidden(&self, num_species: usize) -> bool {
+        let count = num_species.min(64);
+        if count == 0 {
+            return false;
+        }
+        let all_mask = if count >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << count) - 1
+        };
+        (self.species_visibility_mask & all_mask) != all_mask
+    }
+
+    pub fn reset_species_visibility(&mut self) {
+        self.species_visibility_mask = u64::MAX;
+    }
+
+    pub fn slab_axis_mask(&self, is_3d: bool) -> u32 {
+        u32::from(self.slab_enabled[0])
+            | (u32::from(self.slab_enabled[1]) << 1)
+            | (u32::from(is_3d && self.slab_enabled[2]) << 2)
+    }
+
+    pub fn reset_slab(&mut self, box_size: [f32; 3]) {
+        self.slab_enabled = [false; 3];
+        self.slab_min = [0.0; 3];
+        self.slab_max = box_size;
+    }
 }
 
 impl Default for VisualSettingsState {
@@ -189,11 +268,27 @@ impl Default for VisualSettingsState {
             trail_length: 24,
             show_box: true,
             show_grid: false,
+            orthographic: false,
             range_lock: false,
             range_min: 0.0,
             range_max: 1.0,
+            species_visibility_mask: u64::MAX,
+            scalar_filter_mode: hive_gpu::ScalarFilterMode::Off,
+            hide_cluster_noise: false,
+            isolate_cluster_id: None,
+            slab_enabled: [false; 3],
+            slab_min: [0.0; 3],
+            slab_max: [100.0; 3],
         }
     }
+}
+
+/// Active 2D-to-3D linked plot brush selection driven from the Analytics tab.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ActivePlotBrush {
+    Velocity { min: f32, max: f32 },
+    ClusterSize { min_size: f32, max_size: f32 },
+    Density { axis: usize, min: f32, max: f32 },
 }
 
 /// A PNG frame sequence being written while the simulation runs.
@@ -237,6 +332,10 @@ pub struct AnalyticsUiState {
     pub density_bins: usize,
     /// A section to scroll to (the quick-jump chips); consumed when reached.
     pub jump_to: Option<u8>,
+    /// Active 2D analytics plot brush driving 3D particle highlighting.
+    pub active_brush: Option<ActivePlotBrush>,
+    /// Transient `(plot_id, start_x)` anchor while dragging a horizontal brush range.
+    pub brush_drag_anchor: Option<(u8, f64)>,
 }
 
 impl Default for AnalyticsUiState {
@@ -263,6 +362,8 @@ impl Default for AnalyticsUiState {
             density_axis: 0,
             density_bins: 40,
             jump_to: None,
+            active_brush: None,
+            brush_drag_anchor: None,
         }
     }
 }
@@ -382,8 +483,18 @@ impl StudioState {
             16.0
         };
 
+        let box_arr = cfg
+            .simulation
+            .size
+            .as_array(cfg.simulation.three_dimensions);
         let visuals = VisualSettingsState {
             show_bonds: has_bonds,
+            slab_min: [0.0; 3],
+            slab_max: [
+                box_arr[0].max(1.0),
+                box_arr[1].max(1.0),
+                box_arr[2].max(1.0),
+            ],
             ..Default::default()
         };
 
@@ -579,10 +690,18 @@ impl StudioState {
         next.timing.last_frame_time = self.timing.last_frame_time;
         next.timing.fps_smoothed = self.timing.fps_smoothed;
         let show_bonds = next.visuals.show_bonds;
+        let slab_max = next.visuals.slab_max;
         next.visuals = self.visuals.clone();
         // Bonds follow the new configuration: on when it defines bond rules.
         next.visuals.show_bonds = show_bonds;
         next.visuals.range_lock = false;
+        next.visuals.species_visibility_mask = u64::MAX;
+        next.visuals.scalar_filter_mode = hive_gpu::ScalarFilterMode::Off;
+        next.visuals.hide_cluster_noise = false;
+        next.visuals.isolate_cluster_id = None;
+        next.visuals.reset_slab(slab_max);
+        next.analytics.active_brush = None;
+        next.analytics.brush_drag_anchor = None;
         next.analytics.velocity_bins = self.analytics.velocity_bins;
         next.analytics.rdf_bins = self.analytics.rdf_bins;
         next.analytics.auto_order = self.analytics.auto_order;

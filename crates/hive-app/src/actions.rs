@@ -14,6 +14,7 @@ pub enum CameraAction {
     Xz,
     Yz,
     Fit,
+    ToggleOrthographic,
     /// Discrete orbit step in `(yaw_steps, pitch_steps)`.
     OrbitStep(i8, i8),
     /// Discrete screen-space pan step in `(right_steps, up_steps)`.

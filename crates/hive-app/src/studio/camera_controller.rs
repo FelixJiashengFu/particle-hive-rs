@@ -145,12 +145,30 @@ impl CameraController {
         }
     }
 
+    /// Mirrors `state.visuals.orthographic` onto the camera, seeding the ortho extent from the
+    /// current perspective view so the toggle does not jump.
+    pub fn sync_projection(&mut self, state: &StudioState) {
+        if self.camera.orthographic == state.visuals.orthographic {
+            return;
+        }
+        if state.visuals.orthographic {
+            self.camera.ortho_half_height =
+                (self.camera.distance * (self.camera.fov_y_rad * 0.5).tan()).max(0.5);
+        }
+        self.camera.orthographic = state.visuals.orthographic;
+    }
+
     pub fn handle_camera_action(
         &mut self,
         state: &mut StudioState,
         layout: Option<&StudioLayout>,
         action: CameraAction,
     ) {
+        if action == CameraAction::ToggleOrthographic {
+            state.visuals.orthographic = !state.visuals.orthographic;
+            self.sync_projection(state);
+            return;
+        }
         let is_3d = state.sim.effective_config.simulation.three_dimensions;
         let aspect = layout.map_or(16.0 / 9.0, |l| {
             (l.screen.width() / l.screen.height().max(1.0)).max(1e-3)
@@ -173,7 +191,8 @@ impl CameraController {
             CameraAction::Fit => CameraPreset::AutoFit,
             CameraAction::OrbitStep(..)
             | CameraAction::PanStep(..)
-            | CameraAction::ZoomStep(..) => unreachable!(),
+            | CameraAction::ZoomStep(..)
+            | CameraAction::ToggleOrthographic => unreachable!(),
         };
         state.chrome.follow_selected = false;
         self.frame_camera(state, layout, preset, true);
@@ -193,6 +212,7 @@ impl CameraController {
             self.frame_camera(state, Some(layout), CameraPreset::AutoFit, false);
         }
         self.follow_free_region(state, layout.screen, dragging_panel);
+        self.sync_projection(state);
         self.animate_camera(state, follow.snapshot, follow.live_particle, dt);
         if state.chrome.auto_rotate || state.chrome.follow_selected || self.is_gliding() {
             ctx.request_repaint();
@@ -295,7 +315,8 @@ pub fn apply_camera_step(
         | CameraAction::Xy
         | CameraAction::Xz
         | CameraAction::Yz
-        | CameraAction::Fit => false,
+        | CameraAction::Fit
+        | CameraAction::ToggleOrthographic => false,
     }
 }
 

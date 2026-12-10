@@ -554,6 +554,8 @@ fn match_single_key_shortcut(
         StudioAction::StepOnce
     } else if matches_key(Key::F) {
         StudioAction::Camera(CameraAction::Fit)
+    } else if matches_key(Key::O) {
+        StudioAction::Camera(CameraAction::ToggleOrthographic)
     } else if matches_key(Key::A) {
         StudioAction::ToggleAutoRotate
     } else if matches_key(Key::G) {

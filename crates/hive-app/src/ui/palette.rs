@@ -221,6 +221,12 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
             shortcut_mode.format_hint("F"),
         ),
         (
+            CameraAction::ToggleOrthographic,
+            "相机：切换正交投影",
+            "Camera: toggle orthographic",
+            shortcut_mode.format_hint("O"),
+        ),
+        (
             CameraAction::Iso,
             "相机：等轴视角",
             "Camera: isometric",

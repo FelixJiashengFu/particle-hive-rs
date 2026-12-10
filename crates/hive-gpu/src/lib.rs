@@ -21,5 +21,6 @@ pub use readback::{
 pub use renderer::SceneRenderer;
 pub use types::{
     BackdropPattern, BackdropStyle, BrushMode, BrushPreview, BrushState, ColorMode, Colormap,
-    GpuStatsOut, SceneBackground, VisualOptions,
+    GpuStatsOut, PlotBrushMode, ScalarFilterMode, SceneBackground, VisualOptions,
+    VisualUniformsGpu,
 };

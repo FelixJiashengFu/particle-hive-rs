@@ -2,7 +2,7 @@
 //! rail with its travelling lens, the brush popover, the camera capsule and the status bar.
 //! Everything floats over a full-window scene, so the glass always has particles to bend.
 
-use egui::{Align2, ComboBox, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
+use egui::{Align2, Color32, ComboBox, CornerRadius, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
 use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::{CameraAction, StudioAction};
@@ -12,7 +12,7 @@ use crate::ui::i18n::{preset_text, tool_label};
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockLayout, DockSide, LayoutPreset, PanelId, RailSide};
 use crate::ui::theme::{
-    accent, amber, emerald, rose, strong, text_muted, text_primary, text_secondary,
+    accent, accent_dim, amber, emerald, rose, strong, text_muted, text_primary, text_secondary,
 };
 
 pub const MARGIN: f32 = 12.0;
@@ -829,6 +829,33 @@ pub fn show_camera_pill(
                     {
                         action = StudioAction::Camera(cam);
                     }
+                }
+                glass::hairline_v(ui, 26.0);
+                let ortho_active = state.visuals.orthographic;
+                let ortho_btn =
+                    egui::Button::new(RichText::new(lang.tr("正交", "Ortho")).size(12.0).color(
+                        if ortho_active {
+                            accent()
+                        } else {
+                            text_primary()
+                        },
+                    ))
+                    .fill(if ortho_active {
+                        accent_dim()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(42.0, 28.0));
+                if ui
+                    .add(ortho_btn)
+                    .on_hover_text(lang.tr(
+                        "切换正交 / 透视投影 (O)",
+                        "Toggle orthographic / perspective projection (O)",
+                    ))
+                    .clicked()
+                {
+                    action = StudioAction::Camera(CameraAction::ToggleOrthographic);
                 }
                 glass::hairline_v(ui, 26.0);
                 let small = |ui: &mut Ui, which: Icon, active: bool, tip: &str| {
