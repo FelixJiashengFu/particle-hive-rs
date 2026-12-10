@@ -415,12 +415,16 @@ impl eframe::App for StudioApp {
             },
             dt,
         );
+        // Opening and dismissal both belong to the modal. In particular its closing
+        // click should not pass through to a particle or to the active brush.
+        let modal_was_open = self.palette.open || self.state.chrome.help_open;
         self.render_panels_and_dock(&ctx, &layout, counters, action, dt);
+        let modal_owns_input = modal_was_open || self.palette.open || self.state.chrome.help_open;
 
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.viewport.viewport(
                 ui,
-                ui.max_rect(),
+                modal_owns_input,
                 &mut self.state,
                 &self.sim,
                 &mut self.camera,

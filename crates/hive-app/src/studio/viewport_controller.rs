@@ -243,6 +243,8 @@ pub struct ViewportController {
     last_spawn_time: Instant,
     /// Latch camera modifiers at mouse-down so releasing one cannot start painting mid-drag.
     primary_override: Option<CameraDrag>,
+    /// A button held during a modal must be released before the scene can use it again.
+    suspend_until_release: bool,
 }
 
 impl ViewportController {
@@ -252,6 +254,7 @@ impl ViewportController {
             pixels_per_point,
             last_spawn_time: Instant::now(),
             primary_override: None,
+            suspend_until_release: false,
         }
     }
 
@@ -345,20 +348,70 @@ impl ViewportController {
         .map_err(|e| anyhow::anyhow!("{e}"))?
     }
 
+    fn input_response(
+        &mut self,
+        ui: &mut egui::Ui,
+        modal_owns_input: bool,
+    ) -> Option<egui::Response> {
+        let suspended = modal_owns_input || self.suspend_until_release;
+        self.suspend_until_release = suspended && ui.input(|i| i.pointer.any_down());
+        if suspended {
+            self.primary_override = None;
+            return None;
+        }
+        Some(ui.allocate_rect(ui.max_rect(), egui::Sense::click_and_drag()))
+    }
+
     /// Viewport interaction (camera, brushes, picking) over the whole window, under the glass.
     pub fn viewport(
         &mut self,
         ui: &mut egui::Ui,
-        rect: Rect,
+        modal_owns_input: bool,
         state: &mut StudioState,
         sim: &GpuSimHandle,
         camera: &mut CameraController,
         analytics: &mut AnalyticsController,
     ) {
-        let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+        let rect = ui.max_rect();
+        let (brush_preview, active_brush) = self
+            .input_response(ui, modal_owns_input)
+            .map(|response| self.interact(&response, state, sim, camera, analytics))
+            .unwrap_or_default();
+        if let Err(err) = sim.set_brush(active_brush) {
+            sim.report_lock_error(state, &err);
+        }
+        let glass_layer = glass::take_layer(ui.ctx());
+        let ppp = ui.ctx().pixels_per_point();
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            ScenePaintCallback {
+                sim: sim.clone(),
+                camera: camera.camera,
+                visual: self.build_visual_options(
+                    state,
+                    brush_preview,
+                    analytics.cache.clusters.as_ref(),
+                ),
+                glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
+                pixels_per_point: ppp,
+                frost_taps: state.chrome.glass.frost_taps,
+                surface: state.appearance.backdrop().stops[1],
+            },
+        ));
+    }
+
+    fn interact(
+        &mut self,
+        resp: &egui::Response,
+        state: &mut StudioState,
+        sim: &GpuSimHandle,
+        camera: &mut CameraController,
+        analytics: &mut AnalyticsController,
+    ) -> (Option<BrushPreview>, BrushState) {
+        let rect = resp.rect;
         let size = rect.size().max(Vec2::splat(1.0));
         let aspect = size.x / size.y;
-        if let Some(modifiers) = ui.input(|i| {
+        if let Some(modifiers) = resp.ctx.input(|i| {
             i.events.iter().rev().find_map(|event| match event {
                 Event::PointerButton {
                     button: PointerButton::Primary,
@@ -377,7 +430,7 @@ impl ViewportController {
         let mut brush_preview: Option<BrushPreview> = None;
         let mut active_brush = BrushState::default();
 
-        handle_viewport_gestures(&resp, camera, state, size);
+        handle_viewport_gestures(resp, camera, state, size);
         if let Some(hover_pos) = resp.hover_pos() {
             let uv = [
                 ((hover_pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0),
@@ -400,7 +453,7 @@ impl ViewportController {
                         radius: state.tool.brush_radius,
                         strength: state.tool.brush_strength,
                     });
-                    let primary_down = ui.input(|i| i.pointer.primary_down());
+                    let primary_down = resp.ctx.input(|i| i.pointer.primary_down());
                     if self.primary_override.is_none()
                         && ((primary_down && (resp.is_pointer_button_down_on() || resp.dragged()))
                             || resp.clicked())
@@ -429,10 +482,6 @@ impl ViewportController {
                     }
                 }
             }
-        }
-
-        if let Err(err) = sim.set_brush(active_brush) {
-            sim.report_lock_error(state, &err);
         }
 
         let drag = resp.drag_delta();
@@ -486,24 +535,7 @@ impl ViewportController {
             }
         }
 
-        let glass_layer = glass::take_layer(ui.ctx());
-        let ppp = ui.ctx().pixels_per_point();
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-            rect,
-            ScenePaintCallback {
-                sim: sim.clone(),
-                camera: camera.camera,
-                visual: self.build_visual_options(
-                    state,
-                    brush_preview,
-                    analytics.cache.clusters.as_ref(),
-                ),
-                glass: glass_layer.to_shapes(&state.chrome.glass, ppp),
-                pixels_per_point: ppp,
-                frost_taps: state.chrome.glass.frost_taps,
-                surface: state.appearance.backdrop().stops[1],
-            },
-        ));
+        (brush_preview, active_brush)
     }
 }
 
@@ -588,29 +620,35 @@ mod tests {
         state.tool.active_tool = InteractiveTool::Attract;
         state.chrome.follow_selected = true;
         let mut camera = CameraController::new([50.0, 50.0, 0.0], false);
-        let frame = |events, camera: &mut CameraController, state: &mut StudioState| {
-            let input = RawInput {
-                events,
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| {
-                Area::new(egui::Id::unique("controls"))
-                    .order(egui::Order::Foreground)
-                    .fixed_pos(pos2(20.0, 20.0))
-                    .show(ui.ctx(), |panel| {
-                        panel.allocate_exact_size(vec2(200.0, 200.0), Sense::click_and_drag());
+        let mut viewport = ViewportController::new(None, 1.0);
+        let mut frame =
+            |events, modal: bool, camera: &mut CameraController, state: &mut StudioState| {
+                let input = RawInput {
+                    events,
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut accepts_input = false;
+                let mut output = ctx.run_ui(input, |ui| {
+                    Area::new(egui::Id::unique("controls"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(pos2(20.0, 20.0))
+                        .show(ui.ctx(), |panel| {
+                            panel.allocate_exact_size(vec2(200.0, 200.0), Sense::click_and_drag());
+                        });
+                    egui::CentralPanel::no_frame().show(ui, |ui| {
+                        if let Some(response) = viewport.input_response(ui, modal) {
+                            accepts_input = true;
+                            handle_viewport_gestures(&response, camera, state, size);
+                        }
                     });
-                egui::CentralPanel::no_frame().show(ui, |ui| {
-                    let response = ui.allocate_rect(screen, Sense::click_and_drag());
-                    handle_viewport_gestures(&response, camera, state, size);
                 });
-            });
-            output.textures_delta.clear();
-        };
+                output.textures_delta.clear();
+                accepts_input
+            };
         let covered = Event::PointerMoved(pos2(50.0, 50.0));
-        frame(vec![covered.clone()], &mut camera, &mut state);
-        frame(vec![covered.clone()], &mut camera, &mut state);
+        frame(vec![covered.clone()], false, &mut camera, &mut state);
+        frame(vec![covered.clone()], false, &mut camera, &mut state);
         let before = camera.camera;
         let radius = state.tool.brush_radius;
         let pan = wheel(
@@ -620,15 +658,46 @@ mod tests {
         );
         frame(
             vec![covered, Event::Zoom(2.0), Event::Rotate(0.3), pan.clone()],
+            false,
             &mut camera,
             &mut state,
         );
         assert_eq!(camera.camera, before);
 
         let free = Event::PointerMoved(pos2(400.0, 300.0));
-        frame(vec![free.clone()], &mut camera, &mut state);
+        let button = |pressed| Event::PointerButton {
+            pos: pos2(400.0, 300.0),
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // The pointer is outside the card. A modal still owns the entire window,
+        // including a held drag and release after it closes.
+        assert!(!frame(
+            vec![
+                free.clone(),
+                button(true),
+                Event::Zoom(2.0),
+                Event::Rotate(0.3),
+                pan.clone()
+            ],
+            true,
+            &mut camera,
+            &mut state
+        ));
+        assert!(!frame(
+            vec![Event::PointerMoved(pos2(425.0, 300.0))],
+            false,
+            &mut camera,
+            &mut state
+        ));
+        assert!(!frame(vec![button(false)], false, &mut camera, &mut state));
+        assert_eq!(camera.camera, before);
+
+        frame(vec![free.clone()], false, &mut camera, &mut state);
         frame(
             vec![free, Event::Zoom(2.0), Event::Rotate(0.3), pan],
+            false,
             &mut camera,
             &mut state,
         );
