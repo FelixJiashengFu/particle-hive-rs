@@ -161,7 +161,7 @@ pub enum Command {
     /// Launch the interactive Scientific Studio GUI (default when no subcommand is given)
     Gui(GuiArgs),
     /// Run a headless simulation and optionally export XYZ, CSV, JSON, or PNG
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Benchmark GPU or CPU simulation throughput across particle counts
     Bench(BenchArgs),
     /// Run a simulation and render a high-resolution PNG via the offscreen 3D pipeline
@@ -284,6 +284,30 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_json: Option<PathBuf>,
 
+    /// Export speed distribution and Maxwell-Boltzmann CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_speeds: Option<PathBuf>,
+
+    /// Export radial distribution function g(r) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_rdf: Option<PathBuf>,
+
+    /// Export mean-squared displacement MSD(t) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_msd: Option<PathBuf>,
+
+    /// Export per-particle DBSCAN cluster assignments CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_clusters: Option<PathBuf>,
+
+    /// Export static structure factor S(q) CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_sq: Option<PathBuf>,
+
+    /// Export slab density profile CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_density: Option<PathBuf>,
+
     /// Render final frame to PNG path
     #[arg(long, value_name = "PATH")]
     pub render_png: Option<PathBuf>,
@@ -299,6 +323,10 @@ pub struct RunArgs {
     /// Write an Extended XYZ frame every K steps (default: final frame only)
     #[arg(long, value_name = "K")]
     pub xyz_every: Option<u64>,
+
+    /// Sample thermodynamics every K steps for CSV/JSON statistics (default: ~400 samples)
+    #[arg(long, value_name = "K")]
+    pub thermo_every: Option<u64>,
 
     /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
     #[arg(
@@ -526,8 +554,35 @@ mod tests {
                 assert_eq!(r.width, 1600);
                 assert_eq!(r.height, 900);
                 assert_eq!(r.xyz_every, Some(50));
+                assert_eq!(r.thermo_every, None);
                 assert_eq!(r.equilibration_discard, EXPORT_DISCARD);
                 assert_eq!(r.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_thermo_every_flag() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "02_ab_dimers",
+            "--steps",
+            "1000",
+            "--xyz-every",
+            "500",
+            "--thermo-every",
+            "5",
+        ])
+        .expect("parse run with thermo-every");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.preset.as_deref(), Some("02_ab_dimers"));
+                assert_eq!(r.steps, 1000);
+                assert_eq!(r.xyz_every, Some(500));
+                assert_eq!(r.thermo_every, Some(5));
             }
             other => panic!("unexpected command: {other:?}"),
         }

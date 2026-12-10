@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::spatial::{effective_box_volume, is_finite_pos, SpatialGrid};
 
 const RDF_MAX_CENTER_SAMPLES: usize = 8000;
+const RDF_MAX_PAIR_SPECIES: usize = 32;
 
 /// Total and per-pair radial distribution functions `g(r)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,38 +37,60 @@ pub fn compute_rdf(
         };
     }
 
-    let max_type = snapshot
-        .types
-        .iter()
-        .copied()
-        .max()
-        .map_or(0, |t| t as usize + 1);
-    let num_species = snapshot
-        .species_names
-        .len()
-        .max(config.species_count())
-        .max(max_type)
-        .max(1);
+    let configured_species = snapshot.species_names.len().max(config.species_count());
+    let mut species_ids: Vec<u32> = (0..configured_species.min(u32::MAX as usize))
+        .map(|i| i as u32)
+        .collect();
+    species_ids.extend(snapshot.types.iter().copied());
+    if snapshot.types.len() < n || species_ids.is_empty() {
+        species_ids.push(0);
+    }
+    species_ids.sort_unstable();
+    species_ids.dedup();
+    species_ids.truncate(RDF_MAX_PAIR_SPECIES);
+    let num_species = species_ids.len();
 
-    let species_names: Vec<String> = (0..num_species)
-        .map(|i| {
+    let num_pairs = num_species * (num_species + 1) / 2;
+    if num_pairs.checked_mul(bins).is_none() {
+        return RdfResult {
+            r_bins: Vec::new(),
+            total_gr: Vec::new(),
+            pair_gr: Vec::new(),
+        };
+    }
+    let mut probe_bins: Vec<u64> = Vec::new();
+    if probe_bins.try_reserve_exact(bins).is_err() {
+        return RdfResult {
+            r_bins: Vec::new(),
+            total_gr: Vec::new(),
+            pair_gr: Vec::new(),
+        };
+    }
+    drop(probe_bins);
+
+    let species_names: Vec<String> = species_ids
+        .iter()
+        .map(|&raw_id| {
+            let i = raw_id as usize;
             snapshot
                 .species_names
                 .get(i)
                 .or_else(|| config.particles.get(i).map(|s| &s.name))
                 .cloned()
-                .unwrap_or_else(|| format!("S{i}"))
+                .unwrap_or_else(|| format!("S{raw_id}"))
         })
         .collect();
 
     let mut total_species_counts = vec![0usize; num_species];
-    for &t in &snapshot.types {
-        if (t as usize) < num_species {
-            total_species_counts[t as usize] += 1;
+    for i in 0..n {
+        let t = snapshot.types.get(i).copied().unwrap_or(0);
+        if let Ok(slot) = species_ids.binary_search(&t) {
+            total_species_counts[slot] += 1;
         }
     }
 
-    let centers: Vec<usize> = if n <= RDF_MAX_CENTER_SAMPLES {
+    let use_all_centers = n <= RDF_MAX_CENTER_SAMPLES;
+    let centers: Vec<usize> = if use_all_centers {
         (0..n).collect()
     } else {
         (0..RDF_MAX_CENTER_SAMPLES)
@@ -80,22 +103,23 @@ pub fn compute_rdf(
     for &idx in &centers {
         if is_finite_pos(snapshot.positions[idx], snapshot.is_3d) {
             valid_centers += 1;
-            let sp = snapshot.types.get(idx).copied().unwrap_or(0) as usize;
-            if sp < num_species {
+            let t = snapshot.types.get(idx).copied().unwrap_or(0);
+            if let Ok(sp) = species_ids.binary_search(&t) {
                 sampled_species_counts[sp] += 1;
             }
         }
     }
 
-    let num_pairs = num_species * (num_species + 1) / 2;
     let pair_slot = |a: usize, b: usize| -> usize {
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
         lo * num_species - (lo * (lo.saturating_sub(1))) / 2 + (hi - lo)
     };
 
-    let grid = SpatialGrid::build(snapshot, None, r_max);
+    let cell_size = if n < 256 { r_max } else { r_max / 4.0 };
+    let grid = SpatialGrid::build(snapshot, None, cell_size);
     let dr = r_max as f64 / bins as f64;
     let r_max_sq = (r_max as f64) * (r_max as f64);
+    let pair_weight: u64 = if use_all_centers { 2 } else { 1 };
 
     let (total_hist, pair_hists) = centers
         .par_iter()
@@ -106,9 +130,14 @@ pub fn compute_rdf(
                 if !is_finite_pos(pos_i, snapshot.is_3d) {
                     return (tot, pairs);
                 }
-                let type_i = snapshot.types.get(i).copied().unwrap_or(0) as usize;
-                grid.for_each_candidate(pos_i, |j| {
-                    if j == i {
+                let type_i = snapshot.types.get(i).copied().unwrap_or(0);
+                let slot_i = species_ids.binary_search(&type_i).ok();
+                grid.for_each_candidate_within(pos_i, r_max, |j| {
+                    if use_all_centers {
+                        if j <= i {
+                            return;
+                        }
+                    } else if j == i {
                         return;
                     }
                     let delta = snapshot.min_image_delta(snapshot.positions[j], pos_i);
@@ -124,11 +153,13 @@ pub fn compute_rdf(
                     }
                     let r = d2.sqrt();
                     let bin = ((r / dr).floor() as usize).min(bins - 1);
-                    tot[bin] += 1;
-                    let type_j = snapshot.types.get(j).copied().unwrap_or(0) as usize;
-                    if type_i < num_species && type_j < num_species {
-                        let slot = pair_slot(type_i, type_j);
-                        pairs[slot][bin] += 1;
+                    tot[bin] += pair_weight;
+                    if let Some(si) = slot_i {
+                        let type_j = snapshot.types.get(j).copied().unwrap_or(0);
+                        if let Ok(sj) = species_ids.binary_search(&type_j) {
+                            let slot = pair_slot(si, sj);
+                            pairs[slot][bin] += pair_weight;
+                        }
                     }
                 });
                 (tot, pairs)
