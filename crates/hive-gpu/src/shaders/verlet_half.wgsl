@@ -2,34 +2,8 @@
 // Langevin BAOAB (B-A-O-A), or steepest-descent Minimize.
 // Updates AuxParticleGpu.unwrapped_local.xyz for exact MSD across periodic boundaries.
 
-struct SimUniformsGpu {
-    grid_cells: vec4<u32>,
-    counts: vec4<u32>,
-    modes: vec4<u32>,
-    flags: vec4<u32>,
-    box_size: vec4<f32>,
-    step_params: vec4<f32>,
-    thermo_params: vec4<f32>,
-    wall_cutoff: vec4<f32>,
-    brush_pos: vec4<f32>,
-    brush_dir: vec4<f32>,
-    global_gravity: vec4<f32>,
-    global_efield: vec4<f32>,
-    global_bfield: vec4<f32>,
-    global_vortex: vec4<f32>,
-    global_trap: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
-
-struct AuxParticleGpu {
-    unwrapped_local: vec4<f32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common_physics.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read_write> particles: array<ParticleGpu>;
@@ -45,24 +19,6 @@ fn apply_clusters(@builtin(global_invocation_id) gid: vec3<u32>) {
     let oid = particles[id].p_meta.y;
     let cid = cluster_by_orig[oid];
     particles[id].p_meta.z = select(u32(cid), 0xFFFFFFFFu, cid < 0);
-}
-
-fn pcg_hash(input: u32) -> u32 {
-    var state = input * 747796405u + 2891336453u;
-    var word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-fn rand_f32(seed: u32) -> f32 {
-    return f32(pcg_hash(seed)) / 4294967296.0;
-}
-
-fn rand_normal2(s0: u32, s1: u32) -> vec2<f32> {
-    let u1 = clamp(rand_f32(s0), 1e-6, 0.999999);
-    let u2 = rand_f32(s1);
-    let r = sqrt(-2.0 * log(u1));
-    let ang = 6.28318530718 * u2;
-    return vec2<f32>(r * cos(ang), r * sin(ang));
 }
 
 fn wrap_periodic(x: f32, size: f32) -> f32 {
@@ -90,13 +46,39 @@ fn reflect_axis(pos_in: f32, vel_in: f32, size: f32) -> vec2<f32> {
     return vec2<f32>(p, v);
 }
 
-fn clamp_vel(vel: vec3<f32>, v_max: f32) -> vec3<f32> {
-    let vm = max(v_max, 1e-3);
-    let l = length(vel);
-    if (l > vm) {
-        return vel * (vm / l);
+fn is_finite_f32(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+fn is_finite_vec3(v: vec3<f32>) -> bool {
+    return is_finite_f32(v.x) && is_finite_f32(v.y) && is_finite_f32(v.z);
+}
+
+fn clamp_vec3_finite(v: vec3<f32>, max_len: f32) -> vec3<f32> {
+    if (!is_finite_vec3(v)) {
+        return vec3<f32>(0.0, 0.0, 0.0);
     }
-    return vel;
+    let max_comp = max(abs(v.x), max(abs(v.y), abs(v.z)));
+    if (max_comp == 0.0) {
+        return v;
+    }
+    let scaled = v / max_comp;
+    let s_len = length(scaled);
+    let len = s_len * max_comp;
+    if (!is_finite_f32(len)) {
+        if (s_len > 0.0 && is_finite_f32(s_len)) {
+            return (scaled / s_len) * max_len;
+        }
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    if (len > max_len) {
+        return (scaled / s_len) * max_len;
+    }
+    return v;
+}
+
+fn clamp_vel(vel: vec3<f32>, v_max: f32) -> vec3<f32> {
+    return clamp_vec3_finite(vel, max(v_max, 1e-3));
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -126,6 +108,13 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     let inv_mass = p.vel_inv_mass.w;
     var force = p.force_pot.xyz;
 
+    if (!is_finite_vec3(vel)) {
+        vel = vec3<f32>(0.0, 0.0, 0.0);
+    }
+    if (!is_finite_vec3(force)) {
+        force = vec3<f32>(0.0, 0.0, 0.0);
+    }
+
     if (!is_3d) {
         pos.z = 0.0;
         vel.z = 0.0;
@@ -136,11 +125,7 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Minimize: steepest descent step proportional to force
         let step_vec = force * inv_mass * dt;
         let max_disp = max(v_max, 1e-3) * dt;
-        let d_len = length(step_vec);
-        var disp = step_vec;
-        if (d_len > max_disp) {
-            disp = step_vec * (max_disp / d_len);
-        }
+        let disp = clamp_vec3_finite(step_vec, max_disp);
         pos += disp;
         vel = vec3<f32>(0.0, 0.0, 0.0);
     } else if (integrator == 1u) {
@@ -207,10 +192,10 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
         unwrapped = pos;
     } else {
         // SoftWall: keep particles strictly inside the grid bounds if velocity carried them slightly out
-        pos.x = clamp(pos.x, 1e-4, bx - 1e-4);
-        pos.y = clamp(pos.y, 1e-4, by - 1e-4);
+        pos.x = clamp(pos.x, SOFT_WALL_CLAMP_EPS, max(bx - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
+        pos.y = clamp(pos.y, SOFT_WALL_CLAMP_EPS, max(by - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
         if (is_3d) {
-            pos.z = clamp(pos.z, 1e-4, bz - 1e-4);
+            pos.z = clamp(pos.z, SOFT_WALL_CLAMP_EPS, max(bz - SOFT_WALL_CLAMP_EPS, SOFT_WALL_CLAMP_EPS));
         }
         unwrapped = pos;
     }

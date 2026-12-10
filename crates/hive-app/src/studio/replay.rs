@@ -1,0 +1,646 @@
+//! History scrubbing, trajectory replay, and resuming the live run from a recorded frame.
+//!
+//! The ring buffer itself lives in [`AnalyticsController::history`]; these functions move the
+//! cursor and put the chosen frame on the GPU (`upload_snapshot`) so the viewport, picking and
+//! exports all see it. While replaying, the periodic readback is off (see
+//! `AnalyticsController::poll_if_needed`), so recorded frames never leak into the live thermo
+//! and MSD series.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hive_analytics::{compute_thermo, read_extended_xyz};
+use hive_core::{ParticleSnapshot, RuntimeOverrides};
+use hive_gpu::CameraPreset;
+
+use crate::app_state::StudioState;
+use crate::cli::ColorModeChoice;
+use crate::history::{config_from_trajectory_frame, PlaybackMode};
+use crate::studio::analytics_controller::AnalyticsController;
+use crate::studio::camera_controller::CameraController;
+use crate::studio::input::sync_overrides_to_gpu;
+use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
+use crate::ui::dock::StudioLayout;
+use crate::ui::toasts::ToastKind;
+
+/// Replay advances one buffered frame per tick (about 30 frames per second).
+pub const REPLAY_TICK: Duration = Duration::from_millis(33);
+
+/// Largest trajectory file the studio will load into memory.
+pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Shows `snap` on the GPU and refreshes the analytics that follow the frame on screen.
+/// Returns whether the frame is now displayed.
+fn apply_historical_frame(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+    snap: ParticleSnapshot,
+) -> bool {
+    let lang = state.chrome.lang;
+    match sim.upload_snapshot(&snap) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            state.set_status(
+                format!(
+                    "{}: {err:#}",
+                    lang.tr("历史帧载入失败", "Failed to show history frame")
+                ),
+                true,
+            );
+            return false;
+        }
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return false;
+        }
+    }
+    // Only the temperature follows the scrubbed frame; the thermo series stays untouched so no
+    // out-of-order points are appended (the virial is not needed for it).
+    analytics.replay_temperature =
+        Some(compute_thermo(&snap, &state.sim.effective_config, 0.0).temperature);
+    analytics.cache.last_sample_step = snap.step;
+    analytics.cache.n_particles = snap.len();
+    analytics.inspected_particle = None;
+    let n_particles = snap.len();
+    analytics.set_cached_snapshot(Arc::new(snap));
+
+    let mut targets = AnalyticsController::step_refresh_targets(state, n_particles);
+    if state.visuals.color_mode == ColorModeChoice::Cluster {
+        targets.clusters = true;
+    }
+    analytics.dispatch_targeted(state, sim, targets);
+    true
+}
+
+/// Makes sure the live tip is in the buffer before the cursor leaves it, so nothing run since
+/// the last captured frame is lost to "Resume live". Returns false if the tip cannot be read.
+fn capture_live_tip(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) -> bool {
+    let current = match sim.step_count() {
+        Ok(step) => step,
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return false;
+        }
+    };
+    if analytics.history.last_step() == Some(current) {
+        return true;
+    }
+    match readback_or_report(state, sim, sim.readback_snapshot()) {
+        Some(tip) => {
+            analytics.history.push(tip);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Steps one buffered frame back, pausing and entering replay.
+pub fn step_back(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) {
+    state.sim.paused = true;
+    if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
+        return;
+    }
+    if let Some(snap) = analytics.history.step_back().cloned() {
+        state.sim.playback_mode = PlaybackMode::Replay;
+        apply_historical_frame(state, sim, analytics, snap);
+    }
+}
+
+/// Steps one buffered frame forward while replaying (the replay's "step once").
+pub fn step_forward(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) {
+    state.sim.paused = true;
+    if let Some(snap) = analytics.history.step_forward().cloned() {
+        apply_historical_frame(state, sim, analytics, snap);
+    }
+}
+
+/// Jumps to buffered frame `idx` (timeline scrubber), pausing and entering replay.
+pub fn seek_to_frame(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+    idx: usize,
+) {
+    state.sim.paused = true;
+    if AnalyticsController::is_live(state) && !capture_live_tip(state, sim, analytics) {
+        return;
+    }
+    if let Some(snap) = analytics.history.set_cursor(idx).cloned() {
+        state.sim.playback_mode = PlaybackMode::Replay;
+        apply_historical_frame(state, sim, analytics, snap);
+    }
+}
+
+/// Space: play/pause. A replay that has reached its last frame restarts from the first one.
+pub fn toggle_play(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) {
+    if state.sim.playback_mode == PlaybackMode::Replay
+        && state.sim.paused
+        && !analytics.history.can_step_forward()
+        && analytics.history.len() > 1
+    {
+        seek_to_frame(state, sim, analytics, 0);
+    }
+    state.sim.paused = !state.sim.paused;
+    analytics.last_replay_tick = Instant::now();
+}
+
+/// Advances a playing replay by one buffered frame once per [`REPLAY_TICK`]; pauses at the end.
+pub fn tick_replay(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) {
+    if analytics.last_replay_tick.elapsed() < REPLAY_TICK {
+        return;
+    }
+    analytics.last_replay_tick = Instant::now();
+    match analytics.history.step_forward().cloned() {
+        Some(snap) => {
+            apply_historical_frame(state, sim, analytics, snap);
+        }
+        None => state.sim.paused = true,
+    }
+}
+
+/// Continues the live GPU run from the frame under the cursor, discarding the frames after it.
+pub fn return_to_live(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &mut AnalyticsController,
+) {
+    let lang = state.chrome.lang;
+    if AnalyticsController::is_live(state) {
+        state.sim.paused = false;
+        return;
+    }
+    analytics.history.truncate_after_cursor();
+    let Some(snap) = analytics.history.current().cloned() else {
+        return;
+    };
+    // The GPU normally holds this frame already; re-upload when it does not.
+    let on_gpu = match sim.telemetry_counters() {
+        Ok((step, _, count)) => step == snap.step && count == snap.len(),
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return;
+        }
+    };
+    if !on_gpu && !apply_historical_frame(state, sim, analytics, snap.clone()) {
+        return;
+    }
+    analytics.cache.truncate_thermo_after_step(snap.step);
+    // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
+    analytics.cache.reset_msd(&snap);
+    analytics.set_cached_snapshot(Arc::new(snap));
+    match sim.buffer_generation() {
+        Ok(generation) => analytics.attach_generation(generation),
+        Err(err) => sim.report_lock_error(state, &err),
+    }
+    analytics.replay_temperature = None;
+    state.sim.playback_mode = PlaybackMode::Live;
+    state.sim.paused = false;
+    sync_overrides_to_gpu(state, sim);
+    state.notify(
+        lang.tr(
+            "已从当前帧恢复实时模拟",
+            "Resumed live simulation from frame",
+        ),
+        ToastKind::Info,
+    );
+}
+
+/// Loads an Extended XYZ trajectory: rebuilds a config from its first frame, shows that frame
+/// and leaves the studio paused in replay mode. The running simulation is left untouched if the
+/// file cannot be read or the GPU rejects the configuration.
+pub fn load_trajectory_from_path(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    camera: &mut CameraController,
+    analytics: &mut AnalyticsController,
+    layout: Option<&StudioLayout>,
+    path: &Path,
+) -> bool {
+    let lang = state.chrome.lang;
+    let failed = |state: &mut StudioState, detail: String| {
+        state.set_status(
+            format!(
+                "{}: {detail}",
+                lang.tr("轨迹加载失败", "Trajectory load failed")
+            ),
+            true,
+        );
+        false
+    };
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_TRAJECTORY_BYTES => {
+            return failed(
+                state,
+                format!(
+                    "`{}` exceeds the maximum allowed size of {MAX_TRAJECTORY_BYTES} bytes",
+                    path.display()
+                ),
+            );
+        }
+        Ok(_) => {}
+        Err(e) => return failed(state, format!("{}: {e}", path.display())),
+    }
+    let frames = match read_extended_xyz(path) {
+        Ok(frames) => frames,
+        Err(e) => return failed(state, format!("{e:#}")),
+    };
+    let frame_count = frames.len();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory.xyz")
+        .to_string();
+    let cfg = config_from_trajectory_frame(&frames[0], name);
+    let mut new_state =
+        match StudioState::from_config(cfg, Some(path.to_path_buf()), state.sim.seed, lang) {
+            Ok(s) => s,
+            Err(e) => return failed(state, format!("{e:#}")),
+        };
+
+    // GPU first: if it rejects the new config, the current run and interface stay as they were.
+    let stats = match sim.reload_config(
+        &new_state.sim.effective_config,
+        &RuntimeOverrides::default(),
+        new_state.sim.seed,
+    ) {
+        Ok(Ok((_, stats))) => stats,
+        Ok(Err(err)) => return failed(state, format!("{err:#}")),
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return false;
+        }
+    };
+    match sim.upload_snapshot(&frames[0]) {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => return failed(state, format!("{err:#}")),
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return false;
+        }
+    }
+    let generation = match sim.buffer_generation() {
+        Ok(g) => g,
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            return false;
+        }
+    };
+
+    state.carry_interface_to(&mut new_state);
+    *state = new_state;
+    state.tool.selected_orig_id = None;
+    state.chrome.follow_selected = false;
+    state.chrome.recording = None;
+
+    analytics.restart_analytics(state, Arc::new(frames[0].clone()), stats, generation);
+    analytics.history.load_trajectory(frames);
+    analytics.replay_temperature = analytics
+        .cache
+        .thermo_history
+        .latest()
+        .map(|p| p.temperature);
+    analytics.on_color_mode_changed(state, sim);
+
+    camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
+    camera.pending_fit = true;
+    state.notify(
+        format!(
+            "{}: {} ({} {})",
+            lang.tr("已加载轨迹", "Loaded trajectory"),
+            path.display(),
+            frame_count,
+            lang.tr("帧", "frames")
+        ),
+        ToastKind::Success,
+    );
+    true
+}
+
+/// Whether `path` names an Extended XYZ file (opened as a trajectory rather than as YAML).
+pub fn is_trajectory_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("xyz") || e.eq_ignore_ascii_case("extxyz"))
+}
+
+/// The frames to export as a trajectory: the buffered history, extended by the live tip when
+/// the run has advanced past the last captured frame (and the tip is compatible).
+pub fn trajectory_frames_for_export(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    analytics: &AnalyticsController,
+) -> Option<Vec<ParticleSnapshot>> {
+    let mut frames = analytics.history.frames_vec();
+    let tip = readback_or_report(state, sim, sim.readback_snapshot())?;
+    let extends_history = frames.last().is_some_and(|last| {
+        AnalyticsController::is_live(state) && tip.step > last.step && tip.len() == last.len()
+    });
+    if analytics.history.is_empty() || extends_history {
+        frames.push(tip);
+    }
+    Some(frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use hive_core::builtin_presets;
+
+    use crate::ui::i18n::UiLang;
+
+    fn setup() -> (StudioState, MockSimBackend, AnalyticsController) {
+        let preset = &builtin_presets()[0];
+        let state =
+            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 7, UiLang::En)
+                .unwrap();
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, 0);
+        let sim = MockSimBackend::new(snap.clone());
+        let analytics = AnalyticsController::new(&state, snap, Default::default());
+        (state, sim, analytics)
+    }
+
+    /// Fills the history with frames at steps 0, 50, 100, ... as the live capture would.
+    fn push_frames(
+        state: &StudioState,
+        sim: &MockSimBackend,
+        analytics: &mut AnalyticsController,
+        count: u64,
+    ) {
+        for i in 1..count {
+            let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 12, i * 50);
+            analytics.history.push(snap);
+        }
+        // The mock engine is at the tip.
+        sim.step(((count - 1) * 50) as u32).unwrap();
+    }
+
+    #[test]
+    fn step_back_pauses_enters_replay_and_uploads_the_previous_frame() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 4);
+        assert_eq!(analytics.history.len(), 4);
+
+        step_back(&mut state, &sim, &mut analytics);
+
+        assert!(state.sim.paused);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(analytics.history.cursor(), 2);
+        assert_eq!(sim.step_count().unwrap(), 100);
+        assert_eq!(sim.log_snapshot_uploads(), 1);
+        assert!(analytics.replay_temperature.is_some());
+        assert_eq!(analytics.cached_snapshot.as_ref().unwrap().step, 100);
+    }
+
+    #[test]
+    fn leaving_the_live_tip_captures_it_so_resume_does_not_lose_steps() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 2);
+        // The run has advanced 30 steps past the last captured frame.
+        sim.step(30).unwrap();
+        assert_eq!(analytics.history.last_step(), Some(50));
+
+        seek_to_frame(&mut state, &sim, &mut analytics, 0);
+
+        assert_eq!(analytics.history.last_step(), Some(80), "tip captured");
+        assert_eq!(analytics.history.len(), 3);
+        assert_eq!(analytics.history.cursor(), 0);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+    }
+
+    #[test]
+    fn return_to_live_truncates_future_frames_and_resumes() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 5);
+        seek_to_frame(&mut state, &sim, &mut analytics, 2);
+        assert_eq!(analytics.history.len(), 5);
+
+        return_to_live(&mut state, &sim, &mut analytics);
+
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert!(!state.sim.paused);
+        assert_eq!(
+            analytics.history.len(),
+            3,
+            "frames after the cursor dropped"
+        );
+        assert_eq!(analytics.history.last_step(), Some(100));
+        assert_eq!(sim.step_count().unwrap(), 100);
+        assert!(analytics.replay_temperature.is_none());
+    }
+
+    #[test]
+    fn return_to_live_when_already_live_just_unpauses() {
+        let (mut state, sim, mut analytics) = setup();
+        state.sim.paused = true;
+        return_to_live(&mut state, &sim, &mut analytics);
+        assert!(!state.sim.paused);
+        assert_eq!(sim.log_snapshot_uploads(), 0);
+    }
+
+    #[test]
+    fn replay_plays_forward_then_pauses_at_the_last_frame_and_space_restarts_it() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 3);
+        seek_to_frame(&mut state, &sim, &mut analytics, 0);
+        state.sim.paused = false;
+
+        for _ in 0..2 {
+            analytics.last_replay_tick = Instant::now() - REPLAY_TICK;
+            tick_replay(&mut state, &sim, &mut analytics);
+        }
+        assert_eq!(analytics.history.cursor(), 2);
+        assert!(!state.sim.paused);
+
+        analytics.last_replay_tick = Instant::now() - REPLAY_TICK;
+        tick_replay(&mut state, &sim, &mut analytics);
+        assert!(state.sim.paused, "end of the buffer pauses the replay");
+
+        toggle_play(&mut state, &sim, &mut analytics);
+        assert_eq!(
+            analytics.history.cursor(),
+            0,
+            "restarts from the first frame"
+        );
+        assert!(!state.sim.paused);
+    }
+
+    #[test]
+    fn tick_waits_for_the_replay_interval() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 3);
+        seek_to_frame(&mut state, &sim, &mut analytics, 0);
+        state.sim.paused = false;
+        analytics.last_replay_tick = Instant::now();
+        tick_replay(&mut state, &sim, &mut analytics);
+        assert_eq!(analytics.history.cursor(), 0);
+    }
+
+    #[test]
+    fn replay_does_not_request_periodic_snapshot_readbacks() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 3);
+        seek_to_frame(&mut state, &sim, &mut analytics, 1);
+        state.sim.paused = false;
+        state.timing.frame_count = 2;
+        let ctx = egui::Context::default();
+        analytics.poll_if_needed(&ctx, &mut state, &sim, 12);
+        assert_eq!(sim.readback_requests().0, 0);
+    }
+
+    #[test]
+    fn failed_gpu_readbacks_keep_cached_data_and_report_an_error() {
+        let (mut state, sim, mut analytics) = setup();
+        let sim = sim.with_failing_readbacks(true);
+        let cached_step = analytics.cached_snapshot.as_ref().unwrap().step;
+        let frames_before = analytics.history.len();
+
+        crate::studio::input::step_once(&mut state, &sim, &mut analytics);
+        assert_eq!(
+            analytics.cached_snapshot.as_ref().unwrap().step,
+            cached_step
+        );
+        assert_eq!(analytics.history.len(), frames_before);
+        assert!(state
+            .chrome
+            .toasts
+            .iter()
+            .any(|t| t.kind == ToastKind::Error));
+
+        // Leaving the live tip needs a tip readback: on failure nothing changes.
+        sim.step(30).unwrap();
+        step_back(&mut state, &sim, &mut analytics);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(sim.log_snapshot_uploads(), 0);
+    }
+
+    #[test]
+    fn trajectory_paths_are_recognised_case_insensitively() {
+        assert!(is_trajectory_path(Path::new("run.xyz")));
+        assert!(is_trajectory_path(Path::new("run.EXTXYZ")));
+        assert!(!is_trajectory_path(Path::new("run.yml")));
+        assert!(!is_trajectory_path(Path::new("xyz")));
+    }
+
+    #[test]
+    fn export_frames_append_the_live_tip_only_when_it_is_newer_and_compatible() {
+        let (mut state, sim, mut analytics) = setup();
+        push_frames(&state, &sim, &mut analytics, 2);
+        sim.step(30).unwrap();
+        let frames = trajectory_frames_for_export(&mut state, &sim, &analytics).unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames.last().unwrap().step, 80);
+
+        // While replaying, the GPU holds a recorded frame: the buffer is exported as it is.
+        state.sim.playback_mode = PlaybackMode::Replay;
+        let frames = trajectory_frames_for_export(&mut state, &sim, &analytics).unwrap();
+        assert_eq!(frames.len(), 2);
+    }
+
+    #[test]
+    fn loading_a_trajectory_file_shows_its_first_frame_paused_in_replay() {
+        let (mut state, sim, mut analytics) = setup();
+        state.tool.selected_orig_id = Some(3);
+        let cfg = state.sim.effective_config.clone();
+        let frames: Vec<_> = (0..4)
+            .map(|i| MockSimBackend::snapshot_for_config(&cfg, 12, i * 10))
+            .collect();
+        let path = std::env::temp_dir().join(format!(
+            "hive_replay_load_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        hive_analytics::write_extended_xyz_trajectory(&path, &frames, &cfg).unwrap();
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+
+        let ok =
+            load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(ok);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+        assert!(state.sim.paused);
+        assert_eq!(state.sim.active_file_path.as_deref(), Some(path.as_path()));
+        assert!(
+            state.tool.selected_orig_id.is_none(),
+            "selection is cleared"
+        );
+        assert_eq!(analytics.history.len(), 4);
+        assert_eq!(analytics.history.cursor(), 0);
+        assert!(analytics.history.is_loaded_from_file());
+        assert!(analytics.replay_temperature.is_some());
+        assert_eq!(sim.log_snapshot_uploads(), 1, "first frame uploaded once");
+        assert_eq!(sim.log_snapshot().1, 1, "one config reload");
+        assert!(camera.pending_fit);
+
+        // Scrubbing then works on the loaded frames, and Resume live branches from the frame.
+        seek_to_frame(&mut state, &sim, &mut analytics, 2);
+        assert_eq!(sim.step_count().unwrap(), 20);
+        return_to_live(&mut state, &sim, &mut analytics);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(analytics.history.len(), 3);
+        assert!(!analytics.history.is_loaded_from_file());
+    }
+
+    #[test]
+    fn a_non_trajectory_file_is_rejected_without_touching_the_run() {
+        let (mut state, sim, mut analytics) = setup();
+        let path = std::env::temp_dir().join(format!(
+            "hive_replay_bad_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::write(&path, "99999999999999\nnot a trajectory\n").unwrap();
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+
+        let ok =
+            load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(!ok);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(sim.log_snapshot().1, 0, "no reload");
+        assert_eq!(sim.log_snapshot_uploads(), 0);
+    }
+
+    #[test]
+    fn loading_a_missing_trajectory_leaves_the_run_untouched() {
+        let (mut state, sim, mut analytics) = setup();
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let before = analytics.history.len();
+        let ok = load_trajectory_from_path(
+            &mut state,
+            &sim,
+            &mut camera,
+            &mut analytics,
+            None,
+            Path::new("/definitely/not/here.xyz"),
+        );
+        assert!(!ok);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(analytics.history.len(), before);
+        assert_eq!(sim.log_snapshot_uploads(), 0);
+    }
+}

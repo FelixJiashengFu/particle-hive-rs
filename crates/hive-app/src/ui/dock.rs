@@ -2,17 +2,18 @@
 //! rail with its travelling lens, the brush popover, the camera capsule and the status bar.
 //! Everything floats over a full-window scene, so the glass always has particles to bend.
 
-use egui::{Align2, ComboBox, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
+use egui::{Align2, Color32, ComboBox, CornerRadius, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
 use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::{CameraAction, StudioAction};
-use crate::app_state::{InteractiveTool, StudioState};
+use crate::app_state::{InteractiveTool, SingleKeyShortcutMode, StudioState};
+use crate::history::PlaybackMode;
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
 use crate::ui::i18n::{preset_text, tool_label};
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockLayout, DockSide, LayoutPreset, PanelId, RailSide};
 use crate::ui::theme::{
-    accent, amber, emerald, rose, strong, text_muted, text_primary, text_secondary,
+    accent, accent_dim, amber, emerald, rose, strong, text_muted, text_primary, text_secondary,
 };
 
 pub const MARGIN: f32 = 12.0;
@@ -25,7 +26,7 @@ pub type StudioLayout = DockLayout;
 
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
 fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let zh = lang == crate::ui::i18n::UiLang::Zh;
     let resp = glass::icon_button(
         ui,
@@ -38,77 +39,248 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
         "布局：拖动面板顶部的把手可停靠到任意边缘",
         "Layout: drag a panel by its grip to dock it to any edge",
     ));
-    egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(250.0);
-        ui.label(
-            RichText::new(lang.tr("预设布局", "Arrangements"))
-                .size(11.5)
-                .color(text_muted()),
-        );
-        for preset in LayoutPreset::ALL {
-            if ui.button(preset.label(zh)).clicked() {
-                *action = StudioAction::ApplyLayout(preset);
-                ui.close();
-            }
-        }
-        ui.separator();
-        for id in PanelId::ALL {
+    egui::Popup::menu(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(260.0);
             ui.label(
-                RichText::new(id.label(zh))
+                RichText::new(lang.tr("预设布局", "Arrangements"))
                     .size(11.5)
                     .color(text_muted()),
             );
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let current = state.panels.get(id).side;
-                for side in [
-                    DockSide::Left,
-                    DockSide::Right,
-                    DockSide::Top,
-                    DockSide::Bottom,
-                    DockSide::Float,
-                ] {
-                    let short = match (side, zh) {
-                        (DockSide::Left, true) => "左",
-                        (DockSide::Right, true) => "右",
-                        (DockSide::Top, true) => "上",
-                        (DockSide::Bottom, true) => "下",
-                        (DockSide::Float, true) => "浮动",
-                        (DockSide::Left, false) => "Left",
-                        (DockSide::Right, false) => "Right",
-                        (DockSide::Top, false) => "Top",
-                        (DockSide::Bottom, false) => "Bottom",
-                        (DockSide::Float, false) => "Float",
-                    };
+            for preset in LayoutPreset::ALL {
+                if ui.button(preset.label(zh)).clicked() {
+                    *action = StudioAction::ApplyLayout(preset);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            for id in PanelId::ALL {
+                ui.label(RichText::new(id.label(zh)).size(11.5).color(text_muted()));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let current = state.chrome.panels.get(id).side;
+                    for side in [
+                        DockSide::Left,
+                        DockSide::Right,
+                        DockSide::Top,
+                        DockSide::Bottom,
+                        DockSide::Float,
+                    ] {
+                        let short = match (side, zh) {
+                            (DockSide::Left, true) => "左",
+                            (DockSide::Right, true) => "右",
+                            (DockSide::Top, true) => "上",
+                            (DockSide::Bottom, true) => "下",
+                            (DockSide::Float, true) => "浮动",
+                            (DockSide::Left, false) => "Left",
+                            (DockSide::Right, false) => "Right",
+                            (DockSide::Top, false) => "Top",
+                            (DockSide::Bottom, false) => "Bottom",
+                            (DockSide::Float, false) => "Float",
+                        };
+                        if ui
+                            .selectable_label(current == side, short)
+                            .on_hover_text(side.label(zh))
+                            .clicked()
+                        {
+                            *action = StudioAction::DockPanel(id, side);
+                        }
+                    }
+                });
+                let place = *state.chrome.panels.get(id);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    match place.side {
+                        DockSide::Left | DockSide::Right => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {:.0}",
+                                    lang.tr("宽度", "Width"),
+                                    place.width
+                                ))
+                                .size(11.0)
+                                .color(text_secondary()),
+                            );
+                            if ui
+                                .small_button("−")
+                                .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, -1, 0);
+                            }
+                            if ui
+                                .small_button("+")
+                                .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, 1, 0);
+                            }
+                            if ui
+                                .small_button(lang.tr("重置", "Reset"))
+                                .on_hover_text(lang.tr("重置面板宽度", "Reset panel width"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResetPanelSize(id);
+                            }
+                        }
+                        DockSide::Top | DockSide::Bottom => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {:.0}",
+                                    lang.tr("高度", "Height"),
+                                    place.height
+                                ))
+                                .size(11.0)
+                                .color(text_secondary()),
+                            );
+                            if ui
+                                .small_button("−")
+                                .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, 0, -1);
+                            }
+                            if ui
+                                .small_button("+")
+                                .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, 0, 1);
+                            }
+                            if ui
+                                .small_button(lang.tr("重置", "Reset"))
+                                .on_hover_text(lang.tr("重置面板高度", "Reset panel height"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResetPanelSize(id);
+                            }
+                        }
+                        DockSide::Float => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {:.0}",
+                                    lang.tr("宽", "W"),
+                                    place.float_size[0]
+                                ))
+                                .size(11.0)
+                                .color(text_secondary()),
+                            );
+                            if ui
+                                .small_button("−")
+                                .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, -1, 0);
+                            }
+                            if ui
+                                .small_button("+")
+                                .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, 1, 0);
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {:.0}",
+                                    lang.tr("高", "H"),
+                                    place.float_size[1]
+                                ))
+                                .size(11.0)
+                                .color(text_secondary()),
+                            );
+                            if ui
+                                .small_button("−")
+                                .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, 0, -1);
+                            }
+                            if ui
+                                .small_button("+")
+                                .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResizePanel(id, 0, 1);
+                            }
+                            if ui
+                                .small_button(lang.tr("重置", "Reset"))
+                                .on_hover_text(lang.tr("重置浮动尺寸", "Reset floating size"))
+                                .clicked()
+                            {
+                                *action = StudioAction::ResetPanelSize(id);
+                            }
+                        }
+                    }
+                });
+            }
+            if state.chrome.panels.shares_edge() {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {:.0}%",
+                            lang.tr("分割比例", "Split"),
+                            state.chrome.panels.split * 100.0
+                        ))
+                        .size(11.5)
+                        .color(text_muted()),
+                    );
                     if ui
-                        .selectable_label(current == side, short)
-                        .on_hover_text(side.label(zh))
+                        .small_button("−")
+                        .on_hover_text(
+                            lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"),
+                        )
                         .clicked()
                     {
-                        *action = StudioAction::DockPanel(id, side);
+                        *action = StudioAction::AdjustSplit(-1);
                     }
-                }
+                    if ui
+                        .small_button("+")
+                        .on_hover_text(
+                            lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"),
+                        )
+                        .clicked()
+                    {
+                        *action = StudioAction::AdjustSplit(1);
+                    }
+                    if ui
+                        .small_button(lang.tr("重置", "Reset"))
+                        .on_hover_text(lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"))
+                        .clicked()
+                    {
+                        *action = StudioAction::ResetSplit;
+                    }
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(lang.tr("工具栏", "Tool rail"))
+                        .size(11.5)
+                        .color(text_muted()),
+                );
+                ui.selectable_value(
+                    &mut state.chrome.panels.rail,
+                    RailSide::Left,
+                    lang.tr("左", "Left"),
+                );
+                ui.selectable_value(
+                    &mut state.chrome.panels.rail,
+                    RailSide::Right,
+                    lang.tr("右", "Right"),
+                );
             });
-        }
-        ui.separator();
-        ui.horizontal(|ui| {
             ui.label(
-                RichText::new(lang.tr("工具栏", "Tool rail"))
-                    .size(11.5)
-                    .color(text_muted()),
+                RichText::new(lang.tr(
+                    "提示：也可用 Alt+方向键 调整面板尺寸，Alt+, / Alt+. 调整分割比例",
+                    "Tip: use Alt+Arrows to resize panels and Alt+, / Alt+. to adjust split",
+                ))
+                .size(10.5)
+                .color(text_muted()),
             );
-            ui.selectable_value(&mut state.panels.rail, RailSide::Left, lang.tr("左", "Left"));
-            ui.selectable_value(&mut state.panels.rail, RailSide::Right, lang.tr("右", "Right"));
         });
-        ui.label(
-            RichText::new(lang.tr(
-                "提示：把面板快速甩向边缘即可收起，边缘的小标签可拉回",
-                "Tip: flick a panel toward an edge to put it away; pull the edge tab to bring it back",
-            ))
-            .size(10.5)
-            .color(text_muted()),
-        );
-    });
 }
 
 fn bar_pill<R>(
@@ -160,7 +332,8 @@ pub fn show_top_bar(
     layout: &StudioLayout,
 ) -> StudioAction {
     let mut action = StudioAction::None;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
+    let shortcut_mode = state.chrome.single_key_shortcuts;
     let s = layout.screen;
     let y = s.top() + MARGIN;
 
@@ -170,40 +343,52 @@ pub fn show_top_bar(
         Align2::LEFT_TOP,
         Pos2::new(s.left() + MARGIN, y),
         |ui| {
+            let workbench_tip = shortcut_mode.format_tooltip(
+                lang.tr("工作台面板（预设/参数/退火/YAML）", "Workbench panel"),
+                "[",
+            );
             if icon(
                 ui,
                 Icon::SidebarLeft,
-                state.panels.workbench.open,
-                lang.tr("工作台面板（预设/参数/退火/YAML）  [", "Workbench panel  ["),
+                state.chrome.panels.workbench.open,
+                &workbench_tip,
             ) {
                 action = StudioAction::ToggleLeft;
             }
             glass::hairline_v(ui, 30.0);
-            let (which, tip) = if state.paused {
-                (Icon::Play, lang.tr("运行 (Space)", "Play (Space)"))
+            let back_tip = if shortcut_mode == SingleKeyShortcutMode::Enabled {
+                shortcut_mode.format_tooltip(lang.tr("后退一帧", "Step back"), ",")
             } else {
-                (Icon::Pause, lang.tr("暂停 (Space)", "Pause (Space)"))
+                lang.tr("后退一帧", "Step back").to_string()
             };
-            if icon(ui, which, !state.paused, tip) {
+            if icon(ui, Icon::StepBack, false, &back_tip) {
+                action = StudioAction::StepBack;
+            }
+            let (which, tip) = if state.sim.paused {
+                (
+                    Icon::Play,
+                    shortcut_mode.format_tooltip(lang.tr("运行", "Play"), "Space"),
+                )
+            } else {
+                (
+                    Icon::Pause,
+                    shortcut_mode.format_tooltip(lang.tr("暂停", "Pause"), "Space"),
+                )
+            };
+            if icon(ui, which, !state.sim.paused, &tip) {
                 action = StudioAction::TogglePlay;
             }
-            if icon(
-                ui,
-                Icon::Step,
-                false,
-                lang.tr("单步推进 (.)", "Step one pass (.)"),
-            ) {
+            let step_tip =
+                shortcut_mode.format_tooltip(lang.tr("单步推进 / 前进一帧", "Step forward"), ".");
+            if icon(ui, Icon::Step, false, &step_tip) {
                 action = StudioAction::StepOnce;
             }
-            if icon(
-                ui,
-                Icon::Reset,
-                false,
-                lang.tr("重置模拟 (R)", "Reset simulation (R)"),
-            ) {
+            let reset_tip =
+                shortcut_mode.format_tooltip(lang.tr("重置模拟", "Reset simulation"), "R");
+            if icon(ui, Icon::Reset, false, &reset_tip) {
                 action = StudioAction::ResetSim;
             }
-            let recording = state.recording.is_some();
+            let recording = state.chrome.recording.is_some();
             let rec_tip = if recording {
                 lang.tr("停止录制", "Stop recording")
             } else {
@@ -226,7 +411,7 @@ pub fn show_top_bar(
                     .size(11.5)
                     .color(text_secondary()),
             );
-            let mut passes = state.effective_config.simulation.passes_per_frame;
+            let mut passes = state.sim.effective_config.simulation.passes_per_frame;
             ui.spacing_mut().slider_width = 96.0;
             if ui
                 .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
@@ -235,7 +420,7 @@ pub fn show_top_bar(
                 )
                 .changed()
             {
-                state.overrides.sim.passes_per_frame = Some(passes);
+                state.sim.overrides.sim.passes_per_frame = Some(passes);
                 state.recompute_effective();
                 action = StudioAction::PassesChanged;
             }
@@ -249,6 +434,7 @@ pub fn show_top_bar(
         Pos2::new(s.center().x, y),
         |ui| {
             let current = state
+                .sim
                 .active_preset_id
                 .as_deref()
                 .and_then(|id| builtin_presets().iter().find(|p| p.id == id))
@@ -261,7 +447,7 @@ pub fn show_top_bar(
                 .height(420.0)
                 .show_ui(ui, |ui| {
                     for p in builtin_presets() {
-                        let selected = state.active_preset_id.as_deref() == Some(p.id);
+                        let selected = state.sim.active_preset_id.as_deref() == Some(p.id);
                         let (title, summary) = preset_text(lang, p.id, p.name, p.summary);
                         if ui
                             .selectable_label(selected, title)
@@ -311,6 +497,14 @@ pub fn show_top_bar(
                             StudioAction::ExportJson,
                             lang.tr("汇总 JSON (.json)", "Summary JSON (.json)"),
                         ),
+                        (
+                            StudioAction::ExportBundle,
+                            lang.tr("完整分析包（目录）", "Analytics bundle (folder)"),
+                        ),
+                        (
+                            StudioAction::ExportBundle,
+                            lang.tr("完整分析包（目录）", "Analytics bundle (folder)"),
+                        ),
                     ] {
                         if ui.button(label).clicked() {
                             action = act;
@@ -347,7 +541,7 @@ pub fn show_top_bar(
             if icon(
                 ui,
                 Icon::Help,
-                state.help_open,
+                state.chrome.help_open,
                 lang.tr("键盘快捷键 (F1)", "Keyboard shortcuts (F1)"),
             ) {
                 action = StudioAction::ToggleHelp;
@@ -383,11 +577,15 @@ pub fn show_top_bar(
             }
             layout_menu(ui, state, &mut action);
             glass::hairline_v(ui, 30.0);
+            let inspector_tip = shortcut_mode.format_tooltip(
+                lang.tr("检视器面板（视觉/分析/外观）", "Inspector panel"),
+                "]",
+            );
             if icon(
                 ui,
                 Icon::SidebarRight,
-                state.panels.inspector.open,
-                lang.tr("检视器面板（视觉/分析/外观）  ]", "Inspector panel  ]"),
+                state.chrome.panels.inspector.open,
+                &inspector_tip,
             ) {
                 action = StudioAction::ToggleRight;
             }
@@ -403,12 +601,12 @@ pub fn show_tool_rail(
     state: &mut StudioState,
     layout: &StudioLayout,
 ) -> (StudioAction, Rect) {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let mut action = StudioAction::None;
     let free = layout.free;
     let selected = InteractiveTool::ALL
         .iter()
-        .position(|&t| t == state.active_tool)
+        .position(|&t| t == state.tool.active_tool)
         .unwrap_or(0);
     let on_right = layout.rail == RailSide::Right;
     let rail = glass::floating(
@@ -437,7 +635,10 @@ pub fn show_tool_rail(
                 |p, i, r, c| icons::paint(p, Icon::for_tool(InteractiveTool::ALL[i]), r, c),
                 |i| {
                     let t = InteractiveTool::ALL[i];
-                    format!("{}  ({})", tool_label(lang, t), t.shortcut())
+                    state
+                        .chrome
+                        .single_key_shortcuts
+                        .format_tooltip(tool_label(lang, t), t.shortcut())
                 },
             )
         },
@@ -450,7 +651,7 @@ pub fn show_tool_rail(
     let brush_open = glass::spring(
         ctx,
         Id::unique("brush_popover_shown"),
-        if state.active_tool.is_brush() {
+        if state.tool.active_tool.is_brush() {
             1.0
         } else {
             0.0
@@ -481,7 +682,7 @@ pub fn show_tool_rail(
                 ui.set_width(196.0);
                 ui.spacing_mut().slider_width = 120.0;
                 ui.label(
-                    RichText::new(tool_label(lang, state.active_tool))
+                    RichText::new(tool_label(lang, state.tool.active_tool))
                         .strong()
                         .size(13.5)
                         .color(strong()),
@@ -494,11 +695,11 @@ pub fn show_tool_rail(
                             .color(text_secondary()),
                     );
                     ui.add(
-                        Slider::new(&mut state.brush_radius, 1.0..=100.0)
+                        Slider::new(&mut state.tool.brush_radius, 1.0..=100.0)
                             .clamping(egui::SliderClamping::Never),
                     );
                 });
-                if state.active_tool == InteractiveTool::Spawn {
+                if state.tool.active_tool == InteractiveTool::Spawn {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(lang.tr("物种", "Species"))
@@ -506,19 +707,21 @@ pub fn show_tool_rail(
                                 .color(text_secondary()),
                         );
                         let name = state
+                            .sim
                             .effective_config
                             .particles
-                            .get(state.spawn_species_idx)
+                            .get(state.tool.spawn_species_idx)
                             .map(|s| s.name.clone())
                             .unwrap_or_else(|| "default".into());
                         ComboBox::from_id_salt("spawn_species_combo")
                             .selected_text(name)
                             .width(110.0)
                             .show_ui(ui, |ui| {
-                                for (idx, sp) in state.effective_config.particles.iter().enumerate()
+                                for (idx, sp) in
+                                    state.sim.effective_config.particles.iter().enumerate()
                                 {
                                     ui.selectable_value(
-                                        &mut state.spawn_species_idx,
+                                        &mut state.tool.spawn_species_idx,
                                         idx,
                                         &sp.name,
                                     );
@@ -533,7 +736,7 @@ pub fn show_tool_rail(
                                 .color(text_secondary()),
                         );
                         ui.add(
-                            Slider::new(&mut state.brush_strength, 1.0..=150.0)
+                            Slider::new(&mut state.tool.brush_strength, 1.0..=150.0)
                                 .clamping(egui::SliderClamping::Never),
                         );
                     });
@@ -559,7 +762,7 @@ pub fn show_camera_pill(
     layout: &StudioLayout,
     has_selection: bool,
 ) -> StudioAction {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let mut action = StudioAction::None;
     let free = layout.free;
     // Opposite the tool rail, so the two never meet on a short scene, and clear of floating
@@ -638,6 +841,33 @@ pub fn show_camera_pill(
                     }
                 }
                 glass::hairline_v(ui, 26.0);
+                let ortho_active = state.visuals.orthographic;
+                let ortho_btn =
+                    egui::Button::new(RichText::new(lang.tr("正交", "Ortho")).size(12.0).color(
+                        if ortho_active {
+                            accent()
+                        } else {
+                            text_primary()
+                        },
+                    ))
+                    .fill(if ortho_active {
+                        accent_dim()
+                    } else {
+                        Color32::TRANSPARENT
+                    })
+                    .corner_radius(CornerRadius::same(10))
+                    .min_size(Vec2::new(42.0, 28.0));
+                if ui
+                    .add(ortho_btn)
+                    .on_hover_text(lang.tr(
+                        "切换正交 / 透视投影 (O)",
+                        "Toggle orthographic / perspective projection (O)",
+                    ))
+                    .clicked()
+                {
+                    action = StudioAction::Camera(CameraAction::ToggleOrthographic);
+                }
+                glass::hairline_v(ui, 26.0);
                 let small = |ui: &mut Ui, which: Icon, active: bool, tip: &str| {
                     glass::icon_button(ui, 28.0, active, tip, |p, r, c| {
                         icons::paint(p, which, r, c)
@@ -645,33 +875,159 @@ pub fn show_camera_pill(
                     .on_hover_text(tip)
                     .clicked()
                 };
-                if small(
-                    ui,
-                    Icon::Fit,
-                    false,
-                    lang.tr("自适应取景 (F)", "Fit to the free space (F)"),
-                ) {
+                let shortcut_mode = state.chrome.single_key_shortcuts;
+                let fit_tip = shortcut_mode
+                    .format_tooltip(lang.tr("自适应取景", "Fit to the free space"), "F");
+                if small(ui, Icon::Fit, false, &fit_tip) {
                     action = StudioAction::Camera(CameraAction::Fit);
                 }
-                if small(
-                    ui,
-                    Icon::AutoRotate,
-                    state.auto_rotate,
-                    lang.tr("自动旋转 (A)", "Auto-rotate (A)"),
-                ) {
+                let rotate_tip =
+                    shortcut_mode.format_tooltip(lang.tr("自动旋转", "Auto-rotate"), "A");
+                if small(ui, Icon::AutoRotate, state.chrome.auto_rotate, &rotate_tip) {
                     action = StudioAction::ToggleAutoRotate;
                 }
                 let follow_tip = if has_selection {
-                    lang.tr("相机跟随选中粒子 (G)", "Follow the selected particle (G)")
+                    shortcut_mode.format_tooltip(
+                        lang.tr("相机跟随选中粒子", "Follow the selected particle"),
+                        "G",
+                    )
                 } else {
                     lang.tr("先点击选中一个粒子", "Click a particle first")
+                        .to_string()
                 };
                 let follow = ui.add_enabled_ui(has_selection, |ui| {
-                    small(ui, Icon::Follow, state.follow_selected, follow_tip)
+                    small(ui, Icon::Follow, state.chrome.follow_selected, &follow_tip)
                 });
                 if follow.inner {
                     action = StudioAction::ToggleFollow;
                 }
+                glass::hairline_v(ui, 26.0);
+                let nav_tip = lang.tr(
+                    "单步导航：旋转 / 平移 / 缩放 / 切换粒子",
+                    "Navigate: single-click orbit, pan, zoom & particle selection",
+                );
+                let nav_resp = glass::icon_button(ui, 28.0, false, nav_tip, |p, r, c| {
+                    icons::paint(p, Icon::Navigate, r, c)
+                })
+                .on_hover_text(nav_tip);
+                let is_3d = state.sim.effective_config.simulation.three_dimensions;
+                egui::Popup::menu(&nav_resp)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_min_width(196.0);
+                        let step_btn = |ui: &mut Ui, label: &str, tip: &str| {
+                            ui.add(
+                                egui::Button::new(RichText::new(label).size(12.5))
+                                    .min_size(Vec2::new(34.0, 26.0)),
+                            )
+                            .on_hover_text(tip)
+                            .clicked()
+                        };
+                        if is_3d {
+                            ui.label(
+                                RichText::new(lang.tr("旋转 (方向键)", "Orbit (Arrows)"))
+                                    .size(11.5)
+                                    .color(text_muted()),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if step_btn(ui, "←", lang.tr("向左旋转 (←)", "Orbit left (Left)"))
+                                {
+                                    action = StudioAction::Camera(CameraAction::OrbitStep(-1, 0));
+                                }
+                                if step_btn(ui, "→", lang.tr("向右旋转 (→)", "Orbit right (Right)"))
+                                {
+                                    action = StudioAction::Camera(CameraAction::OrbitStep(1, 0));
+                                }
+                                if step_btn(ui, "↑", lang.tr("向上旋转 (↑)", "Orbit up (Up)"))
+                                {
+                                    action = StudioAction::Camera(CameraAction::OrbitStep(0, 1));
+                                }
+                                if step_btn(ui, "↓", lang.tr("向下旋转 (↓)", "Orbit down (Down)"))
+                                {
+                                    action = StudioAction::Camera(CameraAction::OrbitStep(0, -1));
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                        ui.label(
+                            RichText::new(if is_3d {
+                                lang.tr("平移 (Shift+方向键)", "Pan (Shift+Arrows)")
+                            } else {
+                                lang.tr("平移 (方向键)", "Pan (Arrows)")
+                            })
+                            .size(11.5)
+                            .color(text_muted()),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if step_btn(
+                                ui,
+                                "←",
+                                lang.tr("向左平移 (Shift+←)", "Pan left (Shift+Left)"),
+                            ) {
+                                action = StudioAction::Camera(CameraAction::PanStep(-1, 0));
+                            }
+                            if step_btn(
+                                ui,
+                                "→",
+                                lang.tr("向右平移 (Shift+→)", "Pan right (Shift+Right)"),
+                            ) {
+                                action = StudioAction::Camera(CameraAction::PanStep(1, 0));
+                            }
+                            if step_btn(ui, "↑", lang.tr("向上平移 (Shift+↑)", "Pan up (Shift+Up)"))
+                            {
+                                action = StudioAction::Camera(CameraAction::PanStep(0, 1));
+                            }
+                            if step_btn(
+                                ui,
+                                "↓",
+                                lang.tr("向下平移 (Shift+↓)", "Pan down (Shift+Down)"),
+                            ) {
+                                action = StudioAction::Camera(CameraAction::PanStep(0, -1));
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(lang.tr("缩放 (+ / -)", "Zoom (+ / -)"))
+                                .size(11.5)
+                                .color(text_muted()),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if step_btn(ui, "−", lang.tr("缩小 (-)", "Zoom out (-)")) {
+                                action = StudioAction::Camera(CameraAction::ZoomStep(-1));
+                            }
+                            if step_btn(ui, "+", lang.tr("放大 (+)", "Zoom in (+)")) {
+                                action = StudioAction::Camera(CameraAction::ZoomStep(1));
+                            }
+                        });
+                        ui.separator();
+                        ui.label(
+                            RichText::new(
+                                lang.tr("选择粒子 (N / Shift+N)", "Particle (N / Shift+N)"),
+                            )
+                            .size(11.5)
+                            .color(text_muted()),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if step_btn(
+                                ui,
+                                lang.tr("‹ 上一个", "‹ Prev"),
+                                lang.tr("选择上一个粒子 (Shift+N)", "Previous particle (Shift+N)"),
+                            ) {
+                                action = StudioAction::CycleParticle(-1);
+                            }
+                            if step_btn(
+                                ui,
+                                lang.tr("下一个 ›", "Next ›"),
+                                lang.tr("选择下一个粒子 (N)", "Next particle (N)"),
+                            ) {
+                                action = StudioAction::CycleParticle(1);
+                            }
+                        });
+                    });
             });
         },
     );
@@ -689,19 +1045,32 @@ pub struct Telemetry {
     pub temperature: Option<f32>,
     /// Relative drift of the total energy since the last reset, when the run is microcanonical.
     pub energy_drift: Option<f64>,
+    pub timeline: TimelineInfo,
 }
 
-/// The status capsule at the bottom of the viewport.
+/// Timeline state shown in the bottom capsule.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TimelineInfo {
+    pub mode: PlaybackMode,
+    pub frame_index: usize,
+    pub frame_count: usize,
+    pub bytes_used: usize,
+    pub max_bytes: usize,
+}
+
+/// The status capsule at the bottom of the viewport, with the history timeline above it.
 pub fn show_status_bar(
     ctx: &egui::Context,
     state: &StudioState,
     layout: &StudioLayout,
     t: Telemetry,
-) -> Rect {
-    let lang = state.lang;
+) -> (StudioAction, Rect) {
+    let lang = state.chrome.lang;
     let free = layout.free;
     let wide = free.width() > 760.0;
-    glass::floating(
+    let mut action = StudioAction::None;
+    let tl = t.timeline;
+    let rect = glass::floating(
         ctx,
         Id::unique("status_bar"),
         Align2::CENTER_BOTTOM,
@@ -711,76 +1080,209 @@ pub fn show_status_bar(
         egui::Margin::symmetric(14, 6),
         1.0,
         |ui| {
-            ui.horizontal(|ui| {
-                ui.set_height(22.0);
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let (dot, label) = if let Some(rec) = &state.recording {
-                    (rose(), format!("REC {}", rec.frames_written))
-                } else if state.paused {
-                    (amber(), lang.tr("已暂停", "Paused").to_string())
-                } else {
-                    (emerald(), lang.tr("运行中", "Running").to_string())
-                };
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.0, dot);
-                ui.label(
-                    RichText::new(label)
-                        .size(12.0)
-                        .strong()
-                        .color(text_primary()),
-                );
-                let mono = |s: String| {
-                    RichText::new(s)
-                        .size(12.0)
-                        .monospace()
-                        .color(text_secondary())
-                };
-                ui.label(mono(format!("{:.0} FPS", state.fps_smoothed)));
-                if wide {
-                    ui.label(mono(format!(
-                        "{:.0} {}",
-                        state.sims_per_sec,
-                        lang.tr("步/秒", "steps/s")
-                    )));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if tl.frame_count > 0 {
+                    timeline_row(ui, state, &tl, wide, &mut action);
                 }
-                ui.label(mono(format!("N {}", t.count)));
-                ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
-                ui.label(mono(format!("t {:.3}", t.time)));
-                if let Some(temp) = t.temperature {
-                    ui.label(mono(format!("T {temp:.3}")));
-                }
-                if let Some(drift) = t.energy_drift {
-                    let col = if drift.abs() < 0.01 {
-                        emerald()
+                ui.horizontal(|ui| {
+                    ui.set_height(22.0);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (dot, label) = if let Some(rec) = &state.chrome.recording {
+                        (rose(), format!("REC {}", rec.frames_written))
+                    } else if state.sim.paused {
+                        (amber(), lang.tr("已暂停", "Paused").to_string())
+                    } else if tl.mode == PlaybackMode::Replay {
+                        (accent(), lang.tr("回放中", "Replaying").to_string())
                     } else {
-                        amber()
+                        (emerald(), lang.tr("运行中", "Running").to_string())
                     };
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 4.0, dot);
                     ui.label(
-                        RichText::new(format!("ΔE/E₀ {:+.3}%", drift * 100.0))
+                        RichText::new(label)
+                            .size(12.0)
+                            .strong()
+                            .color(text_primary()),
+                    );
+                    let mono = |s: String| {
+                        RichText::new(s)
                             .size(12.0)
                             .monospace()
-                            .color(col),
-                    )
-                    .on_hover_text(lang.tr(
-                        "微正则 (NVE) 运行自上次重置以来的总能量相对漂移",
-                        "Relative drift of the total energy since the last reset (NVE runs)",
-                    ));
-                }
-                let dim = if state.effective_config.simulation.three_dimensions {
-                    "3D"
-                } else {
-                    "2D"
-                };
-                ui.label(
-                    RichText::new(dim)
-                        .size(11.5)
-                        .strong()
-                        .monospace()
-                        .color(accent()),
-                );
+                            .color(text_secondary())
+                    };
+                    ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
+                    if wide && tl.mode == PlaybackMode::Live {
+                        ui.label(mono(format!(
+                            "{:.0} {}",
+                            state.timing.sims_per_sec,
+                            lang.tr("步/秒", "steps/s")
+                        )));
+                    }
+                    ui.label(mono(format!("N {}", t.count)));
+                    ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
+                    ui.label(mono(format!("t {:.3}", t.time)));
+                    if let Some(temp) = t.temperature {
+                        ui.label(mono(format!("T {temp:.3}")));
+                    }
+                    if let Some(drift) = t.energy_drift {
+                        let col = if drift.abs() < 0.01 {
+                            emerald()
+                        } else {
+                            amber()
+                        };
+                        ui.label(
+                            RichText::new(format!("ΔE/E₀ {:+.3}%", drift * 100.0))
+                                .size(12.0)
+                                .monospace()
+                                .color(col),
+                        )
+                        .on_hover_text(lang.tr(
+                            "微正则 (NVE) 运行自上次重置以来的总能量相对漂移",
+                            "Relative drift of the total energy since the last reset (NVE runs)",
+                        ));
+                    }
+                    if wide && tl.bytes_used > 0 {
+                        let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
+                        let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
+                        ui.label(
+                            RichText::new(format!("{mb:.1}/{cap_mb:.0} MB"))
+                                .size(11.0)
+                                .monospace()
+                                .color(text_muted()),
+                        )
+                        .on_hover_text(lang.tr(
+                            "快照环形缓冲区已用内存 / 上限",
+                            "Snapshot ring buffer memory used / cap",
+                        ));
+                    }
+                    let dim = if state.sim.effective_config.simulation.three_dimensions {
+                        "3D"
+                    } else {
+                        "2D"
+                    };
+                    ui.label(
+                        RichText::new(dim)
+                            .size(11.5)
+                            .strong()
+                            .monospace()
+                            .color(accent()),
+                    );
+                });
             });
         },
     )
     .response
-    .rect
+    .rect;
+    (action, rect)
+}
+
+/// History transport: mode badge, step back / play / step forward, scrubber and "Resume live".
+fn timeline_row(
+    ui: &mut Ui,
+    state: &StudioState,
+    tl: &TimelineInfo,
+    wide: bool,
+    action: &mut StudioAction,
+) {
+    let lang = state.chrome.lang;
+    ui.horizontal(|ui| {
+        ui.set_height(24.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let is_replay = tl.mode == PlaybackMode::Replay;
+        let (badge_col, badge_text) = if is_replay {
+            (amber(), "REPLAY")
+        } else {
+            (emerald(), "LIVE")
+        };
+        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot_r.center(), 3.5, badge_col);
+        ui.label(
+            RichText::new(badge_text)
+                .size(11.0)
+                .strong()
+                .monospace()
+                .color(badge_col),
+        );
+        glass::hairline_v(ui, 18.0);
+
+        let back_tip = lang.tr("后退一帧 (,)", "Step back (,)");
+        if glass::icon_button(ui, 24.0, false, back_tip, |p, r, c| {
+            icons::paint(p, Icon::StepBack, r, c)
+        })
+        .on_hover_text(back_tip)
+        .clicked()
+        {
+            *action = StudioAction::StepBack;
+        }
+
+        let paused = state.sim.paused;
+        let play_icon = if paused { Icon::Play } else { Icon::Pause };
+        let play_tip = if paused {
+            lang.tr("播放 (Space)", "Play (Space)")
+        } else {
+            lang.tr("暂停 (Space)", "Pause (Space)")
+        };
+        if glass::icon_button(ui, 24.0, !paused, play_tip, |p, r, c| {
+            icons::paint(p, play_icon, r, c)
+        })
+        .on_hover_text(play_tip)
+        .clicked()
+        {
+            *action = StudioAction::TogglePlay;
+        }
+
+        let fwd_tip = lang.tr("前进一帧 (.)", "Step forward (.)");
+        if glass::icon_button(ui, 24.0, false, fwd_tip, |p, r, c| {
+            icons::paint(p, Icon::Step, r, c)
+        })
+        .on_hover_text(fwd_tip)
+        .clicked()
+        {
+            *action = StudioAction::StepOnce;
+        }
+
+        let max_frame = tl.frame_count.max(1);
+        let mut frame_1based = (tl.frame_index + 1).clamp(1, max_frame);
+        ui.spacing_mut().slider_width = if wide { 220.0 } else { 130.0 };
+        let slider_resp = ui
+            .add_enabled(
+                max_frame > 1,
+                Slider::new(&mut frame_1based, 1..=max_frame).show_value(false),
+            )
+            .on_hover_text(lang.tr(
+                "拖动时间轴查看历史帧",
+                "Scrub timeline across buffered frames",
+            ));
+        if slider_resp.changed() {
+            *action = StudioAction::SeekFrame(frame_1based.saturating_sub(1));
+        }
+        ui.label(
+            RichText::new(format!("{frame_1based} / {max_frame}"))
+                .size(11.5)
+                .monospace()
+                .strong()
+                .color(text_primary()),
+        );
+
+        if is_replay
+            && ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(lang.tr("恢复实时", "Resume Live"))
+                            .size(11.5)
+                            .strong()
+                            .color(emerald()),
+                    )
+                    .corner_radius(12),
+                )
+                .on_hover_text(lang.tr(
+                    "从当前历史帧继续实时 GPU 模拟并截断后续帧",
+                    "Continue live GPU simulation from this frame (truncating future frames)",
+                ))
+                .clicked()
+        {
+            *action = StudioAction::ReturnToLive;
+        }
+    });
 }

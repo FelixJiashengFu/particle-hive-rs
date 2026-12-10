@@ -333,21 +333,42 @@ impl Camera3D {
         }
     }
 
-    /// Exact ray-sphere particle picking returning `orig_id` of the nearest hit particle.
+    /// Exact ray-sphere particle picking returning `orig_id` of the nearest visible hit particle.
+    /// Skips particles culled by species visibility, slab slice bounds, hidden sites, or cluster filters.
     pub fn pick_particle(
         &self,
         uv: [f32; 2],
         aspect: f32,
         snapshot: &ParticleSnapshot,
-        sphere_scale: f32,
-        show_hidden_sites: bool,
+        visual: &crate::types::VisualOptions,
     ) -> Option<u32> {
         let ray = self.screen_ray(uv, aspect);
         let mut best_t = f32::INFINITY;
         let mut best_id: Option<u32> = None;
+        let sphere_scale = visual.sphere_scale;
+        let show_hidden_sites = visual.show_hidden_sites;
 
         for i in 0..snapshot.positions.len() {
             let tid = snapshot.types[i] as usize;
+            if !visual.is_species_visible(tid) {
+                continue;
+            }
+            let pos = snapshot.positions[i];
+            if !visual.is_in_slab(pos) {
+                continue;
+            }
+            if let Some(cids) = &snapshot.cluster_ids {
+                if let Some(&cid) = cids.get(i) {
+                    if visual.hide_cluster_noise && cid == u32::MAX {
+                        continue;
+                    }
+                    if let Some(iso) = visual.isolate_cluster_id {
+                        if cid != iso {
+                            continue;
+                        }
+                    }
+                }
+            }
             let raw_r = snapshot.species_radii.get(tid).copied().unwrap_or(1.0);
             let r = if raw_r <= 0.0 {
                 if show_hidden_sites {
@@ -361,7 +382,7 @@ impl Camera3D {
             if r <= 1e-5 {
                 continue;
             }
-            let p = Vec3::from_array(snapshot.positions[i]);
+            let p = Vec3::from_array(pos);
             let oc = ray.origin - p;
             let b = oc.dot(ray.dir);
             let c = oc.length_squared() - r * r;
@@ -507,6 +528,68 @@ mod tests {
             let expected_y = 1.0 - uv[1] * 2.0;
             assert!((ndc.x - expected_x).abs() < 1e-3, "ortho={ortho}");
             assert!((ndc.y - expected_y).abs() < 1e-3, "ortho={ortho}");
+        }
+    }
+
+    fn make_two_particle_snapshot() -> ParticleSnapshot {
+        ParticleSnapshot {
+            step: 0,
+            sim_time: 0.0,
+            box_size: [100.0, 100.0, 100.0],
+            is_3d: true,
+            boundary: hive_core::BoundaryMode::Periodic,
+            positions: vec![[50.0, 50.0, 60.0], [50.0, 50.0, 40.0]],
+            unwrapped_positions: vec![[50.0, 50.0, 60.0], [50.0, 50.0, 40.0]],
+            velocities: vec![[0.0; 3]; 2],
+            forces: vec![[0.0; 3]; 2],
+            potential_energies: vec![0.0; 2],
+            local_counts: vec![0.0; 2],
+            types: vec![0, 1],
+            orig_ids: vec![10, 20],
+            species_names: vec!["Na".into(), "Cl".into()],
+            species_radii: vec![2.0, 2.0],
+            species_masses: vec![1.0, 1.0],
+            cluster_ids: Some(vec![u32::MAX, 0]),
+        }
+    }
+
+    #[test]
+    fn pick_particle_skips_hidden_species_and_slab_clipped_particles() {
+        let snap = make_two_particle_snapshot();
+        for ortho in [false, true] {
+            let cam = Camera3D {
+                target: Vec3::new(50.0, 50.0, 50.0),
+                yaw: 0.0,
+                pitch: 0.0,
+                distance: 60.0,
+                ortho_half_height: 25.0,
+                orthographic: ortho,
+                ..Default::default()
+            };
+
+            // Default: front particle (z=60, orig_id=10, species 0) is picked.
+            let mut vis = crate::types::VisualOptions::default();
+            assert_eq!(cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis), Some(10));
+
+            // Hide species 0 -> picks back particle (z=40, orig_id=20, species 1).
+            vis.species_visibility_mask &= !(1u64 << 0);
+            assert_eq!(cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis), Some(20));
+
+            // Hide both species -> picks nothing.
+            vis.species_visibility_mask &= !(1u64 << 1);
+            assert_eq!(cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis), None);
+
+            // Restore species, clip Z slab to [35, 50] -> front particle (z=60) clipped, picks 20.
+            vis.species_visibility_mask = u64::MAX;
+            vis.slab_axis_mask = 0b100; // Z
+            vis.slab_min = [0.0, 0.0, 35.0];
+            vis.slab_max = [100.0, 100.0, 50.0];
+            assert_eq!(cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis), Some(20));
+
+            // Hide cluster noise (particle 10 has cluster_id = u32::MAX) -> picks 20.
+            vis.slab_axis_mask = 0;
+            vis.hide_cluster_noise = true;
+            assert_eq!(cam.pick_particle([0.5, 0.5], 1.0, &snap, &vis), Some(20));
         }
     }
 }

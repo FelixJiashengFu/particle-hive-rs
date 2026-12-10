@@ -1,7 +1,7 @@
 //! Regression test: the initializer's anti-overlap check must keep a small particle out of a
 //! large one placed before it (v0.2 only checked the new particle's own radius).
 
-use hive_core::{init_particles, parse_yaml_config};
+use hive_core::{init_particles, parse_yaml_config, ValidatedConfig};
 
 const YAML: &str = r#"
 name: "big and small"
@@ -19,7 +19,7 @@ particles:
 
 #[test]
 fn small_particles_do_not_spawn_inside_large_ones() {
-    let cfg = parse_yaml_config(YAML).expect("yaml");
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(YAML).expect("yaml")).expect("valid");
     for seed in 0..6 {
         let init = init_particles(&cfg, seed);
         let p = &init.particles;
@@ -45,7 +45,7 @@ fn small_particles_do_not_spawn_inside_large_ones() {
 
 #[test]
 fn initialization_is_still_deterministic() {
-    let cfg = parse_yaml_config(YAML).expect("yaml");
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(YAML).expect("yaml")).expect("valid");
     let a = init_particles(&cfg, 11);
     let b = init_particles(&cfg, 11);
     let pa: Vec<[f32; 4]> = a.particles.iter().map(|p| p.pos_radius).collect();

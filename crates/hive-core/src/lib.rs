@@ -1,5 +1,6 @@
 pub mod config;
 pub mod cpu_sim;
+pub mod gpu_flags;
 pub mod gpu_types;
 pub mod init;
 pub mod potentials;
@@ -8,21 +9,22 @@ pub mod state;
 pub mod yaml_compat;
 
 pub use config::{
-    AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, ConversionDef, EditableForceParam,
-    ForceKind, IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
+    AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, ConversionDef, ForceKind,
+    IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
     ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings, SimSettingsOverrides,
     SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule, MAX_GRID_CELLS,
-    MAX_PASSES_PER_FRAME,
+    MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
 };
 pub use cpu_sim::CpuSimulation;
 pub use gpu_types::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
     SpeciesGpu,
 };
-pub use init::{init_particles, InitializedParticles};
+pub use init::{init_particles, try_init_particles, InitializedParticles};
 pub use presets::{builtin_presets, find_preset, PresetInfo};
 pub use state::ParticleSnapshot;
 pub use yaml_compat::{
-    parse_yaml_config, serialize_yaml_config, validate_config, ValidationLevel, ValidationMessage,
+    canonicalize_param_path, ensure_valid_config, parse_yaml_config, serialize_yaml_config,
+    validate_config, ValidatedConfig, ValidationError, ValidationLevel, ValidationMessage,
     MAX_YAML_BYTES,
 };

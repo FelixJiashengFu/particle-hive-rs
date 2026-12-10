@@ -50,33 +50,33 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Check workspace targets
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
-      - name: Check macOS x86_64 target
+      - name: Check macOS Intel target compilation
         if: runner.os == 'macOS'
         run: |
           rustup target add x86_64-apple-darwin
-          cargo check --workspace --all-targets --target x86_64-apple-darwin
+          cargo check --locked --workspace --all-targets --target x86_64-apple-darwin
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run hive-core tests
-        run: cargo test -p hive-core
+        run: cargo test --locked -p hive-core
 
       - name: Run hive-analytics tests
-        run: cargo test -p hive-analytics
+        run: cargo test --locked -p hive-analytics
 
       - name: Validate WGSL shaders and run GPU-free hive-gpu unit tests
         run: |
-          cargo test -p hive-gpu --test wgsl_validation
-          cargo test -p hive-gpu --lib
+          cargo test --locked -p hive-gpu --test wgsl_validation
+          cargo test --locked -p hive-gpu --lib
 
       - name: Run hive-app unit tests
-        run: cargo test -p hive-app
+        run: cargo test --locked -p hive-app
 
       - name: Release build check
-        run: cargo build --release -p hive-app
+        run: cargo build --locked --release -p hive-app
 
   gpu-tests:
     name: GPU tests (Linux lavapipe)
@@ -84,17 +84,17 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Cache Cargo registry and target
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: gpu-tests
 
-      - name: Install Linux system dependencies and Mesa lavapipe
+      - name: Install Linux system dependencies and Mesa Vulkan software driver
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -105,7 +105,8 @@ jobs:
             libxcb-render0-dev \
             libxcb-shape0-dev \
             libxcb-xfixes0-dev \
-            mesa-vulkan-drivers
+            mesa-vulkan-drivers \
+            vulkan-tools
 
-      - name: Run hive-gpu software-GPU integration tests
-        run: cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --test prefix_sum
+      - name: Run full hive-gpu test suite under Mesa Lavapipe
+        run: cargo test --locked -p hive-gpu
