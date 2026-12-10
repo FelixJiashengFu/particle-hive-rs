@@ -171,23 +171,23 @@ impl SceneRenderer {
 
         let sphere_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("impostor_sphere_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/impostor_sphere.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::IMPOSTOR_SPHERE.into()),
         });
         let bonds_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("bonds_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bonds.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BONDS.into()),
         });
         let lines_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("lines_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/lines.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::LINES.into()),
         });
         let background_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("background_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/background.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BACKGROUND.into()),
         });
         let blit_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blit_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BLIT.into()),
         });
 
         let pl_sphere = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

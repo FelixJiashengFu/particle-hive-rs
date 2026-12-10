@@ -87,6 +87,12 @@ impl MsdTracker {
             return pt;
         }
 
+        if let Some(&last) = self.history.last() {
+            if snapshot.sim_time <= last.time {
+                return last;
+            }
+        }
+
         let coords = snapshot_unwrapped_or_pos(snapshot);
         let mut sum_dr2 = 0.0f64;
         let mut matched = 0usize;
@@ -131,12 +137,27 @@ impl MsdTracker {
         pt
     }
 
+    pub fn origin_time(&self) -> f64 {
+        self.t0
+    }
+
     pub fn history(&self) -> &[MsdPoint] {
         &self.history
     }
 
     pub fn latest(&self) -> Option<&MsdPoint> {
         self.history.last()
+    }
+
+    /// Appends a precomputed [`MsdPoint`] (for example from a background analytics worker)
+    /// while respecting the tracker's history capacity and monotonic timestamps.
+    pub fn push_sample(&mut self, pt: MsdPoint) {
+        if let Some(&last) = self.history.last() {
+            if pt.time <= last.time {
+                return;
+            }
+        }
+        self.push_point(pt);
     }
 
     fn push_point(&mut self, pt: MsdPoint) {

@@ -2,9 +2,12 @@ use std::path::Path;
 
 use anyhow::Result;
 use hive_analytics::{
-    compute_order_metrics, compute_thermo, diffusion_fit, number_density, rdf_shells,
-    structure_factor, thermo_summary, write_clusters_csv, write_extended_xyz, write_summary_json,
-    write_thermo_csv, ClusterResult, MsdPoint, OrderMetrics, RdfResult, ThermoHistory,
+    compute_order_metrics, compute_thermo, diffusion_fit_with_origin, number_density, rdf_shells,
+    structure_factor, thermo_summary, write_clusters_csv, write_density_profile_csv,
+    write_extended_xyz, write_msd_csv, write_order_history_csv, write_rdf_csv,
+    write_structure_factor_csv, write_summary_json, write_thermo_csv, write_velocity_csv,
+    ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult, StructureFactor,
+    ThermoHistory, VelocityHistogram,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use serde_json::json;
@@ -21,6 +24,8 @@ pub struct SummaryContext<'a> {
     pub wall_secs: Option<f64>,
     /// MSD history for the diffusion fit, when one was tracked.
     pub msd: Option<&'a [MsdPoint]>,
+    /// Reference origin time `t₀` of the MSD history, when known.
+    pub msd_origin_time: Option<f64>,
     /// `g(r)` for the shell analysis and `S(q)`.
     pub rdf: Option<&'a RdfResult>,
     /// An annealing schedule ran (fluctuations are then not canonical).
@@ -57,11 +62,6 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .cloned()
         .unwrap_or_else(|| compute_thermo(ctx.snapshot, ctx.config, ctx.virial));
 
-    let computed_order = ctx
-        .order
-        .cloned()
-        .unwrap_or_else(|| compute_order_metrics(ctx.snapshot, None));
-
     let is_3d = ctx.snapshot.is_3d;
     let equilibration_discard = sanitize_window_fraction(ctx.equilibration_discard, EXPORT_DISCARD);
     let msd_fit_skip = sanitize_window_fraction(ctx.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
@@ -73,7 +73,9 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         ensemble,
         equilibration_discard,
     );
-    let diffusion = ctx.msd.and_then(|m| diffusion_fit(m, is_3d, msd_fit_skip));
+    let diffusion = ctx
+        .msd
+        .and_then(|m| diffusion_fit_with_origin(m, is_3d, msd_fit_skip, ctx.msd_origin_time));
     let rho = number_density(ctx.snapshot);
     let shells = ctx
         .rdf
@@ -82,6 +84,14 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         .rdf
         .and_then(|r| structure_factor(&r.r_bins, &r.total_gr, rho, is_3d, 140))
         .and_then(|sq| sq.peak);
+
+    let computed_order = ctx.order.cloned().unwrap_or_else(|| {
+        let rdf_cutoff = shells
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0);
+        compute_order_metrics(ctx.snapshot, rdf_cutoff)
+    });
 
     json!({
         "name": ctx.config.name,
@@ -110,6 +120,13 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
             "psi6_global": computed_order.psi6_global,
             "q4_global": computed_order.q4_global,
             "q6_global": computed_order.q6_global,
+            "psi4_local_mean": computed_order.psi4_local_mean,
+            "psi6_local_mean": computed_order.psi6_local_mean,
+            "q4_local_mean": computed_order.q4_local_mean,
+            "q6_local_mean": computed_order.q6_local_mean,
+            "cutoff_used": computed_order.cutoff_used,
+            "qualified_fraction": computed_order.qualified_fraction,
+            "mean_neighbors": computed_order.mean_neighbors,
         },
         "statistics": {
             "equilibration_discard": equilibration_discard,
@@ -136,17 +153,47 @@ pub fn save_xyz(
     path: &Path,
     snapshot: &ParticleSnapshot,
     config: &SimulationConfig,
+    order: Option<&OrderMetrics>,
+    clusters: Option<&ClusterResult>,
     append: bool,
 ) -> Result<()> {
-    write_extended_xyz(path, snapshot, config, append)
+    write_extended_xyz(path, snapshot, config, order, clusters, append)
 }
 
-pub fn save_thermo_csv(path: &Path, history: &ThermoHistory) -> Result<()> {
-    write_thermo_csv(path, history)
+pub fn save_thermo_csv(
+    path: &Path,
+    history: &ThermoHistory,
+    species_names: &[String],
+) -> Result<()> {
+    write_thermo_csv(path, history, species_names)
+}
+
+pub fn save_velocity_csv(path: &Path, hist: &VelocityHistogram) -> Result<()> {
+    write_velocity_csv(path, hist)
+}
+
+pub fn save_rdf_csv(path: &Path, rdf: &RdfResult) -> Result<()> {
+    write_rdf_csv(path, rdf)
+}
+
+pub fn save_msd_csv(path: &Path, history: &[MsdPoint]) -> Result<()> {
+    write_msd_csv(path, history)
+}
+
+pub fn save_order_history_csv(path: &Path, history: &[[f64; 2]], is_3d: bool) -> Result<()> {
+    write_order_history_csv(path, history, is_3d)
 }
 
 pub fn save_clusters_csv(path: &Path, result: &ClusterResult) -> Result<()> {
     write_clusters_csv(path, result)
+}
+
+pub fn save_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<()> {
+    write_structure_factor_csv(path, sq)
+}
+
+pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result<()> {
+    write_density_profile_csv(path, profile)
 }
 
 pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
@@ -175,6 +222,7 @@ mod tests {
             backend: "cpu",
             wall_secs: Some(0.12),
             msd: None,
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: EXPORT_DISCARD,
@@ -184,6 +232,13 @@ mod tests {
         assert_eq!(val["particle_count"], cfg.simulation.count);
         assert!(val["thermodynamics"]["temperature"].is_number());
         assert!(val["order_parameters"]["psi6_global"].is_number());
+        assert!(val["order_parameters"]["psi4_local_mean"].is_number());
+        assert!(val["order_parameters"]["psi6_local_mean"].is_number());
+        assert!(val["order_parameters"]["q4_local_mean"].is_number());
+        assert!(val["order_parameters"]["q6_local_mean"].is_number());
+        assert!(val["order_parameters"]["cutoff_used"].is_number());
+        assert!(val["order_parameters"]["qualified_fraction"].is_number());
+        assert!(val["order_parameters"]["mean_neighbors"].is_number());
         assert_eq!(val["statistics"]["equilibration_discard"], EXPORT_DISCARD);
         assert_eq!(val["statistics"]["msd_fit_skip"], EXPORT_MSD_FIT_SKIP);
     }
@@ -232,6 +287,7 @@ mod tests {
             backend: "cpu",
             wall_secs: Some(0.1),
             msd: Some(&msd),
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: 0.5,
@@ -270,6 +326,7 @@ mod tests {
             backend: "cpu",
             wall_secs: None,
             msd: None,
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: f64::NAN,
@@ -294,6 +351,7 @@ mod tests {
             backend: "cpu",
             wall_secs: None,
             msd: None,
+            msd_origin_time: None,
             rdf: None,
             annealing: false,
             equilibration_discard: -0.25,

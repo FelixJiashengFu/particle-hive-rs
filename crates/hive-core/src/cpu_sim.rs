@@ -1,7 +1,4 @@
 use glam::Vec3;
-use rand::Rng;
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
 use crate::config::{
@@ -11,38 +8,13 @@ use crate::config::{
 use crate::gpu_types::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SpeciesGpu,
 };
-use crate::init::init_particles;
+use crate::init::{init_particles, try_init_particles};
 use crate::potentials::{
-    eval_individual_forces, eval_pairwise_entry, stillinger_weber_three_body, tersoff_cutoff, wca,
+    derive_rng_seed, eval_individual_forces, eval_pairwise_entry, rand_f32, rand_normal3,
+    stillinger_weber_three_body_precomputed, tersoff_cutoff, wca, SwPrecomputedPair,
+    SOFT_WALL_CLAMP_EPS,
 };
 use crate::state::ParticleSnapshot;
-
-#[inline]
-fn hash_u64(mut x: u64) -> u64 {
-    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
-}
-
-#[inline]
-fn box_muller_3d(seed_base: u64) -> Vec3 {
-    let u1 = (((hash_u64(seed_base) >> 11) as f64) * (1.0 / (1u64 << 53) as f64)).max(1e-12);
-    let u2 =
-        ((hash_u64(seed_base ^ 0x9e37_79b9_7f4a_7c15) >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
-    let u3 = (((hash_u64(seed_base ^ 0x517c_c1b7_2722_0a95) >> 11) as f64)
-        * (1.0 / (1u64 << 53) as f64))
-        .max(1e-12);
-    let u4 =
-        ((hash_u64(seed_base ^ 0x243f_6a88_85a3_08d3) >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
-
-    let tau = std::f64::consts::TAU;
-    let r1 = (-2.0 * u1.ln()).sqrt();
-    let r2 = (-2.0 * u3.ln()).sqrt();
-    let g0 = (r1 * (tau * u2).cos()) as f32;
-    let g1 = (r1 * (tau * u2).sin()) as f32;
-    let g2 = (r2 * (tau * u4).cos()) as f32;
-    Vec3::new(g0, g1, g2)
-}
 
 /// Spatial grid partitioning sorted particle buffers by grid cell.
 struct SpatialGrid {
@@ -268,7 +240,13 @@ pub struct CpuSimulation {
 
 impl CpuSimulation {
     pub fn new(config: &SimulationConfig, seed: u64) -> Self {
-        let init = init_particles(config, seed);
+        Self::try_new(config, seed).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// Creates a `CpuSimulation` while enforcing particle/species limits and fallible allocations.
+    pub fn try_new(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
+        let init = try_init_particles(config, seed)?;
+        let pair_table = config.try_to_gpu_pair_table()?;
         let mut sim = Self {
             base_config: config.clone(),
             effective_config: config.clone(),
@@ -276,7 +254,7 @@ impl CpuSimulation {
             particles: init.particles,
             aux: init.aux,
             species_gpu: config.to_gpu_species(),
-            pair_table: config.to_gpu_pair_table(),
+            pair_table,
             reactions_gpu: config.to_gpu_reactions(),
             step: 0,
             sim_time: 0.0,
@@ -285,7 +263,7 @@ impl CpuSimulation {
             last_virial: 0.0,
         };
         sim.initialize_forces();
-        sim
+        Ok(sim)
     }
 
     pub fn config(&self) -> &SimulationConfig {
@@ -380,11 +358,10 @@ impl CpuSimulation {
         let dof_per_particle = if is_3d { 3.0 } else { 2.0 };
         let target_kt = (target_v2 / dof_per_particle).max(0.0);
         let gamma = cfg.simulation.langevin_gamma.max(0.0);
-        let c1 = (-gamma * dt).exp();
-        let sigma_ou_unit = ((1.0 - c1 * c1) * target_kt).max(0.0).sqrt();
-        let step_num = self.step;
-        let seed_num = self.seed;
-        let max_vel = cfg.simulation.max_velocity.max(1e-4);
+        let c1 = (-(gamma * dt).clamp(0.0, 40.0)).exp();
+        let step_idx = self.step as u32;
+        let rng_seed = derive_rng_seed(self.seed);
+        let max_vel = cfg.simulation.max_velocity.max(1e-3);
 
         // Stage 1: Half-step / position integration & boundary enforcement
         self.particles
@@ -406,13 +383,15 @@ impl CpuSimulation {
                     IntegratorMode::Langevin => {
                         // BAOAB: B (half) -> A (half) -> O -> A (half)
                         vel += acc * (0.5 * dt);
+                        vel = vel.clamp_length_max(max_vel);
                         pos += vel * (0.5 * dt);
-                        let noise = box_muller_3d(hash_u64(
-                            seed_num
-                                ^ (step_num.wrapping_mul(0x9e37_79b9_7f4a_7c15))
-                                ^ (p.meta[1] as u64),
-                        ));
-                        vel = vel * c1 + noise * (sigma_ou_unit * inv_mass.sqrt());
+                        let sigma_v = ((1.0 - c1 * c1) * target_kt * inv_mass).max(0.0).sqrt();
+                        let noise = rand_normal3(
+                            p.meta[1] ^ step_idx.wrapping_mul(747_796_405) ^ rng_seed,
+                            is_3d,
+                        );
+                        vel = vel * c1 + noise * sigma_v;
+                        vel = vel.clamp_length_max(max_vel);
                         if !is_3d {
                             vel.z = 0.0;
                         }
@@ -447,7 +426,7 @@ impl CpuSimulation {
                         }
                     }
                     BoundaryMode::SoftWall => {
-                        let eps = 1e-3f32;
+                        let eps = SOFT_WALL_CLAMP_EPS;
                         pos.x = pos.x.clamp(eps, (box_arr[0] - eps).max(eps));
                         pos.y = pos.y.clamp(eps, (box_arr[1] - eps).max(eps));
                         if is_3d {
@@ -462,14 +441,16 @@ impl CpuSimulation {
                                 vel[2] = 0.0;
                                 continue;
                             }
-                            let lim = box_arr[axis];
+                            let lim = box_arr[axis].max(1e-3);
                             if pos[axis] < 0.0 {
-                                pos[axis] = (-pos[axis]).min(lim);
+                                pos[axis] = -pos[axis];
                                 vel[axis] = vel[axis].abs();
-                            } else if pos[axis] > lim {
-                                pos[axis] = (2.0 * lim - pos[axis]).max(0.0);
+                            }
+                            if pos[axis] >= lim {
+                                pos[axis] = 2.0 * lim - pos[axis];
                                 vel[axis] = -vel[axis].abs();
                             }
+                            pos[axis] = pos[axis].clamp(1e-5, (lim - 1e-5).max(1e-5));
                         }
                         unwrapped = pos;
                     }
@@ -550,14 +531,14 @@ impl CpuSimulation {
                 ThermostatMode::Langevin => {
                     self.particles.par_iter_mut().for_each(|p| {
                         let inv_mass = p.vel_inv_mass[3];
-                        let noise = box_muller_3d(hash_u64(
-                            seed_num
-                                ^ (step_num.wrapping_mul(0x517c_c1b7_2722_0a95))
-                                ^ (p.meta[1] as u64),
-                        ));
+                        let sigma_v = ((1.0 - c1 * c1) * target_kt * inv_mass).max(0.0).sqrt();
+                        let noise = rand_normal3(
+                            p.meta[1] ^ step_idx.wrapping_mul(747_796_405) ^ rng_seed ^ 0x517c_c1b7,
+                            is_3d,
+                        );
                         let mut vel =
                             Vec3::new(p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]);
-                        vel = vel * c1 + noise * (sigma_ou_unit * inv_mass.sqrt());
+                        vel = vel * c1 + noise * sigma_v;
                         if !is_3d {
                             vel.z = 0.0;
                         }
@@ -683,6 +664,10 @@ impl CpuSimulation {
     }
 
     fn compute_all_forces(&mut self, grid: &SpatialGrid) -> f32 {
+        if self.particles.is_empty() {
+            return 0.0;
+        }
+
         let cfg = &self.effective_config;
         let is_3d = cfg.simulation.three_dimensions;
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
@@ -694,94 +679,112 @@ impl CpuSimulation {
         let has_sw = cfg.has_stillinger_weber();
         let n_species = self.species_gpu.len();
 
+        let finalize_force = |pos_i: Vec3, mut net_force: Vec3, mut pe_i: f32| -> (Vec3, f32) {
+            if is_soft_wall {
+                let extra = 0.1f32;
+                let (vx0, fx0) = wca(pos_i.x + extra, wall_sigma, wall_epsilon);
+                let (vx1, fx1) = wca((box_arr[0] - pos_i.x) + extra, wall_sigma, wall_epsilon);
+                net_force.x += fx0 - fx1;
+                pe_i += vx0 + vx1;
+
+                let (vy0, fy0) = wca(pos_i.y + extra, wall_sigma, wall_epsilon);
+                let (vy1, fy1) = wca((box_arr[1] - pos_i.y) + extra, wall_sigma, wall_epsilon);
+                net_force.y += fy0 - fy1;
+                pe_i += vy0 + vy1;
+
+                if is_3d {
+                    let (vz0, fz0) = wca(pos_i.z + extra, wall_sigma, wall_epsilon);
+                    let (vz1, fz1) = wca((box_arr[2] - pos_i.z) + extra, wall_sigma, wall_epsilon);
+                    net_force.z += fz0 - fz1;
+                    pe_i += vz0 + vz1;
+                }
+            }
+
+            if !is_3d {
+                net_force.z = 0.0;
+            }
+            let f_len2 = net_force.length_squared();
+            if f_len2 > max_force * max_force {
+                net_force *= max_force / f_len2.sqrt();
+            }
+            (net_force, pe_i)
+        };
+
         let particles = &self.particles;
         let aux = &self.aux;
         let species_gpu = &self.species_gpu;
         let pair_table = &self.pair_table;
 
-        let results: Vec<(Vec3, f32, f32)> = (0..particles.len())
-            .into_par_iter()
-            .map(|i| {
-                let p_i = &particles[i];
-                let pos_i = Vec3::new(p_i.pos_radius[0], p_i.pos_radius[1], p_i.pos_radius[2]);
-                let vel_i = Vec3::new(
-                    p_i.vel_inv_mass[0],
-                    p_i.vel_inv_mass[1],
-                    p_i.vel_inv_mass[2],
-                );
-                let type_i = p_i.meta[0] as usize;
-                let lc_i = aux[i].unwrapped_local[3];
+        if !has_sw {
+            let results: Vec<(Vec3, f32, f32)> = (0..particles.len())
+                .into_par_iter()
+                .map(|i| {
+                    let p_i = &particles[i];
+                    let pos_i = Vec3::new(p_i.pos_radius[0], p_i.pos_radius[1], p_i.pos_radius[2]);
+                    let vel_i = Vec3::new(
+                        p_i.vel_inv_mass[0],
+                        p_i.vel_inv_mass[1],
+                        p_i.vel_inv_mass[2],
+                    );
+                    let type_i = p_i.meta[0] as usize;
+                    let lc_i = aux[i].unwrapped_local[3];
 
-                let mut net_force = Vec3::ZERO;
-                let mut pe_i = 0.0f32;
-                let mut virial_i = 0.0f32;
+                    let mut net_force = Vec3::ZERO;
+                    let mut pe_i = 0.0f32;
+                    let mut virial_i = 0.0f32;
 
-                // Individual forces
-                if let Some(sp) = species_gpu.get(type_i) {
-                    let (pe_ind, f_ind) = eval_individual_forces(sp, pos_i, vel_i, is_3d);
-                    pe_i += pe_ind;
-                    net_force += f_ind;
-                }
+                    // Individual forces
+                    if let Some(sp) = species_gpu.get(type_i) {
+                        let (pe_ind, f_ind) = eval_individual_forces(sp, pos_i, vel_i, is_3d);
+                        pe_i += pe_ind;
+                        net_force += f_ind;
+                    }
 
-                // Collect SW neighbors when 3-body is active
-                let mut sw_neighbors: Vec<(usize, Vec3, &PairInteractionGpu)> = if has_sw {
-                    Vec::with_capacity(16)
-                } else {
-                    Vec::new()
-                };
+                    // Pairwise forces over 3^d neighborhood
+                    let c = grid.cell_coords(p_i.pos_radius, is_3d, is_pbc);
+                    let ox = grid.neighbor_offsets(0, is_pbc);
+                    let oy = grid.neighbor_offsets(1, is_pbc);
+                    let oz = if is_3d {
+                        grid.neighbor_offsets(2, is_pbc)
+                    } else {
+                        0..=0
+                    };
 
-                // Pairwise forces over 3^d neighborhood
-                let c = grid.cell_coords(p_i.pos_radius, is_3d, is_pbc);
-                let ox = grid.neighbor_offsets(0, is_pbc);
-                let oy = grid.neighbor_offsets(1, is_pbc);
-                let oz = if is_3d {
-                    grid.neighbor_offsets(2, is_pbc)
-                } else {
-                    0..=0
-                };
-
-                for dx in ox.clone() {
-                    for dy in oy.clone() {
-                        for dz in oz.clone() {
-                            if let Some(nc) =
-                                grid.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
-                            {
-                                let start = grid.cell_starts[nc] as usize;
-                                let end = grid.cell_ends[nc] as usize;
-                                for (j, p_j) in particles.iter().enumerate().take(end).skip(start) {
-                                    if j == i {
-                                        continue;
-                                    }
-                                    let pos_j = Vec3::new(
-                                        p_j.pos_radius[0],
-                                        p_j.pos_radius[1],
-                                        p_j.pos_radius[2],
-                                    );
-                                    let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
-                                    let r2 = dr.length_squared();
-                                    if r2 < 1e-10 {
-                                        continue;
-                                    }
-                                    let r = r2.sqrt();
-                                    let type_j = p_j.meta[0] as usize;
-                                    let pair_idx = type_i * n_species + type_j;
-                                    if let Some(entry) = pair_table.get(pair_idx) {
-                                        let (v_pair, f_scalar) =
-                                            eval_pairwise_entry(entry, r, lc_i, max_force);
-                                        if f_scalar != 0.0 || v_pair != 0.0 {
-                                            net_force += (dr / r) * f_scalar;
-                                            pe_i += 0.5 * v_pair;
-                                            virial_i += 0.5 * r * f_scalar;
+                    for dx in ox.clone() {
+                        for dy in oy.clone() {
+                            for dz in oz.clone() {
+                                if let Some(nc) =
+                                    grid.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
+                                {
+                                    let start = grid.cell_starts[nc] as usize;
+                                    let end = grid.cell_ends[nc] as usize;
+                                    for (j, p_j) in
+                                        particles.iter().enumerate().take(end).skip(start)
+                                    {
+                                        if j == i {
+                                            continue;
                                         }
-                                        if has_sw
-                                            && (entry.meta[0]
-                                                & crate::gpu_types::PAIR_STILLINGER_WEBER)
-                                                != 0
-                                        {
-                                            let r_cut = entry.sw_two[2] * entry.sw_two[1];
-                                            if r < r_cut {
-                                                // u = pos_j - pos_i = -dr
-                                                sw_neighbors.push((j, -dr, entry));
+                                        let pos_j = Vec3::new(
+                                            p_j.pos_radius[0],
+                                            p_j.pos_radius[1],
+                                            p_j.pos_radius[2],
+                                        );
+                                        let dr =
+                                            min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
+                                        let r2 = dr.length_squared();
+                                        if r2 < 1e-10 {
+                                            continue;
+                                        }
+                                        let r = r2.sqrt();
+                                        let type_j = p_j.meta[0] as usize;
+                                        let pair_idx = type_i * n_species + type_j;
+                                        if let Some(entry) = pair_table.get(pair_idx) {
+                                            let (v_pair, f_scalar) =
+                                                eval_pairwise_entry(entry, r, lc_i, max_force);
+                                            if f_scalar != 0.0 || v_pair != 0.0 {
+                                                net_force += (dr / r) * f_scalar;
+                                                pe_i += 0.5 * v_pair;
+                                                virial_i += 0.5 * r * f_scalar;
                                             }
                                         }
                                     }
@@ -789,86 +792,152 @@ impl CpuSimulation {
                             }
                         }
                     }
+
+                    let (net_force, pe_i) = finalize_force(pos_i, net_force, pe_i);
+                    (net_force, pe_i, virial_i)
+                })
+                .collect();
+
+            let mut total_virial = 0.0f64;
+            for (p, (f, pe, vir)) in self.particles.iter_mut().zip(results) {
+                p.force_pot = [f.x, f.y, f.z, pe];
+                total_virial += vir as f64;
+            }
+            return total_virial as f32;
+        }
+
+        #[derive(Copy, Clone)]
+        struct SwNeighbor {
+            idx: usize,
+            u: Vec3,
+            pre: SwPrecomputedPair,
+            epsilon: f32,
+            lambda: f32,
+            cos_theta0: f32,
+        }
+
+        struct SwThreadScratch {
+            forces: Vec<Vec3>,
+            pe: Vec<f32>,
+            virial: f64,
+            neighbors: Vec<SwNeighbor>,
+        }
+
+        impl SwThreadScratch {
+            fn new(n: usize) -> Self {
+                Self {
+                    forces: vec![Vec3::ZERO; n],
+                    pe: vec![0.0; n],
+                    virial: 0.0,
+                    neighbors: Vec::with_capacity(16),
                 }
+            }
 
-                // True 3-body Stillinger-Weber (apex + arm contributions, zero atomics)
-                if has_sw && !sw_neighbors.is_empty() {
-                    // 1) Triplets where i is the apex
-                    for a in 0..sw_neighbors.len() {
-                        for b in (a + 1)..sw_neighbors.len() {
-                            let (_, u, e_a) = sw_neighbors[a];
-                            let (_, v, _) = sw_neighbors[b];
-                            let (v3, f_center, f_arm_a, f_arm_b) = stillinger_weber_three_body(
-                                u,
-                                v,
-                                e_a.sw_two[0],
-                                e_a.sw_two[1],
-                                e_a.sw_two[2],
-                                e_a.sw_three[3],
-                                e_a.sw_angle[0],
-                                e_a.sw_angle[1],
-                            );
-                            net_force += f_center;
-                            pe_i += v3 / 3.0;
-                            virial_i += u.dot(f_arm_a) + v.dot(f_arm_b);
-                        }
+            fn empty() -> Self {
+                Self {
+                    forces: Vec::new(),
+                    pe: Vec::new(),
+                    virial: 0.0,
+                    neighbors: Vec::new(),
+                }
+            }
+        }
+
+        let n = particles.len();
+        let merged = (0..n)
+            .into_par_iter()
+            .fold(
+                || SwThreadScratch::new(n),
+                |mut scratch, i| {
+                    let p_i = &particles[i];
+                    let pos_i = Vec3::new(p_i.pos_radius[0], p_i.pos_radius[1], p_i.pos_radius[2]);
+                    let vel_i = Vec3::new(
+                        p_i.vel_inv_mass[0],
+                        p_i.vel_inv_mass[1],
+                        p_i.vel_inv_mass[2],
+                    );
+                    let type_i = p_i.meta[0] as usize;
+                    let lc_i = aux[i].unwrapped_local[3];
+
+                    let mut net_force_i = Vec3::ZERO;
+                    let mut pe_i = 0.0f32;
+                    let mut virial_i = 0.0f32;
+
+                    // Individual forces
+                    if let Some(sp) = species_gpu.get(type_i) {
+                        let (pe_ind, f_ind) = eval_individual_forces(sp, pos_i, vel_i, is_3d);
+                        pe_i += pe_ind;
+                        net_force_i += f_ind;
                     }
-                    // 2) Triplets where neighbor j is the apex and i is an arm
-                    for &(j, u_ij, entry_ij) in &sw_neighbors {
-                        let p_j = &particles[j];
-                        let pos_j =
-                            Vec3::new(p_j.pos_radius[0], p_j.pos_radius[1], p_j.pos_radius[2]);
-                        let type_j = p_j.meta[0] as usize;
-                        let r_cut = entry_ij.sw_two[2] * entry_ij.sw_two[1];
-                        let r_cut2 = r_cut * r_cut;
-                        let u_ji = -u_ij; // pos_i - pos_j
 
-                        let cj = grid.cell_coords(p_j.pos_radius, is_3d, is_pbc);
-                        for dx in ox.clone() {
-                            for dy in oy.clone() {
-                                for dz in oz.clone() {
-                                    if let Some(nc) =
-                                        grid.resolve_neighbor_cell(cj, [dx, dy, dz], is_3d, is_pbc)
+                    scratch.neighbors.clear();
+
+                    // Pairwise forces and SW neighbor precomputation over 3^d neighborhood
+                    let c = grid.cell_coords(p_i.pos_radius, is_3d, is_pbc);
+                    let ox = grid.neighbor_offsets(0, is_pbc);
+                    let oy = grid.neighbor_offsets(1, is_pbc);
+                    let oz = if is_3d {
+                        grid.neighbor_offsets(2, is_pbc)
+                    } else {
+                        0..=0
+                    };
+
+                    for dx in ox.clone() {
+                        for dy in oy.clone() {
+                            for dz in oz.clone() {
+                                if let Some(nc) =
+                                    grid.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
+                                {
+                                    let start = grid.cell_starts[nc] as usize;
+                                    let end = grid.cell_ends[nc] as usize;
+                                    for (j, p_j) in
+                                        particles.iter().enumerate().take(end).skip(start)
                                     {
-                                        let start = grid.cell_starts[nc] as usize;
-                                        let end = grid.cell_ends[nc] as usize;
-                                        for (k, p_k) in
-                                            particles.iter().enumerate().take(end).skip(start)
-                                        {
-                                            if k == j || k == i {
-                                                continue;
+                                        if j == i {
+                                            continue;
+                                        }
+                                        let pos_j = Vec3::new(
+                                            p_j.pos_radius[0],
+                                            p_j.pos_radius[1],
+                                            p_j.pos_radius[2],
+                                        );
+                                        let dr =
+                                            min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
+                                        let r2 = dr.length_squared();
+                                        if r2 < 1e-10 {
+                                            continue;
+                                        }
+                                        let r = r2.sqrt();
+                                        let type_j = p_j.meta[0] as usize;
+                                        let pair_idx = type_i * n_species + type_j;
+                                        if let Some(entry) = pair_table.get(pair_idx) {
+                                            let (v_pair, f_scalar) =
+                                                eval_pairwise_entry(entry, r, lc_i, max_force);
+                                            if f_scalar != 0.0 || v_pair != 0.0 {
+                                                net_force_i += (dr / r) * f_scalar;
+                                                pe_i += 0.5 * v_pair;
+                                                virial_i += 0.5 * r * f_scalar;
                                             }
-                                            let pos_k = Vec3::new(
-                                                p_k.pos_radius[0],
-                                                p_k.pos_radius[1],
-                                                p_k.pos_radius[2],
-                                            );
-                                            let v_jk =
-                                                min_image_vec(pos_k, pos_j, box_arr, is_3d, is_pbc);
-                                            let r_jk2 = v_jk.length_squared();
-                                            if r_jk2 < 1e-10 || r_jk2 >= r_cut2 {
-                                                continue;
-                                            }
-                                            let type_k = p_k.meta[0] as usize;
-                                            let jk_idx = type_j * n_species + type_k;
-                                            if let Some(e_jk) = pair_table.get(jk_idx) {
-                                                if (e_jk.meta[0]
-                                                    & crate::gpu_types::PAIR_STILLINGER_WEBER)
-                                                    != 0
-                                                {
-                                                    let (v3, _fc, f_arm_i, _fk) =
-                                                        stillinger_weber_three_body(
-                                                            u_ji,
-                                                            v_jk,
-                                                            entry_ij.sw_two[0],
-                                                            entry_ij.sw_two[1],
-                                                            entry_ij.sw_two[2],
-                                                            entry_ij.sw_three[3],
-                                                            entry_ij.sw_angle[0],
-                                                            entry_ij.sw_angle[1],
-                                                        );
-                                                    net_force += f_arm_i;
-                                                    pe_i += v3 / 3.0;
+                                            if (entry.meta[0]
+                                                & crate::gpu_types::PAIR_STILLINGER_WEBER)
+                                                != 0
+                                            {
+                                                let u = -dr;
+                                                if let Some(pre) = SwPrecomputedPair::new(
+                                                    u,
+                                                    r,
+                                                    entry.sw_two[1],
+                                                    entry.sw_two[2],
+                                                    entry.sw_angle[0],
+                                                ) {
+                                                    scratch.neighbors.push(SwNeighbor {
+                                                        idx: j,
+                                                        u,
+                                                        pre,
+                                                        epsilon: entry.sw_two[0],
+                                                        lambda: entry.sw_three[3],
+                                                        cos_theta0: entry.sw_angle[1],
+                                                    });
                                                 }
                                             }
                                         }
@@ -877,47 +946,65 @@ impl CpuSimulation {
                             }
                         }
                     }
-                }
 
-                // SoftWall WCA boundary repulsion
-                if is_soft_wall {
-                    let extra = 0.1f32;
-                    let (vx0, fx0) = wca(pos_i.x + extra, wall_sigma, wall_epsilon);
-                    let (vx1, fx1) = wca((box_arr[0] - pos_i.x) + extra, wall_sigma, wall_epsilon);
-                    net_force.x += fx0 - fx1;
-                    pe_i += vx0 + vx1;
-
-                    let (vy0, fy0) = wca(pos_i.y + extra, wall_sigma, wall_epsilon);
-                    let (vy1, fy1) = wca((box_arr[1] - pos_i.y) + extra, wall_sigma, wall_epsilon);
-                    net_force.y += fy0 - fy1;
-                    pe_i += vy0 + vy1;
-
-                    if is_3d {
-                        let (vz0, fz0) = wca(pos_i.z + extra, wall_sigma, wall_epsilon);
-                        let (vz1, fz1) =
-                            wca((box_arr[2] - pos_i.z) + extra, wall_sigma, wall_epsilon);
-                        net_force.z += fz0 - fz1;
-                        pe_i += vz0 + vz1;
+                    // Single-pass 3-body Stillinger-Weber: evaluate each physical triplet once at apex i
+                    let n_nb = scratch.neighbors.len();
+                    for a in 0..n_nb {
+                        let na = scratch.neighbors[a];
+                        for b in (a + 1)..n_nb {
+                            let nb = scratch.neighbors[b];
+                            let (v3, f_center, f_arm_a, f_arm_b) =
+                                stillinger_weber_three_body_precomputed(
+                                    &na.pre,
+                                    &nb.pre,
+                                    na.epsilon,
+                                    na.lambda,
+                                    na.cos_theta0,
+                                );
+                            let pe_share = v3 / 3.0;
+                            net_force_i += f_center;
+                            pe_i += pe_share;
+                            scratch.forces[na.idx] += f_arm_a;
+                            scratch.pe[na.idx] += pe_share;
+                            scratch.forces[nb.idx] += f_arm_b;
+                            scratch.pe[nb.idx] += pe_share;
+                            virial_i += na.u.dot(f_arm_a) + nb.u.dot(f_arm_b);
+                        }
                     }
-                }
 
-                if !is_3d {
-                    net_force.z = 0.0;
+                    scratch.forces[i] += net_force_i;
+                    scratch.pe[i] += pe_i;
+                    scratch.virial += virial_i as f64;
+                    scratch
+                },
+            )
+            .reduce(SwThreadScratch::empty, |mut a, b| {
+                if a.forces.is_empty() {
+                    return b;
                 }
-                let f_len2 = net_force.length_squared();
-                if f_len2 > max_force * max_force {
-                    net_force *= max_force / f_len2.sqrt();
+                if b.forces.is_empty() {
+                    return a;
                 }
-                (net_force, pe_i, virial_i)
-            })
-            .collect();
+                for (fa, fb) in a.forces.iter_mut().zip(b.forces.iter()) {
+                    *fa += *fb;
+                }
+                for (pa, pb) in a.pe.iter_mut().zip(b.pe.iter()) {
+                    *pa += *pb;
+                }
+                a.virial += b.virial;
+                a
+            });
 
-        let mut total_virial = 0.0f64;
-        for (p, (f, pe, vir)) in self.particles.iter_mut().zip(results) {
+        for (p, (net_force, pe_i)) in self
+            .particles
+            .iter_mut()
+            .zip(merged.forces.into_iter().zip(merged.pe))
+        {
+            let pos_i = Vec3::new(p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]);
+            let (f, pe) = finalize_force(pos_i, net_force, pe_i);
             p.force_pot = [f.x, f.y, f.z, pe];
-            total_virial += vir as f64;
         }
-        total_virial as f32
+        merged.virial as f32
     }
 
     fn apply_reactions(&mut self, grid: &SpatialGrid) {
@@ -927,13 +1014,13 @@ impl CpuSimulation {
         let is_pbc = cfg.simulation.boundary == BoundaryMode::Periodic;
         let box_arr = cfg.simulation.size.as_array(is_3d);
 
+        // Reactions run at the end of step `step_idx` (matching GPU `uniforms.modes.z`).
+        let step_idx = self.step.saturating_sub(1) as u32;
+        let rng_seed = derive_rng_seed(self.seed);
+        let mut claimed = vec![false; n];
+
         // 1. Pair proximity reactions (atomic claim semantics via `claimed`)
         if !self.reactions_gpu.is_empty() {
-            let mut claimed = vec![false; n];
-            let mut rng = ChaCha8Rng::seed_from_u64(
-                self.seed ^ (self.step.wrapping_mul(0x9e37_79b9_7f4a_7c15)),
-            );
-
             for i in 0..n {
                 if claimed[i] {
                     continue;
@@ -954,10 +1041,11 @@ impl CpuSimulation {
                 } else {
                     0..=0
                 };
+                let mut salt = 1u32;
 
-                'rxn_search: for dx in ox.clone() {
+                'rxn_search: for dz in oz.clone() {
                     for dy in oy.clone() {
-                        for dz in oz.clone() {
+                        for dx in ox.clone() {
                             if let Some(nc) =
                                 grid.resolve_neighbor_cell(c, [dx, dy, dz], is_3d, is_pbc)
                             {
@@ -975,12 +1063,14 @@ impl CpuSimulation {
                                         p_j.pos_radius[2],
                                     );
                                     let dr = min_image_vec(pos_i, pos_j, box_arr, is_3d, is_pbc);
-                                    let r = dr.length();
+                                    let d2 = dr.length_squared();
 
                                     for rxn in &self.reactions_gpu {
                                         let forward = rxn.types[0] == ti && rxn.types[1] == tj;
                                         let swapped = rxn.types[1] == ti && rxn.types[0] == tj;
-                                        if (!forward && !swapped) || r > rxn.params[0] {
+                                        if (!forward && !swapped)
+                                            || d2 > rxn.params[0] * rxn.params[0]
+                                        {
                                             continue;
                                         }
                                         if rxn.params[2] > 0.0 {
@@ -994,7 +1084,15 @@ impl CpuSimulation {
                                                 continue;
                                             }
                                         }
-                                        if rng.gen::<f32>() <= rxn.params[1] {
+                                        salt = salt.wrapping_add(1);
+                                        let u = rand_f32(
+                                            p_i.meta[1]
+                                                ^ p_j.meta[1].wrapping_mul(1_664_525)
+                                                ^ step_idx.wrapping_mul(747_796_405)
+                                                ^ rng_seed
+                                                ^ salt,
+                                        );
+                                        if u <= rxn.params[1] {
                                             let (new_ti, new_tj) = if forward {
                                                 (rxn.types[2], rxn.types[3])
                                             } else {
@@ -1015,22 +1113,23 @@ impl CpuSimulation {
             }
         }
 
-        // 2. Spontaneous per-species `convertTo`
-        let step_num = self.step;
-        let seed_num = self.seed;
-        for i in 0..n {
+        // 2. Spontaneous per-species `convertTo` (skip particles claimed by pair reactions)
+        for (i, &is_claimed) in claimed.iter().enumerate().take(n) {
+            if is_claimed {
+                continue;
+            }
             let ti = self.particles[i].meta[0] as usize;
             if let Some(sp) = self.species_gpu.get(ti) {
                 let target = sp.convert_meta[0];
                 let chance = sp.convert_params[0];
                 if target >= 0 && chance > 0.0 {
-                    let h = hash_u64(
-                        seed_num
-                            ^ (step_num.wrapping_mul(0x243f_6a88_85a3_08d3))
-                            ^ (self.particles[i].meta[1] as u64),
+                    let u = rand_f32(
+                        self.particles[i].meta[1]
+                            ^ step_idx.wrapping_mul(2_654_435_761)
+                            ^ rng_seed
+                            ^ 0x6c07_8965,
                     );
-                    let u = ((h >> 11) as f64) * (1.0 / (1u64 << 53) as f64);
-                    if (u as f32) < chance {
+                    if u <= chance {
                         self.set_particle_species(i, target as u32);
                     }
                 }
