@@ -511,3 +511,12 @@ fn preprocessor_rejects_missing_cyclic_and_duplicate_symbols() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn reactions_shader_clamps_rxn_count_to_storage_buffer_length() {
+    let source = std::fs::read_to_string(shader_dir().join("reactions.wgsl")).unwrap();
+    assert!(
+        source.contains("min(uniforms.flags.w, arrayLength(&reactions))"),
+        "reactions.wgsl must clamp rxn_count against arrayLength(&reactions)"
+    );
+}

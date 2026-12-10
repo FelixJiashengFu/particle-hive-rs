@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use hive_core::{
     find_preset, parse_yaml_config, BoundaryMode, CpuSimulation, IntegratorMode, RuntimeOverrides,
-    ThermostatMode,
+    ThermostatMode, ValidatedConfig,
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, ColorMode, Colormap,
@@ -10,7 +10,8 @@ use hive_gpu::{
 };
 
 fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, energy_tol: f32) {
-    let cfg = parse_yaml_config(yaml).expect("valid yaml");
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).expect("valid yaml"))
+        .expect("validated yaml");
     let mut cpu = CpuSimulation::new(&cfg, seed);
     let mut gpu = GpuSimulation::new_headless(&cfg, seed).expect("GPU headless init");
 
@@ -129,6 +130,7 @@ interactions:
     for &count in &[0u32, 1, 2, 7, 31] {
         let mut cfg = parse_yaml_config(base_yaml).unwrap();
         cfg.simulation.count = count;
+        let cfg = ValidatedConfig::try_from(cfg).unwrap();
         let mut gpu = GpuSimulation::new_headless(&cfg, 42).unwrap();
         gpu.step(25);
         let snap = gpu.readback_snapshot();
@@ -191,7 +193,7 @@ interactions:
   lennardJones:
     A-A: { sigma: 1.8, epsilon: 1.0 }
 "#;
-    let cfg = parse_yaml_config(nve_yaml).unwrap();
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(nve_yaml).unwrap()).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 777).unwrap();
     let s0 = gpu.readback_stats();
     let e0 = s0.sum_ke + s0.sum_pe;
@@ -303,6 +305,7 @@ interactions:
     reflect_cfg.simulation.boundary = BoundaryMode::Reflect;
     reflect_cfg.simulation.integrator = IntegratorMode::Minimize;
     reflect_cfg.simulation.thermostat = ThermostatMode::None;
+    let reflect_cfg = ValidatedConfig::try_from(reflect_cfg).unwrap();
     let mut cpu = CpuSimulation::new(&reflect_cfg, 271);
     let mut gpu = GpuSimulation::new_headless(&reflect_cfg, 271).unwrap();
     let pe0 = gpu.readback_stats().sum_pe;
@@ -820,7 +823,7 @@ simulation:
 particles:
   A: { color: "ffffff", radius: 1.0, distribution: 1 }
 "#;
-    let cfg = parse_yaml_config(yaml).unwrap();
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 1).unwrap();
     let oid = gpu.spawn_particle(0, [19.0, 10.0, 0.0], [5.0, 0.0, 0.0]);
     assert_eq!(oid, 0);
@@ -1050,7 +1053,7 @@ interactions:
 #[test]
 fn reactions_and_metadata_uploads_work() {
     let yaml = find_preset("09_catalytic_reaction").unwrap().yaml;
-    let cfg = parse_yaml_config(yaml).unwrap();
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 17).unwrap();
     let initial_a = gpu
         .readback_snapshot()
@@ -1096,7 +1099,7 @@ fn reactions_and_metadata_uploads_work() {
 #[test]
 fn headless_render_to_png_produces_valid_non_black_image() {
     let yaml = find_preset("03_water_hexagonal_ice").unwrap().yaml;
-    let cfg = parse_yaml_config(yaml).unwrap();
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 42).unwrap();
     gpu.step(150);
 

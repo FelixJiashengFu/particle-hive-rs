@@ -5,7 +5,7 @@ use anyhow::Context;
 use hive_core::{
     try_init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu,
     ParticleGpu, ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu,
-    SimulationConfig, SpeciesGpu, ThermostatMode, MAX_PARTICLE_COUNT,
+    SimulationConfig, SpeciesGpu, ThermostatMode, ValidatedConfig, MAX_PARTICLE_COUNT,
 };
 use pollster::block_on;
 
@@ -689,8 +689,13 @@ impl GpuSimulation {
     }
 
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        let Ok(effective) = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
+        else {
+            log::warn!("Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides");
+            return;
+        };
         self.overrides = overrides.clone();
-        self.effective_config = self.base_config.apply_overrides(overrides);
+        self.effective_config = effective.into_inner();
 
         let species = self.effective_config.to_gpu_species();
         let pair_table = self.effective_config.to_gpu_pair_table();
@@ -737,7 +742,17 @@ impl GpuSimulation {
     }
 
     pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) -> anyhow::Result<()> {
-        let effective_config = config.apply_overrides(&self.overrides);
+        let effective_config =
+            match ValidatedConfig::try_new(config.apply_overrides(&self.overrides)) {
+                Ok(eff) => eff.into_inner(),
+                Err(err) => {
+                    log::warn!(
+                    "Clearing incompatible RuntimeOverrides in GpuSimulation::reload_config: {err}"
+                );
+                    self.overrides.clear();
+                    config.clone()
+                }
+            };
         let init = try_init_particles(&effective_config, seed)?;
         let species_data = effective_config.to_gpu_species();
         let pair_data = effective_config.try_to_gpu_pair_table()?;

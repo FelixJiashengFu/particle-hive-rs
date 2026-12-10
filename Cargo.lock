@@ -1707,6 +1707,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "glam",
+ "log",
  "rand",
  "rand_chacha",
  "rand_distr",

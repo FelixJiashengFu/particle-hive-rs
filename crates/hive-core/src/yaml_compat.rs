@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::ops::Deref;
 
 use anyhow::{Context, Result};
 use serde_yaml_ng::value::{Tag, TaggedValue};
@@ -6,9 +8,10 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::config::{
     normalize_ident, parse_three_body_scope, split_pair_name, AnnealStage, BondRule, ForceKind,
-    IndividualForceRule, LiveParamSpec, PairwiseForceRule, ParticleDef, ReactionDef, SimSettings,
-    SimulationConfig, SpeciesSpec, ThreeBodyForceRule, ThreeBodyScopeMatch, MAX_GRID_CELLS,
-    MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
+    IndividualForceRule, LiveParamSpec, PairwiseForceRule, ParticleDef, ReactionDef,
+    RuntimeOverrides, SimSettings, SimulationConfig, SpeciesSpec, ThreeBodyForceRule,
+    ThreeBodyScopeMatch, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME,
+    MAX_SPECIES_COUNT,
 };
 
 /// Maximum allowed YAML input size (1 MiB) to prevent memory exhaustion on untrusted configs.
@@ -25,6 +28,109 @@ pub enum ValidationLevel {
 pub struct ValidationMessage {
     pub level: ValidationLevel,
     pub message: String,
+}
+
+/// Error returned when a `SimulationConfig` fails `validate_config` with one or more `Error` diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationError {
+    messages: Vec<ValidationMessage>,
+}
+
+impl std::error::Error for ValidationError {}
+
+impl ValidationError {
+    pub fn messages(&self) -> &[ValidationMessage] {
+        &self.messages
+    }
+
+    pub fn errors(&self) -> impl Iterator<Item = &ValidationMessage> {
+        self.messages
+            .iter()
+            .filter(|m| m.level == ValidationLevel::Error)
+    }
+}
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let errs: Vec<&str> = self.errors().map(|m| m.message.as_str()).collect();
+        write!(
+            f,
+            "Configuration validation failed with {} error(s): {}",
+            errs.len(),
+            errs.join("; ")
+        )
+    }
+}
+
+/// A `SimulationConfig` guaranteed to have passed `validate_config` with zero `ValidationLevel::Error` diagnostics.
+///
+/// The only way to construct a `ValidatedConfig` is through `ValidatedConfig::try_new` (or `TryFrom<SimulationConfig>`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidatedConfig {
+    config: SimulationConfig,
+    diagnostics: Vec<ValidationMessage>,
+}
+
+impl ValidatedConfig {
+    /// Validates `config` and returns `Ok(ValidatedConfig)` if there are zero `ValidationLevel::Error` messages.
+    /// Non-blocking `Warning` and `Info` messages are preserved in `diagnostics()`.
+    pub fn try_new(config: SimulationConfig) -> std::result::Result<Self, ValidationError> {
+        let diagnostics = validate_config(&config);
+        if diagnostics
+            .iter()
+            .any(|m| m.level == ValidationLevel::Error)
+        {
+            return Err(ValidationError {
+                messages: diagnostics,
+            });
+        }
+        Ok(Self {
+            config,
+            diagnostics,
+        })
+    }
+
+    pub fn inner(&self) -> &SimulationConfig {
+        &self.config
+    }
+
+    pub fn into_inner(self) -> SimulationConfig {
+        self.config
+    }
+
+    pub fn diagnostics(&self) -> &[ValidationMessage] {
+        &self.diagnostics
+    }
+
+    /// Applies `overrides` to the inner config and re-validates the resulting configuration.
+    pub fn apply_overrides(
+        &self,
+        overrides: &RuntimeOverrides,
+    ) -> std::result::Result<Self, ValidationError> {
+        Self::try_new(self.config.apply_overrides(overrides))
+    }
+}
+
+impl TryFrom<SimulationConfig> for ValidatedConfig {
+    type Error = ValidationError;
+
+    fn try_from(config: SimulationConfig) -> std::result::Result<Self, Self::Error> {
+        Self::try_new(config)
+    }
+}
+
+impl Deref for ValidatedConfig {
+    type Target = SimulationConfig;
+
+    fn deref(&self) -> &Self::Target {
+        &self.config
+    }
+}
+
+impl AsRef<SimulationConfig> for ValidatedConfig {
+    fn as_ref(&self) -> &SimulationConfig {
+        &self.config
+    }
 }
 
 /// Escapes `;` and `=` inside unquoted `!param...` YAML tags so `serde_yaml_ng`

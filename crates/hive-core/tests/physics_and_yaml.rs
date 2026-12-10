@@ -9,7 +9,7 @@ use hive_core::potentials::{
 use hive_core::{
     builtin_presets, find_preset, parse_yaml_config, serialize_yaml_config, validate_config,
     BoundaryMode, CpuSimulation, ForceKind, IntegratorMode, RuntimeOverrides, SimulationConfig,
-    ThermostatMode, ValidationLevel,
+    ThermostatMode, ValidatedConfig, ValidationLevel,
 };
 
 fn central_fd(f: impl Fn(f32) -> f32, r: f32, h: f32) -> f32 {
@@ -222,7 +222,7 @@ interactions:
   morse:
     A-A: { De: 2.0, a: 1.5, re: 2.8 }
 "#;
-    let cfg = parse_yaml_config(yaml).unwrap();
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 42);
     // Warm up 50 steps to settle any mild initial overlaps, then check NVE drift over 400 steps
     sim.step(50);
@@ -251,6 +251,7 @@ fn stillinger_weber_3d_nve_conserves_energy() {
     cfg.simulation.size.height = 16.0;
     cfg.simulation.size.depth = 16.0;
 
+    let cfg = ValidatedConfig::try_from(cfg).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 7);
     // Warm up past any random initial close contacts before NVE drift measurement
     sim.step(100);
@@ -281,6 +282,7 @@ fn stillinger_weber_cpu_sim_forces_match_total_pe_gradient() {
     cfg.simulation.size.depth = 12.0;
 
     // Test with small NVE run at dt = 0.0005: total energy drift MUST be < 0.002 if F == -grad(PE)!
+    let cfg = ValidatedConfig::try_from(cfg).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 19);
     sim.step(100);
     let s0 = sim.stats();
@@ -597,7 +599,8 @@ fn small_particle_counts_and_grid_cap_never_panic_or_nan() {
                 cfg.simulation.count = count;
                 cfg.simulation.three_dimensions = is_3d;
                 cfg.simulation.boundary = boundary;
-                let mut sim = CpuSimulation::new(&cfg, 123);
+                let validated = ValidatedConfig::try_from(cfg.clone()).unwrap();
+                let mut sim = CpuSimulation::new(&validated, 123);
                 sim.step(30);
                 let snap = sim.snapshot();
                 assert_eq!(snap.len(), count as usize);
@@ -628,6 +631,7 @@ fn catalytic_reaction_and_langevin_work() {
     cfg.simulation.size.width = 40.0;
     cfg.simulation.size.height = 40.0;
     cfg.simulation.conversion_rate = 2;
+    let cfg = ValidatedConfig::try_from(cfg).unwrap();
     let mut sim = CpuSimulation::new(&cfg, 99);
     sim.step(120);
     let snap = sim.snapshot();
@@ -645,6 +649,7 @@ fn catalytic_reaction_and_langevin_work() {
     lcfg.simulation.thermostat = ThermostatMode::Langevin;
     lcfg.simulation.target_velocity = 3.0;
     lcfg.simulation.langevin_gamma = 2.0;
+    let lcfg = ValidatedConfig::try_from(lcfg).unwrap();
     let mut lsim = CpuSimulation::new(&lcfg, 55);
     lsim.step(400);
     let st = lsim.stats();
@@ -678,7 +683,7 @@ interactions:
   magnetic_field:
     ion: { bx: 0.0, by: 0.0, bz: 2.0 }
 "#;
-    let mag_cfg = parse_yaml_config(mag_yaml).unwrap();
+    let mag_cfg = ValidatedConfig::try_from(parse_yaml_config(mag_yaml).unwrap()).unwrap();
     let mut mag_sim = CpuSimulation::new(&mag_cfg, 11);
     let ke0 = mag_sim.stats().sum_ke;
     mag_sim.step(200);
@@ -714,7 +719,7 @@ interactions:
   harmonic_trap:
     q: { cx: 20.0, cy: 20.0, k: 1.5 }
 "#;
-    let ext_cfg = parse_yaml_config(ext_yaml).unwrap();
+    let ext_cfg = ValidatedConfig::try_from(parse_yaml_config(ext_yaml).unwrap()).unwrap();
     let mut ext_sim = CpuSimulation::new(&ext_cfg, 3);
     ext_sim.step(20);
     let snap = ext_sim.snapshot();
@@ -729,7 +734,8 @@ interactions:
     min_cfg.simulation.integrator = IntegratorMode::Minimize;
     min_cfg.simulation.size.width = 40.0;
     min_cfg.simulation.size.height = 40.0;
-    let mut min_sim = CpuSimulation::new(&min_cfg, 8);
+    let validated_min_cfg = ValidatedConfig::try_from(min_cfg.clone()).unwrap();
+    let mut min_sim = CpuSimulation::new(&validated_min_cfg, 8);
     let pe0 = min_sim.stats().sum_pe;
     min_sim.step(80);
     let pe1 = min_sim.stats().sum_pe;
@@ -747,6 +753,7 @@ interactions:
     nh_cfg.simulation.integrator = IntegratorMode::VelocityVerlet;
     nh_cfg.simulation.thermostat = ThermostatMode::NoseHoover;
     nh_cfg.simulation.target_velocity = 2.5;
+    let nh_cfg = ValidatedConfig::try_from(nh_cfg).unwrap();
     let mut nh_sim = CpuSimulation::new(&nh_cfg, 12);
     nh_sim.step(300);
     let nh_v2 = nh_sim.stats().sum_v2 / 80.0;
@@ -756,6 +763,7 @@ interactions:
     for p in &builtin_presets()[..9] {
         let mut c = parse_yaml_config(p.yaml).unwrap();
         c.simulation.count = c.simulation.count.min(120);
+        let c = ValidatedConfig::try_from(c).unwrap();
         let mut s = CpuSimulation::new(&c, 1);
         s.step(10);
         let st = s.stats();
@@ -1856,7 +1864,8 @@ particles:
         "cells {cells:?} (product {exact_cells}) exceeded MAX_GRID_CELLS"
     );
 
-    let mut sim = CpuSimulation::new(&cfg, 1);
+    let validated_cfg = ValidatedConfig::try_from(cfg.clone()).unwrap();
+    let mut sim = CpuSimulation::new(&validated_cfg, 1);
     sim.step(1);
 
     // Also verify 1e20 and f32::MAX (isotropic and anisotropic) 3D boxes.
@@ -1890,7 +1899,8 @@ particles:
             "cells {ecells:?} (product {prod}) exceeded MAX_GRID_CELLS for dims {dims:?}"
         );
 
-        let mut esim = CpuSimulation::new(&extreme, 1);
+        let validated_extreme = ValidatedConfig::try_from(extreme).unwrap();
+        let mut esim = CpuSimulation::new(&validated_extreme, 1);
         esim.step(1);
     }
 }

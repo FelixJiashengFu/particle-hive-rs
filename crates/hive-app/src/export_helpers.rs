@@ -220,11 +220,14 @@ pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()>
 mod tests {
     use super::*;
     use hive_analytics::ThermoPoint;
-    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation};
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, ValidatedConfig};
 
     #[test]
     fn summary_json_contains_expected_sections() {
-        let cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        let cfg = ValidatedConfig::try_from(
+            parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset"),
+        )
+        .expect("valid preset");
         let sim = CpuSimulation::new(&cfg, 42);
         let snap = sim.snapshot();
         let history = ThermoHistory::new(64);
@@ -268,7 +271,10 @@ mod tests {
 
     #[test]
     fn summary_json_applies_custom_window_fractions() {
-        let cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        let cfg = ValidatedConfig::try_from(
+            parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset"),
+        )
+        .expect("valid preset");
         let sim = CpuSimulation::new(&cfg, 42);
         let snap = sim.snapshot();
 
@@ -338,7 +344,10 @@ mod tests {
 
     #[test]
     fn summary_json_sanitizes_non_finite_and_out_of_range_window_fractions() {
-        let cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        let cfg = ValidatedConfig::try_from(
+            parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset"),
+        )
+        .expect("valid preset");
         let sim = CpuSimulation::new(&cfg, 42);
         let snap = sim.snapshot();
         let history = ThermoHistory::new(64);

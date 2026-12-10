@@ -12,6 +12,19 @@ use super::schema::{ForceKind, SimulationConfig};
 use super::MAX_SPECIES_COUNT;
 
 impl SimulationConfig {
+    /// Counts reactions whose reactant and product species all resolve, matching `to_gpu_reactions().len()`.
+    pub fn gpu_reaction_count(&self) -> usize {
+        self.reactions
+            .iter()
+            .filter(|r| {
+                self.species_index(&r.reactants[0]).is_some()
+                    && self.species_index(&r.reactants[1]).is_some()
+                    && self.species_index(&r.products[0]).is_some()
+                    && self.species_index(&r.products[1]).is_some()
+            })
+            .count()
+    }
+
     pub fn to_gpu_uniforms(&self, step_index: u64, rng_seed: u32) -> SimUniformsGpu {
         let (grid_size, cells) = self.effective_grid();
         let total_cells = cells[0].saturating_mul(cells[1]).saturating_mul(cells[2]);
@@ -37,7 +50,7 @@ impl SimulationConfig {
                 0, // brush_mode
                 u32::from(self.has_stillinger_weber()),
                 u32::from(self.requires_local_count()),
-                self.reactions.len() as u32,
+                self.gpu_reaction_count() as u32,
             ],
             box_size: [box_arr[0], box_arr[1], box_arr[2], grid_size],
             step_params: [

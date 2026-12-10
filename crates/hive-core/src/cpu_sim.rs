@@ -15,6 +15,7 @@ use crate::potentials::{
     SOFT_WALL_CLAMP_EPS,
 };
 use crate::state::ParticleSnapshot;
+use crate::yaml_compat::ValidatedConfig;
 
 /// Spatial grid partitioning sorted particle buffers by grid cell.
 struct SpatialGrid {
@@ -283,8 +284,13 @@ impl CpuSimulation {
     }
 
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        let Ok(effective) = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
+        else {
+            log::warn!("Rejected invalid RuntimeOverrides in CpuSimulation::update_overrides");
+            return;
+        };
         self.overrides = overrides.clone();
-        self.effective_config = self.base_config.apply_overrides(overrides);
+        self.effective_config = effective.into_inner();
         self.species_gpu = self.effective_config.to_gpu_species();
         self.pair_table = self.effective_config.to_gpu_pair_table();
         self.reactions_gpu = self.effective_config.to_gpu_reactions();
@@ -292,7 +298,17 @@ impl CpuSimulation {
 
     pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) {
         self.base_config = config.clone();
-        self.effective_config = config.apply_overrides(&self.overrides);
+        self.effective_config =
+            match ValidatedConfig::try_new(config.apply_overrides(&self.overrides)) {
+                Ok(eff) => eff.into_inner(),
+                Err(err) => {
+                    log::warn!(
+                    "Clearing incompatible RuntimeOverrides in CpuSimulation::reload_config: {err}"
+                );
+                    self.overrides.clear();
+                    config.clone()
+                }
+            };
         self.seed = seed;
         let init = init_particles(&self.effective_config, seed);
         self.particles = init.particles;
