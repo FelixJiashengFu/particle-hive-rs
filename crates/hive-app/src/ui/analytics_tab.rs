@@ -2078,7 +2078,7 @@ mod tests {
             cache.push_thermo(sample_thermo_point(i, false));
         }
         let ctx = egui::Context::default();
-        let mut frame = |state: &mut StudioState, cache: &mut AnalyticsCache| {
+        let frame = |state: &mut StudioState, cache: &mut AnalyticsCache| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let _ = show_analytics_tab(ui, state, cache);
             });
