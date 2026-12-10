@@ -732,18 +732,18 @@ fn build_and_sync_export_bundle(
         include_curves,
     );
     let cache = &mut analytics.cache;
-    cache.velocity_hist = Some(bundle.velocity_hist.clone());
+    cache.set_velocity_hist(Some(bundle.velocity_hist.clone()));
     if let Some(rdf) = &bundle.rdf {
         cache.set_rdf(rdf.clone(), snap);
     }
     if let Some(density) = &bundle.density_profile {
-        cache.density = Some(density.clone());
+        cache.set_density_profile(Some(density.clone()));
     }
     if let Some(ord) = &bundle.order {
         cache.set_order(ord.clone(), snap);
     }
     if let Some(cl) = &bundle.clusters {
-        cache.clusters = Some(cl.clone());
+        cache.set_clusters(Some(cl.clone()));
     }
     cache.last_heavy_step = Some(snap.step);
     bundle

@@ -323,14 +323,14 @@ impl AnalyticsController {
                 self.cache.push_msd_sample(msd_pt);
             }
             if let Some(vh) = res.velocity_hist {
-                self.cache.velocity_hist = Some(vh);
+                self.cache.set_velocity_hist(Some(vh));
             }
             if let Some(bundle) = res.rdf {
                 self.cache
                     .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
             }
             if let Some(density) = res.density {
-                self.cache.density = density;
+                self.cache.set_density_profile(density);
             }
             let still_current = || {
                 sim.buffer_generation()
@@ -355,7 +355,7 @@ impl AnalyticsController {
                         sim.report_lock_error(state, &err);
                     }
                 }
-                self.cache.clusters = Some(clusters);
+                self.cache.set_clusters(Some(clusters));
             }
         }
 
@@ -627,10 +627,10 @@ fn populate_initial_analytics(
         stats.sum_virial,
     ));
     cache.reset_msd(snap);
-    cache.velocity_hist = Some(compute_velocity_histogram(
+    cache.set_velocity_hist(Some(compute_velocity_histogram(
         snap,
         state.analytics.velocity_bins.max(8),
-    ));
+    )));
     cache.n_particles = snap.len();
     cache.set_density(
         snap,

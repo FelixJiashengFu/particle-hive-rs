@@ -1,5 +1,5 @@
 use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
-use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoints, Points, Polygon, VLine};
+use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoint, PlotPoints, Points, Polygon, VLine};
 use hive_analytics::{
     density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
     thermo_summary, ClusterResult, DensityProfile, DiffusionFit, Ensemble, MsdPoint, MsdTracker,
@@ -57,6 +57,52 @@ type DiffusionFitKey = (u64, bool, u64);
 type ThermoField = fn(&ThermoPoint) -> f32;
 
 /// Cached analytics results displayed in the right-hand Analytics panel.
+/// Identifies one cached plot series: a static name plus an index (pair, species, ...).
+pub type PlotBufferId = (&'static str, usize);
+
+/// `egui_plot` point buffers built from analytics data and drawn with `PlotPoints::Borrowed`,
+/// so a frame whose data and options are unchanged allocates and converts nothing.
+#[derive(Default)]
+pub struct PlotBufferCache {
+    entries: std::collections::HashMap<PlotBufferId, (Option<u64>, Vec<PlotPoint>)>,
+    #[cfg(test)]
+    rebuilds: usize,
+}
+
+impl PlotBufferCache {
+    /// Hashes the generation and options a buffer depends on into its cache key.
+    pub fn key(parts: impl std::hash::Hash) -> u64 {
+        use std::hash::Hasher;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        parts.hash(&mut h);
+        h.finish()
+    }
+
+    /// Rebuilds the buffer for `id` only when `key` changed since it was last built.
+    pub fn ensure(&mut self, id: PlotBufferId, key: u64, build: impl FnOnce(&mut Vec<PlotPoint>)) {
+        let entry = self.entries.entry(id).or_insert((None, Vec::new()));
+        if entry.0 != Some(key) {
+            entry.1.clear();
+            build(&mut entry.1);
+            entry.0 = Some(key);
+            #[cfg(test)]
+            {
+                self.rebuilds += 1;
+            }
+        }
+    }
+
+    /// The buffer last built for `id` (empty if never built).
+    pub fn get(&self, id: PlotBufferId) -> &[PlotPoint] {
+        self.entries.get(&id).map_or(&[], |(_, pts)| pts.as_slice())
+    }
+
+    #[cfg(test)]
+    pub fn rebuild_count(&self) -> usize {
+        self.rebuilds
+    }
+}
+
 pub struct AnalyticsCache {
     pub thermo_history: ThermoHistory,
     pub velocity_hist: Option<VelocityHistogram>,
@@ -84,6 +130,12 @@ pub struct AnalyticsCache {
     pub thermo_gen: u64,
     pub msd_gen: u64,
     pub order_gen: u64,
+    pub velocity_gen: u64,
+    pub rdf_gen: u64,
+    pub density_gen: u64,
+    pub cluster_gen: u64,
+    /// Plot point buffers derived from the series above, rebuilt only when their key changes.
+    pub plot_buffers: PlotBufferCache,
     cached_robust_range: Option<(RobustRangeKey, Option<(f64, f64)>)>,
     cached_thermo_summary: Option<(ThermoSummaryKey, Option<ThermoSummary>)>,
     cached_diffusion_fit: Option<(DiffusionFitKey, Option<DiffusionFit>)>,
@@ -116,6 +168,11 @@ impl AnalyticsCache {
             thermo_gen: 0,
             msd_gen: 0,
             order_gen: 0,
+            velocity_gen: 0,
+            rdf_gen: 0,
+            density_gen: 0,
+            cluster_gen: 0,
+            plot_buffers: PlotBufferCache::default(),
             cached_robust_range: None,
             cached_thermo_summary: None,
             cached_diffusion_fit: None,
@@ -309,6 +366,25 @@ impl AnalyticsCache {
         self.shells = shells;
         self.structure = structure;
         self.rdf = Some(rdf);
+        self.rdf_gen = self.rdf_gen.wrapping_add(1);
+    }
+
+    /// Replaces the speed histogram (and invalidates its plot buffers).
+    pub fn set_velocity_hist(&mut self, hist: Option<VelocityHistogram>) {
+        self.velocity_hist = hist;
+        self.velocity_gen = self.velocity_gen.wrapping_add(1);
+    }
+
+    /// Replaces the density profile (and invalidates its plot buffers).
+    pub fn set_density_profile(&mut self, density: Option<DensityProfile>) {
+        self.density = density;
+        self.density_gen = self.density_gen.wrapping_add(1);
+    }
+
+    /// Replaces the DBSCAN clusters (and invalidates derived views).
+    pub fn set_clusters(&mut self, clusters: Option<ClusterResult>) {
+        self.clusters = clusters;
+        self.cluster_gen = self.cluster_gen.wrapping_add(1);
     }
 
     /// Returns the RDF first-shell minimum radius for order-parameter neighbor cutoff, if available.
@@ -320,7 +396,7 @@ impl AnalyticsCache {
     }
 
     pub fn set_density(&mut self, snapshot: &ParticleSnapshot, axis: usize, bins: usize) {
-        self.density = density_profile(snapshot, axis, bins);
+        self.set_density_profile(density_profile(snapshot, axis, bins));
     }
 
     /// Relative drift of the total energy since the reference sample, if there is one and the
@@ -352,6 +428,10 @@ impl AnalyticsCache {
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.msd_gen = self.msd_gen.wrapping_add(1);
         self.order_gen = self.order_gen.wrapping_add(1);
+        self.velocity_gen = self.velocity_gen.wrapping_add(1);
+        self.rdf_gen = self.rdf_gen.wrapping_add(1);
+        self.density_gen = self.density_gen.wrapping_add(1);
+        self.cluster_gen = self.cluster_gen.wrapping_add(1);
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
         self.cached_diffusion_fit = None;
@@ -721,6 +801,21 @@ fn thermo_section(
             |p| p.pressure,
         ),
     ];
+    // Point buffers are rebuilt only when the thermo history changes (not every frame).
+    let thermo_key = PlotBufferCache::key(cache.thermo_gen);
+    for (idx, (enabled, _, _, extract)) in lines.iter().enumerate() {
+        if *enabled {
+            cache
+                .plot_buffers
+                .ensure(("thermo", idx), thermo_key, |buf| {
+                    buf.extend(
+                        pts.iter()
+                            .map(|p| PlotPoint::new(p.time, extract(p) as f64)),
+                    );
+                });
+        }
+    }
+    let buffers = &cache.plot_buffers;
     Plot::new("thermo_plot")
         .height(150.0)
         .legend(Legend::default())
@@ -728,11 +823,10 @@ fn thermo_section(
             if let Some((lo, hi)) = robust {
                 plot_ui.set_plot_bounds_y(lo..=hi);
             }
-            for (enabled, label, color, extract) in lines {
+            for (idx, (enabled, label, color, _)) in lines.into_iter().enumerate() {
                 if enabled {
-                    let series: Vec<[f64; 2]> =
-                        pts.iter().map(|p| [p.time, extract(p) as f64]).collect();
-                    plot_ui.line(Line::new(label, PlotPoints::new(series)).color(color));
+                    let series = PlotPoints::Borrowed(buffers.get(("thermo", idx)));
+                    plot_ui.line(Line::new(label, series).color(color));
                 }
             }
         });
@@ -872,7 +966,7 @@ fn velocity_section(
 fn rdf_section(
     ui: &mut Ui,
     state: &mut StudioState,
-    cache: &AnalyticsCache,
+    cache: &mut AnalyticsCache,
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
@@ -951,7 +1045,31 @@ fn rdf_section(
             ));
     }
     if let Some(rdf) = &cache.rdf {
+        let key = PlotBufferCache::key(cache.rdf_gen);
+        cache.plot_buffers.ensure(("rdf_total", 0), key, |buf| {
+            buf.extend(
+                rdf.r_bins
+                    .iter()
+                    .zip(&rdf.total_gr)
+                    .map(|(&r, &g)| PlotPoint::new(r as f64, g as f64)),
+            );
+        });
+        if state.analytics.rdf_show_pairs {
+            for (idx, (_, vals)) in rdf.pair_gr.iter().enumerate() {
+                cache.plot_buffers.ensure(("rdf_pair", idx), key, |buf| {
+                    buf.extend(
+                        rdf.r_bins
+                            .iter()
+                            .zip(vals)
+                            .map(|(&r, &g)| PlotPoint::new(r as f64, g as f64)),
+                    );
+                });
+            }
+        }
+    }
+    if let Some(rdf) = &cache.rdf {
         let shells = cache.shells;
+        let buffers = &cache.plot_buffers;
         Plot::new("rdf_plot")
             .height(145.0)
             .legend(Legend::default())
@@ -968,30 +1086,19 @@ fn rdf_section(
                         );
                     }
                 }
-                let total: Vec<[f64; 2]> = rdf
-                    .r_bins
-                    .iter()
-                    .zip(rdf.total_gr.iter())
-                    .map(|(&r, &g)| [r as f64, g as f64])
-                    .collect();
                 plot_ui.line(
                     Line::new(
                         lang.tr("总径向分布 g(r)", "Total g(r)"),
-                        PlotPoints::new(total),
+                        PlotPoints::Borrowed(buffers.get(("rdf_total", 0))),
                     )
                     .color(strong())
                     .width(2.0),
                 );
                 if state.analytics.rdf_show_pairs {
-                    for (idx, (pair_name, vals)) in rdf.pair_gr.iter().enumerate() {
-                        let pts: Vec<[f64; 2]> = rdf
-                            .r_bins
-                            .iter()
-                            .zip(vals.iter())
-                            .map(|(&r, &g)| [r as f64, g as f64])
-                            .collect();
+                    for (idx, (pair_name, _)) in rdf.pair_gr.iter().enumerate() {
                         let col = PAIR_PALETTE[idx % PAIR_PALETTE.len()];
-                        plot_ui.line(Line::new(pair_name, PlotPoints::new(pts)).color(col));
+                        let pts = PlotPoints::Borrowed(buffers.get(("rdf_pair", idx)));
+                        plot_ui.line(Line::new(pair_name, pts).color(col));
                     }
                 }
             });
@@ -1957,6 +2064,46 @@ mod tests {
         assert_eq!(format_pm(-18000.0, 30.0), "-18000 ± 30");
         assert!(format_pm(3.0e7, 1.0e4).contains('e'));
         assert_eq!(format_pm(f64::NAN, 1.0), "—");
+    }
+
+    #[test]
+    fn plot_buffers_rebuild_only_when_their_data_changes() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = crate::app_state::RightTab::Analytics;
+        let mut cache = AnalyticsCache::new();
+        for i in 0..64 {
+            cache.push_thermo(sample_thermo_point(i, false));
+        }
+        let ctx = egui::Context::default();
+        let mut frame = |state: &mut StudioState, cache: &mut AnalyticsCache| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let _ = show_analytics_tab(ui, state, cache);
+            });
+            out.textures_delta.clear();
+        };
+
+        frame(&mut state, &mut cache);
+        let after_first = cache.plot_buffers.rebuild_count();
+        assert!(after_first > 0, "the first frame builds the thermo buffers");
+        let ke = cache.plot_buffers.get(("thermo", 0));
+        assert_eq!(ke.len(), 64);
+        assert_eq!(ke[3].x, sample_thermo_point(3, false).time);
+        assert_eq!(ke[3].y, sample_thermo_point(3, false).kinetic_energy as f64);
+
+        frame(&mut state, &mut cache);
+        assert_eq!(
+            cache.plot_buffers.rebuild_count(),
+            after_first,
+            "an unchanged frame rebuilds nothing"
+        );
+
+        cache.push_thermo(sample_thermo_point(64, false));
+        frame(&mut state, &mut cache);
+        assert!(cache.plot_buffers.rebuild_count() > after_first);
+        assert_eq!(cache.plot_buffers.get(("thermo", 0)).len(), 65);
     }
 
     fn sample_thermo_point(i: usize, spike: bool) -> ThermoPoint {
