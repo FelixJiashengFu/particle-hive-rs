@@ -21,6 +21,7 @@ pub enum Icon {
     Play,
     Pause,
     Step,
+    StepBack,
     Reset,
     Record,
     Stop,
@@ -36,6 +37,12 @@ pub enum Icon {
     Appearance,
     /// A window split into panels.
     Layout,
+    /// Four-way directional arrows for single-click camera navigation.
+    Navigate,
+    /// Left chevron for previous item.
+    ChevronLeft,
+    /// Right chevron for next item.
+    ChevronRight,
 }
 
 impl Icon {
@@ -194,6 +201,17 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 Rect::from_center_size(c + Vec2::new(r * 0.62, 0.0), Vec2::new(r * 0.3, r * 1.4));
             p.rect_filled(bar, 1.5, color);
         }
+        Icon::StepBack => {
+            let bar =
+                Rect::from_center_size(c + Vec2::new(-r * 0.62, 0.0), Vec2::new(r * 0.3, r * 1.4));
+            p.rect_filled(bar, 1.5, color);
+            let pts = vec![
+                c + Vec2::new(r * 0.75, -r * 0.7),
+                c + Vec2::new(-r * 0.35, 0.0),
+                c + Vec2::new(r * 0.75, r * 0.7),
+            ];
+            p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
         Icon::Reset | Icon::AutoRotate => {
             let a0 = -PI * 0.85;
             let a1 = PI * 0.75;
@@ -282,6 +300,45 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             let y = b.top() + b.height() * 0.62;
             p.line_segment([Pos2::new(x, y), Pos2::new(b.right(), y)], stroke);
         }
+        Icon::Navigate => {
+            let arm = r * 0.85;
+            p.line_segment([c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
+            p.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm)], stroke);
+            for dir in [
+                Vec2::new(1.0, 0.0),
+                Vec2::new(-1.0, 0.0),
+                Vec2::new(0.0, 1.0),
+                Vec2::new(0.0, -1.0),
+            ] {
+                arrow_head(p, c + dir * arm, dir, r * 0.3, stroke);
+            }
+        }
+        Icon::ChevronLeft => {
+            let dx = r * 0.35;
+            let dy = r * 0.62;
+            polyline(
+                p,
+                vec![
+                    c + Vec2::new(dx, -dy),
+                    c + Vec2::new(-dx, 0.0),
+                    c + Vec2::new(dx, dy),
+                ],
+                stroke,
+            );
+        }
+        Icon::ChevronRight => {
+            let dx = r * 0.35;
+            let dy = r * 0.62;
+            polyline(
+                p,
+                vec![
+                    c + Vec2::new(-dx, -dy),
+                    c + Vec2::new(dx, 0.0),
+                    c + Vec2::new(-dx, dy),
+                ],
+                stroke,
+            );
+        }
     }
 }
 
@@ -320,6 +377,9 @@ mod tests {
                 Icon::Close,
                 Icon::Appearance,
                 Icon::Layout,
+                Icon::Navigate,
+                Icon::ChevronLeft,
+                Icon::ChevronRight,
             ] {
                 paint(&painter, icon, rect, Color32::WHITE);
             }
