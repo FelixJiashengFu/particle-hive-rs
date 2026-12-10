@@ -1,0 +1,35 @@
+name: "Ion trapping at mobile binding sites"
+description: "Measure how short-range binding to slow, mobile sites changes the contact fraction and finite-lag displacement of Li-like tracers in two dimensions. All quantities use reduced units."
+simulation:
+  count: 96
+  minGridSize: 9.0
+  dT: 0.01
+  initTemperature: 1.0
+  maxVelocity: 15.0
+  maxForce: 500.0
+  threeDimensions: false
+  passesPerFrame: 30
+  boundary: periodic
+  integrator: langevin
+  thermostat: none
+  targetVelocity: 2.0
+  langevinGamma: 1.0
+  size: {width: 50, height: 50, depth: 1}
+
+particles:
+  Li:   {color: "36d9cb", radius: 0.65, mass: 1.0,  distribution: 1}
+  Site: {color: "ed9250", radius: 1.05, mass: 49.0, distribution: 3}
+
+interactions:
+  wca:
+    Li-Li:     {sigma: 1.3, epsilon: 1.0}
+    Li-Site:   {sigma: 1.7, epsilon: 1.0}
+    Site-Site: {sigma: 2.6, epsilon: 1.0}
+  morse:
+    Li-Site:
+      De: !param;min=0;max=8 4
+      a: 2.0
+      re: 2.0
+
+bond_rules:
+  - {pair: "Li-Site", cutoff: 2.6, style: solid, color: "#e1c58f", radius: 0.08}

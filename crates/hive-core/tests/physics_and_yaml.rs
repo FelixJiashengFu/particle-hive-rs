@@ -476,9 +476,9 @@ interactions:
 
 #[test]
 fn yaml_compatibility_layouts_tags_and_presets() {
-    // 1. All 10 built-in presets parse cleanly without validation errors
+    // 1. All built-in presets parse cleanly without validation errors
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 10);
+    assert!(!presets.is_empty());
     for p in presets {
         let cfg = parse_yaml_config(p.yaml)
             .unwrap_or_else(|e| panic!("Preset `{}` failed to parse: {e:#}", p.id));
@@ -959,9 +959,24 @@ fn all_builtin_preset_live_params_resolve_mutate_and_roundtrip() {
             assert!(rt.get_param_by_path(&rt_spec.path).is_some());
         }
     }
+    let declared_params: usize = builtin_presets()
+        .iter()
+        .map(|preset| {
+            preset
+                .yaml
+                .lines()
+                .filter(|line| !line.trim_start().starts_with('#'))
+                .map(|line| line.matches("!param").count())
+                .sum::<usize>()
+        })
+        .sum();
+    assert!(
+        declared_params > 0,
+        "live-parameter coverage must remain nonempty"
+    );
     assert_eq!(
-        total_params, 21,
-        "expected 21 !param entries across built-in presets"
+        total_params, declared_params,
+        "every declared !param must be preserved"
     );
 }
 

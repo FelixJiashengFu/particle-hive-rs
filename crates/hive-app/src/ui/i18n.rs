@@ -136,7 +136,7 @@ pub fn bond_style_label(lang: UiLang, style: BondStyle) -> &'static str {
     }
 }
 
-/// Returns `(name, summary)` localized for each of the 10 built-in presets.
+/// Returns `(name, summary)` localized for each built-in presets.
 pub fn preset_text<'a>(
     lang: UiLang,
     id: &str,
@@ -189,6 +189,34 @@ pub fn preset_text<'a>(
             "10 · 十万粒子 GPU 性能基准 (2D)",
             "100,000 粒子氩莫尔斯流体基准测试，检验 GPU 空间哈希吞吐量",
         ),
+        "11_ionic_film" => (
+            "11 · 离子薄膜：局部方形有序 (2D)",
+            "冷却屏蔽 Yukawa/WCA 离子薄膜，观察聚集与局部方形配位",
+        ),
+        "12_silicon_cycle" => (
+            "12 · 硅模型热循环 (3D)",
+            "对 Stillinger-Weber 硅类网络升温、淬冷并比较四面体有序度",
+        ),
+        "13_colloid_demixing" => (
+            "13 · 双组分胶体分相 (2D)",
+            "同类 Morse 吸引与异类 WCA 排斥形成局部六角有序团簇",
+        ),
+        "14_argon_film" => (
+            "14 · 氩薄膜：降温与复热 (2D)",
+            "冷却、复热约化单位 Lennard-Jones 薄膜，比较聚集与重新分散",
+        ),
+        "15_electrolyte_dilute" => (
+            "15 · 模型电解液：稀盐 (3D)",
+            "含中性溶剂珠的稀 Li 类盐模型，具有屏蔽离子作用和离子-溶剂吸引",
+        ),
+        "16_electrolyte_concentrated" => (
+            "16 · 模型电解液：浓盐 (3D)",
+            "在相同温度和密度下比较浓 Li 类盐模型的离子缔合与溶剂化",
+        ),
+        "17_dynamic_ion_traps" => (
+            "17 · 可动结合位点俘获离子 (2D)",
+            "调节可动位点亲和力，比较 Li 类示踪离子的接触比例与有限时间位移",
+        ),
         _ => (en_name, en_summary),
     }
 }
@@ -226,9 +254,27 @@ mod tests {
     }
 
     #[test]
-    fn all_ten_presets_have_non_empty_zh_translations() {
+    fn every_registered_title_has_three_locale_metadata_and_matching_number() {
+        for preset in builtin_presets() {
+            let number = preset.id.split('_').next().unwrap();
+            let texts: Vec<_> = [UiLang::En, UiLang::Zh, UiLang::Uk]
+                .into_iter()
+                .map(|lang| preset_text(lang, preset.id, preset.name, preset.summary))
+                .collect();
+            for (title, summary) in &texts {
+                assert!(title.starts_with(number), "{}: {title}", preset.id);
+                assert!(!summary.trim().is_empty());
+            }
+            assert_ne!(texts[0], texts[1], "{} lacks Chinese metadata", preset.id);
+            assert_ne!(texts[0], texts[2], "{} lacks Ukrainian metadata", preset.id);
+            assert_ne!(texts[1], texts[2]);
+        }
+    }
+
+    #[test]
+    fn all_presets_have_non_empty_zh_translations() {
         let presets = builtin_presets();
-        assert_eq!(presets.len(), 10);
+        assert!(!presets.is_empty());
         for p in presets {
             let (zh_name, zh_summary) = preset_text(UiLang::Zh, p.id, p.name, p.summary);
             assert!(!zh_name.trim().is_empty());

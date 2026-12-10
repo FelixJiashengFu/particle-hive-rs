@@ -1,0 +1,36 @@
+name: "Cooling a two-dimensional ionic film"
+description: "Equal positive and negative populations interact through WCA cores and screened Coulomb potentials in a periodic 2D box. Model units."
+simulation:
+  count: 288
+  minGridSize: 10.5
+  dT: 0.009
+  conversionRate: 100
+  initTemperature: 18
+  maxVelocity: 30
+  maxForce: 1200
+  targetVelocity: 20
+  targetVelocityStrength: 5
+  threeDimensions: false
+  passesPerFrame: 40
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  size: {width: 90, height: 62, depth: 1}
+particles:
+  Na: {color: "a855f7", radius: 0.82, distribution: 1, charge: 1, mass: 1}
+  Cl: {color: "22c55e", radius: 0.97, distribution: 1, charge: -1, mass: 1.5}
+interactions:
+  wca:
+    Na-Na: {sigma: 1.8, epsilon: 1.5}
+    Cl-Cl: {sigma: 2.2, epsilon: 1.5}
+    Na-Cl: {sigma: 2.0, epsilon: 1.5}
+  yukawa:
+    Na-Cl: {strength: -65, kappa: 0.22, cutoff: 10}
+    Na-Na: {strength: 65, kappa: 0.22, cutoff: 10}
+    Cl-Cl: {strength: 65, kappa: 0.22, cutoff: 10}
+bond_rules:
+  - {pair: "Na-Cl", cutoff: 2.7, style: glow, color: "#c5bcff", radius: 0.105}
+annealing:
+  - {name: "Hot mixing", duration_steps: 600, start_target_v2: 20, end_target_v2: 20, strength: 5}
+  - {name: "Cooling", duration_steps: 2800, start_target_v2: 20, end_target_v2: 0.18, strength: 5}
+  - {name: "Low-temperature hold", duration_steps: 46600, start_target_v2: 0.18, end_target_v2: 0.18, strength: 5}

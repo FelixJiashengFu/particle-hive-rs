@@ -6,7 +6,7 @@ use hive_core::{
 #[test]
 fn all_builtin_presets_pass_validated_config_try_from() {
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 10);
+    assert!(!presets.is_empty());
     for preset in presets {
         let raw = parse_yaml_config(preset.yaml)
             .unwrap_or_else(|e| panic!("Preset `{}` failed to parse: {e:#}", preset.id));

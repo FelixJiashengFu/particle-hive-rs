@@ -1,0 +1,42 @@
+name: "Stillinger–Weber silicon | thermal cycle"
+description: "Seeded 3D silicon-like network, heated to a disordered fluid and rapidly quenched."
+simulation:
+  count: 512
+  minGridSize: 4.5
+  dT: 0.003
+  conversionRate: 0
+  maxVelocity: 15.0
+  maxForce: 15000.0
+  targetVelocity: 0.12
+  targetVelocityStrength: 3.0
+  threeDimensions: true
+  passesPerFrame: 40
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  initTemperature: 0.6
+  size: { width: 22.0, height: 22.0, depth: 22.0 }
+particles:
+  Si: { color: "ffc16e", radius: 0.58, mass: 1.0, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+annealing:
+  - { name: "Assemble", duration_steps: 800, start_target_v2: 1.8, end_target_v2: 0.30, strength: 3.0 }
+  - { name: "Low-temperature network", duration_steps: 1200, start_target_v2: 0.30, end_target_v2: 0.30, strength: 3.0 }
+  - { name: "Heat", duration_steps: 600, start_target_v2: 0.30, end_target_v2: 6.0, strength: 3.0 }
+  - { name: "Hot fluid", duration_steps: 1400, start_target_v2: 6.0, end_target_v2: 6.0, strength: 3.0 }
+  - { name: "Rapid quench", duration_steps: 100, start_target_v2: 6.0, end_target_v2: 0.12, strength: 8.0 }
+  - { name: "Relax after quench", duration_steps: 1900, start_target_v2: 0.12, end_target_v2: 0.12, strength: 3.0 }
+bond_rules:
+  - { pair: "Si-Si", cutoff: 2.80, style: solid, color: "#ffbf70", radius: 0.095 }
