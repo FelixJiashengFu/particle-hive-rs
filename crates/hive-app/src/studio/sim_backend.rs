@@ -95,6 +95,30 @@ pub type GpuSimHandle = SimMutex<GpuSimulation>;
 /// rejected (allocation or limit guard); the previous simulation is then left running.
 pub type ReloadResult = anyhow::Result<(ParticleSnapshot, GpuStatsOut)>;
 
+/// A synchronous GPU readback: fails (logged) when the buffer cannot be mapped, e.g. after the
+/// device was lost. Callers keep their last cached data and report the error.
+pub type GpuReadback<T> = anyhow::Result<T>;
+
+/// Unwraps a backend readback, reporting a lock or GPU failure; `None` keeps cached data.
+pub fn readback_or_report<T>(
+    state: &mut StudioState,
+    sim: &dyn SimulationBackend,
+    res: Result<GpuReadback<T>, SimLockError>,
+) -> Option<T> {
+    match res {
+        Ok(Ok(value)) => Some(value),
+        Ok(Err(err)) => {
+            let prefix = state.chrome.lang.tr("GPU 读回失败", "GPU readback failed");
+            state.set_status(format!("{prefix}: {err:#}"), true);
+            None
+        }
+        Err(err) => {
+            sim.report_lock_error(state, &err);
+            None
+        }
+    }
+}
+
 /// Completed non-blocking GPU readbacks polled once per frame.
 pub struct AsyncReadbacks {
     pub snapshot: Option<RawSnapshotReadback>,
@@ -112,7 +136,7 @@ pub trait SimulationBackend {
     fn step_once_with_snapshot(
         &self,
         with_local_count: bool,
-    ) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError>;
+    ) -> Result<GpuReadback<(GpuStatsOut, ParticleSnapshot)>, SimLockError>;
     /// Computes per-particle neighbour counts on demand if they are stale.
     fn ensure_local_count(&self) -> Result<(), SimLockError>;
     fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError>;
@@ -138,12 +162,12 @@ pub trait SimulationBackend {
     ) -> Result<anyhow::Result<()>, SimLockError>;
     fn upload_clusters(&self, cluster_by_orig_id: &[i32]) -> Result<(), SimLockError>;
     fn upload_order_params(&self, order_by_orig_id: &[f32]) -> Result<(), SimLockError>;
-    fn readback_snapshot(&self) -> Result<ParticleSnapshot, SimLockError>;
+    fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError>;
     /// Snapshot plus, only when `include_stats` is set, the GPU stats readback.
     fn readback_snapshot_with_stats(
         &self,
         include_stats: bool,
-    ) -> Result<(ParticleSnapshot, Option<GpuStatsOut>), SimLockError>;
+    ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError>;
     /// Bumps whenever particle buffers are reallocated or reinitialised; stale async
     /// readbacks and worker results from older generations are discarded.
     fn buffer_generation(&self) -> Result<u64, SimLockError>;
@@ -180,14 +204,14 @@ impl SimulationBackend for GpuSimHandle {
     fn step_once_with_snapshot(
         &self,
         with_local_count: bool,
-    ) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
+    ) -> Result<GpuReadback<(GpuStatsOut, ParticleSnapshot)>, SimLockError> {
         self.with_sim("step_once", |sim| {
             sim.step(1);
-            let stats = sim.readback_stats();
+            let stats = sim.readback_stats()?;
             if with_local_count {
                 sim.ensure_local_count();
             }
-            (stats, sim.readback_snapshot())
+            Ok((stats, sim.readback_snapshot()?))
         })
     }
 
@@ -212,7 +236,7 @@ impl SimulationBackend for GpuSimHandle {
         self.with_sim("reload_config", |sim| {
             sim.update_overrides(overrides);
             sim.reload_config(config, seed)?;
-            Ok((sim.readback_snapshot(), sim.readback_stats()))
+            Ok((sim.readback_snapshot()?, sim.readback_stats()?))
         })
     }
 
@@ -246,18 +270,18 @@ impl SimulationBackend for GpuSimHandle {
         })
     }
 
-    fn readback_snapshot(&self) -> Result<ParticleSnapshot, SimLockError> {
+    fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError> {
         self.with_sim("readback_snapshot", |sim| sim.readback_snapshot())
     }
 
     fn readback_snapshot_with_stats(
         &self,
         include_stats: bool,
-    ) -> Result<(ParticleSnapshot, Option<GpuStatsOut>), SimLockError> {
+    ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError> {
         self.with_sim("readback_snapshot_with_stats", |sim| {
-            let snap = sim.readback_snapshot();
-            let stats = include_stats.then(|| sim.readback_stats());
-            (snap, stats)
+            let snap = sim.readback_snapshot()?;
+            let stats = include_stats.then(|| sim.readback_stats()).transpose()?;
+            Ok((snap, stats))
         })
     }
 
@@ -322,6 +346,7 @@ pub mod mock {
         snapshot: ParticleSnapshot,
         stats: GpuStatsOut,
         poisoned: bool,
+        readback_fails: bool,
         buffer_generation: u64,
         snapshot_requests: usize,
         particle_requests: Vec<u32>,
@@ -337,6 +362,7 @@ pub mod mock {
                     snapshot,
                     stats: GpuStatsOut::default(),
                     poisoned: false,
+                    readback_fails: false,
                     buffer_generation: 0,
                     snapshot_requests: 0,
                     particle_requests: Vec::new(),
@@ -347,6 +373,12 @@ pub mod mock {
 
         pub fn with_poisoned(self, poisoned: bool) -> Self {
             self.inner.lock().unwrap().poisoned = poisoned;
+            self
+        }
+
+        /// Makes synchronous readbacks fail like a lost GPU device would.
+        pub fn with_failing_readbacks(self, fails: bool) -> Self {
+            self.inner.lock().unwrap().readback_fails = fails;
             self
         }
 
@@ -466,11 +498,10 @@ pub mod mock {
         fn step_once_with_snapshot(
             &self,
             _with_local_count: bool,
-        ) -> Result<(GpuStatsOut, ParticleSnapshot), SimLockError> {
+        ) -> Result<GpuReadback<(GpuStatsOut, ParticleSnapshot)>, SimLockError> {
             self.step(1)?;
             let stats = self.inner.lock().unwrap().stats;
-            let snap = self.readback_snapshot()?;
-            Ok((stats, snap))
+            Ok(self.readback_snapshot()?.map(|snap| (stats, snap)))
         }
 
         fn update_overrides(&self, overrides: &RuntimeOverrides) -> Result<(), SimLockError> {
@@ -571,23 +602,26 @@ pub mod mock {
             Ok(())
         }
 
-        fn readback_snapshot(&self) -> Result<ParticleSnapshot, SimLockError> {
+        fn readback_snapshot(&self) -> Result<GpuReadback<ParticleSnapshot>, SimLockError> {
             let g = self.inner.lock().unwrap();
             if g.poisoned {
                 return Err(SimLockError {
                     context: "readback_snapshot",
                 });
             }
-            Ok(g.snapshot.clone())
+            if g.readback_fails {
+                return Ok(Err(anyhow::anyhow!("mock GPU readback failure")));
+            }
+            Ok(Ok(g.snapshot.clone()))
         }
 
         fn readback_snapshot_with_stats(
             &self,
             include_stats: bool,
-        ) -> Result<(ParticleSnapshot, Option<GpuStatsOut>), SimLockError> {
+        ) -> Result<GpuReadback<(ParticleSnapshot, Option<GpuStatsOut>)>, SimLockError> {
             let snap = self.readback_snapshot()?;
             let stats = include_stats.then(|| self.inner.lock().unwrap().stats);
-            Ok((snap, stats))
+            Ok(snap.map(|snap| (snap, stats)))
         }
 
         fn buffer_generation(&self) -> Result<u64, SimLockError> {

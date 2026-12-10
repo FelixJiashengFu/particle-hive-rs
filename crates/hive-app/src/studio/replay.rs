@@ -20,7 +20,7 @@ use crate::history::{config_from_trajectory_frame, PlaybackMode};
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::input::sync_overrides_to_gpu;
-use crate::studio::sim_backend::SimulationBackend;
+use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::dock::StudioLayout;
 use crate::ui::toasts::ToastKind;
 
@@ -91,15 +91,12 @@ fn capture_live_tip(
     if analytics.history.last_step() == Some(current) {
         return true;
     }
-    match sim.readback_snapshot() {
-        Ok(tip) => {
+    match readback_or_report(state, sim, sim.readback_snapshot()) {
+        Some(tip) => {
             analytics.history.push(tip);
             true
         }
-        Err(err) => {
-            sim.report_lock_error(state, &err);
-            false
-        }
+        None => false,
     }
 }
 
@@ -356,13 +353,7 @@ pub fn trajectory_frames_for_export(
     analytics: &AnalyticsController,
 ) -> Option<Vec<ParticleSnapshot>> {
     let mut frames = analytics.history.frames_vec();
-    let tip = match sim.readback_snapshot() {
-        Ok(tip) => tip,
-        Err(err) => {
-            sim.report_lock_error(state, &err);
-            return None;
-        }
-    };
+    let tip = readback_or_report(state, sim, sim.readback_snapshot())?;
     let extends_history = frames.last().is_some_and(|last| {
         AnalyticsController::is_live(state) && tip.step > last.step && tip.len() == last.len()
     });
@@ -517,6 +508,32 @@ mod tests {
         let ctx = egui::Context::default();
         analytics.poll_if_needed(&ctx, &mut state, &sim, 12);
         assert_eq!(sim.readback_requests().0, 0);
+    }
+
+    #[test]
+    fn failed_gpu_readbacks_keep_cached_data_and_report_an_error() {
+        let (mut state, sim, mut analytics) = setup();
+        let sim = sim.with_failing_readbacks(true);
+        let cached_step = analytics.cached_snapshot.as_ref().unwrap().step;
+        let frames_before = analytics.history.len();
+
+        crate::studio::input::step_once(&mut state, &sim, &mut analytics);
+        assert_eq!(
+            analytics.cached_snapshot.as_ref().unwrap().step,
+            cached_step
+        );
+        assert_eq!(analytics.history.len(), frames_before);
+        assert!(state
+            .chrome
+            .toasts
+            .iter()
+            .any(|t| t.kind == ToastKind::Error));
+
+        // Leaving the live tip needs a tip readback: on failure nothing changes.
+        sim.step(30).unwrap();
+        step_back(&mut state, &sim, &mut analytics);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(sim.log_snapshot_uploads(), 0);
     }
 
     #[test]

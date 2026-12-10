@@ -17,7 +17,7 @@ use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::replay;
-use crate::studio::sim_backend::SimulationBackend;
+use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::dock::StudioLayout;
 use crate::ui::theme::BG_OBSIDIAN;
 use crate::ui::toasts::ToastKind;
@@ -302,30 +302,31 @@ impl IoWorker {
             DialogKind::SaveStudioScreenshot => {
                 self.request_studio_screenshot(ctx, path);
             }
-            DialogKind::ExportXyz => match sim.readback_snapshot() {
-                Ok(snap) => match save_xyz(
-                    &path,
-                    &snap,
-                    &state.sim.effective_config,
-                    analytics
-                        .cache
-                        .order
-                        .as_ref()
-                        .filter(|_| analytics.cache.order_orig_ids == snap.orig_ids),
-                    analytics.cache.clusters.as_ref(),
-                    false,
-                ) {
-                    Ok(()) => state.notify(
-                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
-                        ToastKind::Success,
-                    ),
-                    Err(e) => state.set_status(
-                        format!("{}: {e}", lang.tr("XYZ 导出失败", "XYZ export failed")),
-                        true,
-                    ),
-                },
-                Err(err) => sim.report_lock_error(state, &err),
-            },
+            DialogKind::ExportXyz => {
+                if let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) {
+                    match save_xyz(
+                        &path,
+                        &snap,
+                        &state.sim.effective_config,
+                        analytics
+                            .cache
+                            .order
+                            .as_ref()
+                            .filter(|_| analytics.cache.order_orig_ids == snap.orig_ids),
+                        analytics.cache.clusters.as_ref(),
+                        false,
+                    ) {
+                        Ok(()) => state.notify(
+                            format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                            ToastKind::Success,
+                        ),
+                        Err(e) => state.set_status(
+                            format!("{}: {e}", lang.tr("XYZ 导出失败", "XYZ export failed")),
+                            true,
+                        ),
+                    }
+                }
+            }
             DialogKind::ExportTrajectoryXyz => {
                 let Some(frames) = replay::trajectory_frames_for_export(state, sim, analytics)
                 else {
@@ -364,8 +365,10 @@ impl IoWorker {
                     ),
                 }
             }
-            DialogKind::ExportJson => match sim.readback_snapshot_with_stats(true) {
-                Ok((snap, stats)) => {
+            DialogKind::ExportJson => {
+                if let Some((snap, stats)) =
+                    readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
+                {
                     if let Some(stats) = stats {
                         analytics.last_stats = stats;
                     }
@@ -381,10 +384,11 @@ impl IoWorker {
                         ),
                     }
                 }
-                Err(err) => sim.report_lock_error(state, &err),
-            },
-            DialogKind::ExportBundle => match sim.readback_snapshot_with_stats(true) {
-                Ok((snap, stats)) => {
+            }
+            DialogKind::ExportBundle => {
+                if let Some((snap, stats)) =
+                    readback_or_report(state, sim, sim.readback_snapshot_with_stats(true))
+                {
                     if let Some(stats) = stats {
                         analytics.last_stats = stats;
                     }
@@ -406,8 +410,7 @@ impl IoWorker {
                         ),
                     }
                 }
-                Err(err) => sim.report_lock_error(state, &err),
-            },
+            }
             DialogKind::ExportClustersCsv => {
                 let Some(cl) = &analytics.cache.clusters else {
                     return;

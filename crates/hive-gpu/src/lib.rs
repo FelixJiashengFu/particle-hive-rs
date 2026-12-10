@@ -18,7 +18,7 @@ pub use glass::{
 pub use readback::{
     build_particle_snapshot, InspectedParticle, RawSnapshotReadback, READBACK_RING_SLOTS,
 };
-pub use renderer::SceneRenderer;
+pub use renderer::{OffscreenRenderContext, SceneRenderer};
 pub use types::{
     BackdropPattern, BackdropStyle, BrushMode, BrushPreview, BrushState, ColorMode, Colormap,
     GpuStatsOut, PlotBrushMode, ScalarFilterMode, SceneBackground, VisualOptions,

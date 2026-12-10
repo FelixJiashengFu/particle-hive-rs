@@ -271,11 +271,11 @@ fn execute_sweep_job(
         }
         BackendChoice::Gpu => {
             let mut sim = GpuSimulation::new_headless(&cfg, job.seed)?;
-            let snap0 = sim.readback_snapshot();
+            let snap0 = sim.readback_snapshot()?;
             history.push(compute_thermo(
                 &snap0,
                 &cfg,
-                sim.readback_stats().sum_virial,
+                sim.readback_stats()?.sum_virial,
             ));
 
             let mut done = 0u64;
@@ -283,11 +283,15 @@ fn execute_sweep_job(
                 let chunk = (steps - done).min(sample_stride).min(u32::MAX as u64) as u32;
                 sim.step(chunk);
                 done += chunk as u64;
-                let snap = sim.readback_snapshot();
-                history.push(compute_thermo(&snap, &cfg, sim.readback_stats().sum_virial));
+                let snap = sim.readback_snapshot()?;
+                history.push(compute_thermo(
+                    &snap,
+                    &cfg,
+                    sim.readback_stats()?.sum_virial,
+                ));
             }
-            let final_snap = sim.readback_snapshot();
-            let final_virial = sim.readback_stats().sum_virial;
+            let final_snap = sim.readback_snapshot()?;
+            let final_virial = sim.readback_stats()?.sum_virial;
             (final_snap, final_virial, "gpu")
         }
     };

@@ -6,7 +6,7 @@ use hive_core::{
 };
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, CameraPreset, ColorMode, Colormap,
-    GpuSimulation, SceneRenderer, VisualOptions,
+    GpuSimulation, OffscreenRenderContext, SceneRenderer, VisualOptions,
 };
 
 fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, energy_tol: f32) {
@@ -17,7 +17,7 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
 
     // Step 0 initial force & energy parity (match by orig_id since CpuSimulation keeps spatial-cell order)
     let cpu_s0 = cpu.snapshot();
-    let gpu_s0 = gpu.readback_snapshot();
+    let gpu_s0 = gpu.readback_snapshot().expect("t=0 GPU snapshot");
     assert_eq!(cpu_s0.len(), gpu_s0.len());
     let mut cpu0_by_orig = vec![0usize; cpu_s0.len()];
     for (idx, &oid) in cpu_s0.orig_ids.iter().enumerate() {
@@ -48,9 +48,9 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
     gpu.step(steps);
 
     let cpu_snap = cpu.snapshot();
-    let gpu_snap = gpu.readback_snapshot();
+    let gpu_snap = gpu.readback_snapshot().expect("GPU snapshot");
     let cpu_stats = cpu.stats();
-    let gpu_stats = gpu.readback_stats();
+    let gpu_stats = gpu.readback_stats().expect("GPU stats");
 
     let n = cpu_snap.len();
     // Map CPU snapshot by orig_id (CpuSimulation keeps cell-sorted order)
@@ -133,8 +133,8 @@ interactions:
         let cfg = ValidatedConfig::try_from(cfg).unwrap();
         let mut gpu = GpuSimulation::new_headless(&cfg, 42).unwrap();
         gpu.step(25);
-        let snap = gpu.readback_snapshot();
-        let stats = gpu.readback_stats();
+        let snap = gpu.readback_snapshot().expect("snapshot");
+        let stats = gpu.readback_stats().expect("stats");
         assert_eq!(snap.len(), count as usize);
         assert!(
             stats.sum_ke.is_finite() && stats.sum_pe.is_finite() && stats.sum_virial.is_finite()
@@ -195,10 +195,10 @@ interactions:
 "#;
     let cfg = ValidatedConfig::try_from(parse_yaml_config(nve_yaml).unwrap()).unwrap();
     let mut gpu = GpuSimulation::new_headless(&cfg, 777).unwrap();
-    let s0 = gpu.readback_stats();
+    let s0 = gpu.readback_stats().expect("initial NVE stats");
     let e0 = s0.sum_ke + s0.sum_pe;
     gpu.step(300);
-    let s1 = gpu.readback_stats();
+    let s1 = gpu.readback_stats().expect("final NVE stats");
     let e1 = s1.sum_ke + s1.sum_pe;
     let drift = (e1 - e0).abs() / e0.abs().max(1.0);
     assert!(
@@ -308,16 +308,16 @@ interactions:
     let reflect_cfg = ValidatedConfig::try_from(reflect_cfg).unwrap();
     let mut cpu = CpuSimulation::new(&reflect_cfg, 271);
     let mut gpu = GpuSimulation::new_headless(&reflect_cfg, 271).unwrap();
-    let pe0 = gpu.readback_stats().sum_pe;
+    let pe0 = gpu.readback_stats().expect("initial minimize stats").sum_pe;
     cpu.step(20);
     gpu.step(20);
-    let pe1 = gpu.readback_stats().sum_pe;
+    let pe1 = gpu.readback_stats().expect("final minimize stats").sum_pe;
     assert!(
         pe1 <= pe0 + 1e-2,
         "Minimize should reduce PE: {pe0} -> {pe1}"
     );
     let cs = cpu.snapshot();
-    let gs = gpu.readback_snapshot();
+    let gs = gpu.readback_snapshot().expect("minimize snapshot");
     assert_eq!(cs.len(), gs.len());
 }
 
@@ -432,7 +432,7 @@ interactions:
         let gpu = GpuSimulation::new_headless(&cfg, 901).expect("GPU headless init");
 
         let cpu_s0 = cpu.snapshot();
-        let gpu_s0 = gpu.readback_snapshot();
+        let gpu_s0 = gpu.readback_snapshot().expect("GPU snapshot readback");
         assert_eq!(cpu_s0.len(), gpu_s0.len(), "{name}: particle count");
 
         let mut cpu_by_orig = vec![0usize; cpu_s0.len()];
@@ -558,7 +558,7 @@ reactions:
     cpu.step(1);
     gpu.step(1);
     let cpu_s1 = cpu.snapshot();
-    let gpu_s1 = gpu.readback_snapshot();
+    let gpu_s1 = gpu.readback_snapshot().expect("GPU snapshot readback");
     let count_type = |types: &[u32], tid: u32| types.iter().filter(|&&t| t == tid).count();
     assert_eq!(count_type(&cpu_s1.types, 0), 0, "CPU step 1: A count");
     assert_eq!(count_type(&cpu_s1.types, 1), 8, "CPU step 1: B count");
@@ -571,7 +571,7 @@ reactions:
     cpu.step(1);
     gpu.step(1);
     let cpu_s2 = cpu.snapshot();
-    let gpu_s2 = gpu.readback_snapshot();
+    let gpu_s2 = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(count_type(&cpu_s2.types, 2), 8, "CPU step 2: C count");
     assert_eq!(count_type(&gpu_s2.types, 2), 8, "GPU step 2: C count");
 }
@@ -638,7 +638,7 @@ interactions:
         gpu.step(30);
 
         let cpu_snap = cpu.snapshot();
-        let gpu_snap = gpu.readback_snapshot();
+        let gpu_snap = gpu.readback_snapshot().expect("GPU snapshot readback");
         let n = cpu_snap.len();
         let mut cpu_by_orig = vec![0usize; n];
         for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
@@ -685,7 +685,7 @@ interactions:
             "{name}: max unwrapped position error {max_unwrapped_err} exceeded 5e-3"
         );
         assert!(
-            gpu.readback_stats().sum_ke > 1.0,
+            gpu.readback_stats().expect("GPU stats readback").sum_ke > 1.0,
             "{name}: expected non-trivial kinetic energy under Langevin noise"
         );
     }
@@ -828,7 +828,7 @@ particles:
     let oid = gpu.spawn_particle(0, [19.0, 10.0, 0.0], [5.0, 0.0, 0.0]);
     assert_eq!(oid, 0);
     gpu.step(20); // Moves +5.0 total in X -> crosses x=20 boundary!
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("wrapped snapshot");
     assert_eq!(snap.len(), 1);
     assert!(
         snap.positions[0][0] >= 0.0 && snap.positions[0][0] < 20.0,
@@ -868,7 +868,7 @@ particles:
     let oid = gpu.spawn_particle(0, [19.1, 10.0, 0.0], [5.0, 0.0, 0.0]);
     assert_eq!(oid, 0);
     gpu.step(20); // Travels +5.0 -> overshoots and reflects off x=20 wall to x=15.9
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(snap.len(), 1);
     assert!(
         (snap.positions[0][0] - 15.9).abs() < 1e-3,
@@ -917,7 +917,7 @@ interactions:
     gpu.step(60);
 
     let cpu_snap = cpu.snapshot();
-    let gpu_snap = gpu.readback_snapshot();
+    let gpu_snap = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(cpu_snap.len(), gpu_snap.len());
 
     let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
@@ -972,7 +972,7 @@ particles:
     let oid = gpu.spawn_particle(0, [19.0, 10.0, 0.0], [10.0, 0.0, 0.0]);
     assert_eq!(oid, 0);
     gpu.step(20); // High velocity drives particle past x=20 -> clamped at box bound
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(snap.len(), 1);
     assert!(
         snap.positions[0][0] >= 19.99 && snap.positions[0][0] < 20.0,
@@ -1018,7 +1018,7 @@ interactions:
     gpu.step(50);
 
     let cpu_snap = cpu.snapshot();
-    let gpu_snap = gpu.readback_snapshot();
+    let gpu_snap = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(cpu_snap.len(), gpu_snap.len());
 
     let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
@@ -1057,12 +1057,13 @@ fn reactions_and_metadata_uploads_work() {
     let mut gpu = GpuSimulation::new_headless(&cfg, 17).unwrap();
     let initial_a = gpu
         .readback_snapshot()
+        .expect("initial reaction snapshot")
         .types
         .iter()
         .filter(|&&t| t == 0)
         .count();
     gpu.step(100);
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("post-reaction snapshot");
     let final_b = snap.types.iter().filter(|&&t| t == 1).count();
     assert!(
         initial_a > 0 && final_b > 0,
@@ -1075,7 +1076,7 @@ fn reactions_and_metadata_uploads_work() {
     let orders: Vec<f32> = (0..n).map(|i| i as f32 / n as f32).collect();
     gpu.upload_clusters(&clusters);
     gpu.upload_order_params(&orders);
-    let snap2 = gpu.readback_snapshot();
+    let snap2 = gpu.readback_snapshot().expect("cluster snapshot");
     let cids = snap2.cluster_ids.expect("cluster_ids populated");
     assert_eq!(cids[0], 3);
     assert_eq!(cids[1], u32::MAX);
@@ -1165,7 +1166,7 @@ fn headless_render_to_png_produces_valid_non_black_image() {
     );
 
     // Exercise all 7 color modes and all 6 colormaps in ortho + perspective
-    let snap = gpu.readback_snapshot();
+    let snap = gpu.readback_snapshot().expect("render snapshot");
     let order: Vec<f32> = vec![0.75; snap.len()];
     let clusters: Vec<i32> = (0..snap.len()).map(|i| (i % 5) as i32).collect();
     gpu.upload_order_params(&order);
@@ -1183,7 +1184,16 @@ fn headless_render_to_png_produces_valid_non_black_image() {
         };
         cam.orthographic = idx % 2 == 1;
         let mut enc = dev.create_command_encoder(&Default::default());
-        renderer.render_to_offscreen(&dev, &q, &mut enc, &mut gpu, &cam, &v, 320, 240);
+        renderer.render_to_offscreen(OffscreenRenderContext {
+            device: &dev,
+            queue: &q,
+            encoder: &mut enc,
+            sim: &mut gpu,
+            camera: &cam,
+            visual: &v,
+            width: 320,
+            height: 240,
+        });
         q.submit(Some(enc.finish()));
     }
     let _ = gpu.device().poll(wgpu::PollType::wait_indefinitely());
@@ -1224,8 +1234,8 @@ interactions:
         gpu.spawn_particle(0, [20.0, 20.0, 0.0], [f32::NAN, 0.0, 0.0]);
         gpu.step(5);
 
-        let snap = gpu.readback_snapshot();
-        let stats = gpu.readback_stats();
+        let snap = gpu.readback_snapshot().expect("GPU snapshot readback");
+        let stats = gpu.readback_stats().expect("GPU stats readback");
         assert_eq!(snap.len(), 25);
         assert!(
             stats.sum_v2.is_finite()
@@ -1321,8 +1331,8 @@ interactions:
         raw.step,
         raw.sim_time,
     );
-    let sync_snap = gpu.readback_snapshot();
-    let sync_stats = gpu.readback_stats();
+    let sync_snap = gpu.readback_snapshot().expect("GPU snapshot readback");
+    let sync_stats = gpu.readback_stats().expect("GPU stats readback");
 
     assert_eq!(raw.buffer_generation, gpu.buffer_generation());
     assert_eq!(async_snap.orig_ids, sync_snap.orig_ids);
@@ -1394,7 +1404,7 @@ interactions:
     let mut gpu = GpuSimulation::new_headless(&cfg, 99).unwrap();
     // Advance enough steps so spatial hashing scatters particles out of orig_id order.
     gpu.step(25);
-    let sync_snap = gpu.readback_snapshot();
+    let sync_snap = gpu.readback_snapshot().expect("GPU snapshot readback");
 
     let deadline = Instant::now() + Duration::from_secs(10);
     for &target_oid in &[0u32, 42, 127] {
@@ -1485,7 +1495,7 @@ interactions:
     lj_gpu.spawn_particle(0, [0.5, 0.5, 0.5], [0.0, 0.0, 0.0]);
     lj_gpu.spawn_particle(0, [39.5, 39.5, 39.5], [0.0, 0.0, 0.0]);
     lj_gpu.step(1);
-    let lj_snap = lj_gpu.readback_snapshot();
+    let lj_snap = lj_gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(lj_snap.len(), 2);
     for d in 0..3 {
         let f0 = lj_snap.forces[0][d];
@@ -1524,7 +1534,7 @@ interactions:
     sg_gpu.spawn_particle(0, [0.5, 4.0, 4.0], [0.0, 0.0, 0.0]);
     sg_gpu.spawn_particle(0, [15.5, 4.0, 4.0], [0.0, 0.0, 0.0]);
     sg_gpu.step(1);
-    let sg_snap = sg_gpu.readback_snapshot();
+    let sg_snap = sg_gpu.readback_snapshot().expect("GPU snapshot readback");
     assert!(
         sg_snap.forces[0][0] > 1.0,
         "Expected repulsive x-force on small periodic grid (nx=2, ny=1, nz=1), got {}",
@@ -1572,7 +1582,7 @@ interactions:
     sw_gpu.spawn_particle(0, [18.8, 0.5, 0.5], [0.0, 0.0, 0.0]);
     sw_gpu.spawn_particle(0, [0.5, 18.8, 0.5], [0.0, 0.0, 0.0]);
     sw_gpu.step(1);
-    let sw_snap = sw_gpu.readback_snapshot();
+    let sw_snap = sw_gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(sw_snap.len(), 3);
     for d in 0..3 {
         let sum_f = sw_snap.forces[0][d] + sw_snap.forces[1][d] + sw_snap.forces[2][d];
@@ -1619,7 +1629,9 @@ interactions:
     tersoff_gpu.spawn_particle(0, [0.5, 0.5, 0.0], [0.0, 0.0, 0.0]);
     tersoff_gpu.spawn_particle(0, [29.5, 29.5, 0.0], [0.0, 0.0, 0.0]);
     tersoff_gpu.step(1);
-    let t_snap = tersoff_gpu.readback_snapshot();
+    let t_snap = tersoff_gpu
+        .readback_snapshot()
+        .expect("GPU snapshot readback");
     assert!(
         (t_snap.local_counts[0] - 1.0).abs() < 1e-4 && (t_snap.local_counts[1] - 1.0).abs() < 1e-4,
         "Expected symmetric Tersoff local_counts ~1.0 across cell 0 and cell n-1, got {:?}",
@@ -1670,7 +1682,7 @@ reactions:
     rxn_gpu.spawn_particle(0, [0.5, 0.5, 0.0], [0.0, 0.0, 0.0]);
     rxn_gpu.spawn_particle(2, [29.5, 29.5, 0.0], [0.0, 0.0, 0.0]);
     rxn_gpu.step(1);
-    let rxn_snap = rxn_gpu.readback_snapshot();
+    let rxn_snap = rxn_gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(
         rxn_snap.types,
         vec![1, 2],
@@ -1716,11 +1728,20 @@ bond_rules:
     let dev = bond_gpu.device().clone();
     let q = bond_gpu.queue().clone();
     let mut enc = dev.create_command_encoder(&Default::default());
-    renderer.render_to_offscreen(&dev, &q, &mut enc, &mut bond_gpu, &cam, &visual, 160, 120);
+    renderer.render_to_offscreen(OffscreenRenderContext {
+        device: &dev,
+        queue: &q,
+        encoder: &mut enc,
+        sim: &mut bond_gpu,
+        camera: &cam,
+        visual: &visual,
+        width: 160,
+        height: 120,
+    });
     q.submit(Some(enc.finish()));
     let _ = bond_gpu.device().poll(wgpu::PollType::wait_indefinitely());
 
-    let bond_snap = bond_gpu.readback_snapshot();
+    let bond_snap = bond_gpu.readback_snapshot().expect("GPU snapshot readback");
     assert!(
         (bond_snap.local_counts[0] - 2.0).abs() < 1e-4,
         "Particle 0 in cell 0 should count both cell 0 neighbor and cell n-1 neighbor, got {}",
@@ -1743,7 +1764,7 @@ fn snapshot_upload_matches_cpu_and_renders_png() {
     assert_eq!(gpu.sim_time(), cpu_snap.sim_time);
     assert_eq!(gpu.particle_count() as usize, cpu_snap.len());
 
-    let gpu_snap = gpu.readback_snapshot();
+    let gpu_snap = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(gpu_snap.step, cpu_snap.step);
     assert_eq!(gpu_snap.sim_time, cpu_snap.sim_time);
     assert_eq!(gpu_snap.len(), cpu_snap.len());
@@ -1820,7 +1841,7 @@ fn snapshot_upload_matches_cpu_and_renders_png() {
     // Verify subsequent GPU stepping remains valid after snapshot load
     gpu.step(1);
     assert_eq!(gpu.step_count(), cpu_snap.step + 1);
-    let stepped = gpu.readback_snapshot();
+    let stepped = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(stepped.len(), cpu_snap.len());
     assert!(stepped
         .positions
@@ -1949,14 +1970,14 @@ interactions:
     );
 
     let mut gpu = GpuSimulation::new_headless(&cfg, 7).expect("GPU headless init");
-    let before = gpu.readback_snapshot();
+    let before = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert!(
         before.local_counts.iter().all(|&c| c == 0.0),
         "before ensure_local_count, pure LJ local_counts should remain 0.0"
     );
 
     gpu.ensure_local_count();
-    let after = gpu.readback_snapshot();
+    let after = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert!(
         after
             .local_counts
@@ -1971,14 +1992,14 @@ interactions:
 
     // Calling again while fresh should be a no-op and preserve counts.
     gpu.ensure_local_count();
-    let again = gpu.readback_snapshot();
+    let again = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(after.local_counts, again.local_counts);
 
     // Spawning a particle while paused sets grid_dirty = true and local_count_fresh = false.
     let anchor = after.positions[0];
     gpu.spawn_particle(0, [anchor[0] + 0.8, anchor[1], 0.0], [0.0, 0.0, 0.0]);
     gpu.ensure_local_count();
-    let spawned = gpu.readback_snapshot();
+    let spawned = gpu.readback_snapshot().expect("GPU snapshot readback");
     assert_eq!(spawned.len(), 49);
     assert!(
         spawned
@@ -1997,5 +2018,11 @@ interactions:
     empty_cfg.simulation.count = 0;
     let mut empty_gpu = GpuSimulation::new_headless(&empty_cfg, 7).expect("empty GPU init");
     empty_gpu.ensure_local_count();
-    assert_eq!(empty_gpu.readback_snapshot().len(), 0);
+    assert_eq!(
+        empty_gpu
+            .readback_snapshot()
+            .expect("GPU snapshot readback")
+            .len(),
+        0
+    );
 }

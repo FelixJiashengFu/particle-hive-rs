@@ -16,7 +16,7 @@ use crate::studio::camera_controller::CameraController;
 use crate::studio::io_worker::{DialogKind, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelEvents};
 use crate::studio::replay;
-use crate::studio::sim_backend::SimulationBackend;
+use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
 use crate::ui::dock::StudioLayout;
 use crate::ui::i18n::{preset_text, studio_window_title};
@@ -253,23 +253,22 @@ pub fn step_once(
         replay::step_forward(state, sim, analytics);
         return;
     }
-    match sim.step_once_with_snapshot(state.tool.selected_orig_id.is_some()) {
-        Ok((stats, snap)) => {
-            analytics.history.push(snap.clone());
-            analytics.last_stats = stats;
-            analytics.cache.push_thermo(compute_thermo(
-                &snap,
-                &state.sim.effective_config,
-                analytics.last_stats.sum_virial,
-            ));
-            analytics.cache.sample_msd(&snap);
-            let n_particles = snap.len();
-            analytics.set_cached_snapshot(Arc::new(snap));
-            // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
-            let targets = AnalyticsController::step_refresh_targets(state, n_particles);
-            analytics.dispatch_targeted(state, sim, targets);
-        }
-        Err(err) => sim.report_lock_error(state, &err),
+    let stepped = sim.step_once_with_snapshot(state.tool.selected_orig_id.is_some());
+    // A failed readback keeps the last cached snapshot and statistics.
+    if let Some((stats, snap)) = readback_or_report(state, sim, stepped) {
+        analytics.history.push(snap.clone());
+        analytics.last_stats = stats;
+        analytics.cache.push_thermo(compute_thermo(
+            &snap,
+            &state.sim.effective_config,
+            analytics.last_stats.sum_virial,
+        ));
+        analytics.cache.sample_msd(&snap);
+        let n_particles = snap.len();
+        analytics.set_cached_snapshot(Arc::new(snap));
+        // Paused stepping refreshes the distributions, order and auto-DBSCAN as well.
+        let targets = AnalyticsController::step_refresh_targets(state, n_particles);
+        analytics.dispatch_targeted(state, sim, targets);
     }
 }
 
@@ -285,9 +284,8 @@ pub fn cycle_particle(
         .as_ref()
         .is_none_or(|snap| snap.orig_ids.is_empty())
     {
-        match sim.readback_snapshot() {
-            Ok(snap) => analytics.set_cached_snapshot(Arc::new(snap)),
-            Err(err) => sim.report_lock_error(state, &err),
+        if let Some(snap) = readback_or_report(state, sim, sim.readback_snapshot()) {
+            analytics.set_cached_snapshot(Arc::new(snap));
         }
     }
     let next = analytics

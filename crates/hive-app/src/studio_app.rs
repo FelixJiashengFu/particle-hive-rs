@@ -161,8 +161,12 @@ impl StudioApp {
             &state.sim.effective_config,
             state.sim.seed,
         )?;
-        let snap = gpu_sim.readback_snapshot();
-        let stats = gpu_sim.readback_stats();
+        let snap = gpu_sim
+            .readback_snapshot()
+            .context("initial GPU snapshot readback failed")?;
+        let stats = gpu_sim
+            .readback_stats()
+            .context("initial GPU stats readback failed")?;
         let initial_generation = gpu_sim.buffer_generation();
         if gui_args.ui_demo == Some(UiDemo::Inspect) && !snap.is_empty() {
             state.tool.selected_orig_id = Some(snap.orig_ids[snap.len() / 2]);

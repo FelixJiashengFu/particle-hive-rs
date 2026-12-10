@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use egui::Rect;
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, GlassCompositor, GlassFrame, GlassShape,
-    SceneRenderer, VisualOptions,
+    OffscreenRenderContext, SceneRenderer, VisualOptions,
 };
 
 use crate::app_state::{InteractiveTool, StudioState};
@@ -48,16 +48,16 @@ impl egui_wgpu::CallbackTrait for ScenePaintCallback {
         let (w, h) = (w.max(1), h.max(1));
         if let Some(gpu) = callback_resources.get_mut::<StudioGpu>() {
             let _ = self.sim.with_sim("render_to_offscreen", |sim| {
-                gpu.scene.render_to_offscreen(
+                gpu.scene.render_to_offscreen(OffscreenRenderContext {
                     device,
                     queue,
-                    egui_encoder,
+                    encoder: egui_encoder,
                     sim,
-                    &self.camera,
-                    &self.visual,
-                    w,
-                    h,
-                );
+                    camera: &self.camera,
+                    visual: &self.visual,
+                    width: w,
+                    height: h,
+                });
             });
             let frame = GlassFrame {
                 target_px: [w, h],

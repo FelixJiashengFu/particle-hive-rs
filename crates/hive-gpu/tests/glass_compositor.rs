@@ -5,7 +5,7 @@
 use hive_core::{find_preset, parse_yaml_config, ValidatedConfig};
 use hive_gpu::{
     Camera3D, CameraPreset, GlassCompositor, GlassFrame, GlassMaterial, GlassPress, GlassShape,
-    GpuSimulation, SceneBackground, SceneRenderer, VisualOptions,
+    GpuSimulation, OffscreenRenderContext, SceneBackground, SceneRenderer, VisualOptions,
 };
 
 const W: u32 = 480;
@@ -60,16 +60,16 @@ fn draw(rig: &mut Rig, visual: &VisualOptions, shapes: &[GlassShape]) -> Vec<u8>
     let device = rig.sim.device().clone();
     let queue = rig.sim.queue().clone();
     let mut enc = device.create_command_encoder(&Default::default());
-    rig.renderer.render_to_offscreen(
-        &device,
-        &queue,
-        &mut enc,
-        &mut rig.sim,
-        &rig.camera,
+    rig.renderer.render_to_offscreen(OffscreenRenderContext {
+        device: &device,
+        queue: &queue,
+        encoder: &mut enc,
+        sim: &mut rig.sim,
+        camera: &rig.camera,
         visual,
-        W,
-        H,
-    );
+        width: W,
+        height: H,
+    });
     let frame = GlassFrame {
         target_px: [W, H],
         scene_rect_px: [0.0, 0.0, W as f32, H as f32],
@@ -310,7 +310,7 @@ fn gradient_backdrop_differs_from_solid_and_selection_halo_draws() {
     assert!(luma(px(&gradient, 2, 2)) > luma(px(&solid, 2, 2)));
 
     // Select the particle nearest the camera, so nothing stands in front of its halo.
-    let snap = rig.sim.readback_snapshot();
+    let snap = rig.sim.readback_snapshot().expect("snapshot readback");
     let (forward, _, _, _) = rig.camera.basis();
     let nearest = (0..snap.len())
         .min_by(|&a, &b| {

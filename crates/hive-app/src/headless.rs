@@ -48,17 +48,17 @@ impl SimBackend {
         }
     }
 
-    fn snapshot(&self) -> ParticleSnapshot {
+    fn snapshot(&self) -> Result<ParticleSnapshot> {
         match self {
             Self::Gpu(s) => s.readback_snapshot(),
-            Self::Cpu(s) => s.snapshot(),
+            Self::Cpu(s) => Ok(s.snapshot()),
         }
     }
 
-    fn virial(&self) -> f32 {
+    fn virial(&self) -> Result<f32> {
         match self {
-            Self::Gpu(s) => s.readback_stats().sum_virial,
-            Self::Cpu(s) => s.stats().sum_virial,
+            Self::Gpu(s) => Ok(s.readback_stats()?.sum_virial),
+            Self::Cpu(s) => Ok(s.stats().sum_virial),
         }
     }
 
@@ -175,9 +175,9 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let mut last_xyz_step: Option<u64> = None;
 
     if thermo_stride.is_some() || xyz_stride.is_some() {
-        let snap0 = sim.snapshot();
+        let snap0 = sim.snapshot()?;
         if thermo_stride.is_some() {
-            history.push(compute_thermo(&snap0, &cfg, sim.virial()));
+            history.push(compute_thermo(&snap0, &cfg, sim.virial()?));
             msd.sample(&snap0);
             if need_bundle {
                 record_order_sample(
@@ -207,9 +207,9 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == args.steps);
         let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
         if take_thermo || take_xyz {
-            let snap = sim.snapshot();
+            let snap = sim.snapshot()?;
             if take_thermo {
-                history.push(compute_thermo(&snap, &cfg, sim.virial()));
+                history.push(compute_thermo(&snap, &cfg, sim.virial()?));
                 msd.sample(&snap);
                 if need_bundle {
                     record_order_sample(
@@ -228,8 +228,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         }
     }
 
-    let final_snap = sim.snapshot();
-    let final_virial = sim.virial();
+    let final_snap = sim.snapshot()?;
+    let final_virial = sim.virial()?;
     let wall_secs = t0.elapsed().as_secs_f64();
 
     let need_order = args.out_xyz.is_some() && xyz_stride.is_none();
@@ -442,12 +442,12 @@ pub fn cmd_bench(args: BenchArgs) -> Result<()> {
                 let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
                 let dev_name = sim.adapter_name().to_string();
                 sim.step(5);
-                let _ = sim.readback_stats();
+                let _ = sim.readback_stats()?;
 
                 let t0 = Instant::now();
                 step_chunked(args.steps, |c| sim.step(c));
                 // Force full GPU completion before reading wall time
-                let _ = sim.readback_stats();
+                let _ = sim.readback_stats()?;
                 let secs = t0.elapsed().as_secs_f64();
 
                 let ms = secs * 1000.0;
@@ -504,7 +504,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         args.color_mode,
         ColorModeChoice::Cluster | ColorModeChoice::Order
     ) {
-        let snap = sim.readback_snapshot();
+        let snap = sim.readback_snapshot()?;
         let cluster_opts = default_cluster_options(&cfg);
         let order_cutoff = (args.color_mode == ColorModeChoice::Order)
             .then(|| rdf_first_shell_cutoff(&snap, &cfg, None))

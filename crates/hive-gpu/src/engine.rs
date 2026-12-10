@@ -11,8 +11,8 @@ use pollster::block_on;
 
 use crate::compute::{ComputePipelines, GpuBuffers, BATCH_UNIFORM_SLOTS};
 use crate::readback::{
-    build_particle_snapshot, InspectReadbackRing, InspectedParticle, RawSnapshotReadback,
-    SnapshotReadbackRing,
+    build_particle_snapshot, map_buffer_read_sync, InspectReadbackRing, InspectedParticle,
+    RawSnapshotReadback, SnapshotReadbackRing,
 };
 use crate::types::{BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu};
 
@@ -55,6 +55,8 @@ pub struct GpuSimulation {
 
     pipelines: ComputePipelines,
     pub(crate) buffers: GpuBuffers,
+    /// CPU staging for the per-pass uniform ring, reused across `step` calls.
+    ring_staging: Vec<u8>,
     snapshot_ring: SnapshotReadbackRing,
     inspect_ring: InspectReadbackRing,
 
@@ -115,6 +117,7 @@ impl GpuSimulation {
             overrides: RuntimeOverrides::default(),
             brush: BrushState::default(),
             pipelines,
+            ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
             inspect_ring: InspectReadbackRing::new(),
@@ -186,6 +189,7 @@ impl GpuSimulation {
             overrides: RuntimeOverrides::default(),
             brush: BrushState::default(),
             pipelines,
+            ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
             snapshot_ring: SnapshotReadbackRing::new(),
             inspect_ring: InspectReadbackRing::new(),
@@ -552,7 +556,10 @@ impl GpuSimulation {
 
         let stride = self.buffers.uniform_stride as usize;
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>();
-        let mut ring_staging = vec![0u8; BATCH_UNIFORM_SLOTS * stride];
+        let required_len = BATCH_UNIFORM_SLOTS * stride;
+        if self.ring_staging.len() != required_len {
+            self.ring_staging.resize(required_len, 0);
+        }
 
         let mut remaining = passes;
         while remaining > 0 {
@@ -560,12 +567,12 @@ impl GpuSimulation {
             for i in 0..chunk {
                 let u = self.build_step_uniforms(self.step_count + i as u64);
                 let off = (i as usize) * stride;
-                ring_staging[off..off + sim_u_sz].copy_from_slice(bytemuck::bytes_of(&u));
+                self.ring_staging[off..off + sim_u_sz].copy_from_slice(bytemuck::bytes_of(&u));
             }
             self.queue.write_buffer(
                 &self.buffers.uniform_ring,
                 0,
-                &ring_staging[..(chunk as usize) * stride],
+                &self.ring_staging[..(chunk as usize) * stride],
             );
 
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -848,13 +855,28 @@ impl GpuSimulation {
         }
 
         if new_count > self.buffers.particle_cap {
-            let snap_particles = self.readback_raw_particles();
-            let snap_aux = self.readback_raw_aux();
-            if snap_particles.len() != old_count || snap_aux.len() != old_count {
-                // The readback failed: growing now would lose every particle.
-                self.next_orig_id = orig_id;
-                return 0;
-            }
+            // Growing reallocates the buffers: without a complete readback every particle
+            // would be lost, so a failed or short readback refuses the spawn instead.
+            let (snap_particles, snap_aux) = match (
+                self.readback_raw_particles(),
+                self.readback_raw_aux(),
+            ) {
+                (Ok(p), Ok(a)) if p.len() == old_count && a.len() == old_count => (p, a),
+                (Err(err), _) | (_, Err(err)) => {
+                    log::error!(
+                        "Failed to read back particles before growing GPU buffers: {err:#}"
+                    );
+                    self.next_orig_id = orig_id;
+                    return 0;
+                }
+                _ => {
+                    log::error!(
+                            "Particle readback length mismatch before growing GPU buffers (expected {old_count})"
+                        );
+                    self.next_orig_id = orig_id;
+                    return 0;
+                }
+            };
             let new_cap = (self.buffers.particle_cap.saturating_mul(2))
                 .max(new_count)
                 .min(MAX_PARTICLE_COUNT as usize);
@@ -962,9 +984,10 @@ impl GpuSimulation {
     }
 
     /// Reads back current GPU reduction statistics `[sum_v2, sum_ke, sum_pe, sum_virial]`.
-    pub fn readback_stats(&self) -> GpuStatsOut {
+    /// Errors (logged) when the readback cannot be mapped, e.g. after the device was lost.
+    pub fn readback_stats(&self) -> anyhow::Result<GpuStatsOut> {
         if self.particle_count == 0 {
-            return GpuStatsOut::default();
+            return Ok(GpuStatsOut::default());
         }
         let sz = std::mem::size_of::<GpuStatsOut>() as u64;
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -977,32 +1000,30 @@ impl GpuSimulation {
         );
         self.queue.submit(Some(encoder.finish()));
 
-        let slice = self.buffers.stats_readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        if rx.recv().ok().and_then(Result::ok).is_none() {
-            return GpuStatsOut::default();
-        }
-        let Ok(data) = slice.get_mapped_range() else {
-            return GpuStatsOut::default();
-        };
-        let out: GpuStatsOut = *bytemuck::from_bytes(&data[..sz as usize]);
-        drop(data);
-        self.buffers.stats_readback.unmap();
-        out
+        map_buffer_read_sync(
+            &self.device,
+            &self.buffers.stats_readback,
+            "stats_readback",
+            |data| {
+                let bytes = data.get(..sz as usize).with_context(|| {
+                    format!(
+                        "GPU stats readback truncated: got {} bytes, expected {sz}",
+                        data.len()
+                    )
+                })?;
+                Ok(*bytemuck::from_bytes::<GpuStatsOut>(bytes))
+            },
+        )
+        .inspect_err(|err| log::error!("GPU readback `stats_readback` failed: {err:#}"))
     }
 
-    /// Copies the first `bytes` of `source` back to the CPU. `None` (logged) when mapping
-    /// fails, e.g. after the device was lost: callers degrade instead of panicking.
+    /// Copies the first `bytes` of `source` back to the CPU; errors (logged) when mapping fails.
     fn read_buffer<T: bytemuck::Pod>(
         &self,
         source: &wgpu::Buffer,
         bytes: u64,
         label: &str,
-    ) -> Option<Vec<T>> {
+    ) -> anyhow::Result<Vec<T>> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes,
@@ -1013,47 +1034,31 @@ impl GpuSimulation {
         encoder.copy_buffer_to_buffer(source, 0, &staging, 0, bytes);
         self.queue.submit(Some(encoder.finish()));
 
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        match rx.recv() {
-            Ok(Ok(())) => {}
-            other => {
-                log::error!("GPU readback `{label}` failed: {other:?}");
-                return None;
-            }
-        }
-        let out = {
-            let data = slice.get_mapped_range().ok()?;
-            bytemuck::cast_slice::<u8, T>(&data).to_vec()
-        };
-        staging.unmap();
-        Some(out)
+        map_buffer_read_sync(&self.device, &staging, label, |data| {
+            let slice = bytemuck::try_cast_slice::<u8, T>(data)
+                .map_err(|err| anyhow::anyhow!("GPU readback `{label}` cast failed: {err}"))?;
+            Ok(slice.to_vec())
+        })
+        .inspect_err(|err| log::error!("GPU readback `{label}` failed: {err:#}"))
     }
 
-    fn readback_raw_particles(&self) -> Vec<ParticleGpu> {
+    fn readback_raw_particles(&self) -> anyhow::Result<Vec<ParticleGpu>> {
         let n = self.particle_count as usize;
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let bytes = (n * std::mem::size_of::<ParticleGpu>()) as u64;
         self.read_buffer(&self.buffers.particles_a, bytes, "particles_readback")
-            .unwrap_or_default()
     }
 
-    fn readback_raw_aux(&self) -> Vec<AuxParticleGpu> {
+    fn readback_raw_aux(&self) -> anyhow::Result<Vec<AuxParticleGpu>> {
         let n = self.particle_count as usize;
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let bytes = (n * std::mem::size_of::<AuxParticleGpu>()) as u64;
         self.read_buffer(&self.buffers.aux_a, bytes, "aux_readback")
-            .unwrap_or_default()
     }
-
     fn encode_refresh_grid_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
         if !self.grid_dirty || self.particle_count == 0 {
             return;
@@ -1117,16 +1122,16 @@ impl GpuSimulation {
 
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,
     /// ordered canonically by `orig_id` when contiguous.
-    pub fn readback_snapshot(&self) -> ParticleSnapshot {
-        let raw_p = self.readback_raw_particles();
-        let raw_a = self.readback_raw_aux();
-        build_particle_snapshot(
+    pub fn readback_snapshot(&self) -> anyhow::Result<ParticleSnapshot> {
+        let raw_p = self.readback_raw_particles()?;
+        let raw_a = self.readback_raw_aux()?;
+        Ok(build_particle_snapshot(
             raw_p,
             raw_a,
             &self.effective_config,
             self.step_count,
             self.sim_time,
-        )
+        ))
     }
 
     /// Queues a non-blocking snapshot copy (`particles_a`, `aux_a`, `stats_out`) into an idle
