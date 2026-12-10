@@ -370,6 +370,14 @@ mod tests {
         let title = preset_text(UiLang::Uk, preset.id, preset.name, preset.summary).0;
         assert!(buttons[0].1.label().unwrap().contains(title));
         assert_eq!(buttons[0].1.toggled(), Some(egui::accesskit::Toggled::True));
+        let mut next = ctx.run_ui(Default::default(), |ui| {
+            show_presets_tab(ui, UiLang::En, Some(preset.id));
+        });
+        next.textures_delta.clear();
+        assert_eq!(
+            ctx.data_mut(|data| data.get_temp::<String>(egui::Id::unique("builtin_preset_search"))),
+            Some("17".to_string())
+        );
     }
 
     #[test]
