@@ -6,6 +6,8 @@ pub mod glass;
 pub mod i18n;
 pub mod icons;
 pub mod inspect_overlay;
+pub mod materials_tab;
+pub mod math;
 pub mod palette;
 pub mod panels;
 pub mod param_metadata;

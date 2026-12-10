@@ -5,10 +5,44 @@ use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRA
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
+use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     amber, amber_dim, compact_button, pill_badge, section_header, text_muted, text_primary,
     text_secondary,
 };
+
+/// Canonical force coefficients get their conventional printed symbols. The YAML key
+/// remains in the tooltip. Unknown coefficients and user-defined labels stay literal.
+fn force_symbol(key: &str) -> Option<&str> {
+    Some(match key {
+        "De" | "de" => "D_e",
+        "r0" => "r_0",
+        "re" => "r_e",
+        "epsilon" => "ε",
+        "sigma" => "σ",
+        "alpha" => "α",
+        "beta" => "β",
+        "gamma" => "γ",
+        "kappa" => "κ",
+        "lambda" => "λ",
+        "lambda1" => "λ_1",
+        "lambda2" => "λ_2",
+        "lambda3" => "λ_3",
+        "cosTheta0" => r"\mathrm{cos}(θ_0)",
+        "fx" => "F_x",
+        "fy" => "F_y",
+        "fz" => "F_z",
+        "ex" => "E_x",
+        "ey" => "E_y",
+        "ez" => "E_z",
+        "bx" => "B_x",
+        "by" => "B_y",
+        "bz" => "B_z",
+        "cutoff" => "r_c",
+        key if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() => key,
+        _ => return None,
+    })
+}
 
 fn override_badge_and_reset<T: PartialEq>(
     ui: &mut Ui,
@@ -85,11 +119,20 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                     let mut val = state.current_param_value(&spec.path, spec.default);
 
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&spec.label).size(12.0).color(if is_ov {
-                            amber()
+                        let color = if is_ov { amber() } else { text_primary() };
+                        let default_symbol = spec.label.rsplit_once('.').and_then(|(kind, key)| {
+                            spec.path
+                                .ends_with(&format!(".{}", spec.label))
+                                .then(|| force_symbol(key).map(|tex| (kind, tex)))
+                                .flatten()
+                        });
+                        if let Some((kind, tex)) = default_symbol {
+                            ui.label(RichText::new(kind).size(12.0).color(color));
+                            formula_styled(ui, tex, 14.0, color).on_hover_text(&spec.path);
                         } else {
-                            text_primary()
-                        }));
+                            ui.label(RichText::new(&spec.label).size(12.0).color(color))
+                                .on_hover_text(&spec.path);
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
                                 state.clear_param_override(&spec.path);
@@ -134,7 +177,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let is_ov = state.sim.overrides.sim.dt.is_some();
                 let mut val = eff_sim.dt;
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("时间步长 dT", "Time step dT"));
+                    ui.label(lang.tr("时间步长", "Time step"));
+                    formula(ui, "Δt");
                     ui.add(
                         DragValue::new(&mut val)
                             .speed(0.0001)
@@ -180,7 +224,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let mut val = eff_sim.target_velocity;
                 let max_v2 = (base_sim.target_velocity.abs() * 4.0).max(20.0);
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("目标均方速度", "Target <v^2>"));
+                    ui.label(lang.tr("目标均方速度", "Target mean squared speed"));
+                    formula(ui, "⟨v^2⟩");
                     if ui
                         .add(
                             Slider::new(&mut val, 0.0..=max_v2)
@@ -363,7 +408,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let is_ov = state.sim.overrides.sim.langevin_gamma.is_some();
                 let mut val = eff_sim.langevin_gamma;
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("阻尼系数 γ", "Langevin gamma"));
+                    ui.label(lang.tr("阻尼系数", "Langevin friction"));
+                    formula(ui, "γ");
                     if ui
                         .add(
                             Slider::new(&mut val, 0.0..=10.0).clamping(egui::SliderClamping::Never),
@@ -386,7 +432,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let is_ov_s = state.sim.overrides.sim.wall_sigma.is_some();
                 let mut ws = eff_sim.wall_sigma;
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("墙排斥尺度 σ", "wallSigma"));
+                    ui.label(lang.tr("墙排斥尺度", "Wall length scale"));
+                    formula(ui, "σ");
                     if ui
                         .add(DragValue::new(&mut ws).speed(0.05).range(0.1..=50.0))
                         .changed()
@@ -404,7 +451,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let is_ov_e = state.sim.overrides.sim.wall_epsilon.is_some();
                 let mut we = eff_sim.wall_epsilon;
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("墙排斥强度 ε", "wallEpsilon"));
+                    ui.label(lang.tr("墙排斥强度", "Wall energy scale"));
+                    formula(ui, "ε");
                     if ui
                         .add(
                             DragValue::new(&mut we)
@@ -455,12 +503,14 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                             let is_ov = state.has_param_override(&item.path);
                             let mut val = state.current_param_value(&item.path, item.value);
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&item.label)
-                                        .size(11.5)
-                                        .monospace()
-                                        .color(if is_ov { amber() } else { text_secondary() }),
-                                );
+                                let color = if is_ov { amber() } else { text_secondary() };
+                                if let Some(symbol) = force_symbol(&item.label) {
+                                    formula_styled(ui, symbol, 14.0, color)
+                                        .on_hover_text(&item.path);
+                                } else {
+                                    ui.label(RichText::new(&item.label).size(11.5).color(color))
+                                        .on_hover_text(&item.path);
+                                }
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {

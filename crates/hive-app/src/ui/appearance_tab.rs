@@ -53,6 +53,27 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
         .id_salt("appearance_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            section_header(ui, lang.tr("界面字体", "Interface font"));
+            ui.horizontal_wrapped(|ui| {
+                for face in super::themes::InterfaceFont::ALL {
+                    if ui
+                        .selectable_value(
+                            &mut state.appearance.interface_font,
+                            face,
+                            face.label(lang),
+                        )
+                        .changed()
+                    {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+            ui.label(
+                RichText::new("粒子 · Particles · Частинки")
+                    .size(17.0)
+                    .color(strong()),
+            );
+            ui.add_space(4.0);
             section_header(ui, lang.tr("主题与背景", "Theme & backdrop"));
             filter_chips(ui, lang, &mut state.chrome.theme_filter);
             ui.add_space(4.0);

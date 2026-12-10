@@ -1,6 +1,7 @@
 pub mod bonds;
 pub mod clustering;
 pub mod export;
+pub mod materials;
 pub mod msd;
 pub mod order;
 pub mod pipeline;
@@ -22,6 +23,7 @@ pub use export::{
     write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
     write_velocity_histogram_csv_with_header,
 };
+pub use materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 pub use msd::{MsdPoint, MsdTracker};
 pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, OrderKind, OrderMetrics,

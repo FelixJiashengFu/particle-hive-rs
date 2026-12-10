@@ -1,4 +1,4 @@
-# Particle HIVE v0.5.1 user guide
+# Particle HIVE v0.6.0 user guide
 
 This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
@@ -198,7 +198,7 @@ The names describe model intent. Visible ordering or a preset name alone does no
 
 ### OLED film morphology
 
-- **18 · Host–guest dispersion.** Change the Host–Guest Morse well depth `De` (default 1.2, range 0–2.5) and compare the Host–Guest and Guest–Guest radial distribution functions at the same guest loading. In Analytics, enable **Per-pair** and click **Compute g(r)**.
+- **18 · Host–guest dispersion.** Change the Host–Guest Morse well depth `De` (default 1.2, range 0–2.5) and compare the Host–Guest and Guest–Guest radial distribution functions at the same guest loading. In Analytics, enable **Per-pair** and click **Compute RDF**.
 - **19 · Bilayer interface.** Initially mixed hole-transport-layer (HTL) and electron-transport-layer (ETL) beads experience opposite forces along the **y** axis in a confined box. These forces prepare the interface. For a control, set both species’ gravity-force controls to zero and restart with the same seed. In Studio, choose **Analytics → Density → y** and compare the species profiles to see where the two populations overlap. The CLI density CSV uses the x axis. For y profiles from a CLI run, bin the Extended XYZ coordinates by species and y.
 - **20 · Emitter aggregation.** Vary the Emitter–Emitter Morse well depth `De` (default 3.0, range 0–5) at the fixed 25% emitter number fraction. Compare the Emitter–Emitter radial distribution function, or count emitter pairs with a periodic minimum-image separation below 1.5 in XYZ snapshots. The bond overlay draws these contacts as lines. A zero well depth gives a control with the WCA repulsive core retained.
 
@@ -245,11 +245,23 @@ Appearance offers themes, light/dark tone (`T`), accent colors, custom backdrops
 
 Single-character shortcuts can be Enabled, Require Alt, or Disabled in the interface. Require Alt adds Alt to tool/play/reset/fit and other character shortcuts; comma step-back remains available as a plain shortcut only in Enabled mode because Alt+comma controls the divider. Character shortcuts do not run while typing in a focused text editor. `Ctrl/⌘ K`, `Ctrl/⌘ O`, `Ctrl/⌘ S`, `Ctrl/⌘ Shift+S` and `F1` remain available regardless of the single-key mode. `Ctrl/⌘ O` opens YAML/trajectory; `Ctrl/⌘ S` opens Save YAML; `Ctrl/⌘ Shift+S` saves a full studio screenshot.
 
+#### Interface typeface
+
+In **Appearance**, choose LXGW WenKai, Noto Sans CJK SC, Noto Serif CJK SC or ZCOOL XiaoWei. The interface previews the selected style immediately and remembers it when you reopen Studio. Scientific expressions use STIX Two Math for their variables, fractional rules and scripts.
+
 ### Visuals and linked analytics
 
 Visuals controls particle coloring, colormap, scalar range, range lock/filtering, species visibility, rendering, bonds and scene appearance. A locked range makes successive images comparable; without it a scalar color can change because the displayed range changed. Cluster and order colors require corresponding computed observables. Bonds are geometric render rules; drawing a cylinder does not create a new force or chemical bond.
 
 Analytics includes thermodynamics, speed histograms, RDF, MSD/diffusion, order metrics, clustering, structure factor and slab density. Adjust bin counts, RDF extent, density axis and DBSCAN radius/minimum points to suit the scale. Use explicit compute controls when automatic heavy calculations are limited. Linked plot selections can filter/highlight particles in the viewport; clear the selection/filter before concluding particles disappeared physically.
+
+### Material morphology
+
+Open **Analytics → Materials**, choose species A and B, a contact cutoff, the profile axis and the number of slabs, then select **Analyze latest snapshot**. Each result identifies its sampling step. Repeat the measurement to sample the evolving simulation. **Save CSV** exports the measured frame with its settings.
+
+- **Contacts and coordination.** A pair closer than the cutoff counts once. For distinct species, $Z_{AB}=n_{AB}/N_A$ gives the mean number of B neighbors per A particle. Reverse coordination uses the B population. Periodic boxes use minimum-image distances. In preset 18, inspect the guest environment as host–guest affinity changes.
+- **Aggregates.** Select the same species twice to count connected contact clusters, including singletons, and measure the largest cluster in particles. In preset 20 choose Emitter twice and use a cutoff of 1.5 to compare aggregation.
+- **Interface overlap.** Bin both species along one axis, then normalize each profile by its species population. The overlap is $O=\sum_i\min(p_{A,i},p_{B,i})$. Zero means the species share no occupied slabs, and one means the normalized profiles along this axis are identical. In preset 19 use the y axis and compare the same number of slabs. A one-dimensional profile cannot resolve segregation perpendicular to that axis.
 
 ## Statistics and interpretation
 
@@ -257,7 +269,7 @@ Thermodynamic plots include kinetic/potential/total energy, temperature, mean sq
 
 The default equilibration discard is 20% of thermodynamic samples. Increase it only with a physical reason and inspect drift. MSD uses unwrapped motion across periodic boundaries. Diffusion is derived from a late-window linear fit with the dimensional factor; the default skips the first 30% of the time span. Inspect slope, fit quality and anomalous exponent before interpreting a diffusion coefficient. Very short runs, ballistic motion, confinement, changing populations and strong driven motion can make it misleading.
 
-2D order uses ψ4/ψ6, and 3D uses Steinhardt q4/q6. Local and global order answer different questions: differently oriented crystallites can have high local order but low global order. The neighbor cutoff matters. RDF shells and coordination numbers depend on binning and cutoff; structure factor depends on the sampled spatial arrangement. DBSCAN is a geometric grouping with noise labels, not a chemical species detector.
+2D order uses $\psi_4$ and $\psi_6$, and 3D uses Steinhardt $q_4$ and $q_6$. Local and global order answer different questions: differently oriented crystallites can have high local order but low global order. The neighbor cutoff matters. RDF shells and coordination numbers depend on binning and cutoff; structure factor depends on the sampled spatial arrangement. DBSCAN is a geometric grouping with noise labels, not a chemical species detector.
 
 Values use the configuration's simulation units. The program does not infer SI conversions from names such as water or NaCl. Consult [the equations and conventions](../README.md#mathematical-formulation) and [architecture](ARCHITECTURE.md) before using results quantitatively.
 

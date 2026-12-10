@@ -61,24 +61,61 @@ pub fn border() -> Color32 {
     pal().border
 }
 
-/// Shared by ordinary controls, plots and the monospaced YAML editor. The built-in
-/// Latin faces keep their metrics. Han characters resolve to the bundled Kai face.
-pub fn install_fonts(ctx: &egui::Context) {
-    const NAME: &str = "LXGW WenKai";
-    let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert(
-        NAME.to_owned(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../../assets/fonts/LXGWWenKai-Regular.ttf"
-        ))),
+/// Register only the active face set. Code keeps its fixed-width Latin face, while CJK
+/// follows the selection. The unsubsetted WenKai remains available for user-entered names.
+pub fn install_fonts(ctx: &egui::Context, selection: super::themes::InterfaceFont) {
+    use super::themes::InterfaceFont;
+    type Face = (&'static str, &'static [u8]);
+    const WENKAI: Face = (
+        "LXGW WenKai",
+        include_bytes!("../../assets/fonts/LXGWWenKai-Regular.ttf"),
     );
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+    const SANS: Face = (
+        "HIVE Sans CJK",
+        include_bytes!("../../assets/fonts/HiveSansCJK.otf"),
+    );
+    const SERIF: Face = (
+        "HIVE Serif CJK",
+        include_bytes!("../../assets/fonts/HiveSerifCJK.otf"),
+    );
+    const XIAOWEI: Face = (
+        "ZCOOL XiaoWei",
+        include_bytes!("../../assets/fonts/ZCOOLXiaoWei-Regular.ttf"),
+    );
+    const SANS_TEXT: Face = (
+        "HIVE Sans Text",
+        include_bytes!("../../assets/fonts/HiveSansText.ttf"),
+    );
+    const SERIF_TEXT: Face = (
+        "HIVE Serif Text",
+        include_bytes!("../../assets/fonts/HiveSerifText.ttf"),
+    );
+
+    let mut fonts = FontDefinitions::default();
+    let (proportional, cjk): (&[Face], Option<Face>) = match selection {
+        InterfaceFont::WenKai => (&[], None),
+        InterfaceFont::NotoSans => (&[SANS_TEXT, SANS], Some(SANS)),
+        InterfaceFont::NotoSerif => (&[SERIF_TEXT, SERIF], Some(SERIF)),
+        InterfaceFont::XiaoWei => (&[XIAOWEI, SERIF_TEXT], Some(XIAOWEI)),
+    };
+    for &(name, data) in std::iter::once(&WENKAI).chain(proportional) {
         fonts
-            .families
-            .entry(family)
-            .or_default()
-            .insert(1, NAME.to_owned());
+            .font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(data)));
     }
+    let body = fonts.families.entry(FontFamily::Proportional).or_default();
+    body.insert(1, WENKAI.0.to_owned());
+    body.splice(
+        0..0,
+        proportional.iter().map(|(name, _)| (*name).to_owned()),
+    );
+    let mono = fonts.families.entry(FontFamily::Monospace).or_default();
+    mono.insert(1, WENKAI.0.to_owned());
+    if let Some((name, _)) = cjk {
+        mono.insert(1, name.to_owned());
+    }
+
+    super::math::install_font(&mut fonts);
     ctx.set_fonts(fonts);
 }
 
@@ -261,6 +298,15 @@ pub fn pill_badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
         });
 }
 
+/// Mantissa and superscript exponent are laid out by the math widget.
+pub(super) fn scientific_notation(value: f64, precision: usize) -> String {
+    let number = format!("{value:.precision$e}");
+    match number.split_once('e') {
+        Some((mantissa, exponent)) => format!("{mantissa} × 10^{{{exponent}}}"),
+        None => "—".into(),
+    }
+}
+
 /// Formats a legend bound compactly (`0.0123`, `12.3`, `1.2e4`).
 pub fn format_legend_value(v: f32) -> String {
     if !v.is_finite() {
@@ -268,7 +314,7 @@ pub fn format_legend_value(v: f32) -> String {
     }
     let a = v.abs();
     if a != 0.0 && !(1e-3..1e4).contains(&a) {
-        format!("{v:.2e}")
+        scientific_notation(v as f64, 2)
     } else if a >= 100.0 {
         format!("{v:.1}")
     } else {
@@ -321,19 +367,11 @@ pub fn colormap_legend_bar(
         None => ("0".to_string(), "1".to_string()),
     };
     ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(format!("{} {lo}", lang.tr("最小", "min")))
-                .size(10.5)
-                .monospace()
-                .color(text_muted()),
-        );
+        ui.small(lang.tr("最小", "min"));
+        super::math::formula_styled(ui, &lo, 12.0, text_muted());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(format!("{hi} {}", lang.tr("最大", "max")))
-                    .size(10.5)
-                    .monospace()
-                    .color(text_muted()),
-            );
+            ui.small(lang.tr("最大", "max"));
+            super::math::formula_styled(ui, &hi, 12.0, text_muted());
         });
     });
 }
@@ -347,8 +385,8 @@ mod tests {
         assert_eq!(format_legend_value(0.0), "0.000");
         assert_eq!(format_legend_value(1.23456), "1.235");
         assert_eq!(format_legend_value(123.456), "123.5");
-        assert_eq!(format_legend_value(12345.0), "1.23e4");
-        assert_eq!(format_legend_value(0.000_12), "1.20e-4");
+        assert_eq!(format_legend_value(12345.0), "1.23 × 10^{4}");
+        assert_eq!(format_legend_value(0.000_12), "1.20 × 10^{-4}");
         assert_eq!(format_legend_value(f32::NAN), "–");
     }
 
@@ -416,9 +454,43 @@ mod font_tests {
     use super::*;
 
     #[test]
+    fn selected_faces_change_han_and_preserve_ukrainian_and_math() {
+        use crate::ui::themes::InterfaceFont;
+        let ctx = egui::Context::default();
+        for (selection, cjk, latin) in [
+            (InterfaceFont::NotoSans, "HIVE Sans CJK", "HIVE Sans Text"),
+            (
+                InterfaceFont::NotoSerif,
+                "HIVE Serif CJK",
+                "HIVE Serif Text",
+            ),
+            (InterfaceFont::XiaoWei, "ZCOOL XiaoWei", "HIVE Serif Text"),
+        ] {
+            install_fonts(&ctx, selection);
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                ui.fonts_mut(|fonts| {
+                    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+                        let faces = fonts.characters(&family);
+                        for ch in "材料温度字体".chars() {
+                            assert_eq!(faces[&ch][0], cjk, "{selection:?}: {ch}");
+                        }
+                    }
+                    let text = fonts.characters(&FontFamily::Proportional);
+                    for ch in "ЇїҐґЄєІі".chars() {
+                        assert_eq!(text[&ch][0], latin, "{selection:?}: {ch}");
+                    }
+                    let math = fonts.characters(&FontFamily::Name("STIX Two Math".into()));
+                    assert_eq!(math[&'𝑇'][0], "STIX Two Math");
+                });
+            });
+            frame.textures_delta.clear();
+        }
+    }
+
+    #[test]
     fn both_text_families_resolve_han_to_wenkai_and_cover_ukrainian() {
         let ctx = egui::Context::default();
-        install_fonts(&ctx);
+        install_fonts(&ctx, Default::default());
         let mut output = ctx.run_ui(Default::default(), |ui| {
             ui.fonts_mut(|fonts| {
                 for family in [FontFamily::Proportional, FontFamily::Monospace] {

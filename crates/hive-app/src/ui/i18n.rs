@@ -90,16 +90,15 @@ pub fn thermostat_label(lang: UiLang, mode: ThermostatMode) -> &'static str {
 }
 
 pub fn color_mode_label(lang: UiLang, mode: ColorModeChoice) -> &'static str {
-    let zh = match mode {
-        ColorModeChoice::Type => "物种类型",
-        ColorModeChoice::Speed => "速率 |v|",
-        ColorModeChoice::Force => "受力 |F|",
-        ColorModeChoice::Energy => "势能 PE",
-        ColorModeChoice::Neighbors => "局部配位数",
-        ColorModeChoice::Cluster => "簇编号",
-        ColorModeChoice::Order => "序参量",
-    };
-    lang.tr(zh, mode.label())
+    match mode {
+        ColorModeChoice::Type => lang.tr("物种类型", mode.label()),
+        ColorModeChoice::Speed => lang.tr("速率", "Speed"),
+        ColorModeChoice::Force => lang.tr("力的大小", "Force magnitude"),
+        ColorModeChoice::Energy => lang.tr("势能", "Potential energy"),
+        ColorModeChoice::Neighbors => lang.tr("局部配位数", mode.label()),
+        ColorModeChoice::Cluster => lang.tr("簇编号", mode.label()),
+        ColorModeChoice::Order => lang.tr("序参量", mode.label()),
+    }
 }
 
 pub fn colormap_label(lang: UiLang, map: ColormapChoice) -> &'static str {

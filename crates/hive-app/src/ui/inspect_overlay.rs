@@ -10,6 +10,7 @@ use crate::app_state::StudioState;
 use crate::ui::glass::{self, GlassKind};
 use crate::ui::i18n::UiLang;
 use crate::ui::icons::{self, Icon};
+use crate::ui::math::formula_styled;
 use crate::ui::theme::{accent, emerald, strong, text_muted, text_primary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,8 +111,8 @@ pub fn show_inspector(
         "–".to_string()
     };
     let order_str = match order.and_then(|o| order_for(o, order_orig_ids, sel_oid, is_3d)) {
-        Some((a, b)) if is_3d => format!("q₄ {a:.3}  q₆ {b:.3}"),
-        Some((a, b)) => format!("ψ₄ {a:.3}  ψ₆ {b:.3}"),
+        Some((a, b)) if is_3d => format!(r"q_4 = {a:.3}\quad q_6 = {b:.3}"),
+        Some((a, b)) => format!(r"ψ_4 = {a:.3}\quad ψ_6 = {b:.3}"),
         None => "–".to_string(),
     };
     let sp_color = state
@@ -205,10 +206,10 @@ pub fn show_inspector(
                     ui.label(val(format!("{:.2}, {:.2}, {:.2}", pos[0], pos[1], pos[2])));
                     ui.end_row();
                     ui.label(key(lang.tr("速度", "Velocity")));
-                    ui.label(val(format!("|v| {speed:.3}")));
+                    formula_styled(ui, &format!("|v| = {speed:.3}"), 13.0, text_primary());
                     ui.end_row();
                     ui.label(key(lang.tr("受力", "Force")));
-                    ui.label(val(format!("|F| {fmag:.2}")));
+                    formula_styled(ui, &format!("|F| = {fmag:.2}"), 13.0, text_primary());
                     ui.end_row();
                     ui.label(key(lang.tr("势能", "Potential")));
                     ui.label(val(format!("{pe:.4}")));
@@ -220,12 +221,7 @@ pub fn show_inspector(
                     ui.label(val(cluster_str.clone()));
                     ui.end_row();
                     ui.label(key(lang.tr("序参量", "Order")));
-                    ui.label(
-                        RichText::new(&order_str)
-                            .size(11.5)
-                            .monospace()
-                            .color(emerald()),
-                    );
+                    formula_styled(ui, &order_str, 13.0, emerald());
                     ui.end_row();
                 });
             if state.chrome.follow_selected {

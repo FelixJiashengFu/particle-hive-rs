@@ -4,6 +4,7 @@ use hive_core::AnnealStage;
 use crate::app_state::StudioState;
 use crate::ui::glass;
 use crate::ui::i18n::UiLang;
+use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim, pill_badge, rose,
     section_header, text_muted, text_primary, text_secondary,
@@ -78,35 +79,22 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                 .filter(|n| !n.is_empty())
                 .unwrap_or(lang.tr("阶段", "Stage"));
             ui.horizontal(|ui| {
-                pill_badge(
-                    ui,
-                    lang.tr("进行中", "ACTIVE"),
-                    emerald(),
-                    emerald_dim(),
-                );
+                pill_badge(ui, lang.tr("进行中", "ACTIVE"), emerald(), emerald_dim());
                 ui.label(
                     RichText::new(format!("#{}: {stage_name}", stage_idx + 1))
                         .strong()
                         .color(text_primary()),
                 );
             });
-            let info_text = match lang {
-                UiLang::Zh => format!(
-                    "步数 {current_step}  |  目标 <v^2> = {target_v2:.3}  |  强度 = {strength:.2}"
-                ),
-                UiLang::En => format!(
-                    "step {current_step}  |  target <v^2> = {target_v2:.3}  |  strength = {strength:.2}"
-                ),
-                UiLang::Uk => format!(
-                    "Крок {current_step}  |  цільове ⟨v²⟩ = {target_v2:.3}  |  інтенсивність = {strength:.2}"
-                ),
-            };
-            ui.label(
-                RichText::new(info_text)
-                    .size(11.5)
-                    .monospace()
-                    .color(accent()),
-            );
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} {current_step}", lang.tr("步", "Step")));
+                ui.label(lang.tr("目标", "Target"));
+                formula_styled(ui, &format!("⟨v^2⟩ = {target_v2:.3}"), 13.5, accent());
+                ui.label(format!(
+                    "{} {strength:.2}",
+                    lang.tr("耦合强度", "Coupling strength")
+                ));
+            });
             ui.add(
                 ProgressBar::new(frac.clamp(0.0, 1.0))
                     .text(format!("{:.0}%", frac.clamp(0.0, 1.0) * 100.0))
@@ -114,12 +102,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
             );
         } else {
             ui.horizontal(|ui| {
-                pill_badge(
-                    ui,
-                    lang.tr("空闲", "IDLE"),
-                    amber(),
-                    amber_dim(),
-                );
+                pill_badge(ui, lang.tr("空闲", "IDLE"), amber(), amber_dim());
                 ui.label(
                     RichText::new(if state.sim.base_config.annealing.is_empty() {
                         lang.tr("未定义退火阶段", "No annealing stages defined")
@@ -196,7 +179,10 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                             }
                             ui.end_row();
 
-                            ui.label(lang.tr("起始 <v^2>:", "Start <v^2>:"));
+                            ui.horizontal(|ui| {
+                                ui.label(lang.tr("起始值", "Start"));
+                                formula(ui, "⟨v^2⟩");
+                            });
                             if ui
                                 .add(
                                     DragValue::new(&mut stage.start_target_v2)
@@ -209,7 +195,10 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                             }
                             ui.end_row();
 
-                            ui.label(lang.tr("终止 <v^2>:", "End <v^2>:"));
+                            ui.horizontal(|ui| {
+                                ui.label(lang.tr("终止值", "End"));
+                                formula(ui, "⟨v^2⟩");
+                            });
                             if ui
                                 .add(
                                     DragValue::new(&mut stage.end_target_v2)

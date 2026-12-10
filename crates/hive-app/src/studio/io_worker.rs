@@ -48,6 +48,7 @@ pub enum DialogKind {
     ExportOrderHistoryCsv,
     ExportStructureFactorCsv,
     ExportDensityProfileCsv,
+    ExportMaterialsCsv,
     PickRecordingDir,
 }
 
@@ -75,6 +76,8 @@ pub struct IoWorker {
     studio_shot: PendingShot,
     recording_worker: Option<PngEncodeWorker>,
     recording_dir: Option<PathBuf>,
+    /// Freeze the displayed measurement while its native save dialog is open.
+    pub(super) materials_to_export: Option<hive_analytics::MaterialMorphology>,
 }
 
 impl Default for IoWorker {
@@ -93,6 +96,7 @@ impl IoWorker {
             studio_shot: Arc::new(Mutex::new(None)),
             recording_worker: None,
             recording_dir: None,
+            materials_to_export: None,
         }
     }
 
@@ -237,6 +241,9 @@ impl IoWorker {
         render_png: impl FnOnce(&StudioState, &Path, [u32; 2]) -> Result<()>,
     ) {
         let DialogOutcome::Selected { kind, path } = outcome else {
+            if outcome.kind() == DialogKind::ExportMaterialsCsv {
+                self.materials_to_export = None;
+            }
             return;
         };
         let lang = state.chrome.lang;
@@ -450,7 +457,8 @@ impl IoWorker {
             | DialogKind::ExportMsdCsv
             | DialogKind::ExportOrderHistoryCsv
             | DialogKind::ExportStructureFactorCsv
-            | DialogKind::ExportDensityProfileCsv => {
+            | DialogKind::ExportDensityProfileCsv
+            | DialogKind::ExportMaterialsCsv => {
                 let is_3d = state.sim.effective_config.simulation.three_dimensions;
                 let cache = &analytics.cache;
                 let (result, failed) = match kind {
@@ -479,6 +487,12 @@ impl IoWorker {
                             .as_ref()
                             .map(|sq| save_structure_factor_csv(&path, sq)),
                         lang.tr("S(q) CSV 导出失败", "S(q) CSV failed"),
+                    ),
+                    DialogKind::ExportMaterialsCsv => (
+                        self.materials_to_export
+                            .take()
+                            .map(|m| hive_analytics::export::write_materials_csv(&path, &m)),
+                        lang.tr("材料形貌 CSV 导出失败", "Materials CSV failed"),
                     ),
                     _ => (
                         cache
@@ -681,13 +695,15 @@ async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
         | DialogKind::ExportMsdCsv
         | DialogKind::ExportOrderHistoryCsv
         | DialogKind::ExportStructureFactorCsv
-        | DialogKind::ExportDensityProfileCsv => {
+        | DialogKind::ExportDensityProfileCsv
+        | DialogKind::ExportMaterialsCsv => {
             let file_name = match kind {
                 DialogKind::ExportSpeedsCsv => "speeds.csv",
                 DialogKind::ExportRdfCsv => "rdf.csv",
                 DialogKind::ExportMsdCsv => "msd.csv",
                 DialogKind::ExportOrderHistoryCsv => "order_history.csv",
                 DialogKind::ExportStructureFactorCsv => "structure_factor.csv",
+                DialogKind::ExportMaterialsCsv => "material_morphology.csv",
                 _ => "density_profile.csv",
             };
             rfd::AsyncFileDialog::new()

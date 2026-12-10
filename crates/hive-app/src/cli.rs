@@ -257,6 +257,7 @@ pub enum UiDemo {
     Inspect,
     Appearance,
     Stats,
+    Materials,
 }
 
 #[derive(Debug, Clone, Args)]

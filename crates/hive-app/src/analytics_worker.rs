@@ -44,13 +44,14 @@ pub struct AnalyticsJobOptions {
 }
 
 /// Bitmask of targeted computations requested on an already-cached `ParticleSnapshot`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct TargetedFlags {
     pub velocity: bool,
     pub rdf: bool,
     pub density: bool,
     pub order: bool,
     pub clusters: bool,
+    pub materials: Option<hive_analytics::MaterialsOptions>,
 }
 
 impl TargetedFlags {
@@ -78,7 +79,12 @@ impl TargetedFlags {
     }
 
     pub fn is_empty(self) -> bool {
-        !(self.velocity || self.rdf || self.density || self.order || self.clusters)
+        !(self.velocity
+            || self.rdf
+            || self.density
+            || self.order
+            || self.clusters
+            || self.materials.is_some())
     }
 
     pub fn merge(self, other: Self) -> Self {
@@ -88,6 +94,7 @@ impl TargetedFlags {
             density: self.density || other.density,
             order: self.order || other.order,
             clusters: self.clusters || other.clusters,
+            materials: other.materials.or(self.materials),
         }
     }
 }
@@ -161,6 +168,7 @@ pub struct AnalyticsWorkerResult {
     pub density: Option<Option<DensityProfile>>,
     pub order: Option<OrderUploadResult>,
     pub clusters: Option<ClusterResult>,
+    pub materials: Option<Result<hive_analytics::MaterialMorphology, String>>,
 }
 
 struct MailboxState {
@@ -530,6 +538,9 @@ fn execute_job(
 
             AnalyticsWorkerResult {
                 buffer_generation,
+                materials: extra_targets.materials.map(|options| {
+                    hive_analytics::materials_morphology(&snap, options).map_err(|e| e.to_string())
+                }),
                 snapshot: Some(Arc::clone(&snap)),
                 thermo: Some((point, snap.step, snap.len())),
                 msd_point: Some(msd_point),
@@ -591,6 +602,10 @@ fn execute_job(
 
             AnalyticsWorkerResult {
                 buffer_generation,
+                materials: targets.materials.map(|options| {
+                    hive_analytics::materials_morphology(&snapshot, options)
+                        .map_err(|e| e.to_string())
+                }),
                 snapshot: None,
                 thermo: None,
                 msd_point: None,
