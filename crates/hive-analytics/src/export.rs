@@ -2,7 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use hive_core::{BoundaryMode, ParticleSnapshot, SimulationConfig};
 
 use crate::clustering::ClusterResult;
@@ -12,6 +12,78 @@ use crate::rdf::RdfResult;
 use crate::stats::{DensityProfile, StructureFactor};
 use crate::thermo::ThermoHistory;
 use crate::velocity::VelocityHistogram;
+
+const OPTIONAL_SUMMARY_NULL_KEYS: &[&str] = &[
+    "wall_seconds",
+    "seed",
+    "rel_delta",
+    "z_score",
+    "preset",
+    "config",
+    "clusters",
+    "thermo",
+    "cv_per_particle",
+    "drift_err",
+    "diffusion",
+    "alpha",
+    "rdf_shells",
+    "first_min_r",
+    "coordination",
+    "structure_factor_peak",
+];
+
+fn ensure_finite_f32(val: f32, context: &str) -> Result<()> {
+    if !val.is_finite() {
+        bail!("non-finite value ({val}) in {context}");
+    }
+    Ok(())
+}
+
+fn ensure_finite_f64(val: f64, context: &str) -> Result<()> {
+    if !val.is_finite() {
+        bail!("non-finite value ({val}) in {context}");
+    }
+    Ok(())
+}
+
+fn validate_json_value(val: &serde_json::Value, path: &str, key: Option<&str>) -> Result<()> {
+    match val {
+        serde_json::Value::Null => {
+            if let Some(k) = key {
+                if OPTIONAL_SUMMARY_NULL_KEYS.contains(&k) {
+                    return Ok(());
+                }
+            }
+            bail!(
+                "cannot export summary JSON: unexpected null value at '{path}' (possible non-finite float)"
+            );
+        }
+        serde_json::Value::Number(num) => {
+            if num.as_f64().is_none_or(|v| !v.is_finite()) {
+                bail!("cannot export summary JSON: non-finite number at '{path}'");
+            }
+            Ok(())
+        }
+        serde_json::Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                validate_json_value(item, &format!("{path}[{idx}]"), None)?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let child_path = if path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{path}.{k}")
+                };
+                validate_json_value(v, &child_path, Some(k.as_str()))?;
+            }
+            Ok(())
+        }
+        serde_json::Value::Bool(_) | serde_json::Value::String(_) => Ok(()),
+    }
+}
 
 fn ensure_parent_dir(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
@@ -81,20 +153,13 @@ pub fn write_extended_xyz(
     clusters: Option<&ClusterResult>,
     append: bool,
 ) -> Result<()> {
-    ensure_parent_dir(path)?;
-    let file = if append {
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .with_context(|| format!("failed to open {} for append", path.display()))?
-    } else {
-        File::create(path).with_context(|| format!("failed to create {}", path.display()))?
-    };
-    let mut w = BufWriter::new(file);
-
     let n = snapshot.len();
-    writeln!(w, "{n}")?;
+    ensure_finite_f64(snapshot.sim_time, "Extended XYZ snapshot.sim_time")?;
+    ensure_finite_f32(snapshot.box_size[0], "Extended XYZ snapshot.box_size[0]")?;
+    ensure_finite_f32(snapshot.box_size[1], "Extended XYZ snapshot.box_size[1]")?;
+    if snapshot.is_3d {
+        ensure_finite_f32(snapshot.box_size[2], "Extended XYZ snapshot.box_size[2]")?;
+    }
 
     let lx = if snapshot.box_size[0] > 0.0 {
         snapshot.box_size[0]
@@ -115,6 +180,53 @@ pub fn write_extended_xyz(
     } else {
         1.0
     };
+    ensure_finite_f32(lx, "Extended XYZ lattice lx")?;
+    ensure_finite_f32(ly, "Extended XYZ lattice ly")?;
+    ensure_finite_f32(lz, "Extended XYZ lattice lz")?;
+
+    let mut indices: Vec<usize> = (0..n).collect();
+    indices.sort_by_key(|&i| snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
+
+    for &i in &indices {
+        let pos = snapshot.positions[i];
+        let vel = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
+        let frc = snapshot.forces.get(i).copied().unwrap_or([0.0; 3]);
+        let oid = snapshot.orig_ids.get(i).copied().unwrap_or(i as u32);
+        let pz = if snapshot.is_3d { pos[2] } else { 0.0 };
+        let vz = if snapshot.is_3d { vel[2] } else { 0.0 };
+        let fz = if snapshot.is_3d { frc[2] } else { 0.0 };
+        for (name, v) in [
+            ("pos.x", pos[0]),
+            ("pos.y", pos[1]),
+            ("pos.z", pz),
+            ("vel.x", vel[0]),
+            ("vel.y", vel[1]),
+            ("vel.z", vz),
+            ("force.x", frc[0]),
+            ("force.y", frc[1]),
+            ("force.z", fz),
+        ] {
+            if !v.is_finite() {
+                bail!(
+                    "cannot export Extended XYZ: non-finite {name} ({v}) for particle orig_id={oid}"
+                );
+            }
+        }
+    }
+
+    ensure_parent_dir(path)?;
+    let file = if append {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("failed to open {} for append", path.display()))?
+    } else {
+        File::create(path).with_context(|| format!("failed to create {}", path.display()))?
+    };
+    let mut w = BufWriter::new(file);
+
+    writeln!(w, "{n}")?;
 
     let pbc = match (snapshot.boundary, snapshot.is_3d) {
         (BoundaryMode::Periodic, true) => "T T T",
@@ -166,10 +278,7 @@ pub fn write_extended_xyz(
         snapshot.step, snapshot.sim_time
     )?;
 
-    let mut indices: Vec<usize> = (0..n).collect();
-    indices.sort_by_key(|&i| snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
-
-    for i in indices {
+    for &i in &indices {
         let type_id = snapshot.types.get(i).copied().unwrap_or(0) as usize;
         let raw_name = snapshot
             .species_names
@@ -253,6 +362,38 @@ pub fn write_thermo_csv(
     history: &ThermoHistory,
     species_names: &[String],
 ) -> Result<()> {
+    for (idx, pt) in history.points().iter().enumerate() {
+        if !pt.time.is_finite() {
+            bail!(
+                "cannot export thermo CSV: non-finite time ({}) at sample {idx} (step {})",
+                pt.time,
+                pt.step
+            );
+        }
+        for (name, v) in [
+            ("kinetic_energy", pt.kinetic_energy),
+            ("potential_energy", pt.potential_energy),
+            ("total_energy", pt.total_energy),
+            ("temperature", pt.temperature),
+            ("msqv", pt.msqv),
+            ("pressure", pt.pressure),
+        ] {
+            if !v.is_finite() {
+                bail!(
+                    "cannot export thermo CSV: non-finite {name} ({v}) at sample {idx} (step {})",
+                    pt.step
+                );
+            }
+        }
+        for (s, &v) in pt.per_species_msqv.iter().enumerate() {
+            if !v.is_finite() {
+                bail!(
+                    "cannot export thermo CSV: non-finite species_{s}_msqv ({v}) at sample {idx} (step {})",
+                    pt.step
+                );
+            }
+        }
+    }
     ensure_parent_dir(path)?;
     let file =
         File::create(path).with_context(|| format!("failed to create {}", path.display()))?;
@@ -459,6 +600,7 @@ pub fn write_clusters_csv(path: &Path, result: &ClusterResult) -> Result<()> {
 
 /// Writes an arbitrary JSON summary report cleanly formatted to `path`.
 pub fn write_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
+    validate_json_value(summary, "", None)?;
     ensure_parent_dir(path)?;
     let file =
         File::create(path).with_context(|| format!("failed to create {}", path.display()))?;

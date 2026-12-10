@@ -325,7 +325,7 @@ fn execute_sweep_job(
         overrides: Some(&job.applied_overrides),
         equilibration_discard: EXPORT_DISCARD,
         msd_fit_skip: EXPORT_MSD_FIT_SKIP,
-    });
+    })?;
 
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
     save_summary_json(&job.out_path, &summary)?;

@@ -46,13 +46,39 @@ fn reflect_axis(pos_in: f32, vel_in: f32, size: f32) -> vec2<f32> {
     return vec2<f32>(p, v);
 }
 
-fn clamp_vel(vel: vec3<f32>, v_max: f32) -> vec3<f32> {
-    let vm = max(v_max, 1e-3);
-    let l = length(vel);
-    if (l > vm) {
-        return vel * (vm / l);
+fn is_finite_f32(x: f32) -> bool {
+    return (bitcast<u32>(x) & 0x7F800000u) != 0x7F800000u;
+}
+
+fn is_finite_vec3(v: vec3<f32>) -> bool {
+    return is_finite_f32(v.x) && is_finite_f32(v.y) && is_finite_f32(v.z);
+}
+
+fn clamp_vec3_finite(v: vec3<f32>, max_len: f32) -> vec3<f32> {
+    if (!is_finite_vec3(v)) {
+        return vec3<f32>(0.0, 0.0, 0.0);
     }
-    return vel;
+    let max_comp = max(abs(v.x), max(abs(v.y), abs(v.z)));
+    if (max_comp == 0.0) {
+        return v;
+    }
+    let scaled = v / max_comp;
+    let s_len = length(scaled);
+    let len = s_len * max_comp;
+    if (!is_finite_f32(len)) {
+        if (s_len > 0.0 && is_finite_f32(s_len)) {
+            return (scaled / s_len) * max_len;
+        }
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    if (len > max_len) {
+        return (scaled / s_len) * max_len;
+    }
+    return v;
+}
+
+fn clamp_vel(vel: vec3<f32>, v_max: f32) -> vec3<f32> {
+    return clamp_vec3_finite(vel, max(v_max, 1e-3));
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -82,6 +108,13 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
     let inv_mass = p.vel_inv_mass.w;
     var force = p.force_pot.xyz;
 
+    if (!is_finite_vec3(vel)) {
+        vel = vec3<f32>(0.0, 0.0, 0.0);
+    }
+    if (!is_finite_vec3(force)) {
+        force = vec3<f32>(0.0, 0.0, 0.0);
+    }
+
     if (!is_3d) {
         pos.z = 0.0;
         vel.z = 0.0;
@@ -92,11 +125,7 @@ fn verlet_half(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Minimize: steepest descent step proportional to force
         let step_vec = force * inv_mass * dt;
         let max_disp = max(v_max, 1e-3) * dt;
-        let d_len = length(step_vec);
-        var disp = step_vec;
-        if (d_len > max_disp) {
-            disp = step_vec * (max_disp / d_len);
-        }
+        let disp = clamp_vec3_finite(step_vec, max_disp);
         pos += disp;
         vel = vec3<f32>(0.0, 0.0, 0.0);
     } else if (integrator == 1u) {

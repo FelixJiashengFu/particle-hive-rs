@@ -321,7 +321,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             overrides: Some(&overrides.params),
             equilibration_discard: args.equilibration_discard,
             msd_fit_skip: args.msd_fit_skip,
-        });
+        })?;
         save_summary_json(json_path, &summary)?;
         println!("Wrote Summary JSON: {}", json_path.display());
     }

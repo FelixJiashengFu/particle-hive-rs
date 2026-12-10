@@ -1,17 +1,46 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_thermo, diffusion_fit_with_origin, number_density, rdf_shells,
     structure_factor, thermo_summary, write_clusters_csv, write_density_profile_csv,
     write_extended_xyz, write_msd_csv, write_order_history_csv, write_rdf_csv,
     write_structure_factor_csv, write_summary_json, write_thermo_csv, write_velocity_csv,
-    ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult, StructureFactor,
+    ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult, SeriesStats, StructureFactor,
     ThermoHistory, VelocityHistogram,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use serde_json::json;
+
+fn ensure_finite_f32(val: f32, field: &str) -> Result<()> {
+    if !val.is_finite() {
+        bail!("cannot build summary JSON: non-finite {field} ({val})");
+    }
+    Ok(())
+}
+
+fn ensure_finite_f64(val: f64, field: &str) -> Result<()> {
+    if !val.is_finite() {
+        bail!("cannot build summary JSON: non-finite {field} ({val})");
+    }
+    Ok(())
+}
+
+fn validate_series_stats(stats: &SeriesStats, prefix: &str) -> Result<()> {
+    ensure_finite_f64(stats.mean, &format!("{prefix}.mean"))?;
+    ensure_finite_f64(stats.std, &format!("{prefix}.std"))?;
+    ensure_finite_f64(stats.sem, &format!("{prefix}.sem"))?;
+    ensure_finite_f64(stats.inefficiency, &format!("{prefix}.inefficiency"))?;
+    ensure_finite_f64(stats.drift, &format!("{prefix}.drift"))?;
+    if let Some(err) = stats.drift_err {
+        ensure_finite_f64(err, &format!("{prefix}.drift_err"))?;
+    }
+    ensure_finite_f64(stats.span, &format!("{prefix}.span"))?;
+    ensure_finite_f64(stats.min, &format!("{prefix}.min"))?;
+    ensure_finite_f64(stats.max, &format!("{prefix}.max"))?;
+    Ok(())
+}
 
 /// Structured inputs for summary JSON generation.
 pub struct SummaryContext<'a> {
@@ -64,7 +93,7 @@ fn sanitize_window_fraction(value: f64, default: f64) -> f64 {
 }
 
 /// Builds a rich structured JSON summary combining config metadata, thermodynamics, order metrics, and clustering.
-pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
+pub fn build_summary_json(ctx: &SummaryContext<'_>) -> Result<serde_json::Value> {
     let latest_thermo = ctx
         .history
         .latest()
@@ -105,7 +134,74 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
         compute_order_metrics(ctx.snapshot, rdf_cutoff)
     });
 
-    json!({
+    ensure_finite_f64(ctx.snapshot.sim_time, "sim_time")?;
+    for (axis, &v) in ctx.snapshot.box_size.iter().enumerate() {
+        ensure_finite_f32(v, &format!("box_size[{axis}]"))?;
+    }
+    if let Some(wall) = ctx.wall_secs {
+        ensure_finite_f64(wall, "wall_seconds")?;
+    }
+    ensure_finite_f32(
+        latest_thermo.kinetic_energy,
+        "thermodynamics.kinetic_energy",
+    )?;
+    ensure_finite_f32(
+        latest_thermo.potential_energy,
+        "thermodynamics.potential_energy",
+    )?;
+    ensure_finite_f32(latest_thermo.total_energy, "thermodynamics.total_energy")?;
+    ensure_finite_f32(latest_thermo.temperature, "thermodynamics.temperature")?;
+    ensure_finite_f32(latest_thermo.msqv, "thermodynamics.msqv")?;
+    ensure_finite_f32(latest_thermo.pressure, "thermodynamics.pressure")?;
+    for (s, &v) in latest_thermo.per_species_msqv.iter().enumerate() {
+        ensure_finite_f32(v, &format!("thermodynamics.per_species_msqv[{s}]"))?;
+    }
+    ensure_finite_f32(computed_order.psi4_global, "order_parameters.psi4_global")?;
+    ensure_finite_f32(computed_order.psi6_global, "order_parameters.psi6_global")?;
+    ensure_finite_f32(computed_order.q4_global, "order_parameters.q4_global")?;
+    ensure_finite_f32(computed_order.q6_global, "order_parameters.q6_global")?;
+    ensure_finite_f64(rho, "statistics.number_density")?;
+
+    if let Some(ts) = &thermo_stats {
+        validate_series_stats(&ts.temperature, "statistics.thermo.temperature")?;
+        validate_series_stats(&ts.kinetic, "statistics.thermo.kinetic")?;
+        validate_series_stats(&ts.potential, "statistics.thermo.potential")?;
+        validate_series_stats(&ts.total, "statistics.thermo.total")?;
+        validate_series_stats(&ts.pressure, "statistics.thermo.pressure")?;
+        if let Some(cv) = ts.cv_per_particle {
+            ensure_finite_f64(cv, "statistics.thermo.cv_per_particle")?;
+        }
+    }
+    if let Some(d) = &diffusion {
+        ensure_finite_f64(d.d, "statistics.diffusion.d")?;
+        ensure_finite_f64(d.slope, "statistics.diffusion.slope")?;
+        ensure_finite_f64(d.intercept, "statistics.diffusion.intercept")?;
+        ensure_finite_f64(d.r2, "statistics.diffusion.r2")?;
+        if let Some(a) = d.alpha {
+            ensure_finite_f64(a, "statistics.diffusion.alpha")?;
+        }
+        ensure_finite_f64(d.t_from, "statistics.diffusion.t_from")?;
+        ensure_finite_f64(d.t_to, "statistics.diffusion.t_to")?;
+    }
+    if let Some(sh) = &shells {
+        ensure_finite_f64(sh.first_peak_r, "statistics.rdf_shells.first_peak_r")?;
+        ensure_finite_f64(sh.first_peak_g, "statistics.rdf_shells.first_peak_g")?;
+        if let Some(mr) = sh.first_min_r {
+            ensure_finite_f64(mr, "statistics.rdf_shells.first_min_r")?;
+        }
+        if let Some(c) = sh.coordination {
+            ensure_finite_f64(c, "statistics.rdf_shells.coordination")?;
+        }
+    }
+    if let Some((q, s)) = sq_peak {
+        ensure_finite_f64(q, "statistics.structure_factor_peak.q")?;
+        ensure_finite_f64(s, "statistics.structure_factor_peak.s")?;
+    }
+    if let Some(cl) = ctx.clusters {
+        ensure_finite_f32(cl.mean_size, "clusters.mean_size")?;
+    }
+
+    Ok(json!({
         "name": ctx.config.name,
         "backend": ctx.backend,
         "seed": ctx.seed,
@@ -162,7 +258,7 @@ pub fn build_summary_json(ctx: &SummaryContext<'_>) -> serde_json::Value {
             "largest_cluster": c.largest_cluster,
             "size_histogram": c.size_histogram,
         })),
-    })
+    }))
 }
 
 pub fn save_xyz(
@@ -250,7 +346,8 @@ mod tests {
             overrides: None,
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
-        });
+        })
+        .expect("valid summary json");
         assert_eq!(val["backend"], "cpu");
         assert_eq!(val["seed"], 42);
         assert_eq!(val["preset"], "01_morse_liquids");
@@ -325,7 +422,8 @@ mod tests {
             overrides: None,
             equilibration_discard: 0.5,
             msd_fit_skip: 0.5,
-        });
+        })
+        .expect("valid summary json");
 
         assert_eq!(val["statistics"]["equilibration_discard"], 0.5);
         assert_eq!(val["statistics"]["msd_fit_skip"], 0.5);
@@ -371,7 +469,8 @@ mod tests {
             overrides: None,
             equilibration_discard: f64::NAN,
             msd_fit_skip: f64::INFINITY,
-        });
+        })
+        .expect("valid summary json");
         assert_eq!(
             non_finite["statistics"]["equilibration_discard"],
             EXPORT_DISCARD
@@ -400,8 +499,62 @@ mod tests {
             overrides: None,
             equilibration_discard: -0.25,
             msd_fit_skip: 1.5,
-        });
+        })
+        .expect("valid summary json");
         assert_eq!(clamped["statistics"]["equilibration_discard"], 0.0);
         assert_eq!(clamped["statistics"]["msd_fit_skip"], 0.9);
+    }
+
+    #[test]
+    fn summary_json_rejects_non_finite_inputs() {
+        let cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        let sim = CpuSimulation::new(&cfg, 42);
+        let mut snap = sim.snapshot();
+        snap.sim_time = f64::NAN;
+        let history = ThermoHistory::new(64);
+        let res = build_summary_json(&SummaryContext {
+            config: &cfg,
+            snapshot: &snap,
+            history: &history,
+            virial: 0.0,
+            order: None,
+            clusters: None,
+            backend: "cpu",
+            wall_secs: Some(0.12),
+            msd: None,
+            msd_origin_time: None,
+            rdf: None,
+            annealing: false,
+            seed: None,
+            preset: None,
+            config_path: None,
+            overrides: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        });
+        assert!(res.is_err());
+
+        let snap_ok = sim.snapshot();
+        let res_wall = build_summary_json(&SummaryContext {
+            config: &cfg,
+            snapshot: &snap_ok,
+            history: &history,
+            virial: 0.0,
+            order: None,
+            clusters: None,
+            backend: "cpu",
+            wall_secs: Some(f64::INFINITY),
+            msd: None,
+            msd_origin_time: None,
+            rdf: None,
+            annealing: false,
+            seed: None,
+            preset: None,
+            config_path: None,
+            overrides: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        });
+        assert!(res_wall.is_err());
     }
 }

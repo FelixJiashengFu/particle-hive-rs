@@ -2139,3 +2139,139 @@ fn test_extended_xyz_2d_and_3d_with_and_without_optional_properties() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn test_analytics_functions_stay_finite_on_corrupted_inputs() {
+    let mut snap = make_snapshot_from_positions(
+        vec![[2.0, 2.0, 0.0], [5.0, 5.0, 0.0], [8.0, 8.0, 0.0]],
+        false,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 0.0],
+    );
+    snap.velocities = vec![
+        [1.0, 0.5, 0.0],
+        [f32::NAN, 2.0, 0.0],
+        [f32::INFINITY, -1.0, 0.0],
+    ];
+    snap.potential_energies = vec![-1.0, f32::NAN, f32::NEG_INFINITY];
+
+    let cfg = default_test_config(false, BoundaryMode::Periodic, [20.0, 20.0, 0.0]);
+    let tp = compute_thermo(&snap, &cfg, f32::NAN);
+    assert!(tp.kinetic_energy.is_finite());
+    assert!(tp.potential_energy.is_finite());
+    assert!(tp.total_energy.is_finite());
+    assert!(tp.temperature.is_finite());
+    assert!(tp.msqv.is_finite());
+    assert!(tp.pressure.is_finite());
+    assert!(tp.per_species_msqv.iter().all(|v| v.is_finite()));
+
+    let vh = compute_velocity_histogram(&snap, 16);
+    assert!(vh.mean_speed.is_finite() && vh.rms_speed.is_finite());
+    assert!(vh.bin_centers.iter().all(|v| v.is_finite()));
+    assert!(vh.densities.iter().all(|v| v.is_finite()));
+    assert!(vh.maxwell_boltzmann.iter().all(|v| v.is_finite()));
+
+    // Zero time span must yield drift_err = None rather than f64::INFINITY.
+    let t_const = vec![1.0; 10];
+    let y_vals: Vec<f64> = (0..10).map(|i| i as f64).collect();
+    let st = hive_analytics::series_stats(&t_const, &y_vals, 0.0).unwrap();
+    assert!(st.drift_err.is_none());
+    assert!(st.mean.is_finite() && st.std.is_finite() && st.sem.is_finite());
+
+    // rdf_shells and structure_factor with non-finite rho, r, and g.
+    let mut r: Vec<f32> = (0..64).map(|i| 0.05 + i as f32 * 0.1).collect();
+    let mut g: Vec<f32> = r
+        .iter()
+        .map(|&x| {
+            if x < 0.9 {
+                0.0
+            } else {
+                1.0 + 2.0 * (-((x - 1.2) as f64).powi(2) / 0.02).exp() as f32
+            }
+        })
+        .collect();
+    assert!(hive_analytics::rdf_shells(&r, &g, f64::INFINITY, true).is_none());
+    assert!(hive_analytics::structure_factor(&r, &g, f64::INFINITY, true, 32).is_none());
+
+    r[3] = f32::NAN;
+    g[5] = f32::INFINITY;
+    if let Some(sh) = hive_analytics::rdf_shells(&r, &g, 0.8, true) {
+        assert!(sh.first_peak_r.is_finite() && sh.first_peak_g.is_finite());
+        assert!(sh.first_min_r.is_none_or(f64::is_finite));
+        assert!(sh.coordination.is_none_or(f64::is_finite));
+    }
+    if let Some(sq) = hive_analytics::structure_factor(&r, &g, 0.8, true, 32) {
+        assert!(sq.q.iter().all(|v| v.is_finite()));
+        assert!(sq.s.iter().all(|v| v.is_finite()));
+        assert!(sq.peak.is_none_or(|(q, s)| q.is_finite() && s.is_finite()));
+    }
+}
+
+#[test]
+fn test_exports_reject_non_finite_data() {
+    let dir = std::env::temp_dir().join(format!("hive_export_reject_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let cfg = default_test_config(true, BoundaryMode::Periodic, [20.0, 20.0, 20.0]);
+    let mut snap = make_snapshot_from_positions(
+        vec![[1.0, 2.0, 3.0]],
+        true,
+        BoundaryMode::Periodic,
+        [20.0, 20.0, 20.0],
+    );
+    snap.velocities = vec![[f32::NAN, 0.0, 0.0]];
+
+    let bad_xyz = dir.join("bad.xyz");
+    assert!(write_extended_xyz(&bad_xyz, &snap, &cfg, None, None, false).is_err());
+    assert!(
+        !bad_xyz.exists(),
+        "invalid XYZ export should fail before creating file"
+    );
+
+    let mut hist = ThermoHistory::new(8);
+    hist.push(hive_analytics::ThermoPoint {
+        step: 1,
+        time: 0.1,
+        kinetic_energy: 1.0,
+        potential_energy: f32::INFINITY,
+        total_energy: f32::INFINITY,
+        temperature: 1.0,
+        msqv: 1.0,
+        pressure: 1.0,
+        per_species_msqv: vec![1.0],
+    });
+    let bad_csv = dir.join("bad.csv");
+    assert!(write_thermo_csv(&bad_csv, &hist, &[]).is_err());
+    assert!(
+        !bad_csv.exists(),
+        "invalid CSV export should fail before creating file"
+    );
+
+    let bad_json = dir.join("bad.json");
+    let coerced = serde_json::json!({
+        "thermodynamics": { "temperature": f64::NAN }
+    });
+    assert!(write_summary_json(&bad_json, &coerced).is_err());
+    assert!(
+        !bad_json.exists(),
+        "invalid JSON export should fail before creating file"
+    );
+
+    let bad_array_json = serde_json::json!({
+        "box_size": [10.0, f32::INFINITY, 10.0]
+    });
+    assert!(write_summary_json(&bad_json, &bad_array_json).is_err());
+
+    // Optional null fields (e.g. wall_seconds, drift_err) remain valid.
+    let valid_json = dir.join("valid.json");
+    let valid_payload = serde_json::json!({
+        "wall_seconds": null,
+        "thermodynamics": { "temperature": 1.25 },
+        "statistics": { "thermo": { "temperature": { "drift_err": null } } }
+    });
+    write_summary_json(&valid_json, &valid_payload).unwrap();
+    assert!(valid_json.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

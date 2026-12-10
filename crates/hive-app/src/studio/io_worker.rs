@@ -333,7 +333,7 @@ impl IoWorker {
                     if let Some(stats) = stats {
                         analytics.last_stats = stats;
                     }
-                    let summary = build_summary_json(&SummaryContext {
+                    let result = build_summary_json(&SummaryContext {
                         config: &state.sim.effective_config,
                         snapshot: &snap,
                         history: &analytics.cache.thermo_history,
@@ -356,8 +356,9 @@ impl IoWorker {
                         overrides: Some(&state.sim.overrides.params),
                         equilibration_discard: state.analytics.stats_discard as f64,
                         msd_fit_skip: state.analytics.msd_fit_skip as f64,
-                    });
-                    match save_summary_json(&path, &summary) {
+                    })
+                    .and_then(|summary| save_summary_json(&path, &summary));
+                    match result {
                         Ok(()) => state.notify(
                             format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
                             ToastKind::Success,
