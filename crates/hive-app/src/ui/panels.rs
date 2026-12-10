@@ -107,6 +107,10 @@ pub const MAX_WIDTH: f32 = 720.0;
 pub const MIN_HEIGHT: f32 = 170.0;
 pub const MAX_HEIGHT: f32 = 900.0;
 pub const MIN_FLOAT: Vec2 = Vec2::new(260.0, 220.0);
+/// Discrete panel resize step (points) for keyboard shortcuts and single-click steppers.
+pub const SIZE_STEP: f32 = 32.0;
+/// Discrete shared-edge split ratio step for keyboard shortcuts and single-click steppers.
+pub const SPLIT_STEP: f32 = 0.05;
 
 /// How one panel is placed (persisted).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -268,6 +272,92 @@ impl PanelPrefs {
     pub fn toggle(&mut self, id: PanelId) {
         let p = self.get_mut(id);
         p.open = !p.open;
+    }
+
+    /// True when both panels are open and docked on the same window edge.
+    pub fn shares_edge(&self) -> bool {
+        self.workbench.open
+            && self.inspector.open
+            && self.workbench.side != DockSide::Float
+            && self.workbench.side == self.inspector.side
+    }
+
+    /// Resizes `id` by discrete `(dw_steps, dh_steps)`, clamping to panel bounds and keeping
+    /// shared-edge thickness synchronized.
+    pub fn resize_step(&mut self, id: PanelId, dw_steps: i8, dh_steps: i8) {
+        let dw = f32::from(dw_steps) * SIZE_STEP;
+        let dh = f32::from(dh_steps) * SIZE_STEP;
+        let side = self.get(id).side;
+        let both_here = self.get(id.other()).side == side;
+        match side {
+            DockSide::Left | DockSide::Right => {
+                if dw != 0.0 {
+                    let w = (self.get(id).width + dw).clamp(MIN_WIDTH, MAX_WIDTH);
+                    self.get_mut(id).width = w;
+                    if both_here {
+                        self.get_mut(id.other()).width = w;
+                    }
+                }
+            }
+            DockSide::Top | DockSide::Bottom => {
+                if dh != 0.0 {
+                    let h = (self.get(id).height + dh).clamp(MIN_HEIGHT, MAX_HEIGHT);
+                    self.get_mut(id).height = h;
+                    if both_here {
+                        self.get_mut(id.other()).height = h;
+                    }
+                }
+            }
+            DockSide::Float => {
+                let p = self.get_mut(id);
+                if dw != 0.0 {
+                    p.float_size[0] = (p.float_size[0] + dw).clamp(MIN_FLOAT.x, MAX_WIDTH);
+                }
+                if dh != 0.0 {
+                    p.float_size[1] = (p.float_size[1] + dh).clamp(MIN_FLOAT.y, MAX_HEIGHT);
+                }
+            }
+        }
+    }
+
+    /// Resets `id`'s size to its default for its current dock mode.
+    pub fn reset_panel_size(&mut self, id: PanelId) {
+        let defaults = Self::default();
+        let def = *defaults.get(id);
+        let side = self.get(id).side;
+        let both_here = self.get(id.other()).side == side;
+        match side {
+            DockSide::Left | DockSide::Right => {
+                self.get_mut(id).width = def.width;
+                if both_here {
+                    self.get_mut(id.other()).width = def.width;
+                }
+            }
+            DockSide::Top | DockSide::Bottom => {
+                self.get_mut(id).height = def.height;
+                if both_here {
+                    self.get_mut(id.other()).height = def.height;
+                }
+            }
+            DockSide::Float => {
+                self.get_mut(id).float_size = def.float_size;
+            }
+        }
+    }
+
+    /// Adjusts `split` by `delta * SPLIT_STEP` within `0.2..=0.8` when both panels share an edge.
+    /// Returns `true` if the split was updated.
+    pub fn adjust_split(&mut self, delta: i8) -> bool {
+        if !self.shares_edge() || delta == 0 {
+            return false;
+        }
+        self.split = (self.split + f32::from(delta) * SPLIT_STEP).clamp(0.2, 0.8);
+        true
+    }
+
+    /// Resets the shared-edge split ratio to 0.5.
+    pub fn reset_split(&mut self) {
+        self.split = Self::default().split;
     }
 
     /// Moves a panel to `side`. A panel joining another on an edge takes its thickness, so
@@ -810,6 +900,14 @@ pub struct ChromeEvents {
     pub menu: Option<Option<DockSide>>,
     /// Edges dragged to resize, and by how much this frame.
     pub resize: Option<(Edges, Vec2)>,
+    /// Discrete `(width_steps, height_steps)` requested from the grip context menu.
+    pub resize_step: Option<(i8, i8)>,
+    /// Whether "reset size" was clicked in the grip context menu.
+    pub reset_size: bool,
+    /// Discrete split ratio step requested from the grip context menu.
+    pub split_step: Option<i8>,
+    /// Whether "reset split" was clicked in the grip context menu.
+    pub reset_split: bool,
 }
 
 /// The top drag-grip rectangle for a panel card: 24 px tall (`rect.top() + 1..25`), sitting
@@ -944,6 +1042,7 @@ pub fn chrome(
     id: PanelId,
     rect: Rect,
     side: DockSide,
+    shares_edge: bool,
     zh: bool,
 ) -> ChromeEvents {
     use crate::ui::glass;
@@ -1007,6 +1106,184 @@ pub fn chrome(
                 ev.menu = Some(Some(s));
                 ui.close();
             }
+        }
+        ui.separator();
+        match side {
+            DockSide::Left | DockSide::Right => {
+                ui.horizontal(|ui| {
+                    ui.label(if zh { "宽度" } else { "Width" });
+                    if ui
+                        .button("−")
+                        .on_hover_text(if zh {
+                            "变窄 (Alt+←)"
+                        } else {
+                            "Narrower (Alt+Left)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((-1, 0));
+                    }
+                    if ui
+                        .button("+")
+                        .on_hover_text(if zh {
+                            "加宽 (Alt+→)"
+                        } else {
+                            "Wider (Alt+Right)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((1, 0));
+                    }
+                    if ui
+                        .button(if zh { "重置" } else { "Reset" })
+                        .on_hover_text(if zh {
+                            "重置面板宽度"
+                        } else {
+                            "Reset panel width"
+                        })
+                        .clicked()
+                    {
+                        ev.reset_size = true;
+                    }
+                });
+            }
+            DockSide::Top | DockSide::Bottom => {
+                ui.horizontal(|ui| {
+                    ui.label(if zh { "高度" } else { "Height" });
+                    if ui
+                        .button("−")
+                        .on_hover_text(if zh {
+                            "变矮 (Alt+↓)"
+                        } else {
+                            "Shorter (Alt+Down)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((0, -1));
+                    }
+                    if ui
+                        .button("+")
+                        .on_hover_text(if zh {
+                            "加高 (Alt+↑)"
+                        } else {
+                            "Taller (Alt+Up)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((0, 1));
+                    }
+                    if ui
+                        .button(if zh { "重置" } else { "Reset" })
+                        .on_hover_text(if zh {
+                            "重置面板高度"
+                        } else {
+                            "Reset panel height"
+                        })
+                        .clicked()
+                    {
+                        ev.reset_size = true;
+                    }
+                });
+            }
+            DockSide::Float => {
+                ui.horizontal(|ui| {
+                    ui.label(if zh { "宽" } else { "W" });
+                    if ui
+                        .button("−")
+                        .on_hover_text(if zh {
+                            "变窄 (Alt+←)"
+                        } else {
+                            "Narrower (Alt+Left)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((-1, 0));
+                    }
+                    if ui
+                        .button("+")
+                        .on_hover_text(if zh {
+                            "加宽 (Alt+→)"
+                        } else {
+                            "Wider (Alt+Right)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((1, 0));
+                    }
+                    ui.label(if zh { "高" } else { "H" });
+                    if ui
+                        .button("−")
+                        .on_hover_text(if zh {
+                            "变矮 (Alt+↓)"
+                        } else {
+                            "Shorter (Alt+Down)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((0, -1));
+                    }
+                    if ui
+                        .button("+")
+                        .on_hover_text(if zh {
+                            "加高 (Alt+↑)"
+                        } else {
+                            "Taller (Alt+Up)"
+                        })
+                        .clicked()
+                    {
+                        ev.resize_step = Some((0, 1));
+                    }
+                    if ui
+                        .button(if zh { "重置" } else { "Reset" })
+                        .on_hover_text(if zh {
+                            "重置浮动尺寸"
+                        } else {
+                            "Reset floating size"
+                        })
+                        .clicked()
+                    {
+                        ev.reset_size = true;
+                    }
+                });
+            }
+        }
+        if shares_edge {
+            ui.horizontal(|ui| {
+                ui.label(if zh { "分割" } else { "Split" });
+                if ui
+                    .button("−")
+                    .on_hover_text(if zh {
+                        "减小工作台占比 (Alt+,)"
+                    } else {
+                        "Decrease workbench share (Alt+,)"
+                    })
+                    .clicked()
+                {
+                    ev.split_step = Some(-1);
+                }
+                if ui
+                    .button("+")
+                    .on_hover_text(if zh {
+                        "增大工作台占比 (Alt+.)"
+                    } else {
+                        "Increase workbench share (Alt+.)"
+                    })
+                    .clicked()
+                {
+                    ev.split_step = Some(1);
+                }
+                if ui
+                    .button(if zh { "重置" } else { "Reset" })
+                    .on_hover_text(if zh {
+                        "重置分割比例为 50%"
+                    } else {
+                        "Reset split ratio to 50%"
+                    })
+                    .clicked()
+                {
+                    ev.reset_split = true;
+                }
+            });
         }
         ui.separator();
         if ui
@@ -1510,6 +1787,71 @@ mod tests {
     }
 
     #[test]
+    fn resize_step_clamps_docked_floating_and_shared_edge_panels() {
+        let mut p = PanelPrefs::default();
+        let initial_w = p.workbench.width;
+        p.resize_step(PanelId::Workbench, 1, 0);
+        assert!(approx(p.workbench.width, initial_w + SIZE_STEP));
+        // Clamp to MAX_WIDTH and MIN_WIDTH.
+        p.resize_step(PanelId::Workbench, 50, 0);
+        assert!(approx(p.workbench.width, MAX_WIDTH));
+        p.resize_step(PanelId::Workbench, -50, 0);
+        assert!(approx(p.workbench.width, MIN_WIDTH));
+        p.reset_panel_size(PanelId::Workbench);
+        assert!(approx(p.workbench.width, initial_w));
+
+        // Top/bottom docked panel resizes height and clamps to MIN_HEIGHT..=MAX_HEIGHT.
+        p.apply_preset(LayoutPreset::BottomDrawer);
+        p.resize_step(PanelId::Inspector, 0, 50);
+        assert!(approx(p.inspector.height, MAX_HEIGHT));
+        p.resize_step(PanelId::Inspector, 0, -50);
+        assert!(approx(p.inspector.height, MIN_HEIGHT));
+
+        // Shared-edge panels stay synchronized on resize_step.
+        p.apply_preset(LayoutPreset::StackedRight);
+        p.resize_step(PanelId::Workbench, 2, 0);
+        assert!(approx(p.workbench.width, p.inspector.width));
+
+        // Floating panel clamps to MIN_FLOAT..=(MAX_WIDTH, MAX_HEIGHT).
+        p.apply_preset(LayoutPreset::Floating);
+        p.resize_step(PanelId::Workbench, -50, -50);
+        assert!(approx(p.workbench.float_size[0], MIN_FLOAT.x));
+        assert!(approx(p.workbench.float_size[1], MIN_FLOAT.y));
+        p.resize_step(PanelId::Workbench, 50, 50);
+        assert!(approx(p.workbench.float_size[0], MAX_WIDTH));
+        assert!(approx(p.workbench.float_size[1], MAX_HEIGHT));
+        p.reset_panel_size(PanelId::Workbench);
+        assert_eq!(
+            p.workbench.float_size,
+            PanelPrefs::default().workbench.float_size
+        );
+    }
+
+    #[test]
+    fn adjust_split_respects_shared_edge_and_clamps_bounds() {
+        let mut p = PanelPrefs::default();
+        // Classic layout: workbench left, inspector right — not sharing an edge.
+        assert!(!p.shares_edge());
+        assert!(!p.adjust_split(1));
+        assert!(approx(p.split, 0.5));
+
+        p.apply_preset(LayoutPreset::StackedRight);
+        assert!(p.shares_edge());
+        let before = p.split;
+        assert!(p.adjust_split(1));
+        assert!(approx(p.split, before + SPLIT_STEP));
+
+        // Clamp to 0.2..=0.8.
+        assert!(p.adjust_split(50));
+        assert!(approx(p.split, 0.8));
+        assert!(p.adjust_split(-50));
+        assert!(approx(p.split, 0.2));
+
+        p.reset_split();
+        assert!(approx(p.split, 0.5));
+    }
+
+    #[test]
     fn chrome_divider_and_peek_tab_emit_localized_accesskit_metadata() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -1525,13 +1867,27 @@ mod tests {
 
         for zh in [false, true] {
             let mut warmup = ctx.run_ui(input(), |ui| {
-                let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
+                let _ = chrome(
+                    ui,
+                    PanelId::Workbench,
+                    panel_rect,
+                    DockSide::Left,
+                    false,
+                    zh,
+                );
                 let _ = divider(ui.ctx(), DockSide::Left, div_rect, zh);
                 let _ = peek_tab(ui.ctx(), PanelId::Workbench, peek_rect, DockSide::Left, zh);
             });
             warmup.textures_delta.clear();
             let mut out = ctx.run_ui(input(), |ui| {
-                let _ = chrome(ui, PanelId::Workbench, panel_rect, DockSide::Left, zh);
+                let _ = chrome(
+                    ui,
+                    PanelId::Workbench,
+                    panel_rect,
+                    DockSide::Left,
+                    false,
+                    zh,
+                );
                 let _ = divider(ui.ctx(), DockSide::Left, div_rect, zh);
                 let _ = peek_tab(ui.ctx(), PanelId::Workbench, peek_rect, DockSide::Left, zh);
             });
@@ -1736,7 +2092,7 @@ mod tests {
                         top: 26,
                         bottom: 12,
                     },
-                    |ui| chrome(ui, PanelId::Workbench, wb.rect, wb.side, false),
+                    |ui| chrome(ui, PanelId::Workbench, wb.rect, wb.side, false, false),
                 )
                 .inner;
             });
