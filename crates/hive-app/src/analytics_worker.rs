@@ -39,6 +39,8 @@ pub struct AnalyticsJobOptions {
     pub dbscan_species: Option<usize>,
     pub dbscan_radius: f32,
     pub dbscan_min_points: usize,
+    /// RDF first-shell minimum used as the order-parameter neighbour cutoff (#39).
+    pub order_cutoff: Option<f32>,
 }
 
 /// Bitmask of targeted computations requested on an already-cached `ParticleSnapshot`.
@@ -516,7 +518,11 @@ fn execute_job(
             if (options.need_order && snap.len() <= HEAVY_ANALYTICS_PARTICLE_GUARD)
                 || extra_targets.order
             {
-                order = Some(compute_order_bundle(&snap));
+                let cutoff = rdf
+                    .as_ref()
+                    .and_then(RdfBundle::order_cutoff)
+                    .or(options.order_cutoff);
+                order = Some(compute_order_bundle(&snap, cutoff));
             }
             if (options.dbscan_auto && options.analytics_visible) || extra_targets.clusters {
                 clusters = Some(compute_clusters_bundle(&snap, &options));
@@ -569,7 +575,11 @@ fn execute_job(
                 None
             };
             let order = if targets.order {
-                Some(compute_order_bundle(&snapshot))
+                let cutoff = rdf
+                    .as_ref()
+                    .and_then(RdfBundle::order_cutoff)
+                    .or(options.order_cutoff);
+                Some(compute_order_bundle(&snapshot, cutoff))
             } else {
                 None
             };
@@ -594,6 +604,16 @@ fn execute_job(
     }
 }
 
+impl RdfBundle {
+    /// First-shell minimum radius, if this RDF has a clean first shell.
+    fn order_cutoff(&self) -> Option<f32> {
+        self.shells
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0)
+    }
+}
+
 fn compute_rdf_bundle(
     snap: &ParticleSnapshot,
     cfg: &SimulationConfig,
@@ -611,8 +631,8 @@ fn compute_rdf_bundle(
     }
 }
 
-fn compute_order_bundle(snap: &ParticleSnapshot) -> OrderUploadResult {
-    let order = compute_order_metrics(snap, None);
+fn compute_order_bundle(snap: &ParticleSnapshot, cutoff: Option<f32>) -> OrderUploadResult {
+    let order = compute_order_metrics(snap, cutoff);
     let primary_by_orig_id = order.primary_by_orig_id(snap);
     OrderUploadResult {
         order,
@@ -735,6 +755,7 @@ interactions:
             dbscan_species: None,
             dbscan_radius: 3.6,
             dbscan_min_points: 3,
+            order_cutoff: None,
         }
     }
 

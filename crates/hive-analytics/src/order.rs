@@ -6,13 +6,29 @@ use serde::{Deserialize, Serialize};
 
 use crate::spatial::{bounded_orig_id_len, effective_box_volume, is_finite_pos, SpatialGrid};
 
+/// Default minimum neighbor count required for a particle to contribute to order metrics.
+pub const DEFAULT_MIN_NEIGHBORS: usize = 3;
+
 /// Options controlling order-parameter calculation.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OrderOptions {
     /// Explicit neighbor cutoff radius; when `None`, estimated automatically from `1.30 * median_d_min`.
     pub cutoff: Option<f32>,
     /// Optional list of species indices to include; `None` includes all particles.
     pub species_filter: Option<Vec<u32>>,
+    /// Minimum number of neighbors required for a particle to contribute to local and global order.
+    pub min_neighbors: usize,
+}
+
+impl Default for OrderOptions {
+    fn default() -> Self {
+        Self {
+            cutoff: None,
+            species_filter: None,
+            min_neighbors: DEFAULT_MIN_NEIGHBORS,
+        }
+    }
 }
 
 /// Which order metric to remap by `orig_id` for GPU coloring/upload.
@@ -31,12 +47,34 @@ pub enum OrderKind {
 /// All `per_particle_*` vectors are indexed in **snapshot order** (`0..snapshot.len()`), matching
 /// `snapshot.positions`, `snapshot.types`, and `snapshot.orig_ids`. Use [`OrderMetrics::by_orig_id`]
 /// or [`OrderMetrics::primary_by_orig_id`] to remap into persistent `orig_id` order for GPU upload.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OrderMetrics {
     pub psi4_global: f32,
     pub psi6_global: f32,
     pub q4_global: f32,
     pub q6_global: f32,
+    /// Mean of per-particle `|psi_4|` over all active particles (2D).
+    #[serde(default)]
+    pub psi4_local_mean: f32,
+    /// Mean of per-particle `|psi_6|` over all active particles (2D).
+    #[serde(default)]
+    pub psi6_local_mean: f32,
+    /// Mean of per-particle Steinhardt `q_4` over all active particles (3D).
+    #[serde(default)]
+    pub q4_local_mean: f32,
+    /// Mean of per-particle Steinhardt `q_6` over all active particles (3D).
+    #[serde(default)]
+    pub q6_local_mean: f32,
+    /// Neighbor cutoff radius actually used for this computation.
+    #[serde(default)]
+    pub cutoff_used: f32,
+    /// Fraction of active particles meeting `min_neighbors`.
+    #[serde(default)]
+    pub qualified_fraction: f32,
+    /// Mean neighbor count within `cutoff_used` across all active particles.
+    #[serde(default)]
+    pub mean_neighbors: f32,
     /// Per-particle `|psi_4|` in snapshot index order.
     pub per_particle_psi4: Vec<f32>,
     /// Per-particle `|psi_6|` in snapshot index order.
@@ -103,7 +141,7 @@ pub fn compute_order_metrics(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -
         snapshot,
         &OrderOptions {
             cutoff,
-            species_filter: None,
+            ..Default::default()
         },
     )
 }
@@ -119,17 +157,16 @@ pub fn compute_order_metrics_with_options(
     let mut per_q4 = vec![0.0f32; n];
     let mut per_q6 = vec![0.0f32; n];
 
+    let empty_metrics = |per_psi4, per_psi6, per_q4, per_q6| OrderMetrics {
+        per_particle_psi4: per_psi4,
+        per_particle_psi6: per_psi6,
+        per_particle_q4: per_q4,
+        per_particle_q6: per_q6,
+        ..Default::default()
+    };
+
     if n < 2 {
-        return OrderMetrics {
-            psi4_global: 0.0,
-            psi6_global: 0.0,
-            q4_global: 0.0,
-            q6_global: 0.0,
-            per_particle_psi4: per_psi4,
-            per_particle_psi6: per_psi6,
-            per_particle_q4: per_q4,
-            per_particle_q6: per_q6,
-        };
+        return empty_metrics(per_psi4, per_psi6, per_q4, per_q6);
     }
 
     let filter_set: Option<HashSet<u32>> = options
@@ -146,16 +183,7 @@ pub fn compute_order_metrics_with_options(
         .collect();
 
     if active_indices.len() < 2 {
-        return OrderMetrics {
-            psi4_global: 0.0,
-            psi6_global: 0.0,
-            q4_global: 0.0,
-            q6_global: 0.0,
-            per_particle_psi4: per_psi4,
-            per_particle_psi6: per_psi6,
-            per_particle_q4: per_q4,
-            per_particle_q6: per_q6,
-        };
+        return empty_metrics(per_psi4, per_psi6, per_q4, per_q6);
     }
 
     let (cutoff, estimated_grid) = match options.cutoff {
@@ -164,75 +192,122 @@ pub fn compute_order_metrics_with_options(
     };
 
     if cutoff <= 0.0 || !cutoff.is_finite() {
-        return OrderMetrics {
-            psi4_global: 0.0,
-            psi6_global: 0.0,
-            q4_global: 0.0,
-            q6_global: 0.0,
-            per_particle_psi4: per_psi4,
-            per_particle_psi6: per_psi6,
-            per_particle_q4: per_q4,
-            per_particle_q6: per_q6,
-        };
+        return empty_metrics(per_psi4, per_psi6, per_q4, per_q6);
     }
 
+    let min_neighbors = options.min_neighbors.max(1);
     let grid = match estimated_grid {
         Some((grid, r_search)) if cutoff <= r_search && r_search <= cutoff * 2.5 => grid,
         _ => SpatialGrid::build(snapshot, Some(&active_indices), cutoff),
     };
     let cutoff_sq = (cutoff as f64) * (cutoff as f64);
+    let denom = active_indices.len() as f64;
 
     if snapshot.is_3d {
-        let local_vals: Vec<(usize, f32, f32)> = active_indices
+        let local_vals: Vec<(usize, LocalSteinhardt)> = active_indices
             .par_iter()
             .map(|&i| {
-                let (q4, q6) = local_steinhardt_q4_q6(snapshot, &grid, i, cutoff_sq);
-                (i, q4, q6)
+                let local = local_steinhardt_q4_q6(snapshot, &grid, i, cutoff_sq, min_neighbors);
+                (i, local)
             })
             .collect();
 
-        let mut sum_q4 = 0.0f64;
-        let mut sum_q6 = 0.0f64;
-        for (i, q4, q6) in local_vals {
-            per_q4[i] = q4;
-            per_q6[i] = q6;
-            sum_q4 += q4 as f64;
-            sum_q6 += q6 as f64;
+        let mut global_c4 = [0.0f64; 5];
+        let mut global_s4 = [0.0f64; 5];
+        let mut global_c6 = [0.0f64; 7];
+        let mut global_s6 = [0.0f64; 7];
+        let mut sum_q4_local = 0.0f64;
+        let mut sum_q6_local = 0.0f64;
+        let mut qualified_count = 0usize;
+        let mut total_neighbors = 0usize;
+
+        for (i, local) in local_vals {
+            per_q4[i] = local.q4;
+            per_q6[i] = local.q6;
+            sum_q4_local += local.q4 as f64;
+            sum_q6_local += local.q6 as f64;
+            total_neighbors += local.nb;
+            if local.qualified {
+                qualified_count += 1;
+                for m in 0..5 {
+                    global_c4[m] += local.c4[m];
+                    global_s4[m] += local.s4[m];
+                }
+                for m in 0..7 {
+                    global_c6[m] += local.c6[m];
+                    global_s6[m] += local.s6[m];
+                }
+            }
         }
-        let denom = active_indices.len() as f64;
+
+        let inv_denom2 = 1.0 / (denom * denom);
+        let q4_global =
+            steinhardt_norm(&STEINHARDT_WEIGHTS_L4, &global_c4, &global_s4, inv_denom2) as f32;
+        let q6_global =
+            steinhardt_norm(&STEINHARDT_WEIGHTS_L6, &global_c6, &global_s6, inv_denom2) as f32;
+
         OrderMetrics {
             psi4_global: 0.0,
             psi6_global: 0.0,
-            q4_global: (sum_q4 / denom) as f32,
-            q6_global: (sum_q6 / denom) as f32,
+            q4_global,
+            q6_global,
+            psi4_local_mean: 0.0,
+            psi6_local_mean: 0.0,
+            q4_local_mean: (sum_q4_local / denom) as f32,
+            q6_local_mean: (sum_q6_local / denom) as f32,
+            cutoff_used: cutoff,
+            qualified_fraction: (qualified_count as f64 / denom) as f32,
+            mean_neighbors: (total_neighbors as f64 / denom) as f32,
             per_particle_psi4: per_psi4,
             per_particle_psi6: per_psi6,
             per_particle_q4: per_q4,
             per_particle_q6: per_q6,
         }
     } else {
-        let local_vals: Vec<(usize, f32, f32)> = active_indices
+        let local_vals: Vec<(usize, LocalPsi)> = active_indices
             .par_iter()
             .map(|&i| {
-                let (p4, p6) = local_psi4_psi6(snapshot, &grid, i, cutoff_sq);
-                (i, p4, p6)
+                let local = local_psi4_psi6(snapshot, &grid, i, cutoff_sq, min_neighbors);
+                (i, local)
             })
             .collect();
 
-        let mut sum_p4 = 0.0f64;
-        let mut sum_p6 = 0.0f64;
-        for (i, p4, p6) in local_vals {
-            per_psi4[i] = p4;
-            per_psi6[i] = p6;
-            sum_p4 += p4 as f64;
-            sum_p6 += p6 as f64;
+        let mut sum_re4 = 0.0f64;
+        let mut sum_im4 = 0.0f64;
+        let mut sum_re6 = 0.0f64;
+        let mut sum_im6 = 0.0f64;
+        let mut sum_p4_local = 0.0f64;
+        let mut sum_p6_local = 0.0f64;
+        let mut qualified_count = 0usize;
+        let mut total_neighbors = 0usize;
+
+        for (i, local) in local_vals {
+            per_psi4[i] = local.psi4_mag;
+            per_psi6[i] = local.psi6_mag;
+            sum_p4_local += local.psi4_mag as f64;
+            sum_p6_local += local.psi6_mag as f64;
+            total_neighbors += local.nb;
+            if local.qualified {
+                qualified_count += 1;
+                sum_re4 += local.re4;
+                sum_im4 += local.im4;
+                sum_re6 += local.re6;
+                sum_im6 += local.im6;
+            }
         }
-        let denom = active_indices.len() as f64;
+
         OrderMetrics {
-            psi4_global: (sum_p4 / denom) as f32,
-            psi6_global: (sum_p6 / denom) as f32,
+            psi4_global: (sum_re4.hypot(sum_im4) / denom) as f32,
+            psi6_global: (sum_re6.hypot(sum_im6) / denom) as f32,
             q4_global: 0.0,
             q6_global: 0.0,
+            psi4_local_mean: (sum_p4_local / denom) as f32,
+            psi6_local_mean: (sum_p6_local / denom) as f32,
+            q4_local_mean: 0.0,
+            q6_local_mean: 0.0,
+            cutoff_used: cutoff,
+            qualified_fraction: (qualified_count as f64 / denom) as f32,
+            mean_neighbors: (total_neighbors as f64 / denom) as f32,
             per_particle_psi4: per_psi4,
             per_particle_psi6: per_psi6,
             per_particle_q4: per_q4,
@@ -322,12 +397,25 @@ fn estimate_first_shell_cutoff(
     (1.30 * median, built_grid)
 }
 
+#[derive(Default)]
+struct LocalPsi {
+    re4: f64,
+    im4: f64,
+    re6: f64,
+    im6: f64,
+    psi4_mag: f32,
+    psi6_mag: f32,
+    nb: usize,
+    qualified: bool,
+}
+
 fn local_psi4_psi6(
     snapshot: &ParticleSnapshot,
     grid: &SpatialGrid,
     i: usize,
     cutoff_sq: f64,
-) -> (f32, f32) {
+    min_neighbors: usize,
+) -> LocalPsi {
     let pos_i = snapshot.positions[i];
     let mut re4 = 0.0f64;
     let mut im4 = 0.0f64;
@@ -364,13 +452,39 @@ fn local_psi4_psi6(
         nb += 1;
     });
 
-    if nb == 0 {
-        return (0.0, 0.0);
+    if nb < min_neighbors {
+        return LocalPsi {
+            nb,
+            ..Default::default()
+        };
     }
     let inv_nb = 1.0 / nb as f64;
-    let psi4 = ((re4 * re4 + im4 * im4).sqrt() * inv_nb) as f32;
-    let psi6 = ((re6 * re6 + im6 * im6).sqrt() * inv_nb) as f32;
-    (psi4, psi6)
+    let re4_n = re4 * inv_nb;
+    let im4_n = im4 * inv_nb;
+    let re6_n = re6 * inv_nb;
+    let im6_n = im6 * inv_nb;
+    LocalPsi {
+        re4: re4_n,
+        im4: im4_n,
+        re6: re6_n,
+        im6: im6_n,
+        psi4_mag: re4_n.hypot(im4_n) as f32,
+        psi6_mag: re6_n.hypot(im6_n) as f32,
+        nb,
+        qualified: true,
+    }
+}
+
+#[derive(Default)]
+struct LocalSteinhardt {
+    c4: [f64; 5],
+    s4: [f64; 5],
+    c6: [f64; 7],
+    s6: [f64; 7],
+    q4: f32,
+    q6: f32,
+    nb: usize,
+    qualified: bool,
 }
 
 /// Evaluates local 3D Steinhardt `q_4` and `q_6` via real spherical harmonics without pole singularities.
@@ -379,7 +493,8 @@ fn local_steinhardt_q4_q6(
     grid: &SpatialGrid,
     i: usize,
     cutoff_sq: f64,
-) -> (f32, f32) {
+    min_neighbors: usize,
+) -> LocalSteinhardt {
     let pos_i = snapshot.positions[i];
     let mut sum_c4 = [0.0f64; 5];
     let mut sum_s4 = [0.0f64; 5];
@@ -465,13 +580,33 @@ fn local_steinhardt_q4_q6(
         nb += 1;
     });
 
-    if nb == 0 {
-        return (0.0, 0.0);
+    if nb < min_neighbors {
+        return LocalSteinhardt {
+            nb,
+            ..Default::default()
+        };
     }
-    let inv_nb2 = 1.0 / ((nb as f64) * (nb as f64));
-    let q4 = steinhardt_norm(&STEINHARDT_WEIGHTS_L4, &sum_c4, &sum_s4, inv_nb2);
-    let q6 = steinhardt_norm(&STEINHARDT_WEIGHTS_L6, &sum_c6, &sum_s6, inv_nb2);
-    (q4 as f32, q6 as f32)
+    let inv_nb = 1.0 / nb as f64;
+    for m in 0..5 {
+        sum_c4[m] *= inv_nb;
+        sum_s4[m] *= inv_nb;
+    }
+    for m in 0..7 {
+        sum_c6[m] *= inv_nb;
+        sum_s6[m] *= inv_nb;
+    }
+    let q4 = steinhardt_norm(&STEINHARDT_WEIGHTS_L4, &sum_c4, &sum_s4, 1.0) as f32;
+    let q6 = steinhardt_norm(&STEINHARDT_WEIGHTS_L6, &sum_c6, &sum_s6, 1.0) as f32;
+    LocalSteinhardt {
+        c4: sum_c4,
+        s4: sum_s4,
+        c6: sum_c6,
+        s6: sum_s6,
+        q4,
+        q6,
+        nb,
+        qualified: true,
+    }
 }
 
 const STEINHARDT_WEIGHTS_L4: [f64; 5] =
@@ -669,7 +804,8 @@ mod tests {
                 [100.0, 100.0, 100.0],
             );
             let grid = SpatialGrid::build(&snap, None, 10.0);
-            let (q4_fast, q6_fast) = local_steinhardt_q4_q6(&snap, &grid, 0, 100.0);
+            let local = local_steinhardt_q4_q6(&snap, &grid, 0, 100.0, 1);
+            let (q4_fast, q6_fast) = (local.q4, local.q6);
             let (q4_ref, q6_ref) = reference_steinhardt_q4_q6(&bonds);
 
             assert!(

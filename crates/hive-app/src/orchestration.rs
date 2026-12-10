@@ -1,6 +1,7 @@
 use anyhow::Result;
 use hive_analytics::{
-    compute_order_metrics, dbscan_clusters, ClusterOptions, ClusterResult, OrderMetrics,
+    compute_order_metrics, compute_rdf, dbscan_clusters, number_density, rdf_shells,
+    ClusterOptions, ClusterResult, OrderMetrics, RdfResult,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use hive_gpu::{BrushPreview, GpuSimulation, SceneBackground, VisualOptions};
@@ -78,13 +79,43 @@ pub struct ColorModeAnalytics {
     pub clusters: Option<ClusterResult>,
 }
 
+/// First-minimum of g(r) after the first peak, used as the order-parameter neighbour cutoff.
+/// Skipped above 20 000 particles (RDF too costly) or when no clean first shell exists.
+pub fn rdf_first_shell_cutoff(
+    snap: &ParticleSnapshot,
+    cfg: &SimulationConfig,
+    rdf: Option<&RdfResult>,
+) -> Option<f32> {
+    if snap.len() > 20_000 {
+        return None;
+    }
+    let computed;
+    let rdf = match rdf {
+        Some(r) => r,
+        None => {
+            let box_min = snap.box_size[..if snap.is_3d { 3 } else { 2 }]
+                .iter()
+                .cloned()
+                .fold(f32::INFINITY, f32::min);
+            computed = compute_rdf(snap, cfg, (box_min * 0.45).clamp(4.0, 28.0), 120);
+            &computed
+        }
+    };
+    let rho = number_density(snap);
+    rdf_shells(&rdf.r_bins, &rdf.total_gr, rho, snap.is_3d)
+        .and_then(|sh| sh.first_min_r)
+        .map(|r| r as f32)
+        .filter(|r| r.is_finite() && *r > 0.0)
+}
+
 /// Computes order metrics (`psi4`/`psi6`/`q4`/`q6`) from `snap` and uploads the primary
 /// per-particle order parameter array to `target`.
 pub fn compute_and_upload_order<T: AnalyticsUploadTarget + ?Sized>(
     target: &mut T,
     snap: &ParticleSnapshot,
+    cutoff: Option<f32>,
 ) -> OrderMetrics {
-    let ord = compute_order_metrics(snap, None);
+    let ord = compute_order_metrics(snap, cutoff);
     target.upload_order_params(&ord.primary_by_orig_id(snap));
     ord
 }
@@ -106,10 +137,11 @@ pub fn sync_color_mode_analytics<T: AnalyticsUploadTarget + ?Sized>(
     snap: &ParticleSnapshot,
     color_mode: ColorModeChoice,
     cluster_opts: &ClusterOptions,
+    order_cutoff: Option<f32>,
 ) -> ColorModeAnalytics {
     match color_mode {
         ColorModeChoice::Order => ColorModeAnalytics {
-            order: Some(compute_and_upload_order(target, snap)),
+            order: Some(compute_and_upload_order(target, snap, order_cutoff)),
             clusters: None,
         },
         ColorModeChoice::Cluster => ColorModeAnalytics {
@@ -281,14 +313,15 @@ mod tests {
         let opts = default_cluster_options(&cfg);
 
         let mut target = MockUploadTarget::default();
-        let res_type = sync_color_mode_analytics(&mut target, &snap, ColorModeChoice::Type, &opts);
+        let res_type =
+            sync_color_mode_analytics(&mut target, &snap, ColorModeChoice::Type, &opts, None);
         assert!(res_type.order.is_none());
         assert!(res_type.clusters.is_none());
         assert!(target.order_uploads.is_empty());
         assert!(target.cluster_uploads.is_empty());
 
         let res_order =
-            sync_color_mode_analytics(&mut target, &snap, ColorModeChoice::Order, &opts);
+            sync_color_mode_analytics(&mut target, &snap, ColorModeChoice::Order, &opts, None);
         assert!(res_order.order.is_some());
         assert!(res_order.clusters.is_none());
         assert_eq!(target.order_uploads.len(), 1);
@@ -296,7 +329,7 @@ mod tests {
         assert!(target.cluster_uploads.is_empty());
 
         let res_cluster =
-            sync_color_mode_analytics(&mut target, &snap, ColorModeChoice::Cluster, &opts);
+            sync_color_mode_analytics(&mut target, &snap, ColorModeChoice::Cluster, &opts, None);
         assert!(res_cluster.order.is_none());
         assert!(res_cluster.clusters.is_some());
         assert_eq!(target.order_uploads.len(), 1);

@@ -19,7 +19,7 @@ pub use export::{
 pub use msd::{MsdPoint, MsdTracker};
 pub use order::{
     compute_order_metrics, compute_order_metrics_with_options, OrderKind, OrderMetrics,
-    OrderOptions,
+    OrderOptions, DEFAULT_MIN_NEIGHBORS,
 };
 pub use rdf::{compute_rdf, RdfResult};
 pub use stats::{

@@ -186,6 +186,7 @@ impl AnalyticsController {
             dbscan_species: state.analytics.dbscan_species,
             dbscan_radius: state.analytics.dbscan_radius,
             dbscan_min_points: state.analytics.dbscan_min_points,
+            order_cutoff: None,
         }
     }
 
@@ -219,7 +220,10 @@ impl AnalyticsController {
             buffer_generation,
             snapshot,
             config: state.sim.effective_config.clone(),
-            options: Self::build_analytics_options(state),
+            options: AnalyticsJobOptions {
+                order_cutoff: self.cache.rdf_order_cutoff(),
+                ..Self::build_analytics_options(state)
+            },
             targets,
         });
     }
@@ -259,7 +263,10 @@ impl AnalyticsController {
                     particles: raw.particles,
                     aux: raw.aux,
                     config: state.sim.effective_config.clone(),
-                    options: Self::build_analytics_options(state),
+                    options: AnalyticsJobOptions {
+                        order_cutoff: self.cache.rdf_order_cutoff(),
+                        ..Self::build_analytics_options(state)
+                    },
                     extra_targets: TargetedFlags::default(),
                 });
             }
@@ -584,7 +591,7 @@ fn populate_initial_analytics(
         );
         cache.set_rdf(rdf, snap);
         if state.analytics.auto_order && state.visuals.color_mode != ColorModeChoice::Order {
-            let ord = compute_order_metrics(snap, None);
+            let ord = compute_order_metrics(snap, cache.rdf_order_cutoff());
             cache.set_order(ord, snap);
         }
     }

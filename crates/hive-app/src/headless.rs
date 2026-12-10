@@ -21,8 +21,8 @@ use crate::export_helpers::{
     SummaryContext,
 };
 use crate::orchestration::{
-    backdrop_from_choice, build_visual_options, default_cluster_options, resolve_theme_backdrop,
-    step_chunked, sync_color_mode_analytics,
+    backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
+    resolve_theme_backdrop, step_chunked, sync_color_mode_analytics,
 };
 
 pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
@@ -194,14 +194,6 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let wall_secs = t0.elapsed().as_secs_f64();
 
     let need_order = args.out_json.is_some() || (args.out_xyz.is_some() && xyz_stride.is_none());
-    let computed_order = need_order.then(|| compute_order_metrics(&final_snap, None));
-
-    let need_clusters = args.out_json.is_some()
-        || args.out_clusters.is_some()
-        || (args.out_xyz.is_some() && xyz_stride.is_none());
-    let computed_clusters =
-        need_clusters.then(|| dbscan_clusters(&final_snap, &default_cluster_options(&cfg)));
-
     let need_rdf = args.out_rdf.is_some()
         || args.out_sq.is_some()
         || (args.out_json.is_some() && final_snap.len() <= 20_000);
@@ -212,6 +204,17 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             .fold(f32::INFINITY, f32::min);
         compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
     });
+    // Order parameters use the RDF first-shell minimum as their neighbour cutoff.
+    let computed_order = need_order.then(|| {
+        let cutoff = rdf_first_shell_cutoff(&final_snap, &cfg, computed_rdf.as_ref());
+        compute_order_metrics(&final_snap, cutoff)
+    });
+
+    let need_clusters = args.out_json.is_some()
+        || args.out_clusters.is_some()
+        || (args.out_xyz.is_some() && xyz_stride.is_none());
+    let computed_clusters =
+        need_clusters.then(|| dbscan_clusters(&final_snap, &default_cluster_options(&cfg)));
 
     if let Some(xyz_path) = &args.out_xyz {
         if last_xyz_step != Some(final_snap.step) {
@@ -447,7 +450,16 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
     ) {
         let snap = sim.readback_snapshot();
         let cluster_opts = default_cluster_options(&cfg);
-        sync_color_mode_analytics(&mut sim, &snap, args.color_mode, &cluster_opts);
+        let order_cutoff = (args.color_mode == ColorModeChoice::Order)
+            .then(|| rdf_first_shell_cutoff(&snap, &cfg, None))
+            .flatten();
+        sync_color_mode_analytics(
+            &mut sim,
+            &snap,
+            args.color_mode,
+            &cluster_opts,
+            order_cutoff,
+        );
     }
 
     let mut cam = Camera3D::for_box(box_arr, is_3d);

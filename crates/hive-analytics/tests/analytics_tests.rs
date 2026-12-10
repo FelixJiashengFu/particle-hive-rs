@@ -323,9 +323,225 @@ fn test_order_3d_tetrahedral_and_fcc_and_orig_id_remap() {
         &OrderOptions {
             cutoff: None,
             species_filter: Some(vec![99]),
+            ..Default::default()
         },
     );
     assert_eq!(filtered.q6_global, 0.0);
+}
+
+#[test]
+fn test_order_dimer_gases_2d_and_3d() {
+    let mut rng = TestRng::new(12345);
+
+    // 1) 2D dimer gas: 100 well-separated dimers on a 10x10 coarse grid (cell = 20, bond = 2.0)
+    let mut pos_2d = Vec::with_capacity(200);
+    for iy in 0..10 {
+        for ix in 0..10 {
+            let cx = ix as f32 * 20.0 + 10.0;
+            let cy = iy as f32 * 20.0 + 10.0;
+            let theta = rng.gen_range(0.0, std::f32::consts::TAU);
+            let dx = 1.0 * theta.cos();
+            let dy = 1.0 * theta.sin();
+            pos_2d.push([cx - dx, cy - dy, 0.0]);
+            pos_2d.push([cx + dx, cy + dy, 0.0]);
+        }
+    }
+    let snap_2d =
+        make_snapshot_from_positions(pos_2d, false, BoundaryMode::Periodic, [200.0, 200.0, 0.0]);
+    let ord_2d = compute_order_metrics(&snap_2d, None);
+    assert!(
+        ord_2d.psi4_global < 1e-6 && ord_2d.psi6_global < 1e-6,
+        "2D dimer gas should have ~0 global order, got psi4={}, psi6={}",
+        ord_2d.psi4_global,
+        ord_2d.psi6_global
+    );
+    assert!(
+        ord_2d.psi4_local_mean < 1e-6 && ord_2d.psi6_local_mean < 1e-6,
+        "2D dimer gas should have ~0 local mean with default min_neighbors=3"
+    );
+    assert_eq!(ord_2d.qualified_fraction, 0.0);
+    assert!((ord_2d.mean_neighbors - 1.0).abs() < 1e-4);
+    assert!(ord_2d.cutoff_used > 2.0);
+    assert!(ord_2d.per_particle_psi6.iter().all(|&v| v == 0.0));
+
+    // Configurable min_neighbors = 1 allows single-neighbor dimers to contribute locally,
+    // while phase-coherent global aggregation still suppresses random orientations.
+    let ord_2d_min1 = compute_order_metrics_with_options(
+        &snap_2d,
+        &OrderOptions {
+            cutoff: Some(3.0),
+            species_filter: None,
+            min_neighbors: 1,
+        },
+    );
+    assert!((ord_2d_min1.qualified_fraction - 1.0).abs() < 1e-6);
+    assert!((ord_2d_min1.psi6_local_mean - 1.0).abs() < 1e-4);
+    assert!(
+        ord_2d_min1.psi6_global < 0.20,
+        "random-orientation dimers should cancel coherently even at min_neighbors=1, got {}",
+        ord_2d_min1.psi6_global
+    );
+
+    // 2) 3D dimer gas: 64 well-separated dimers on a 4x4x4 coarse grid (cell = 20, bond = 2.0)
+    let mut pos_3d = Vec::with_capacity(128);
+    for iz in 0..4 {
+        for iy in 0..4 {
+            for ix in 0..4 {
+                let cx = ix as f32 * 20.0 + 10.0;
+                let cy = iy as f32 * 20.0 + 10.0;
+                let cz = iz as f32 * 20.0 + 10.0;
+                let z = rng.gen_range(-1.0, 1.0);
+                let phi = rng.gen_range(0.0, std::f32::consts::TAU);
+                let r_xy = (1.0 - z * z).max(0.0).sqrt();
+                let dx = r_xy * phi.cos();
+                let dy = r_xy * phi.sin();
+                let dz = z;
+                pos_3d.push([cx - dx, cy - dy, cz - dz]);
+                pos_3d.push([cx + dx, cy + dy, cz + dz]);
+            }
+        }
+    }
+    let snap_3d =
+        make_snapshot_from_positions(pos_3d, true, BoundaryMode::Periodic, [80.0, 80.0, 80.0]);
+    let ord_3d = compute_order_metrics(&snap_3d, None);
+    assert!(
+        ord_3d.q4_global < 1e-6 && ord_3d.q6_global < 1e-6,
+        "3D dimer gas should have ~0 global order, got q4={}, q6={}",
+        ord_3d.q4_global,
+        ord_3d.q6_global
+    );
+    assert!(ord_3d.q4_local_mean < 1e-6 && ord_3d.q6_local_mean < 1e-6);
+    assert_eq!(ord_3d.qualified_fraction, 0.0);
+    assert!((ord_3d.mean_neighbors - 1.0).abs() < 1e-4);
+}
+
+#[test]
+fn test_order_random_liquids_2d_and_3d() {
+    let mut rng = TestRng::new(2026);
+
+    // 2D dense random liquid
+    let n = 1000;
+    let pos_2d: Vec<[f32; 3]> = (0..n)
+        .map(|_| [rng.gen_range(0.0, 35.0), rng.gen_range(0.0, 35.0), 0.0])
+        .collect();
+    let snap_2d =
+        make_snapshot_from_positions(pos_2d, false, BoundaryMode::Periodic, [35.0, 35.0, 0.0]);
+    let ord_2d = compute_order_metrics(&snap_2d, Some(2.5));
+    assert!(
+        ord_2d.psi4_global < 0.10 && ord_2d.psi6_global < 0.10,
+        "2D random liquid should have near-zero global order, got psi4={}, psi6={}",
+        ord_2d.psi4_global,
+        ord_2d.psi6_global
+    );
+    assert!(ord_2d.cutoff_used > 0.0 && ord_2d.mean_neighbors > 3.0);
+    assert!(ord_2d.qualified_fraction > 0.5);
+
+    // 3D dense random liquid
+    let pos_3d: Vec<[f32; 3]> = (0..n)
+        .map(|_| {
+            [
+                rng.gen_range(0.0, 15.0),
+                rng.gen_range(0.0, 15.0),
+                rng.gen_range(0.0, 15.0),
+            ]
+        })
+        .collect();
+    let snap_3d =
+        make_snapshot_from_positions(pos_3d, true, BoundaryMode::Periodic, [15.0, 15.0, 15.0]);
+    let ord_3d = compute_order_metrics(&snap_3d, Some(2.5));
+    assert!(
+        ord_3d.q4_global < 0.10 && ord_3d.q6_global < 0.10,
+        "3D random liquid should have near-zero global order, got q4={}, q6={}",
+        ord_3d.q4_global,
+        ord_3d.q6_global
+    );
+    assert!(ord_3d.cutoff_used > 0.0 && ord_3d.mean_neighbors > 3.0);
+    assert!(ord_3d.qualified_fraction > 0.5);
+}
+
+#[test]
+fn test_order_misaligned_2d_polycrystal() {
+    // Two equal hexagonal domains rotated by 30 deg (pi/6) so their psi6 phases are opposite (+1 vs -1).
+    let a = 2.0f32;
+    let row_h = a * (3.0f32).sqrt() * 0.5;
+    let nx = 8usize;
+    let ny = 8usize;
+
+    let mut base_grain = Vec::with_capacity(nx * ny);
+    for iy in 0..ny {
+        let x_off = if iy % 2 == 1 { 0.5 * a } else { 0.0 };
+        for ix in 0..nx {
+            base_grain.push([
+                ix as f32 * a + x_off - (nx as f32 * a * 0.5),
+                iy as f32 * row_h - (ny as f32 * row_h * 0.5),
+            ]);
+        }
+    }
+
+    let angle = std::f32::consts::FRAC_PI_6; // 30 degrees => 6 * angle = pi => e^(i*6*angle) = -1
+    let (s, c) = angle.sin_cos();
+
+    let mut positions = Vec::with_capacity(2 * base_grain.len());
+    // Grain 1 centered at (30, 50)
+    for &[x, y] in &base_grain {
+        positions.push([30.0 + x, 50.0 + y, 0.0]);
+    }
+    // Grain 2 centered at (70, 50), rotated by 30 deg
+    for &[x, y] in &base_grain {
+        let rx = c * x - s * y;
+        let ry = s * x + c * y;
+        positions.push([70.0 + rx, 50.0 + ry, 0.0]);
+    }
+
+    let snap = make_snapshot_from_positions(
+        positions,
+        false,
+        BoundaryMode::SoftWall,
+        [100.0, 100.0, 0.0],
+    );
+    let ord = compute_order_metrics(&snap, Some(2.4));
+    assert!(
+        ord.psi6_global < 0.05,
+        "misaligned 2D polycrystal should have low psi6_global, got {}",
+        ord.psi6_global
+    );
+    assert!(
+        ord.psi6_local_mean > 0.85,
+        "misaligned 2D polycrystal should have high psi6_local_mean, got {}",
+        ord.psi6_local_mean
+    );
+    assert!(ord.qualified_fraction > 0.90);
+}
+
+#[test]
+fn test_order_serde_backward_compatibility() {
+    let legacy_opts_json = r#"{"cutoff": 2.5, "species_filter": null}"#;
+    let opts: OrderOptions =
+        serde_json::from_str(legacy_opts_json).expect("deserialize legacy OrderOptions");
+    assert_eq!(opts.cutoff, Some(2.5));
+    assert_eq!(opts.species_filter, None);
+    assert_eq!(opts.min_neighbors, 3);
+
+    let legacy_metrics_json = r#"{
+        "psi4_global": 0.1,
+        "psi6_global": 0.2,
+        "q4_global": 0.3,
+        "q6_global": 0.4,
+        "per_particle_psi4": [0.1],
+        "per_particle_psi6": [0.2],
+        "per_particle_q4": [0.3],
+        "per_particle_q6": [0.4]
+    }"#;
+    let metrics: hive_analytics::OrderMetrics =
+        serde_json::from_str(legacy_metrics_json).expect("deserialize legacy OrderMetrics");
+    assert!((metrics.psi6_global - 0.2).abs() < 1e-6);
+    assert_eq!(metrics.psi4_local_mean, 0.0);
+    assert_eq!(metrics.psi6_local_mean, 0.0);
+    assert_eq!(metrics.q4_local_mean, 0.0);
+    assert_eq!(metrics.q6_local_mean, 0.0);
+    assert_eq!(metrics.cutoff_used, 0.0);
+    assert_eq!(metrics.qualified_fraction, 0.0);
+    assert_eq!(metrics.mean_neighbors, 0.0);
 }
 
 #[test]

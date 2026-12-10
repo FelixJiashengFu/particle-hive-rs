@@ -298,6 +298,14 @@ impl AnalyticsCache {
         self.rdf = Some(rdf);
     }
 
+    /// Returns the RDF first-shell minimum radius for order-parameter neighbor cutoff, if available.
+    pub fn rdf_order_cutoff(&self) -> Option<f32> {
+        self.shells
+            .and_then(|sh| sh.first_min_r)
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0)
+    }
+
     pub fn set_density(&mut self, snapshot: &ParticleSnapshot, axis: usize, bins: usize) {
         self.density = density_profile(snapshot, axis, bins);
     }
@@ -979,6 +987,19 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                 }
             };
             ui.label(RichText::new(txt).size(11.5).monospace().color(accent()));
+            let (local_a, local_b, name_a, name_b) = if is_3d {
+                (ord.q4_local_mean, ord.q6_local_mean, "q4", "q6")
+            } else {
+                (ord.psi4_local_mean, ord.psi6_local_mean, "ψ4", "ψ6")
+            };
+            let diag = format!(
+                "{}: {name_a}={local_a:.3} {name_b}={local_b:.3} | r_c={:.2} | qual={:.0}% | <nb>={:.1}",
+                lang.tr("局部", "local"),
+                ord.cutoff_used,
+                ord.qualified_fraction * 100.0,
+                ord.mean_neighbors,
+            );
+            ui.label(RichText::new(diag).size(10.5).monospace().color(text_muted()));
         } else {
             ui.label(
                 RichText::new(lang.tr("尚未采样序参量", "Order metrics not yet sampled"))
