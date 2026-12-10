@@ -3,20 +3,25 @@ use std::num::NonZeroU64;
 use bytemuck::{Pod, Zeroable};
 use hive_core::{
     AuxParticleGpu, GpuStatsOut, PairInteractionGpu, ParticleGpu, ReactionRuleGpu, SimUniformsGpu,
-    SpeciesGpu, MAX_GRID_CELLS,
+    SpeciesGpu, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT,
 };
 use wgpu::util::DeviceExt;
 
 use crate::prefix_sum::{PrefixSumDispatch, PrefixSumPipeline};
+use crate::readback::{PickParamsGpu, PickedParticleGpu};
 use crate::types::{
     BondInstanceGpu, DrawIndirectArgsGpu, ThermoStateGpu, VisualUniformsGpu, MAX_GPU_BONDS,
 };
 
 pub const BATCH_UNIFORM_SLOTS: usize = 64;
 
+/// Shared WGSL header (numeric guard constants and 32-bit PCG / Box-Muller RNG helpers),
+/// `// #include`d by the physics shaders at build time; kept in parity with `hive_core::potentials`.
+pub const COMMON_PHYSICS_WGSL: &str = include_str!("shaders/common_physics.wgsl");
+
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
-pub struct PadSimUniform(pub SimUniformsGpu, pub [u32; 4]);
+pub struct PadSimUniform(pub SimUniformsGpu, pub [u32; 24]);
 
 fn bgl_uniform(binding: u32, dynamic: bool, min_size: Option<u64>) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -84,6 +89,8 @@ pub struct ComputePipelines {
     pub reset_bond_indirect: wgpu::ComputePipeline,
     pub extract_bonds: wgpu::ComputePipeline,
     pub clamp_bond_indirect: wgpu::ComputePipeline,
+    pub reset_picked: wgpu::ComputePipeline,
+    pub find_particle: wgpu::ComputePipeline,
 
     pub bgl_spatial_hash: wgpu::BindGroupLayout,
     pub bgl_verlet: wgpu::BindGroupLayout,
@@ -93,6 +100,7 @@ pub struct ComputePipelines {
     pub bgl_reactions: wgpu::BindGroupLayout,
     pub bgl_color: wgpu::BindGroupLayout,
     pub bgl_bonds: wgpu::BindGroupLayout,
+    pub bgl_pick: wgpu::BindGroupLayout,
 }
 
 fn make_shader_and_layout(
@@ -173,6 +181,12 @@ struct BondStage {
     clamp_bond_indirect: wgpu::ComputePipeline,
 }
 
+struct PickStage {
+    bgl: wgpu::BindGroupLayout,
+    reset_picked: wgpu::ComputePipeline,
+    find_particle: wgpu::ComputePipeline,
+}
+
 impl ComputePipelines {
     pub fn new(device: &wgpu::Device) -> Self {
         let prefix_sum = PrefixSumPipeline::new(device, MAX_GRID_CELLS);
@@ -186,6 +200,7 @@ impl ComputePipelines {
         let reactions = Self::build_reaction_stage(device, sim_sz);
         let color = Self::build_color_stage(device, sim_sz, vis_sz);
         let bonds = Self::build_bond_stage(device, sim_sz, vis_sz);
+        let pick = Self::build_pick_stage(device);
 
         Self {
             prefix_sum,
@@ -210,6 +225,8 @@ impl ComputePipelines {
             reset_bond_indirect: bonds.reset_bond_indirect,
             extract_bonds: bonds.extract_bonds,
             clamp_bond_indirect: bonds.clamp_bond_indirect,
+            reset_picked: pick.reset_picked,
+            find_particle: pick.find_particle,
             bgl_spatial_hash: spatial_hash.bgl,
             bgl_verlet: integration.bgl,
             bgl_local_count: forces.bgl_local_count,
@@ -218,6 +235,41 @@ impl ComputePipelines {
             bgl_reactions: reactions.bgl,
             bgl_color: color.bgl,
             bgl_bonds: bonds.bgl,
+            bgl_pick: pick.bgl,
+        }
+    }
+
+    fn build_pick_stage(device: &wgpu::Device) -> PickStage {
+        let pick_sz = Some(std::mem::size_of::<PickParamsGpu>() as u64);
+        let (module, bgl, pl) = make_shader_and_layout(
+            device,
+            "pick_particle_wgsl",
+            crate::shaders::PICK_PARTICLE,
+            "bgl_pick",
+            &[
+                bgl_uniform(0, false, pick_sz),
+                bgl_storage(1, true),
+                bgl_storage(2, true),
+                bgl_storage(3, false),
+            ],
+            "pl_pick",
+        );
+        PickStage {
+            bgl,
+            reset_picked: make_compute_pipeline(
+                device,
+                "reset_picked",
+                &pl,
+                &module,
+                "reset_picked",
+            ),
+            find_particle: make_compute_pipeline(
+                device,
+                "find_particle",
+                &pl,
+                &module,
+                "find_particle",
+            ),
         }
     }
 
@@ -225,7 +277,7 @@ impl ComputePipelines {
         let (module, bgl, pl) = make_shader_and_layout(
             device,
             "spatial_hash_wgsl",
-            include_str!("shaders/spatial_hash.wgsl"),
+            crate::shaders::SPATIAL_HASH,
             "bgl_spatial_hash",
             &[
                 bgl_uniform(0, true, sim_sz),
@@ -257,7 +309,7 @@ impl ComputePipelines {
         let (module, bgl, pl) = make_shader_and_layout(
             device,
             "verlet_half_wgsl",
-            include_str!("shaders/verlet_half.wgsl"),
+            crate::shaders::VERLET_HALF,
             "bgl_verlet",
             &[
                 bgl_uniform(0, true, sim_sz),
@@ -284,7 +336,7 @@ impl ComputePipelines {
         let (lc_mod, bgl_local_count, pl_lc) = make_shader_and_layout(
             device,
             "local_count_wgsl",
-            include_str!("shaders/local_count.wgsl"),
+            crate::shaders::LOCAL_COUNT,
             "bgl_local_count",
             &[
                 bgl_uniform(0, true, sim_sz),
@@ -298,7 +350,7 @@ impl ComputePipelines {
         let (fs_mod, bgl_forces, pl_fs) = make_shader_and_layout(
             device,
             "forces_and_step_wgsl",
-            include_str!("shaders/forces_and_step.wgsl"),
+            crate::shaders::FORCES_AND_STEP,
             "bgl_forces",
             &[
                 bgl_uniform(0, true, sim_sz),
@@ -344,7 +396,7 @@ impl ComputePipelines {
         let (module, bgl, pl) = make_shader_and_layout(
             device,
             "reduce_stats_wgsl",
-            include_str!("shaders/reduce_stats.wgsl"),
+            crate::shaders::REDUCE_STATS,
             "bgl_reduce",
             &[
                 bgl_uniform(0, true, sim_sz),
@@ -393,7 +445,7 @@ impl ComputePipelines {
         let (module, bgl, pl) = make_shader_and_layout(
             device,
             "reactions_wgsl",
-            include_str!("shaders/reactions.wgsl"),
+            crate::shaders::REACTIONS,
             "bgl_reactions",
             &[
                 bgl_uniform(0, true, sim_sz),
@@ -435,7 +487,7 @@ impl ComputePipelines {
         let (module, bgl, pl) = make_shader_and_layout(
             device,
             "color_and_bonds_wgsl",
-            include_str!("shaders/color_and_bonds.wgsl"),
+            crate::shaders::COLOR_AND_BONDS,
             "bgl_color",
             &[
                 bgl_uniform(0, false, sim_sz),
@@ -484,7 +536,7 @@ impl ComputePipelines {
         let (module, bgl, pl) = make_shader_and_layout(
             device,
             "extract_bonds_wgsl",
-            include_str!("shaders/extract_bonds.wgsl"),
+            crate::shaders::EXTRACT_BONDS,
             "bgl_bonds",
             &[
                 bgl_uniform(0, false, sim_sz),
@@ -563,6 +615,9 @@ pub struct GpuBuffers {
     pub bond_instances: wgpu::Buffer,
     pub bond_indirect: wgpu::Buffer,
 
+    pub pick_params: wgpu::Buffer,
+    pub picked_out: wgpu::Buffer,
+
     pub bg_spatial_hash: wgpu::BindGroup,
     pub bg_verlet: wgpu::BindGroup,
     pub bg_local_count: wgpu::BindGroup,
@@ -571,6 +626,7 @@ pub struct GpuBuffers {
     pub bg_reactions: wgpu::BindGroup,
     pub bg_color: wgpu::BindGroup,
     pub bg_bonds: wgpu::BindGroup,
+    pub bg_pick: wgpu::BindGroup,
     pub prefix_sum_dispatch: PrefixSumDispatch,
 }
 
@@ -636,6 +692,11 @@ struct BondBuffers {
     bond_indirect: wgpu::Buffer,
 }
 
+struct PickBuffers {
+    pick_params: wgpu::Buffer,
+    picked_out: wgpu::Buffer,
+}
+
 struct AllocatedBuffers {
     uniforms: UniformBuffers,
     particles: ParticleBuffers,
@@ -643,6 +704,7 @@ struct AllocatedBuffers {
     interactions: InteractionBuffers,
     stats: StatsBuffers,
     bonds: BondBuffers,
+    pick: PickBuffers,
 }
 
 struct ComputeBindGroups {
@@ -654,6 +716,7 @@ struct ComputeBindGroups {
     bg_reactions: wgpu::BindGroup,
     bg_color: wgpu::BindGroup,
     bg_bonds: wgpu::BindGroup,
+    bg_pick: wgpu::BindGroup,
 }
 
 impl GpuBuffers {
@@ -665,11 +728,25 @@ impl GpuBuffers {
         species_count: usize,
         reaction_count: usize,
         total_cells: u32,
-    ) -> Self {
+    ) -> anyhow::Result<Self> {
+        if particle_count > MAX_PARTICLE_COUNT as usize {
+            anyhow::bail!(
+                "GPU particle count ({particle_count}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT})."
+            );
+        }
+        if species_count > MAX_SPECIES_COUNT {
+            anyhow::bail!(
+                "GPU species count ({species_count}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT})."
+            );
+        }
+
         let particle_cap = particle_count.max(64);
         let species_cap = species_count.max(1);
         let reaction_cap = reaction_count.max(1);
         let cell_cap = total_cells.clamp(1, MAX_GRID_CELLS);
+        // Every size the helpers below compute is checked here first (overflow and device
+        // limits), so they can multiply plainly.
+        Self::validate_buffer_sizes(device, particle_cap, species_cap, reaction_cap)?;
 
         let allocated = AllocatedBuffers {
             uniforms: Self::allocate_uniform_buffers(device),
@@ -683,6 +760,7 @@ impl GpuBuffers {
             ),
             stats: Self::allocate_stats_buffers(device, particle_cap),
             bonds: Self::allocate_bond_buffers(device),
+            pick: Self::allocate_pick_buffers(device),
         };
 
         let bgs = Self::create_bind_groups(device, pipelines, &allocated);
@@ -702,9 +780,10 @@ impl GpuBuffers {
             interactions,
             stats,
             bonds,
+            pick,
         } = allocated;
 
-        Self {
+        Ok(Self {
             particle_cap,
             species_cap,
             reaction_cap,
@@ -735,6 +814,8 @@ impl GpuBuffers {
             thermo_state: stats.thermo_state,
             bond_instances: bonds.bond_instances,
             bond_indirect: bonds.bond_indirect,
+            pick_params: pick.pick_params,
+            picked_out: pick.picked_out,
             bg_spatial_hash: bgs.bg_spatial_hash,
             bg_verlet: bgs.bg_verlet,
             bg_local_count: bgs.bg_local_count,
@@ -743,7 +824,86 @@ impl GpuBuffers {
             bg_reactions: bgs.bg_reactions,
             bg_color: bgs.bg_color,
             bg_bonds: bgs.bg_bonds,
+            bg_pick: bgs.bg_pick,
             prefix_sum_dispatch,
+        })
+    }
+
+    /// Rejects buffer sizes that overflow or exceed the device's buffer / storage binding limits.
+    fn validate_buffer_sizes(
+        device: &wgpu::Device,
+        particle_cap: usize,
+        species_cap: usize,
+        reaction_cap: usize,
+    ) -> anyhow::Result<()> {
+        let limits = device.limits();
+        let max_allowed = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        let checked_bytes = |count: usize, elem_size: usize, label: &str| -> anyhow::Result<u64> {
+            let bytes = (count as u64)
+                .checked_mul(elem_size as u64)
+                .ok_or_else(|| anyhow::anyhow!("GPU buffer `{label}` byte size overflow."))?;
+            if bytes > max_allowed {
+                anyhow::bail!(
+                    "GPU buffer `{label}` requires {bytes} bytes, exceeding device limit ({max_allowed} bytes)."
+                );
+            }
+            Ok(bytes)
+        };
+
+        checked_bytes(
+            particle_cap,
+            std::mem::size_of::<ParticleGpu>(),
+            "particles",
+        )?;
+        checked_bytes(particle_cap, std::mem::size_of::<AuxParticleGpu>(), "aux")?;
+        checked_bytes(
+            particle_cap,
+            std::mem::size_of::<[f32; 4]>(),
+            "particle_colors",
+        )?;
+        checked_bytes(particle_cap, 4, "particle_scalars")?;
+        let num_wg_256 = (particle_cap.div_ceil(256).max(1)) as u64;
+        num_wg_256
+            .checked_mul(16)
+            .ok_or_else(|| anyhow::anyhow!("GPU buffer `partial_stats` byte size overflow."))?;
+        checked_bytes(
+            species_cap,
+            std::mem::size_of::<SpeciesGpu>(),
+            "species_buf",
+        )?;
+        let pair_entries = species_cap.checked_mul(species_cap).ok_or_else(|| {
+            anyhow::anyhow!("GPU pair table entry count overflow for {species_cap} species.")
+        })?;
+        checked_bytes(
+            pair_entries,
+            std::mem::size_of::<PairInteractionGpu>(),
+            "pair_table_buf",
+        )?;
+        checked_bytes(
+            reaction_cap,
+            std::mem::size_of::<ReactionRuleGpu>(),
+            "reactions_buf",
+        )?;
+        Ok(())
+    }
+
+    fn allocate_pick_buffers(device: &wgpu::Device) -> PickBuffers {
+        let pick_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("pick_params"),
+            contents: bytemuck::bytes_of(&PickParamsGpu::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let picked_out = create_rw_storage(
+            device,
+            "picked_out",
+            std::mem::size_of::<PickedParticleGpu>() as u64,
+            true,
+        );
+        PickBuffers {
+            pick_params,
+            picked_out,
         }
     }
 
@@ -907,6 +1067,7 @@ impl GpuBuffers {
             interactions,
             stats,
             bonds,
+            pick,
         } = allocated;
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
         let dyn_ring = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -971,7 +1132,38 @@ impl GpuBuffers {
                 interactions,
                 bonds,
             ),
+            bg_pick: Self::create_pick_bg(device, &pipelines.bgl_pick, particles, pick),
         }
+    }
+
+    fn create_pick_bg(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        particles: &ParticleBuffers,
+        pick: &PickBuffers,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_pick"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: pick.pick_params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles.particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: particles.aux_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: pick.picked_out.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     fn create_spatial_hash_bg(
@@ -1341,5 +1533,16 @@ impl GpuBuffers {
             &self.cell_offsets,
             self.total_cells,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_sim_uniform_preserves_256_byte_alignment() {
+        assert_eq!(std::mem::size_of::<SimUniformsGpu>(), 160);
+        assert_eq!(std::mem::size_of::<PadSimUniform>(), 256);
     }
 }

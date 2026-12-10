@@ -2,7 +2,7 @@
 //! pixels: glass frosts and tints what lies beneath, casts its shadow below itself and leaves
 //! everything else exactly as the scene blit drew it. Needs a GPU adapter (or lavapipe).
 
-use hive_core::{find_preset, parse_yaml_config};
+use hive_core::{find_preset, parse_yaml_config, ValidatedConfig};
 use hive_gpu::{
     Camera3D, CameraPreset, GlassCompositor, GlassFrame, GlassMaterial, GlassPress, GlassShape,
     GpuSimulation, OffscreenRenderContext, SceneBackground, SceneRenderer, VisualOptions,
@@ -21,7 +21,9 @@ struct Rig {
 }
 
 fn rig(preset: &str) -> Rig {
-    let cfg = parse_yaml_config(find_preset(preset).unwrap().yaml).unwrap();
+    let cfg =
+        ValidatedConfig::try_from(parse_yaml_config(find_preset(preset).unwrap().yaml).unwrap())
+            .unwrap();
     let mut sim = GpuSimulation::new_headless(&cfg, 3).expect("GPU adapter");
     sim.step(40);
     let is_3d = cfg.simulation.three_dimensions;
