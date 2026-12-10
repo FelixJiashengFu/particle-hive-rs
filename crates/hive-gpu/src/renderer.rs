@@ -8,14 +8,42 @@ use wgpu::util::DeviceExt;
 
 use crate::camera::Camera3D;
 use crate::engine::GpuSimulation;
+use crate::readback::map_buffer_read_sync;
 use crate::types::{
     BackgroundUniformsGpu, BrushMode, CameraUniformsGpu, LineVertexGpu, SceneBackground,
-    VisualOptions, VisualUniformsGpu,
+    VisualOptions,
 };
 
 const OFFSCREEN_COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const OFFSCREEN_DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const INITIAL_LINE_VERTEX_CAP: usize = 16_384;
+
+/// Parameters required to render a frame into [`SceneRenderer`]'s offscreen color and depth targets.
+pub struct OffscreenRenderContext<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub sim: &'a mut GpuSimulation,
+    pub camera: &'a Camera3D,
+    pub visual: &'a VisualOptions,
+    pub width: u32,
+    pub height: u32,
+}
+
+struct OffscreenTargets {
+    color_tex: wgpu::Texture,
+    color_view: wgpu::TextureView,
+    depth_tex: wgpu::Texture,
+    depth_view: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+}
+
+struct RendererBuffers {
+    camera_buf: wgpu::Buffer,
+    blit_params_buf: wgpu::Buffer,
+    background_buf: wgpu::Buffer,
+    line_vbuf: wgpu::Buffer,
+}
 
 /// Offscreen 3D ray-impostor + bond + overlay renderer shared by `egui_wgpu` and headless PNG export.
 pub struct SceneRenderer {
@@ -30,7 +58,6 @@ pub struct SceneRenderer {
     sampler: wgpu::Sampler,
 
     camera_buf: wgpu::Buffer,
-    visual_buf: wgpu::Buffer,
     blit_params_buf: wgpu::Buffer,
     background_buf: wgpu::Buffer,
 
@@ -71,354 +98,29 @@ impl SceneRenderer {
         let width = 1280;
         let height = 720;
 
-        let (color_tex, color_view) = create_color_target(device, width, height);
-        let (depth_tex, depth_view) = create_depth_target(device, width, height);
-
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("offscreen_blit_sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
-
-        let camera_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("render_camera_uniforms"),
-            contents: bytemuck::bytes_of(&CameraUniformsGpu::default()),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let visual_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("render_visual_uniforms"),
-            contents: bytemuck::bytes_of(&VisualUniformsGpu::default()),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let blit_flags: [f32; 4] = [
-            if target_format.is_srgb() { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
-            0.0,
-        ];
-        let blit_params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("blit_params"),
-            contents: bytemuck::cast_slice(&blit_flags),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
-        let background_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("background_uniforms"),
-            contents: bytemuck::bytes_of(&BackgroundUniformsGpu::default()),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
-        let line_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("lines_vertex_buffer"),
-            size: (INITIAL_LINE_VERTEX_CAP * std::mem::size_of::<LineVertexGpu>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // Layouts
-        let bgl_sphere = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_impostor_sphere"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                uniform_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                storage_ro_entry(2, wgpu::ShaderStages::VERTEX),
-                storage_ro_entry(3, wgpu::ShaderStages::VERTEX),
-            ],
-        });
-        let bgl_bonds = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_render_bonds"),
-            entries: &[
-                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                uniform_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                storage_ro_entry(2, wgpu::ShaderStages::VERTEX),
-            ],
-        });
-        let bgl_lines = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_render_lines"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
-        });
-        let bgl_background = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_background"),
-            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
-        });
-        let bgl_blit = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bgl_blit"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
-            ],
-        });
-
-        let sphere_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("impostor_sphere_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/impostor_sphere.wgsl").into()),
-        });
-        let bonds_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("bonds_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/bonds.wgsl").into()),
-        });
-        let lines_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lines_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/lines.wgsl").into()),
-        });
-        let background_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("background_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/background.wgsl").into()),
-        });
-        let blit_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("blit_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/blit.wgsl").into()),
-        });
-
-        let pl_sphere = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_sphere"),
-            bind_group_layouts: &[Some(&bgl_sphere)],
-            immediate_size: 0,
-        });
-        let pl_bonds = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_bonds"),
-            bind_group_layouts: &[Some(&bgl_bonds)],
-            immediate_size: 0,
-        });
-        let pl_lines = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_lines"),
-            bind_group_layouts: &[Some(&bgl_lines)],
-            immediate_size: 0,
-        });
-        let pl_background = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_background"),
-            bind_group_layouts: &[Some(&bgl_background)],
-            immediate_size: 0,
-        });
-        let pl_blit = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl_blit"),
-            bind_group_layouts: &[Some(&bgl_blit)],
-            immediate_size: 0,
-        });
-
-        let depth_write_state = Some(wgpu::DepthStencilState {
-            format: OFFSCREEN_DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        });
-
-        let offscreen_target = [Some(wgpu::ColorTargetState {
-            format: OFFSCREEN_COLOR_FORMAT,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-
-        let sphere_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sphere_pipeline"),
-            layout: Some(&pl_sphere),
-            vertex: wgpu::VertexState {
-                module: &sphere_mod,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: depth_write_state.clone(),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &sphere_mod,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &offscreen_target,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let bond_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("bond_pipeline"),
-            layout: Some(&pl_bonds),
-            vertex: wgpu::VertexState {
-                module: &bonds_mod,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: depth_write_state,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &bonds_mod,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &offscreen_target,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let line_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
-        let lines_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("lines_pipeline"),
-            layout: Some(&pl_lines),
-            vertex: wgpu::VertexState {
-                module: &lines_mod,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<LineVertexGpu>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &line_attrs,
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: OFFSCREEN_DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &lines_mod,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &offscreen_target,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let background_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("background_pipeline"),
-            layout: Some(&pl_background),
-            vertex: wgpu::VertexState {
-                module: &background_mod,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: OFFSCREEN_DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &background_mod,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: OFFSCREEN_COLOR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let blit_target = [Some(wgpu::ColorTargetState {
-            format: target_format,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("blit_pipeline"),
-            layout: Some(&pl_blit),
-            vertex: wgpu::VertexState {
-                module: &blit_mod,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &blit_mod,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &blit_target,
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let bg_lines = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_lines"),
-            layout: &bgl_lines,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buf.as_entire_binding(),
-            }],
-        });
-
-        let bg_blit = create_blit_bg(device, &bgl_blit, &color_view, &sampler, &blit_params_buf);
-        let bg_background = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bg_background"),
-            layout: &bgl_background,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: background_buf.as_entire_binding(),
-            }],
-        });
+        let targets = Self::create_offscreen_targets(device, width, height);
+        let buffers = Self::create_uniform_buffers(device, target_format);
+        let (bgl_sphere, sphere_pipeline) = Self::create_sphere_pipeline(device);
+        let (bgl_bonds, bond_pipeline) = Self::create_bond_pipeline(device);
+        let (lines_pipeline, bg_lines) = Self::create_lines_pipeline(device, &buffers.camera_buf);
+        let (background_pipeline, bg_background) =
+            Self::create_background_pipeline(device, &buffers.background_buf);
+        let (bgl_blit, blit_pipeline, bg_blit) =
+            Self::create_blit_pipeline(device, target_format, &targets, &buffers.blit_params_buf);
 
         Self {
             target_format,
             width,
             height,
-            color_tex,
-            color_view,
-            depth_tex,
-            depth_view,
-            sampler,
-            camera_buf,
-            visual_buf,
-            blit_params_buf,
-            background_buf,
-            line_vbuf,
+            color_tex: targets.color_tex,
+            color_view: targets.color_view,
+            depth_tex: targets.depth_tex,
+            depth_view: targets.depth_view,
+            sampler: targets.sampler,
+            camera_buf: buffers.camera_buf,
+            blit_params_buf: buffers.blit_params_buf,
+            background_buf: buffers.background_buf,
+            line_vbuf: buffers.line_vbuf,
             line_vbuf_cap: INITIAL_LINE_VERTEX_CAP,
             line_vertex_count: 0,
             bgl_sphere,
@@ -441,6 +143,393 @@ impl SceneRenderer {
             trails: HashMap::new(),
             overlay_snapshot: None,
         }
+    }
+
+    fn create_offscreen_targets(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> OffscreenTargets {
+        let (color_tex, color_view) = create_color_target(device, width, height);
+        let (depth_tex, depth_view) = create_depth_target(device, width, height);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("offscreen_blit_sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        OffscreenTargets {
+            color_tex,
+            color_view,
+            depth_tex,
+            depth_view,
+            sampler,
+        }
+    }
+
+    fn create_uniform_buffers(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+    ) -> RendererBuffers {
+        let camera_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("render_camera_uniforms"),
+            contents: bytemuck::bytes_of(&CameraUniformsGpu::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let blit_flags: [f32; 4] = [
+            if target_format.is_srgb() { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+            0.0,
+        ];
+        let blit_params_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("blit_params"),
+            contents: bytemuck::cast_slice(&blit_flags),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let background_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("background_uniforms"),
+            contents: bytemuck::bytes_of(&BackgroundUniformsGpu::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let line_vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("lines_vertex_buffer"),
+            size: (INITIAL_LINE_VERTEX_CAP * std::mem::size_of::<LineVertexGpu>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        RendererBuffers {
+            camera_buf,
+            blit_params_buf,
+            background_buf,
+            line_vbuf,
+        }
+    }
+
+    fn offscreen_color_target() -> [Option<wgpu::ColorTargetState>; 1] {
+        [Some(wgpu::ColorTargetState {
+            format: OFFSCREEN_COLOR_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })]
+    }
+
+    fn offscreen_depth_write_state() -> wgpu::DepthStencilState {
+        wgpu::DepthStencilState {
+            format: OFFSCREEN_DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }
+    }
+
+    fn create_sphere_pipeline(
+        device: &wgpu::Device,
+    ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_impostor_sphere"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                uniform_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                storage_ro_entry(2, wgpu::ShaderStages::VERTEX),
+                storage_ro_entry(3, wgpu::ShaderStages::VERTEX),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("impostor_sphere_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::IMPOSTOR_SPHERE.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_sphere"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let targets = Self::offscreen_color_target();
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sphere_pipeline"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(Self::offscreen_depth_write_state()),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        (bgl, pipeline)
+    }
+
+    fn create_bond_pipeline(
+        device: &wgpu::Device,
+    ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_render_bonds"),
+            entries: &[
+                uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                uniform_entry(1, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                storage_ro_entry(2, wgpu::ShaderStages::VERTEX),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bonds_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BONDS.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_bonds"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let targets = Self::offscreen_color_target();
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bond_pipeline"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(Self::offscreen_depth_write_state()),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        (bgl, pipeline)
+    }
+
+    fn create_lines_pipeline(
+        device: &wgpu::Device,
+        camera_buf: &wgpu::Buffer,
+    ) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_render_lines"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::VERTEX)],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lines_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::LINES.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_lines"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let line_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let targets = Self::offscreen_color_target();
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("lines_pipeline"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<LineVertexGpu>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &line_attrs,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: OFFSCREEN_DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &targets,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_lines"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buf.as_entire_binding(),
+            }],
+        });
+        (pipeline, bg)
+    }
+
+    fn create_background_pipeline(
+        device: &wgpu::Device,
+        background_buf: &wgpu::Buffer,
+    ) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_background"),
+            entries: &[uniform_entry(0, wgpu::ShaderStages::FRAGMENT)],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("background_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BACKGROUND.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_background"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("background_pipeline"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: OFFSCREEN_DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: OFFSCREEN_COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_background"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: background_buf.as_entire_binding(),
+            }],
+        });
+        (pipeline, bg)
+    }
+
+    fn create_blit_pipeline(
+        device: &wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        targets: &OffscreenTargets,
+        blit_params_buf: &wgpu::Buffer,
+    ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline, wgpu::BindGroup) {
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_blit"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("blit_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::BLIT.into()),
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_blit"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let blit_target = [Some(wgpu::ColorTargetState {
+            format: target_format,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("blit_pipeline"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &blit_target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bg = create_blit_bg(
+            device,
+            &bgl,
+            &targets.color_view,
+            &targets.sampler,
+            blit_params_buf,
+        );
+        (bgl, pipeline, bg)
     }
 
     pub fn target_format(&self) -> wgpu::TextureFormat {
@@ -497,7 +586,7 @@ impl SceneRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: self.visual_buf.as_entire_binding(),
+                    resource: sim.buffers.visual_uniforms.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -519,7 +608,7 @@ impl SceneRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: self.visual_buf.as_entire_binding(),
+                    resource: sim.buffers.visual_uniforms.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -571,11 +660,16 @@ impl SceneRenderer {
                 .as_ref()
                 .is_none_or(|(k, _)| *k != key);
             if stale {
-                self.overlay_snapshot = Some((key, sim.readback_snapshot()));
+                match sim.readback_snapshot() {
+                    Ok(snap) => self.overlay_snapshot = Some((key, snap)),
+                    Err(err) => {
+                        log::error!("Failed to read back snapshot for overlay trails: {err:#}");
+                    }
+                }
             }
-            if let Some((_, snap)) = self.overlay_snapshot.take() {
+            if let Some((cached_key, snap)) = self.overlay_snapshot.take() {
                 self.update_and_push_trails(&mut verts, sim.id(), &snap, visual.trail_length);
-                self.overlay_snapshot = Some((key, snap));
+                self.overlay_snapshot = Some((cached_key, snap));
             }
         } else {
             self.overlay_snapshot = None;
@@ -666,53 +760,22 @@ impl SceneRenderer {
     }
 
     /// Renders particles, dynamic bonds, and overlays into the owned offscreen texture + depth buffer.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_to_offscreen(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        sim: &mut GpuSimulation,
-        camera: &Camera3D,
-        visual: &VisualOptions,
-        width: u32,
-        height: u32,
-    ) {
+    pub fn render_to_offscreen(&mut self, ctx: OffscreenRenderContext<'_>) {
+        let OffscreenRenderContext {
+            device,
+            queue,
+            encoder,
+            sim,
+            camera,
+            visual,
+            width,
+            height,
+        } = ctx;
         self.ensure_offscreen_size(device, width, height);
         self.ensure_sim_bind_groups(device, sim);
 
         let cam_u = camera.to_uniforms(self.width, self.height, visual.sphere_scale.max(0.05));
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&cam_u));
-
-        let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
-        let vis_u = VisualUniformsGpu {
-            modes: [
-                visual.color_mode.as_u32(),
-                visual.colormap.as_u32(),
-                u32::from(visual.show_bonds),
-                u32::from(visual.show_hidden_sites),
-            ],
-            select_meta: [
-                visual.selected_orig_id.unwrap_or(u32::MAX),
-                u32::from(visual.selected_orig_id.is_some()),
-                crate::types::MAX_GPU_BONDS,
-                0,
-            ],
-            range_params: [
-                visual.color_range_min.unwrap_or(0.0),
-                visual.color_range_max.unwrap_or(1.0),
-                if use_manual { 1.0 } else { 0.0 },
-                visual.bond_radius_scale.max(0.1),
-            ],
-            lighting: [
-                visual.ambient,
-                visual.fog_strength,
-                visual.sphere_scale.max(0.05),
-                camera.distance.max(1.0),
-            ],
-            bg_color: visual.background_color,
-        };
-        queue.write_buffer(&self.visual_buf, 0, bytemuck::bytes_of(&vis_u));
 
         let bg_u = background_uniforms(visual, self.width, self.height);
         queue.write_buffer(&self.background_buf, 0, bytemuck::bytes_of(&bg_u));
@@ -785,28 +848,35 @@ impl SceneRenderer {
         render_pass.draw(0..3, 0..1);
     }
 
-    /// Renders the simulation to the offscreen target and saves a PNG image to `path`.
-    pub fn render_to_png(
+    /// Renders the simulation to the offscreen target and reads back tightly packed RGBA8 pixels.
+    pub fn render_to_rgba(
         &mut self,
         sim: &mut GpuSimulation,
         camera: &Camera3D,
         visual: &VisualOptions,
         width: u32,
         height: u32,
-        path: &Path,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Vec<u8>> {
+        validate_png_dimensions(width, height)?;
         let device = sim.device().clone();
         let queue = sim.queue().clone();
-        let w = width.max(1);
-        let h = height.max(1);
 
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.render_to_offscreen(&device, &queue, &mut encoder, sim, camera, visual, w, h);
+        self.render_to_offscreen(OffscreenRenderContext {
+            device: &device,
+            queue: &queue,
+            encoder: &mut encoder,
+            sim,
+            camera,
+            visual,
+            width,
+            height,
+        });
 
-        let unpadded_bpr = w * 4;
+        let unpadded_bpr = width * 4;
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_bpr = unpadded_bpr.div_ceil(align) * align;
-        let readback_size = (padded_bpr as u64) * (h as u64);
+        let readback_size = (padded_bpr as u64) * (height as u64);
 
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("png_readback_buffer"),
@@ -827,49 +897,61 @@ impl SceneRenderer {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(padded_bpr),
-                    rows_per_image: Some(h),
+                    rows_per_image: Some(height),
                 },
             },
             wgpu::Extent3d {
-                width: w,
-                height: h,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
         );
         queue.submit(Some(encoder.finish()));
 
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()
-            .context("PNG readback channel closed")?
-            .context("Failed to map PNG readback buffer")?;
-
-        let mapped = slice
-            .get_mapped_range()
-            .context("Failed to map PNG staging buffer range")?;
-        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
-        for row in 0..h as usize {
-            let start = row * (padded_bpr as usize);
-            pixels.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
-        }
-        drop(mapped);
-        staging.unmap();
-
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
+        map_buffer_read_sync(&device, &staging, "png_readback", |mapped| {
+            let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+            for row in 0..height as usize {
+                let start = row * (padded_bpr as usize);
+                pixels.extend_from_slice(&mapped[start..start + (unpadded_bpr as usize)]);
             }
-        }
-        let img = image::RgbaImage::from_raw(w, h, pixels)
-            .context("Failed to construct RgbaImage from GPU readback")?;
-        img.save(path)
-            .with_context(|| format!("Failed to save PNG to {}", path.display()))?;
-        Ok(())
+            Ok(pixels)
+        })
     }
+
+    /// Renders the simulation to the offscreen target and saves a PNG image to `path`.
+    pub fn render_to_png(
+        &mut self,
+        sim: &mut GpuSimulation,
+        camera: &Camera3D,
+        visual: &VisualOptions,
+        width: u32,
+        height: u32,
+        path: &Path,
+    ) -> anyhow::Result<()> {
+        let pixels = self.render_to_rgba(sim, camera, visual, width, height)?;
+        save_rgba_png(path, width, height, pixels)
+    }
+}
+
+fn validate_png_dimensions(width: u32, height: u32) -> anyhow::Result<()> {
+    if width == 0 || height == 0 {
+        anyhow::bail!("Cannot render PNG with zero dimensions ({width}x{height})");
+    }
+    Ok(())
+}
+
+fn save_rgba_png(path: &Path, width: u32, height: u32, pixels: Vec<u8>) -> anyhow::Result<()> {
+    validate_png_dimensions(width, height)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let img = image::RgbaImage::from_raw(width, height, pixels)
+        .context("Failed to construct RgbaImage from GPU readback")?;
+    img.save(path)
+        .with_context(|| format!("Failed to save PNG to {}", path.display()))?;
+    Ok(())
 }
 
 fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
@@ -1185,5 +1267,14 @@ mod backdrop_tests {
         let solid = background_uniforms(&VisualOptions::default(), 10, 10);
         assert_eq!(solid.top[3], 0.0);
         assert_eq!(solid.pattern[0], 0.0);
+    }
+
+    #[test]
+    fn validate_png_dimensions_rejects_zero_width_or_height() {
+        assert!(validate_png_dimensions(0, 100).is_err());
+        assert!(validate_png_dimensions(100, 0).is_err());
+        assert!(validate_png_dimensions(0, 0).is_err());
+        assert!(validate_png_dimensions(1, 1).is_ok());
+        assert!(validate_png_dimensions(1920, 1080).is_ok());
     }
 }

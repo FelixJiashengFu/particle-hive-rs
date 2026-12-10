@@ -1,0 +1,1055 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hive_analytics::{
+    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
+};
+use hive_core::{IntegratorMode, ParticleSnapshot, ThermostatMode};
+use hive_gpu::{GpuStatsOut, InspectedParticle};
+
+use crate::analytics_worker::{
+    AnalyticsJob, AnalyticsJobOptions, AnalyticsWorker, DistributionDebouncer, TargetedFlags,
+    SLIDER_DEBOUNCE_WINDOW,
+};
+
+use crate::app_state::{RightTab, StudioState};
+use crate::cli::ColorModeChoice;
+use crate::history::{PlaybackMode, SnapshotHistory};
+use crate::studio::io_worker::DialogKind;
+use crate::studio::sim_backend::SimulationBackend;
+use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
+use crate::ui::dock::{Telemetry, TimelineInfo};
+use crate::ui::visuals_tab::LegendRange;
+
+/// The NVE energy-drift readout measures from the first sample at or after this step.
+const ENERGY_REFERENCE_STEP: u64 = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PeriodicReadbackPlan {
+    pub snapshot: bool,
+    pub stats: bool,
+}
+
+/// What the periodic readback needs this frame: stats only when analytics sample them.
+pub fn periodic_readback_plan(
+    paused: bool,
+    frame_count: u64,
+    has_selection: bool,
+    elapsed_since_inspect: Duration,
+    elapsed_since_analytics: Duration,
+    particle_count: usize,
+) -> PeriodicReadbackPlan {
+    let analytics_interval = if particle_count > 20_000 {
+        Duration::from_millis(450)
+    } else {
+        Duration::from_millis(160)
+    };
+    let need_inspect_live =
+        has_selection && !paused && elapsed_since_inspect >= Duration::from_millis(50);
+    let need_periodic_analytics =
+        (!paused || frame_count == 2) && elapsed_since_analytics >= analytics_interval;
+    PeriodicReadbackPlan {
+        snapshot: need_inspect_live || need_periodic_analytics,
+        stats: need_periodic_analytics,
+    }
+}
+
+/// Owns cached simulation snapshots, thermo/MSD/RDF/order/DBSCAN analytics, the background
+/// analytics worker, the slider debouncer, the live inspected particle, and poll timers.
+pub struct AnalyticsController {
+    pub cache: AnalyticsCache,
+    worker: AnalyticsWorker,
+    distribution_debouncer: DistributionDebouncer,
+    pub cached_snapshot: Option<Arc<ParticleSnapshot>>,
+    /// Bumped whenever `cached_snapshot` changes; keys the cached legend range.
+    snapshot_gen: u64,
+    cached_legend_range: Option<((u64, u64, ColorModeChoice), LegendRange)>,
+    /// Latest targeted single-particle GPU readback for the selected particle.
+    pub inspected_particle: Option<InspectedParticle>,
+    pub last_stats: GpuStatsOut,
+    last_analytics_poll: Instant,
+    last_inspect_poll: Instant,
+    /// Bounded ring buffer of captured frames (live rewind) or a loaded trajectory.
+    pub history: SnapshotHistory,
+    /// When the replay last advanced a frame (replay plays at ~30 frames per second).
+    pub last_replay_tick: Instant,
+    /// Temperature of the frame on screen while replaying; the thermo series is not touched.
+    pub replay_temperature: Option<f32>,
+}
+
+impl AnalyticsController {
+    pub fn new(state: &StudioState, snap: ParticleSnapshot, stats: GpuStatsOut) -> Self {
+        let mut cache = AnalyticsCache::new();
+        populate_initial_analytics(&mut cache, state, &snap, stats);
+        let mut history = SnapshotHistory::default();
+        history.push(snap.clone());
+        Self {
+            cache,
+            worker: AnalyticsWorker::new(),
+            distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
+            cached_snapshot: Some(Arc::new(snap)),
+            snapshot_gen: 1,
+            cached_legend_range: None,
+            inspected_particle: None,
+            last_stats: stats,
+            last_analytics_poll: Instant::now(),
+            last_inspect_poll: Instant::now(),
+            history,
+            last_replay_tick: Instant::now(),
+            replay_temperature: None,
+        }
+    }
+
+    /// Points the worker at `generation`, using the cached snapshot as the MSD origin.
+    pub fn attach_generation(&self, generation: u64) {
+        if let Some(snap) = &self.cached_snapshot {
+            self.worker
+                .reset_for_generation(generation, Arc::clone(snap));
+        }
+    }
+
+    /// Fresh analytics for a just-(re)initialised simulation: thermo, MSD origin and velocity
+    /// histogram. (The drift readout takes its reference once the start-up has relaxed.)
+    /// Stale worker jobs, debounced refreshes and the live inspection are dropped.
+    pub fn restart_analytics(
+        &mut self,
+        state: &StudioState,
+        snap: Arc<ParticleSnapshot>,
+        stats: GpuStatsOut,
+        generation: u64,
+    ) {
+        self.inspected_particle = None;
+        self.distribution_debouncer.clear();
+        populate_initial_analytics(&mut self.cache, state, &snap, stats);
+        self.last_stats = stats;
+        self.worker
+            .reset_for_generation(generation, Arc::clone(&snap));
+        // A fresh run starts a fresh timeline.
+        self.history.clear();
+        self.history.push((*snap).clone());
+        self.replay_temperature = None;
+        self.set_cached_snapshot(snap);
+    }
+
+    /// Live frames feed the rewind buffer at its capture stride; frames shown while replaying
+    /// never do (they are already in the buffer).
+    fn capture_for_history(&mut self, state: &StudioState, snap: &ParticleSnapshot) {
+        if Self::is_live(state) && self.history.should_capture(snap.step) {
+            self.history.push(snap.clone());
+        }
+    }
+
+    /// Whether the viewport is showing the live run (not a buffered or loaded frame).
+    pub fn is_live(state: &StudioState) -> bool {
+        state.sim.playback_mode == PlaybackMode::Live
+    }
+
+    /// Replaces the cached snapshot and invalidates everything derived from it.
+    pub fn set_cached_snapshot(&mut self, snap: Arc<ParticleSnapshot>) {
+        self.cached_snapshot = Some(snap);
+        self.snapshot_gen = self.snapshot_gen.wrapping_add(1);
+        self.cached_legend_range = None;
+    }
+
+    /// The live data range of the current colour mode, cached per snapshot, order
+    /// generation and colour mode.
+    pub fn legend_range(&mut self, state: &StudioState) -> LegendRange {
+        let v = &state.visuals;
+        if v.range_lock {
+            return LegendRange::Locked(v.range_min, v.range_max);
+        }
+        let mode = v.color_mode;
+        match mode {
+            ColorModeChoice::Type => return LegendRange::Species,
+            ColorModeChoice::Cluster => return LegendRange::Discrete,
+            _ => {}
+        }
+        let key = (self.snapshot_gen, self.cache.order_gen, mode);
+        if let Some((cached_key, cached_range)) = self.cached_legend_range {
+            if cached_key == key {
+                return cached_range;
+            }
+        }
+        let Some(snap) = &self.cached_snapshot else {
+            return LegendRange::Unknown;
+        };
+        let mag = |a: &[f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let range = match mode {
+            ColorModeChoice::Type => LegendRange::Species,
+            ColorModeChoice::Cluster => LegendRange::Discrete,
+            ColorModeChoice::Speed => legend_range_from_iter(mode, snap.velocities.iter().map(mag)),
+            ColorModeChoice::Force => legend_range_from_iter(mode, snap.forces.iter().map(mag)),
+            ColorModeChoice::Energy => {
+                legend_range_from_iter(mode, snap.potential_energies.iter().copied())
+            }
+            ColorModeChoice::Neighbors => {
+                legend_range_from_iter(mode, snap.local_counts.iter().copied())
+            }
+            ColorModeChoice::Order => match &self.cache.order {
+                Some(o) if snap.is_3d => {
+                    legend_range_from_iter(mode, o.per_particle_q6.iter().copied())
+                }
+                Some(o) => legend_range_from_iter(mode, o.per_particle_psi6.iter().copied()),
+                None => LegendRange::Unknown,
+            },
+        };
+        self.cached_legend_range = Some((key, range));
+        range
+    }
+
+    fn build_analytics_options(state: &StudioState) -> AnalyticsJobOptions {
+        let analytics_visible =
+            state.chrome.panels.inspector.open && state.chrome.right_tab == RightTab::Analytics;
+        let need_order = (state.analytics.auto_order && analytics_visible)
+            || state.visuals.color_mode == ColorModeChoice::Order
+            || state.tool.selected_orig_id.is_some();
+        AnalyticsJobOptions {
+            analytics_visible,
+            velocity_bins: state.analytics.velocity_bins.max(8),
+            rdf_r_max: state.analytics.rdf_r_max,
+            rdf_bins: state.analytics.rdf_bins,
+            density_axis: state.analytics.density_axis,
+            density_bins: state.analytics.density_bins,
+            need_order,
+            dbscan_auto: state.analytics.dbscan_auto,
+            dbscan_species: state.analytics.dbscan_species,
+            dbscan_radius: state.analytics.dbscan_radius,
+            dbscan_min_points: state.analytics.dbscan_min_points,
+            order_cutoff: None,
+        }
+    }
+
+    fn current_generation(state: &mut StudioState, sim: &dyn SimulationBackend) -> Option<u64> {
+        match sim.buffer_generation() {
+            Ok(g) => Some(g),
+            Err(err) => {
+                sim.report_lock_error(state, &err);
+                None
+            }
+        }
+    }
+
+    /// Targeted recomputation on the cached snapshot (slider, buttons, colour mode switch).
+    pub fn dispatch_targeted(
+        &self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        targets: TargetedFlags,
+    ) {
+        if targets.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.cached_snapshot.clone() else {
+            return;
+        };
+        let Some(buffer_generation) = Self::current_generation(state, sim) else {
+            return;
+        };
+        self.worker.submit(AnalyticsJob::Targeted {
+            buffer_generation,
+            snapshot,
+            config: state.sim.effective_config.clone(),
+            options: AnalyticsJobOptions {
+                order_cutoff: self.cache.rdf_order_cutoff(),
+                ..Self::build_analytics_options(state)
+            },
+            targets,
+        });
+    }
+
+    /// Polls non-blocking GPU readbacks, drains completed background analytics results
+    /// (discarding any stale generations), and flushes debounced slider refreshes.
+    pub fn poll_async_readbacks_and_worker(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+    ) {
+        let polled = match sim.poll_async_readbacks() {
+            Ok(p) => p,
+            Err(err) => {
+                sim.report_lock_error(state, &err);
+                return;
+            }
+        };
+        let current_gen = polled.buffer_generation;
+
+        if let Some(lp) = polled.particle {
+            if lp.buffer_generation == current_gen
+                && Some(lp.orig_id) == state.tool.selected_orig_id
+            {
+                self.inspected_particle = Some(lp);
+            }
+        }
+
+        if let Some(raw) = polled.snapshot {
+            if raw.buffer_generation == current_gen {
+                self.last_stats = raw.stats;
+                self.worker.submit(AnalyticsJob::FullSnapshot {
+                    buffer_generation: raw.buffer_generation,
+                    step: raw.step,
+                    sim_time: raw.sim_time,
+                    stats: raw.stats,
+                    particles: raw.particles,
+                    aux: raw.aux,
+                    config: state.sim.effective_config.clone(),
+                    options: AnalyticsJobOptions {
+                        order_cutoff: self.cache.rdf_order_cutoff(),
+                        ..Self::build_analytics_options(state)
+                    },
+                    extra_targets: TargetedFlags::default(),
+                });
+            }
+        }
+
+        while let Some(res) = self.worker.try_recv() {
+            if res.buffer_generation != current_gen {
+                continue;
+            }
+            if let Some(snap) = res.snapshot {
+                self.capture_for_history(state, &snap);
+                self.set_cached_snapshot(snap);
+            }
+            if let Some((point, step, n_particles)) = res.thermo {
+                // Random starts overlap and relax violently (forces are clipped, so energy is not
+                // conserved then): the NVE drift is measured from the first sample after that.
+                if self.cache.energy_reference.is_none() && step >= ENERGY_REFERENCE_STEP {
+                    self.cache.energy_reference = Some(point.total_energy as f64);
+                }
+                self.cache.push_thermo(point);
+                self.cache.last_sample_step = step;
+                self.cache.n_particles = n_particles;
+            }
+            if let Some(msd_pt) = res.msd_point {
+                self.cache.push_msd_sample(msd_pt);
+            }
+            if let Some(vh) = res.velocity_hist {
+                self.cache.velocity_hist = Some(vh);
+            }
+            if let Some(bundle) = res.rdf {
+                self.cache
+                    .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
+            }
+            if let Some(density) = res.density {
+                self.cache.density = density;
+            }
+            let still_current = || {
+                sim.buffer_generation()
+                    .is_ok_and(|g| g == res.buffer_generation)
+            };
+            if let Some(ord_res) = res.order {
+                if still_current() {
+                    if let Err(err) = sim.upload_order_params(&ord_res.primary_by_orig_id) {
+                        sim.report_lock_error(state, &err);
+                    }
+                }
+                self.cache.set_order_precomputed(
+                    ord_res.order,
+                    ord_res.orig_ids,
+                    ord_res.sim_time,
+                    ord_res.is_3d,
+                );
+            }
+            if let Some(clusters) = res.clusters {
+                if still_current() {
+                    if let Err(err) = sim.upload_clusters(&clusters.assignments_by_orig_id) {
+                        sim.report_lock_error(state, &err);
+                    }
+                }
+                self.cache.clusters = Some(clusters);
+            }
+        }
+
+        if let Some(targets) = self.distribution_debouncer.poll_ready(Instant::now()) {
+            self.dispatch_targeted(state, sim, targets);
+        }
+    }
+
+    /// Order and cluster colouring need their data computed asynchronously on the worker.
+    pub fn on_color_mode_changed(&mut self, state: &mut StudioState, sim: &dyn SimulationBackend) {
+        match state.visuals.color_mode {
+            ColorModeChoice::Order => self.dispatch_targeted(
+                state,
+                sim,
+                TargetedFlags {
+                    order: true,
+                    ..Default::default()
+                },
+            ),
+            ColorModeChoice::Cluster => self.dispatch_targeted(
+                state,
+                sim,
+                TargetedFlags {
+                    clusters: true,
+                    ..Default::default()
+                },
+            ),
+            _ => {}
+        }
+    }
+
+    /// Handles an analytics UI action. Returns the export dialog the user asked for, if any
+    /// and if there is data to export.
+    pub fn handle_analytics_action(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        action: AnalyticsAction,
+    ) -> Option<DialogKind> {
+        match action {
+            AnalyticsAction::None => {}
+            AnalyticsAction::ClearThermo => {
+                self.cache.clear_thermo();
+            }
+            AnalyticsAction::RefreshDistribution { target, debounced } => {
+                if debounced {
+                    self.distribution_debouncer.schedule(target, Instant::now());
+                } else {
+                    let targets = self.distribution_debouncer.flush_now(target);
+                    self.dispatch_targeted(state, sim, targets);
+                }
+            }
+            AnalyticsAction::ResetMsd => {
+                if let Some(snap) = self.cached_snapshot.clone() {
+                    if let Some(gen_id) = Self::current_generation(state, sim) {
+                        self.cache.reset_msd(&snap);
+                        self.worker.reset_msd(gen_id, snap);
+                    }
+                }
+            }
+            AnalyticsAction::ComputeOrder => self.dispatch_targeted(
+                state,
+                sim,
+                TargetedFlags {
+                    order: true,
+                    ..Default::default()
+                },
+            ),
+            AnalyticsAction::ComputeClusters => self.dispatch_targeted(
+                state,
+                sim,
+                TargetedFlags {
+                    clusters: true,
+                    ..Default::default()
+                },
+            ),
+            AnalyticsAction::SaveClustersCsv => {
+                return self
+                    .cache
+                    .clusters
+                    .is_some()
+                    .then_some(DialogKind::ExportClustersCsv);
+            }
+            AnalyticsAction::SaveThermoCsv => {
+                return (!self.cache.thermo_history.is_empty()).then_some(DialogKind::ExportCsv);
+            }
+            AnalyticsAction::SaveSpeedsCsv => {
+                return self
+                    .cache
+                    .velocity_hist
+                    .is_some()
+                    .then_some(DialogKind::ExportSpeedsCsv);
+            }
+            AnalyticsAction::SaveRdfCsv => {
+                return self.cache.rdf.is_some().then_some(DialogKind::ExportRdfCsv);
+            }
+            AnalyticsAction::SaveMsdCsv => {
+                return (!self.cache.msd_tracker.history().is_empty())
+                    .then_some(DialogKind::ExportMsdCsv);
+            }
+            AnalyticsAction::SaveOrderHistoryCsv => {
+                return (!self.cache.order_history.is_empty())
+                    .then_some(DialogKind::ExportOrderHistoryCsv);
+            }
+            AnalyticsAction::SaveStructureFactorCsv => {
+                return self
+                    .cache
+                    .structure
+                    .is_some()
+                    .then_some(DialogKind::ExportStructureFactorCsv);
+            }
+            AnalyticsAction::SaveDensityProfileCsv => {
+                return self
+                    .cache
+                    .density
+                    .is_some()
+                    .then_some(DialogKind::ExportDensityProfileCsv);
+            }
+        }
+        None
+    }
+
+    /// What a single (paused) step refreshes: distributions, and order / auto-DBSCAN when
+    /// shown, with RDF and order skipped above the heavy-analytics limit.
+    pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
+        let options = Self::build_analytics_options(state);
+        let within_limit = !heavy_analytics_paused(n_particles);
+        TargetedFlags {
+            velocity: options.analytics_visible,
+            rdf: options.analytics_visible && within_limit,
+            density: options.analytics_visible,
+            order: options.need_order && within_limit,
+            clusters: options.dbscan_auto && options.analytics_visible,
+        }
+    }
+
+    /// What picking a particle refreshes: order (within the limit) and auto-DBSCAN clusters,
+    /// when missing or stale for the cached snapshot (always stale while paused).
+    pub fn picked_targets(&self, state: &StudioState) -> TargetedFlags {
+        let Some(snap) = &self.cached_snapshot else {
+            return TargetedFlags::default();
+        };
+        let stale = state.sim.paused
+            || self.cache.last_sample_step != snap.step
+            || self.cache.order_orig_ids != snap.orig_ids;
+        TargetedFlags {
+            order: !heavy_analytics_paused(snap.len()) && (self.cache.order.is_none() || stale),
+            clusters: state.analytics.dbscan_auto && (self.cache.clusters.is_none() || stale),
+            ..Default::default()
+        }
+    }
+
+    /// Requests a live single-particle readback for the inspector, if one can be queued.
+    pub fn request_particle_readback(
+        &mut self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        orig_id: u32,
+    ) {
+        // Neighbour counts are only computed when a colour mode needs them; the inspector
+        // shows them too, so refresh them on demand for the selected particle.
+        if let Err(err) = sim.ensure_local_count() {
+            sim.report_lock_error(state, &err);
+            return;
+        }
+        match sim.request_particle_readback(orig_id) {
+            Ok(true) => self.last_inspect_poll = Instant::now(),
+            Ok(false) => {}
+            Err(err) => sim.report_lock_error(state, &err),
+        }
+    }
+
+    /// Non-blocking targeted inspection (20 Hz) and periodic snapshot readback requests,
+    /// then completed readbacks and worker results; keeps repainting while work is pending.
+    pub fn poll_if_needed(
+        &mut self,
+        ctx: &egui::Context,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        cur_count: usize,
+    ) {
+        let elapsed_inspect = self.last_inspect_poll.elapsed();
+        // While replaying, the GPU holds a recorded frame: reading it back would feed old
+        // data into the live thermo and MSD series, so only worker/readback draining goes on.
+        let readback_plan = if Self::is_live(state) {
+            periodic_readback_plan(
+                state.sim.paused,
+                state.timing.frame_count,
+                state.tool.selected_orig_id.is_some(),
+                elapsed_inspect,
+                self.last_analytics_poll.elapsed(),
+                cur_count,
+            )
+        } else {
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        };
+        let need_periodic_analytics = readback_plan.stats;
+        let need_inspect_live = readback_plan.snapshot
+            && (!need_periodic_analytics
+                || (state.tool.selected_orig_id.is_some()
+                    && !state.sim.paused
+                    && elapsed_inspect >= Duration::from_millis(50)));
+        if need_inspect_live {
+            if let Some(oid) = state.tool.selected_orig_id {
+                self.request_particle_readback(state, sim, oid);
+            }
+        }
+        if need_periodic_analytics {
+            match sim.request_snapshot_readback() {
+                Ok(true) => self.last_analytics_poll = Instant::now(),
+                Ok(false) => {}
+                Err(err) => sim.report_lock_error(state, &err),
+            }
+        }
+        let async_pending = self.worker.is_busy()
+            || self.distribution_debouncer.has_pending()
+            || sim.has_inflight_readbacks().unwrap_or(false);
+        if async_pending {
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn telemetry(&self, state: &StudioState, step: u64, time: f64, count: usize) -> Telemetry {
+        let live = Self::is_live(state);
+        let nve = state.sim.effective_config.simulation.integrator
+            == IntegratorMode::VelocityVerlet
+            && state.sim.effective_config.simulation.thermostat == ThermostatMode::None
+            && !state.sim.annealing_enabled;
+        Telemetry {
+            step,
+            time,
+            count,
+            temperature: if live {
+                self.cache.thermo_history.latest().map(|p| p.temperature)
+            } else {
+                self.replay_temperature
+            },
+            energy_drift: if nve && live {
+                self.cache.energy_drift()
+            } else {
+                None
+            },
+            timeline: TimelineInfo {
+                mode: state.sim.playback_mode,
+                frame_index: self.history.cursor(),
+                frame_count: self.history.len(),
+                bytes_used: self.history.bytes_used(),
+                max_bytes: self.history.max_bytes(),
+            },
+        }
+    }
+}
+
+/// Initial analytics for a fresh simulation: thermo, MSD origin, velocity histogram, density
+/// and, within the heavy-analytics limit, RDF and (with auto order) order parameters.
+fn populate_initial_analytics(
+    cache: &mut AnalyticsCache,
+    state: &StudioState,
+    snap: &ParticleSnapshot,
+    stats: GpuStatsOut,
+) {
+    cache.clear_all();
+    cache.push_thermo(compute_thermo(
+        snap,
+        &state.sim.effective_config,
+        stats.sum_virial,
+    ));
+    cache.reset_msd(snap);
+    cache.velocity_hist = Some(compute_velocity_histogram(
+        snap,
+        state.analytics.velocity_bins.max(8),
+    ));
+    cache.n_particles = snap.len();
+    cache.set_density(
+        snap,
+        state.analytics.density_axis,
+        state.analytics.density_bins,
+    );
+    if !heavy_analytics_paused(snap.len()) {
+        let rdf = compute_rdf(
+            snap,
+            &state.sim.effective_config,
+            state.analytics.rdf_r_max,
+            state.analytics.rdf_bins,
+        );
+        cache.set_rdf(rdf, snap);
+        if state.analytics.auto_order && state.visuals.color_mode != ColorModeChoice::Order {
+            let ord = compute_order_metrics(snap, cache.rdf_order_cutoff());
+            cache.set_order(ord, snap);
+        }
+    }
+}
+
+/// Folds finite `(min, max)` directly over an iterator without intermediate allocations.
+fn finite_min_max(values: impl IntoIterator<Item = f32>) -> Option<(f32, f32)> {
+    let (lo, hi) = values
+        .into_iter()
+        .filter(|x| x.is_finite())
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), x| {
+            (lo.min(x), hi.max(x))
+        });
+    (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+}
+
+fn legend_range_from_iter(
+    mode: ColorModeChoice,
+    values: impl IntoIterator<Item = f32>,
+) -> LegendRange {
+    let Some((lo, hi)) = finite_min_max(values) else {
+        return LegendRange::Unknown;
+    };
+    // The shader keeps order parameters on 0..1 when they fit in it.
+    if mode == ColorModeChoice::Order && lo >= 0.0 && hi <= 1.0 {
+        return LegendRange::Auto(0.0, 1.0);
+    }
+    LegendRange::Auto(lo, hi)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::studio::sim_backend::mock::MockSimBackend;
+    use crate::ui::i18n::UiLang;
+    use hive_core::builtin_presets;
+
+    #[test]
+    fn initial_analytics_populate_rdf_and_order_within_limit_and_skip_above() {
+        use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.analytics.auto_order = true;
+        state.visuals.color_mode = ColorModeChoice::Speed;
+
+        let small = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 0);
+        let ctrl = AnalyticsController::new(&state, small, GpuStatsOut::default());
+        assert!(ctrl.cache.rdf.is_some());
+        assert!(ctrl.cache.order.is_some());
+
+        let large = MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            HEAVY_ANALYTICS_LIMIT + 1,
+            0,
+        );
+        let ctrl = AnalyticsController::new(&state, large, GpuStatsOut::default());
+        assert_eq!(ctrl.cache.n_particles, HEAVY_ANALYTICS_LIMIT + 1);
+        assert!(
+            ctrl.cache.rdf.is_none(),
+            "automatic RDF is skipped above the limit"
+        );
+        assert!(
+            ctrl.cache.order.is_none(),
+            "automatic order is skipped above the limit"
+        );
+    }
+
+    #[test]
+    fn step_and_pick_refresh_targets_respect_visibility_and_limit() {
+        use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = RightTab::Analytics;
+        state.analytics.auto_order = true;
+        state.analytics.dbscan_auto = true;
+
+        let t = AnalyticsController::step_refresh_targets(&state, 25);
+        assert!(t.velocity && t.rdf && t.density && t.order && t.clusters);
+        let t = AnalyticsController::step_refresh_targets(&state, HEAVY_ANALYTICS_LIMIT + 1);
+        assert!(t.velocity && t.density && t.clusters);
+        assert!(!t.rdf && !t.order);
+
+        state.sim.paused = true;
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 5);
+        let ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        let t = ctrl.picked_targets(&state);
+        assert!(
+            t.order && t.clusters,
+            "paused picking refreshes order and clusters"
+        );
+    }
+
+    #[test]
+    fn live_frames_are_captured_at_the_stride_and_replayed_frames_never_are() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let cfg = state.sim.effective_config.clone();
+        let first = MockSimBackend::snapshot_for_config(&cfg, 12, 0);
+        let mut ctrl = AnalyticsController::new(&state, first, GpuStatsOut::default());
+        let stride = ctrl.history.stride();
+        assert_eq!(ctrl.history.len(), 1, "the initial frame is buffered");
+
+        ctrl.capture_for_history(
+            &state,
+            &MockSimBackend::snapshot_for_config(&cfg, 12, stride - 1),
+        );
+        assert_eq!(ctrl.history.len(), 1, "inside the stride: skipped");
+
+        ctrl.capture_for_history(
+            &state,
+            &MockSimBackend::snapshot_for_config(&cfg, 12, stride),
+        );
+        assert_eq!(ctrl.history.len(), 2);
+        assert_eq!(ctrl.history.last_step(), Some(stride));
+
+        state.sim.playback_mode = PlaybackMode::Replay;
+        ctrl.capture_for_history(
+            &state,
+            &MockSimBackend::snapshot_for_config(&cfg, 12, stride * 5),
+        );
+        assert_eq!(ctrl.history.len(), 2, "replayed frames are not re-captured");
+    }
+
+    #[test]
+    fn restart_analytics_starts_a_fresh_timeline() {
+        let preset = &builtin_presets()[0];
+        let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let cfg = state.sim.effective_config.clone();
+        let mut ctrl = AnalyticsController::new(
+            &state,
+            MockSimBackend::snapshot_for_config(&cfg, 12, 0),
+            GpuStatsOut::default(),
+        );
+        ctrl.history
+            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+        ctrl.replay_temperature = Some(1.0);
+        assert_eq!(ctrl.history.len(), 2);
+
+        ctrl.restart_analytics(
+            &state,
+            Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 0)),
+            GpuStatsOut::default(),
+            2,
+        );
+
+        assert_eq!(ctrl.history.len(), 1);
+        assert_eq!(ctrl.history.cursor(), 0);
+        assert!(ctrl.replay_temperature.is_none());
+    }
+
+    #[test]
+    fn telemetry_reports_the_timeline_and_replay_temperature() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let cfg = state.sim.effective_config.clone();
+        let mut ctrl = AnalyticsController::new(
+            &state,
+            MockSimBackend::snapshot_for_config(&cfg, 12, 0),
+            GpuStatsOut::default(),
+        );
+        ctrl.history
+            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+        let live = ctrl.telemetry(&state, 50, 0.1, 12);
+        assert_eq!(live.timeline.mode, PlaybackMode::Live);
+        assert_eq!(live.timeline.frame_count, 2);
+        assert_eq!(live.timeline.frame_index, 1);
+        assert!(live.timeline.bytes_used > 0);
+
+        state.sim.playback_mode = PlaybackMode::Replay;
+        ctrl.replay_temperature = Some(0.75);
+        let replay = ctrl.telemetry(&state, 50, 0.1, 12);
+        assert_eq!(replay.timeline.mode, PlaybackMode::Replay);
+        assert_eq!(replay.temperature, Some(0.75));
+        assert!(
+            replay.energy_drift.is_none(),
+            "no drift readout on a recorded frame"
+        );
+    }
+
+    #[test]
+    fn finite_min_max_handles_finite_non_finite_and_empty() {
+        assert_eq!(finite_min_max([]), None);
+        assert_eq!(
+            finite_min_max([f32::NAN, f32::INFINITY, f32::NEG_INFINITY]),
+            None
+        );
+        assert_eq!(
+            finite_min_max([f32::NAN, -2.5, f32::INFINITY, 4.0, 1.25, f32::NEG_INFINITY]),
+            Some((-2.5, 4.0))
+        );
+        assert_eq!(finite_min_max([3.5]), Some((3.5, 3.5)));
+    }
+
+    #[test]
+    fn legend_range_from_iter_clamps_order_and_handles_non_finite() {
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [0.1, 0.4, 0.85]),
+            LegendRange::Auto(0.0, 1.0)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [0.0, 1.0]),
+            LegendRange::Auto(0.0, 1.0)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [-0.2, 0.8]),
+            LegendRange::Auto(-0.2, 0.8)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Order, [0.2, 1.5]),
+            LegendRange::Auto(0.2, 1.5)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Speed, [0.1, 0.85]),
+            LegendRange::Auto(0.1, 0.85)
+        );
+        assert_eq!(
+            legend_range_from_iter(ColorModeChoice::Energy, [f32::NAN, f32::INFINITY]),
+            LegendRange::Unknown
+        );
+    }
+
+    #[test]
+    fn ordinary_unpaused_frame_skips_stats_and_snapshot_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(16),
+            Duration::from_millis(16),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false
+            }
+        );
+    }
+
+    #[test]
+    fn inspect_only_poll_skips_stats_readback() {
+        let plan = periodic_readback_plan(
+            false,
+            10,
+            true,
+            Duration::from_millis(60),
+            Duration::from_millis(60),
+            20_000,
+        );
+        assert_eq!(
+            plan,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: false
+            }
+        );
+    }
+
+    #[test]
+    fn periodic_analytics_poll_reads_stats_at_particle_count_thresholds() {
+        let below_limit = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(160),
+            20_000,
+        );
+        assert_eq!(
+            below_limit,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true
+            }
+        );
+        let large_too_soon = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+            20_001,
+        );
+        assert_eq!(
+            large_too_soon,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false
+            }
+        );
+        let large_due = periodic_readback_plan(
+            false,
+            10,
+            false,
+            Duration::from_millis(10),
+            Duration::from_millis(450),
+            20_001,
+        );
+        assert_eq!(
+            large_due,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true
+            }
+        );
+    }
+
+    #[test]
+    fn paused_frame_only_reads_stats_on_initial_warmup_frame() {
+        let paused_normal = periodic_readback_plan(
+            true,
+            10,
+            true,
+            Duration::from_millis(500),
+            Duration::from_millis(500),
+            5_000,
+        );
+        assert_eq!(
+            paused_normal,
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false
+            }
+        );
+        let paused_warmup = periodic_readback_plan(
+            true,
+            2,
+            false,
+            Duration::from_millis(0),
+            Duration::from_millis(160),
+            5_000,
+        );
+        assert_eq!(
+            paused_warmup,
+            PeriodicReadbackPlan {
+                snapshot: true,
+                stats: true
+            }
+        );
+    }
+
+    #[test]
+    fn targeted_jobs_upload_order_and_clusters_for_current_generation() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = RightTab::Analytics;
+
+        let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
+        let backend = MockSimBackend::new(init_snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, init_snap, GpuStatsOut::default());
+        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
+
+        ctrl.dispatch_targeted(
+            &mut state,
+            &backend,
+            TargetedFlags {
+                order: true,
+                clusters: true,
+                ..Default::default()
+            },
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (ctrl.cache.clusters.is_none() || ctrl.cache.order.is_none())
+            && Instant::now() < deadline
+        {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(ctrl.cache.order.is_some());
+        assert!(ctrl.cache.clusters.is_some());
+        let (_, _, order_uploads, cluster_uploads, _) = backend.log_snapshot();
+        assert_eq!(order_uploads, 1);
+        assert_eq!(cluster_uploads, 1);
+    }
+
+    #[test]
+    fn periodic_poll_requests_async_snapshot_and_live_particle_readbacks() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.tool.selected_orig_id = Some(3);
+
+        let init_snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 0);
+        let backend = MockSimBackend::new(init_snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, init_snap, GpuStatsOut::default());
+        ctrl.last_analytics_poll = Instant::now() - Duration::from_secs(1);
+        ctrl.last_inspect_poll = Instant::now() - Duration::from_secs(1);
+
+        let ctx = egui::Context::default();
+        ctrl.poll_if_needed(&ctx, &mut state, &backend, 16);
+
+        let (snapshot_requests, particle_requests) = backend.readback_requests();
+        assert_eq!(snapshot_requests, 1);
+        assert_eq!(particle_requests, vec![3]);
+    }
+}

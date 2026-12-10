@@ -3,18 +3,42 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use hive_core::{
-    init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu, ParticleGpu,
-    ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu, SimulationConfig,
-    SpeciesGpu, ThermostatMode,
+    try_init_particles, AuxParticleGpu, GpuStatsOut, IntegratorMode, PairInteractionGpu,
+    ParticleGpu, ParticleSnapshot, ReactionRuleGpu, RuntimeOverrides, SimUniformsGpu,
+    SimulationConfig, SpeciesGpu, ThermostatMode, ValidatedConfig, MAX_PARTICLE_COUNT,
 };
 use pollster::block_on;
 
 use crate::compute::{ComputePipelines, GpuBuffers, BATCH_UNIFORM_SLOTS};
-use crate::types::{
-    BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu, MAX_GPU_BONDS,
+use crate::readback::{
+    build_particle_snapshot, map_buffer_read_sync, InspectReadbackRing, InspectedParticle,
+    RawSnapshotReadback, SnapshotReadbackRing,
 };
+use crate::types::{BrushState, ColorMode, ThermoStateGpu, VisualOptions, VisualUniformsGpu};
 
 static NEXT_SIM_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Requests a headless wgpu adapter, preferring a high-performance hardware GPU
+/// and falling back to a software adapter (such as Mesa Lavapipe or Windows WARP)
+/// when no hardware adapter is available.
+pub fn request_headless_adapter(
+    instance: &wgpu::Instance,
+) -> Result<wgpu::Adapter, wgpu::RequestAdapterError> {
+    block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    }))
+    .or_else(|_| {
+        block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            compatible_surface: None,
+            force_fallback_adapter: true,
+            ..Default::default()
+        }))
+    })
+}
 
 /// High-throughput WebGPU/wgpu particle molecular dynamics simulation engine.
 pub struct GpuSimulation {
@@ -31,6 +55,10 @@ pub struct GpuSimulation {
 
     pipelines: ComputePipelines,
     pub(crate) buffers: GpuBuffers,
+    /// CPU staging for the per-pass uniform ring, reused across `step` calls.
+    ring_staging: Vec<u8>,
+    snapshot_ring: SnapshotReadbackRing,
+    inspect_ring: InspectReadbackRing,
 
     particle_count: u32,
     next_orig_id: u32,
@@ -52,7 +80,7 @@ impl GpuSimulation {
     ) -> anyhow::Result<Self> {
         let mut pipelines = ComputePipelines::new(&device);
         let effective_config = config.clone();
-        let init = init_particles(&effective_config, seed);
+        let init = try_init_particles(&effective_config, seed)?;
         let particle_count = init.particles.len() as u32;
         let (_, grid_cells) = effective_config.effective_grid();
         let total_cells = grid_cells[0]
@@ -60,7 +88,7 @@ impl GpuSimulation {
             .saturating_mul(grid_cells[2]);
 
         let species_data = effective_config.to_gpu_species();
-        let pair_data = effective_config.to_gpu_pair_table();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
         let rxn_data = effective_config.to_gpu_reactions();
 
         let buffers = GpuBuffers::allocate(
@@ -71,7 +99,7 @@ impl GpuSimulation {
             species_data.len(),
             rxn_data.len(),
             total_cells,
-        );
+        )?;
 
         let has_convert_to = effective_config
             .particles
@@ -89,13 +117,16 @@ impl GpuSimulation {
             overrides: RuntimeOverrides::default(),
             brush: BrushState::default(),
             pipelines,
+            ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
             buffers,
+            snapshot_ring: SnapshotReadbackRing::new(),
+            inspect_ring: InspectReadbackRing::new(),
             particle_count,
             next_orig_id: particle_count,
             has_convert_to,
             step_count: 0,
             sim_time: 0.0,
-            rng_seed: (seed as u32) ^ ((seed >> 32) as u32) ^ 0x9e3779b9,
+            rng_seed: hive_core::potentials::derive_rng_seed(seed),
             grid_dirty: true,
             local_count_fresh: false,
         };
@@ -111,16 +142,75 @@ impl GpuSimulation {
         Ok(sim)
     }
 
-    /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter.
-    pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
+    /// Creates a `GpuSimulation` sharing an existing `wgpu::Device` and `wgpu::Queue`,
+    /// initialized directly from a `ParticleSnapshot` without seed generation or initial force recomputation.
+    pub fn from_snapshot_with_device(
+        device: Arc<wgpu::Device>,
+        queue: Arc<wgpu::Queue>,
+        config: &SimulationConfig,
+        snapshot: &ParticleSnapshot,
+    ) -> anyhow::Result<Self> {
+        let mut pipelines = ComputePipelines::new(&device);
+        let effective_config = config.clone();
+        let (particles, aux, next_orig_id) = pack_snapshot_particles(&effective_config, snapshot);
+        let particle_count = particles.len() as u32;
+        let (_, grid_cells) = effective_config.effective_grid();
+        let total_cells = grid_cells[0]
+            .saturating_mul(grid_cells[1])
+            .saturating_mul(grid_cells[2]);
+
+        let species_data = effective_config.to_gpu_species();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let rxn_data = effective_config.to_gpu_reactions();
+
+        let buffers = GpuBuffers::allocate(
+            &device,
+            &queue,
+            &mut pipelines,
+            particles.len(),
+            species_data.len(),
+            rxn_data.len(),
+            total_cells,
+        )?;
+
+        let has_convert_to = effective_config
+            .particles
+            .iter()
+            .any(|p| p.def.convert_to.is_some());
+
+        let sim = Self {
+            id: NEXT_SIM_ID.fetch_add(1, Ordering::Relaxed),
+            buffer_generation: 1,
+            device,
+            queue,
+            adapter_name: "shared-wgpu-device".to_string(),
+            base_config: config.clone(),
+            effective_config,
+            overrides: RuntimeOverrides::default(),
+            brush: BrushState::default(),
+            pipelines,
+            ring_staging: vec![0u8; BATCH_UNIFORM_SLOTS * (buffers.uniform_stride as usize)],
+            buffers,
+            snapshot_ring: SnapshotReadbackRing::new(),
+            inspect_ring: InspectReadbackRing::new(),
+            particle_count,
+            next_orig_id,
+            has_convert_to,
+            step_count: snapshot.step,
+            sim_time: snapshot.sim_time,
+            rng_seed: (snapshot.step as u32) ^ ((snapshot.step >> 32) as u32) ^ 0x9e3779b9,
+            grid_dirty: true,
+            local_count_fresh: false,
+        };
+
+        sim.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        Ok(sim)
+    }
+
+    fn create_headless_device() -> anyhow::Result<(Arc<wgpu::Device>, Arc<wgpu::Queue>, String)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))
-        .context("No suitable GPU adapter found for hive-gpu")?;
+        let adapter = request_headless_adapter(&instance)
+            .context("No suitable GPU or software fallback adapter found for hive-gpu")?;
 
         let adapter_name = adapter.get_info().name;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -133,9 +223,80 @@ impl GpuSimulation {
         }))
         .context("Failed to create headless wgpu device")?;
 
-        let mut sim = Self::new_with_device(Arc::new(device), Arc::new(queue), config, seed)?;
+        Ok((Arc::new(device), Arc::new(queue), adapter_name))
+    }
+
+    /// Creates a standalone headless `GpuSimulation` selecting the best high-performance GPU adapter,
+    /// falling back to a software adapter when no hardware GPU is available.
+    pub fn new_headless(config: &SimulationConfig, seed: u64) -> anyhow::Result<Self> {
+        let (device, queue, adapter_name) = Self::create_headless_device()?;
+        let mut sim = Self::new_with_device(device, queue, config, seed)?;
         sim.adapter_name = adapter_name;
         Ok(sim)
+    }
+
+    /// Creates a standalone headless `GpuSimulation` populated directly from a `ParticleSnapshot`.
+    pub fn new_headless_from_snapshot(
+        config: &SimulationConfig,
+        snapshot: &ParticleSnapshot,
+    ) -> anyhow::Result<Self> {
+        let (device, queue, adapter_name) = Self::create_headless_device()?;
+        let mut sim = Self::from_snapshot_with_device(device, queue, config, snapshot)?;
+        sim.adapter_name = adapter_name;
+        Ok(sim)
+    }
+
+    /// Uploads a CPU `ParticleSnapshot` (positions, velocities, forces, types, and metadata)
+    /// directly into GPU buffers without stepping the GPU engine.
+    pub fn upload_snapshot(&mut self, snapshot: &ParticleSnapshot) -> anyhow::Result<()> {
+        let (particles, aux, next_orig_id) =
+            pack_snapshot_particles(&self.effective_config, snapshot);
+        let species_data = self.effective_config.to_gpu_species();
+        let pair_data = self.effective_config.try_to_gpu_pair_table()?;
+        let rxn_data = self.effective_config.to_gpu_reactions();
+        let (_, grid_cells) = self.effective_config.effective_grid();
+        let total_cells = grid_cells[0]
+            .saturating_mul(grid_cells[1])
+            .saturating_mul(grid_cells[2]);
+
+        let need_realloc = particles.len() > self.buffers.particle_cap
+            || species_data.len() > self.buffers.species_cap
+            || rxn_data.len() > self.buffers.reaction_cap;
+
+        if need_realloc {
+            self.buffers = GpuBuffers::allocate(
+                &self.device,
+                &self.queue,
+                &mut self.pipelines,
+                particles.len(),
+                species_data.len(),
+                rxn_data.len(),
+                total_cells,
+            )?;
+        } else if total_cells != self.buffers.total_cells {
+            self.buffers.refresh_prefix_sum_count(
+                &self.device,
+                &self.queue,
+                &mut self.pipelines,
+                total_cells,
+            );
+        }
+
+        // Always bump generation and drop staging rings on snapshot upload so any in-flight
+        // async readbacks or background analytics jobs from the previous state are discarded.
+        self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.snapshot_ring.clear();
+        self.inspect_ring.clear();
+
+        self.particle_count = particles.len() as u32;
+        self.next_orig_id = next_orig_id;
+        self.step_count = snapshot.step;
+        self.sim_time = snapshot.sim_time;
+        self.grid_dirty = true;
+        self.local_count_fresh = false;
+
+        self.upload_initial_buffers(&particles, &aux, &species_data, &pair_data, &rxn_data);
+        Ok(())
     }
 
     pub fn id(&self) -> u64 {
@@ -220,7 +381,7 @@ impl GpuSimulation {
             0,
             bytemuck::bytes_of(&GpuStatsOut::default()),
         );
-        let u0 = self.build_step_uniforms(0);
+        let u0 = self.build_step_uniforms(self.step_count);
         self.queue
             .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u0));
         self.queue
@@ -389,6 +550,8 @@ impl GpuSimulation {
                 thermostat,
                 ThermostatMode::Berendsen | ThermostatMode::NoseHoover | ThermostatMode::Langevin
             );
+        // Only Berendsen / Nose-Hoover read the reduced kinetic energy every substep; otherwise
+        // the stats reduction runs once, on the final substep, where readbacks see it.
         let need_thermostat_stats = integrator == IntegratorMode::VelocityVerlet
             && matches!(
                 thermostat,
@@ -400,7 +563,10 @@ impl GpuSimulation {
 
         let stride = self.buffers.uniform_stride as usize;
         let sim_u_sz = std::mem::size_of::<SimUniformsGpu>();
-        let mut ring_staging = vec![0u8; BATCH_UNIFORM_SLOTS * stride];
+        let required_len = BATCH_UNIFORM_SLOTS * stride;
+        if self.ring_staging.len() != required_len {
+            self.ring_staging.resize(required_len, 0);
+        }
 
         let mut remaining = passes;
         while remaining > 0 {
@@ -408,12 +574,12 @@ impl GpuSimulation {
             for i in 0..chunk {
                 let u = self.build_step_uniforms(self.step_count + i as u64);
                 let off = (i as usize) * stride;
-                ring_staging[off..off + sim_u_sz].copy_from_slice(bytemuck::bytes_of(&u));
+                self.ring_staging[off..off + sim_u_sz].copy_from_slice(bytemuck::bytes_of(&u));
             }
             self.queue.write_buffer(
                 &self.buffers.uniform_ring,
                 0,
-                &ring_staging[..(chunk as usize) * stride],
+                &self.ring_staging[..(chunk as usize) * stride],
             );
 
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -438,7 +604,7 @@ impl GpuSimulation {
                 // 2. Spatial hash + multi-level Blelloch prefix sum + scatter
                 self.encode_spatial_hash(&mut encoder, dyn_off);
 
-                // 3. Optional local coordination count (Tersoff / SW)
+                // 3. Optional local coordination count (Tersoff)
                 if need_local {
                     let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("local_count"),
@@ -539,8 +705,13 @@ impl GpuSimulation {
     }
 
     pub fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        let Ok(effective) = ValidatedConfig::try_new(self.base_config.apply_overrides(overrides))
+        else {
+            log::warn!("Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides");
+            return;
+        };
         self.overrides = overrides.clone();
-        self.effective_config = self.base_config.apply_overrides(overrides);
+        self.effective_config = effective.into_inner();
 
         let species = self.effective_config.to_gpu_species();
         let pair_table = self.effective_config.to_gpu_pair_table();
@@ -586,25 +757,23 @@ impl GpuSimulation {
             .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
     }
 
-    pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) {
-        self.base_config = config.clone();
-        self.effective_config = config.apply_overrides(&self.overrides);
-        let init = init_particles(&self.effective_config, seed);
-        self.particle_count = init.particles.len() as u32;
-        self.next_orig_id = self.particle_count;
-        self.has_convert_to = self
-            .effective_config
-            .particles
-            .iter()
-            .any(|p| p.def.convert_to.is_some());
-        self.step_count = 0;
-        self.sim_time = 0.0;
-        self.rng_seed = (seed as u32) ^ ((seed >> 32) as u32) ^ 0x9e3779b9;
-
-        let species_data = self.effective_config.to_gpu_species();
-        let pair_data = self.effective_config.to_gpu_pair_table();
-        let rxn_data = self.effective_config.to_gpu_reactions();
-        let (_, grid_cells) = self.effective_config.effective_grid();
+    pub fn reload_config(&mut self, config: &SimulationConfig, seed: u64) -> anyhow::Result<()> {
+        let effective_config =
+            match ValidatedConfig::try_new(config.apply_overrides(&self.overrides)) {
+                Ok(eff) => eff.into_inner(),
+                Err(err) => {
+                    log::warn!(
+                    "Clearing incompatible RuntimeOverrides in GpuSimulation::reload_config: {err}"
+                );
+                    self.overrides.clear();
+                    config.clone()
+                }
+            };
+        let init = try_init_particles(&effective_config, seed)?;
+        let species_data = effective_config.to_gpu_species();
+        let pair_data = effective_config.try_to_gpu_pair_table()?;
+        let rxn_data = effective_config.to_gpu_reactions();
+        let (_, grid_cells) = effective_config.effective_grid();
         let total_cells = grid_cells[0]
             .saturating_mul(grid_cells[1])
             .saturating_mul(grid_cells[2]);
@@ -622,8 +791,7 @@ impl GpuSimulation {
                 species_data.len(),
                 rxn_data.len(),
                 total_cells,
-            );
-            self.buffer_generation = self.buffer_generation.wrapping_add(1);
+            )?;
         } else if total_cells != self.buffers.total_cells {
             self.buffers.refresh_prefix_sum_count(
                 &self.device,
@@ -632,6 +800,24 @@ impl GpuSimulation {
                 total_cells,
             );
         }
+        // Always bump generation and drop staging rings on reset/reload so any in-flight
+        // async readbacks or background analytics jobs from the previous state are discarded.
+        self.buffer_generation = self.buffer_generation.wrapping_add(1);
+        self.snapshot_ring.clear();
+        self.inspect_ring.clear();
+
+        self.base_config = config.clone();
+        self.effective_config = effective_config;
+        self.particle_count = init.particles.len() as u32;
+        self.next_orig_id = self.particle_count;
+        self.has_convert_to = self
+            .effective_config
+            .particles
+            .iter()
+            .any(|p| p.def.convert_to.is_some());
+        self.step_count = 0;
+        self.sim_time = 0.0;
+        self.rng_seed = hive_core::potentials::derive_rng_seed(seed);
 
         self.upload_initial_buffers(
             &init.particles,
@@ -641,6 +827,7 @@ impl GpuSimulation {
             &rxn_data,
         );
         self.initialize_forces();
+        Ok(())
     }
 
     /// Spawns an additional particle at `pos` with velocity `vel`, returning its assigned `orig_id`.
@@ -673,17 +860,38 @@ impl GpuSimulation {
         self.next_orig_id = self.next_orig_id.saturating_add(1);
         let old_count = self.particle_count as usize;
         let new_count = old_count + 1;
+        if new_count > MAX_PARTICLE_COUNT as usize {
+            self.next_orig_id = orig_id;
+            return 0;
+        }
 
         if new_count > self.buffers.particle_cap {
-            let snap_particles = self.readback_raw_particles();
-            let snap_aux = self.readback_raw_aux();
-            if snap_particles.len() != old_count || snap_aux.len() != old_count {
-                // The readback failed: growing now would lose every particle.
-                self.next_orig_id = orig_id;
-                return 0;
-            }
-            let new_cap = (self.buffers.particle_cap * 2).max(new_count);
-            self.buffers = GpuBuffers::allocate(
+            // Growing reallocates the buffers: without a complete readback every particle
+            // would be lost, so a failed or short readback refuses the spawn instead.
+            let (snap_particles, snap_aux) = match (
+                self.readback_raw_particles(),
+                self.readback_raw_aux(),
+            ) {
+                (Ok(p), Ok(a)) if p.len() == old_count && a.len() == old_count => (p, a),
+                (Err(err), _) | (_, Err(err)) => {
+                    log::error!(
+                        "Failed to read back particles before growing GPU buffers: {err:#}"
+                    );
+                    self.next_orig_id = orig_id;
+                    return 0;
+                }
+                _ => {
+                    log::error!(
+                            "Particle readback length mismatch before growing GPU buffers (expected {old_count})"
+                        );
+                    self.next_orig_id = orig_id;
+                    return 0;
+                }
+            };
+            let new_cap = (self.buffers.particle_cap.saturating_mul(2))
+                .max(new_count)
+                .min(MAX_PARTICLE_COUNT as usize);
+            let Ok(new_buffers) = GpuBuffers::allocate(
                 &self.device,
                 &self.queue,
                 &mut self.pipelines,
@@ -691,8 +899,14 @@ impl GpuSimulation {
                 self.buffers.species_cap,
                 self.buffers.reaction_cap,
                 self.buffers.total_cells,
-            );
+            ) else {
+                self.next_orig_id = orig_id;
+                return 0;
+            };
+            self.buffers = new_buffers;
             self.buffer_generation = self.buffer_generation.wrapping_add(1);
+            self.snapshot_ring.clear();
+            self.inspect_ring.clear();
             let species_data = self.effective_config.to_gpu_species();
             let pair_data = self.effective_config.to_gpu_pair_table();
             let rxn_data = self.effective_config.to_gpu_reactions();
@@ -781,9 +995,10 @@ impl GpuSimulation {
     }
 
     /// Reads back current GPU reduction statistics `[sum_v2, sum_ke, sum_pe, sum_virial]`.
-    pub fn readback_stats(&self) -> GpuStatsOut {
+    /// Errors (logged) when the readback cannot be mapped, e.g. after the device was lost.
+    pub fn readback_stats(&self) -> anyhow::Result<GpuStatsOut> {
         if self.particle_count == 0 {
-            return GpuStatsOut::default();
+            return Ok(GpuStatsOut::default());
         }
         let sz = std::mem::size_of::<GpuStatsOut>() as u64;
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -796,32 +1011,30 @@ impl GpuSimulation {
         );
         self.queue.submit(Some(encoder.finish()));
 
-        let slice = self.buffers.stats_readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        if rx.recv().ok().and_then(Result::ok).is_none() {
-            return GpuStatsOut::default();
-        }
-        let Ok(data) = slice.get_mapped_range() else {
-            return GpuStatsOut::default();
-        };
-        let out: GpuStatsOut = *bytemuck::from_bytes(&data[..sz as usize]);
-        drop(data);
-        self.buffers.stats_readback.unmap();
-        out
+        map_buffer_read_sync(
+            &self.device,
+            &self.buffers.stats_readback,
+            "stats_readback",
+            |data| {
+                let bytes = data.get(..sz as usize).with_context(|| {
+                    format!(
+                        "GPU stats readback truncated: got {} bytes, expected {sz}",
+                        data.len()
+                    )
+                })?;
+                Ok(*bytemuck::from_bytes::<GpuStatsOut>(bytes))
+            },
+        )
+        .inspect_err(|err| log::error!("GPU readback `stats_readback` failed: {err:#}"))
     }
 
-    /// Copies the first `bytes` of `source` back to the CPU. `None` (logged) when mapping
-    /// fails, e.g. after the device was lost: callers degrade instead of panicking.
+    /// Copies the first `bytes` of `source` back to the CPU; errors (logged) when mapping fails.
     fn read_buffer<T: bytemuck::Pod>(
         &self,
         source: &wgpu::Buffer,
         bytes: u64,
         label: &str,
-    ) -> Option<Vec<T>> {
+    ) -> anyhow::Result<Vec<T>> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size: bytes,
@@ -832,109 +1045,173 @@ impl GpuSimulation {
         encoder.copy_buffer_to_buffer(source, 0, &staging, 0, bytes);
         self.queue.submit(Some(encoder.finish()));
 
-        let slice = staging.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        match rx.recv() {
-            Ok(Ok(())) => {}
-            other => {
-                log::error!("GPU readback `{label}` failed: {other:?}");
-                return None;
-            }
-        }
-        let out = {
-            let data = slice.get_mapped_range().ok()?;
-            bytemuck::cast_slice::<u8, T>(&data).to_vec()
-        };
-        staging.unmap();
-        Some(out)
+        map_buffer_read_sync(&self.device, &staging, label, |data| {
+            let slice = bytemuck::try_cast_slice::<u8, T>(data)
+                .map_err(|err| anyhow::anyhow!("GPU readback `{label}` cast failed: {err}"))?;
+            Ok(slice.to_vec())
+        })
+        .inspect_err(|err| log::error!("GPU readback `{label}` failed: {err:#}"))
     }
 
-    fn readback_raw_particles(&self) -> Vec<ParticleGpu> {
+    fn readback_raw_particles(&self) -> anyhow::Result<Vec<ParticleGpu>> {
         let n = self.particle_count as usize;
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let bytes = (n * std::mem::size_of::<ParticleGpu>()) as u64;
         self.read_buffer(&self.buffers.particles_a, bytes, "particles_readback")
-            .unwrap_or_default()
     }
 
-    fn readback_raw_aux(&self) -> Vec<AuxParticleGpu> {
+    fn readback_raw_aux(&self) -> anyhow::Result<Vec<AuxParticleGpu>> {
         let n = self.particle_count as usize;
         if n == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let bytes = (n * std::mem::size_of::<AuxParticleGpu>()) as u64;
         self.read_buffer(&self.buffers.aux_a, bytes, "aux_readback")
-            .unwrap_or_default()
+    }
+    fn encode_refresh_grid_if_dirty(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.grid_dirty || self.particle_count == 0 {
+            return;
+        }
+        let p_bytes = (self.particle_count as u64) * (std::mem::size_of::<ParticleGpu>() as u64);
+        let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
+        self.encode_spatial_hash(encoder, 0);
+        encoder.copy_buffer_to_buffer(
+            &self.buffers.particles_b,
+            0,
+            &self.buffers.particles_a,
+            0,
+            p_bytes,
+        );
+        encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
+        self.grid_dirty = false;
+    }
+
+    fn encode_local_count_pass(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let part_wg = self.particle_count.div_ceil(64).max(1);
+        let p_bytes = (self.particle_count as u64) * (std::mem::size_of::<ParticleGpu>() as u64);
+        let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
+        encoder.copy_buffer_to_buffer(
+            &self.buffers.particles_a,
+            0,
+            &self.buffers.particles_b,
+            0,
+            p_bytes,
+        );
+        encoder.copy_buffer_to_buffer(&self.buffers.aux_a, 0, &self.buffers.aux_b, 0, a_bytes);
+        let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("neighbors_local_count"),
+            timestamp_writes: None,
+        });
+        cpass.set_pipeline(&self.pipelines.local_count);
+        cpass.set_bind_group(0, &self.buffers.bg_local_count, &[0]);
+        cpass.dispatch_workgroups(part_wg, 1, 1);
+        drop(cpass);
+        encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
+        self.local_count_fresh = true;
+    }
+
+    /// Ensures per-particle smooth neighbour counts (`local_counts`) are up to date on the GPU
+    /// before snapshot readback (e.g. when inspecting a particle in a pure pairwise simulation).
+    /// Returns immediately if the simulation is empty or `local_count` is already fresh.
+    pub fn ensure_local_count(&mut self) {
+        if self.particle_count == 0 || self.local_count_fresh {
+            return;
+        }
+        let u = self.build_step_uniforms(self.step_count);
+        self.queue
+            .write_buffer(&self.buffers.uniform_static, 0, bytemuck::bytes_of(&u));
+        self.queue
+            .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
+
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.encode_refresh_grid_if_dirty(&mut encoder);
+        self.encode_local_count_pass(&mut encoder);
+        self.queue.submit(Some(encoder.finish()));
     }
 
     /// Reads back the complete particle state from GPU into a CPU `ParticleSnapshot`,
     /// ordered canonically by `orig_id` when contiguous.
-    pub fn readback_snapshot(&self) -> ParticleSnapshot {
-        let cfg = &self.effective_config;
-        let is_3d = cfg.simulation.three_dimensions;
-        let box_size = cfg.simulation.size.as_array(is_3d);
-        let raw_p = self.readback_raw_particles();
-        let raw_a = self.readback_raw_aux();
-        let n = raw_p.len();
+    pub fn readback_snapshot(&self) -> anyhow::Result<ParticleSnapshot> {
+        let raw_p = self.readback_raw_particles()?;
+        let raw_a = self.readback_raw_aux()?;
+        Ok(build_particle_snapshot(
+            raw_p,
+            raw_a,
+            &self.effective_config,
+            self.step_count,
+            self.sim_time,
+        ))
+    }
 
-        let mut pairs: Vec<(ParticleGpu, AuxParticleGpu)> = raw_p.into_iter().zip(raw_a).collect();
-        pairs.sort_by_key(|(p, _)| p.meta[1]);
+    /// Queues a non-blocking snapshot copy (`particles_a`, `aux_a`, `stats_out`) into an idle
+    /// slot of the double-buffered staging ring and initiates `map_async`.
+    /// Returns `false` if all ring slots are currently in-flight.
+    pub fn request_snapshot_readback(&mut self) -> bool {
+        self.snapshot_ring.request(
+            &self.device,
+            &self.queue,
+            &self.buffers.particles_a,
+            &self.buffers.aux_a,
+            &self.buffers.stats_out,
+            self.buffers.particle_cap,
+            self.particle_count,
+            self.buffer_generation,
+            self.step_count,
+            self.sim_time,
+        )
+    }
 
-        let mut positions = Vec::with_capacity(n);
-        let mut velocities = Vec::with_capacity(n);
-        let mut forces = Vec::with_capacity(n);
-        let mut potential_energies = Vec::with_capacity(n);
-        let mut unwrapped_positions = Vec::with_capacity(n);
-        let mut types = Vec::with_capacity(n);
-        let mut orig_ids = Vec::with_capacity(n);
-        let mut local_counts = Vec::with_capacity(n);
-        let mut cluster_ids = Vec::with_capacity(n);
-        let mut any_cluster = false;
+    /// Advances pending snapshot mappings non-blockingly (`PollType::Poll`) and returns the
+    /// newest completed raw snapshot matching the current `buffer_generation`.
+    pub fn poll_snapshot_readback(&mut self) -> Option<RawSnapshotReadback> {
+        self.snapshot_ring
+            .poll(&self.device, self.buffer_generation)
+    }
 
-        for (p, a) in pairs {
-            positions.push([p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]]);
-            velocities.push([p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]]);
-            forces.push([p.force_pot[0], p.force_pot[1], p.force_pot[2]]);
-            potential_energies.push(p.force_pot[3]);
-            unwrapped_positions.push([
-                a.unwrapped_local[0],
-                a.unwrapped_local[1],
-                a.unwrapped_local[2],
-            ]);
-            types.push(p.meta[0]);
-            orig_ids.push(p.meta[1]);
-            local_counts.push(a.unwrapped_local[3]);
-            if p.meta[2] != u32::MAX {
-                any_cluster = true;
-            }
-            cluster_ids.push(p.meta[2]);
-        }
+    /// Returns true if a non-blocking snapshot readback is currently in-flight.
+    pub fn has_inflight_snapshot_readback(&self) -> bool {
+        self.snapshot_ring.has_inflight()
+    }
 
-        ParticleSnapshot {
-            positions,
-            velocities,
-            forces,
-            potential_energies,
-            unwrapped_positions,
-            types,
-            orig_ids,
-            local_counts,
-            cluster_ids: if any_cluster { Some(cluster_ids) } else { None },
-            step: self.step_count,
-            sim_time: self.sim_time,
-            box_size,
-            is_3d,
-            boundary: cfg.simulation.boundary,
-            species_names: cfg.species_names(),
-            species_masses: cfg.particles.iter().map(|s| s.def.mass).collect(),
-            species_radii: cfg.particles.iter().map(|s| s.def.radius).collect(),
-        }
+    /// Returns the currently allocated snapshot ring capacity and slot count (for diagnostics/tests).
+    pub fn snapshot_ring_metrics(&self) -> (usize, usize) {
+        (
+            self.snapshot_ring.allocated_cap(),
+            self.snapshot_ring.slot_count(),
+        )
+    }
+
+    /// Queues a non-blocking targeted single-particle readback for `orig_id`.
+    /// Dispatches a lightweight GPU compute lookup and copies only 96 bytes into a reusable
+    /// staging slot. Returns `false` if all slots are busy or there are no particles.
+    pub fn request_particle_readback(&mut self, orig_id: u32) -> bool {
+        self.inspect_ring.request(
+            &self.device,
+            &self.queue,
+            &self.pipelines.reset_picked,
+            &self.pipelines.find_particle,
+            &self.buffers.bg_pick,
+            &self.buffers.pick_params,
+            &self.buffers.picked_out,
+            orig_id,
+            self.particle_count,
+            self.buffer_generation,
+            self.step_count,
+            self.sim_time,
+        )
+    }
+
+    /// Advances pending single-particle mappings non-blockingly (`PollType::Poll`) and returns
+    /// the newest completed particle matching the current `buffer_generation`.
+    pub fn poll_particle_readback(&mut self) -> Option<InspectedParticle> {
+        self.inspect_ring.poll(&self.device, self.buffer_generation)
+    }
+
+    /// Returns true if a targeted single-particle readback is currently in-flight.
+    pub fn has_inflight_particle_readback(&self) -> bool {
+        self.inspect_ring.has_inflight()
     }
 
     pub(crate) fn encode_color_and_bonds(
@@ -950,33 +1227,7 @@ impl GpuSimulation {
             .write_buffer(&self.buffers.uniform_ring, 0, bytemuck::bytes_of(&u));
 
         let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
-        let vis_u = VisualUniformsGpu {
-            modes: [
-                visual.color_mode.as_u32(),
-                visual.colormap.as_u32(),
-                u32::from(visual.show_bonds),
-                u32::from(visual.show_hidden_sites),
-            ],
-            select_meta: [
-                visual.selected_orig_id.unwrap_or(u32::MAX),
-                u32::from(visual.selected_orig_id.is_some()),
-                MAX_GPU_BONDS,
-                0,
-            ],
-            range_params: [
-                visual.color_range_min.unwrap_or(0.0),
-                visual.color_range_max.unwrap_or(1.0),
-                if use_manual { 1.0 } else { 0.0 },
-                visual.bond_radius_scale.max(0.1),
-            ],
-            lighting: [
-                visual.ambient,
-                visual.fog_strength,
-                visual.sphere_scale.max(0.05),
-                cam_distance.max(1.0),
-            ],
-            bg_color: visual.background_color,
-        };
+        let vis_u = VisualUniformsGpu::from_options(visual, cam_distance);
         self.queue
             .write_buffer(&self.buffers.visual_uniforms, 0, bytemuck::bytes_of(&vis_u));
 
@@ -992,42 +1243,13 @@ impl GpuSimulation {
         }
 
         let part_wg = self.particle_count.div_ceil(64).max(1);
-        let p_bytes = (self.particle_count as u64) * (std::mem::size_of::<ParticleGpu>() as u64);
-        let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
 
         // Ensure spatial hash is fresh (e.g., after spawn_particle while paused)
-        if self.grid_dirty {
-            self.encode_spatial_hash(encoder, 0);
-            encoder.copy_buffer_to_buffer(
-                &self.buffers.particles_b,
-                0,
-                &self.buffers.particles_a,
-                0,
-                p_bytes,
-            );
-            encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
-            self.grid_dirty = false;
-        }
+        self.encode_refresh_grid_if_dirty(encoder);
 
         // Dispatch local_count if Neighbors coloring is active and not yet freshly computed
         if visual.color_mode == ColorMode::Neighbors && !self.local_count_fresh {
-            encoder.copy_buffer_to_buffer(
-                &self.buffers.particles_a,
-                0,
-                &self.buffers.particles_b,
-                0,
-                p_bytes,
-            );
-            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("neighbors_local_count"),
-                timestamp_writes: None,
-            });
-            cpass.set_pipeline(&self.pipelines.local_count);
-            cpass.set_bind_group(0, &self.buffers.bg_local_count, &[0]);
-            cpass.dispatch_workgroups(part_wg, 1, 1);
-            drop(cpass);
-            encoder.copy_buffer_to_buffer(&self.buffers.aux_b, 0, &self.buffers.aux_a, 0, a_bytes);
-            self.local_count_fresh = true;
+            self.encode_local_count_pass(encoder);
         }
 
         // Compute particle colors (with GPU auto min/max reduction for scalar modes)
@@ -1104,9 +1326,205 @@ fn substep_stats_schedule(
     }
 }
 
+fn pack_snapshot_particles(
+    config: &SimulationConfig,
+    snapshot: &ParticleSnapshot,
+) -> (Vec<ParticleGpu>, Vec<AuxParticleGpu>, u32) {
+    let n = snapshot.positions.len();
+    let mut particles = Vec::with_capacity(n);
+    let mut aux = Vec::with_capacity(n);
+    let mut max_orig_id_plus_one: u32 = 0;
+
+    for i in 0..n {
+        let pos = snapshot.positions[i];
+        let vel = snapshot.velocities.get(i).copied().unwrap_or([0.0; 3]);
+        let force = snapshot.forces.get(i).copied().unwrap_or([0.0; 3]);
+        let pot = snapshot.potential_energies.get(i).copied().unwrap_or(0.0);
+        let unwrapped = snapshot.unwrapped_positions.get(i).copied().unwrap_or(pos);
+        let local_count = snapshot.local_counts.get(i).copied().unwrap_or(0.0);
+        let type_id = snapshot.types.get(i).copied().unwrap_or(0);
+        let orig_id = snapshot.orig_ids.get(i).copied().unwrap_or(i as u32);
+        let cluster_id = snapshot
+            .cluster_ids
+            .as_ref()
+            .and_then(|c| c.get(i).copied())
+            .unwrap_or(u32::MAX);
+
+        let raw_radius = snapshot
+            .species_radii
+            .get(type_id as usize)
+            .copied()
+            .or_else(|| config.particles.get(type_id as usize).map(|s| s.def.radius))
+            .unwrap_or(1.0);
+        let radius = if raw_radius.is_finite() {
+            raw_radius.max(0.0)
+        } else {
+            1.0
+        };
+
+        let raw_mass = snapshot
+            .species_masses
+            .get(type_id as usize)
+            .copied()
+            .or_else(|| config.particles.get(type_id as usize).map(|s| s.def.mass))
+            .unwrap_or(1.0);
+        let mass = if raw_mass.is_finite() {
+            raw_mass.max(1e-4)
+        } else {
+            1.0
+        };
+        let inv_mass = 1.0 / mass;
+
+        max_orig_id_plus_one = max_orig_id_plus_one.max(orig_id.saturating_add(1));
+
+        particles.push(ParticleGpu {
+            pos_radius: [pos[0], pos[1], pos[2], radius],
+            vel_inv_mass: [vel[0], vel[1], vel[2], inv_mass],
+            force_pot: [force[0], force[1], force[2], pot],
+            meta: [type_id, orig_id, cluster_id, 0],
+        });
+        aux.push(AuxParticleGpu {
+            unwrapped_local: [unwrapped[0], unwrapped[1], unwrapped[2], local_count],
+        });
+    }
+
+    let next_orig_id = max_orig_id_plus_one.max(n as u32);
+    (particles, aux, next_orig_id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use hive_core::{parse_yaml_config, BoundaryMode, ParticleSnapshot};
+
+    use super::pack_snapshot_particles;
+
+    fn sample_config() -> hive_core::SimulationConfig {
+        let yaml = r#"
+simulation:
+  count: 2
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  size: { width: 20, height: 20, depth: 20 }
+particles:
+  A: { color: "ff5533", radius: 1.5, mass: 2.0, distribution: 1 }
+  B: { color: "3388ff", radius: 0.8, mass: 0.5, distribution: 1 }
+"#;
+        parse_yaml_config(yaml).expect("valid yaml")
+    }
+
+    #[test]
+    fn pack_snapshot_particles_preserves_fields_and_next_orig_id() {
+        let cfg = sample_config();
+        let snap = ParticleSnapshot {
+            positions: vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+            velocities: vec![[0.1, 0.2, 0.3], [-0.4, -0.5, -0.6]],
+            forces: vec![[10.0, 20.0, 30.0], [-1.0, -2.0, -3.0]],
+            potential_energies: vec![-2.5, 1.25],
+            unwrapped_positions: vec![[21.0, 2.0, 3.0], [4.0, -15.0, 6.0]],
+            types: vec![0, 1],
+            orig_ids: vec![7, 2],
+            local_counts: vec![3.0, 5.0],
+            cluster_ids: Some(vec![4, u32::MAX]),
+            step: 42,
+            sim_time: 0.084,
+            box_size: [20.0, 20.0, 20.0],
+            is_3d: true,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec!["A".into(), "B".into()],
+            species_masses: vec![2.0, 0.5],
+            species_radii: vec![1.5, 0.8],
+        };
+
+        let (particles, aux, next_orig_id) = pack_snapshot_particles(&cfg, &snap);
+        assert_eq!(particles.len(), 2);
+        assert_eq!(aux.len(), 2);
+        assert_eq!(next_orig_id, 8);
+
+        assert_eq!(particles[0].pos_radius, [1.0, 2.0, 3.0, 1.5]);
+        assert_eq!(particles[0].vel_inv_mass, [0.1, 0.2, 0.3, 0.5]);
+        assert_eq!(particles[0].force_pot, [10.0, 20.0, 30.0, -2.5]);
+        assert_eq!(particles[0].meta, [0, 7, 4, 0]);
+        assert_eq!(aux[0].unwrapped_local, [21.0, 2.0, 3.0, 3.0]);
+
+        assert_eq!(particles[1].pos_radius, [4.0, 5.0, 6.0, 0.8]);
+        assert_eq!(particles[1].vel_inv_mass, [-0.4, -0.5, -0.6, 2.0]);
+        assert_eq!(particles[1].force_pot, [-1.0, -2.0, -3.0, 1.25]);
+        assert_eq!(particles[1].meta, [1, 2, u32::MAX, 0]);
+        assert_eq!(aux[1].unwrapped_local, [4.0, -15.0, 6.0, 5.0]);
+    }
+
+    #[test]
+    fn pack_snapshot_particles_handles_empty_missing_and_near_zero_values() {
+        let cfg = sample_config();
+
+        // Empty snapshot
+        let empty = ParticleSnapshot {
+            positions: vec![],
+            velocities: vec![],
+            forces: vec![],
+            potential_energies: vec![],
+            unwrapped_positions: vec![],
+            types: vec![],
+            orig_ids: vec![],
+            local_counts: vec![],
+            cluster_ids: None,
+            step: 0,
+            sim_time: 0.0,
+            box_size: [20.0, 20.0, 20.0],
+            is_3d: true,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec![],
+            species_masses: vec![],
+            species_radii: vec![],
+        };
+        let (p_empty, a_empty, next_empty) = pack_snapshot_particles(&cfg, &empty);
+        assert!(p_empty.is_empty());
+        assert!(a_empty.is_empty());
+        assert_eq!(next_empty, 0);
+
+        // Near-zero/NaN mass, negative radius, and out-of-range type index
+        let edge = ParticleSnapshot {
+            positions: vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]],
+            velocities: vec![],
+            forces: vec![],
+            potential_energies: vec![],
+            unwrapped_positions: vec![],
+            types: vec![0, 1, 99],
+            orig_ids: vec![],
+            local_counts: vec![],
+            cluster_ids: None,
+            step: 5,
+            sim_time: 0.01,
+            box_size: [20.0, 20.0, 20.0],
+            is_3d: true,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec!["A".into(), "B".into()],
+            species_masses: vec![0.0, f32::NAN],
+            species_radii: vec![-3.0, f32::INFINITY],
+        };
+        let (p_edge, a_edge, next_edge) = pack_snapshot_particles(&cfg, &edge);
+        assert_eq!(p_edge.len(), 3);
+        assert_eq!(next_edge, 3);
+        // Negative radius clamped to 0.0; zero mass clamped to 1e-4 -> inv_mass = 1e4
+        assert_eq!(p_edge[0].pos_radius[3], 0.0);
+        assert!((p_edge[0].vel_inv_mass[3] - 1e4).abs() < 1e-1);
+        // Non-finite radius/mass fall back to 1.0
+        assert_eq!(p_edge[1].pos_radius[3], 1.0);
+        assert_eq!(p_edge[1].vel_inv_mass[3], 1.0);
+        // Out-of-bounds type index falls back safely to radius=1.0, inv_mass=1.0
+        assert_eq!(p_edge[2].pos_radius[3], 1.0);
+        assert_eq!(p_edge[2].vel_inv_mass[3], 1.0);
+        assert_eq!(p_edge[2].meta, [99, 2, u32::MAX, 0]);
+        // Missing unwrapped_positions fall back to positions
+        assert_eq!(a_edge[2].unwrapped_local, [7.0, 8.0, 9.0, 0.0]);
+    }
+
+    use super::{
+        is_final_substep, substep_stats_schedule, IntegratorMode, ThermostatMode,
+        BATCH_UNIFORM_SLOTS,
+    };
 
     fn count_batch_reductions(
         integrator: IntegratorMode,

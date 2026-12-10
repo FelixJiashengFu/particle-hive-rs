@@ -1,32 +1,9 @@
 // View-space analytic ray-sphere impostor shader with exact perspective frag_depth
 // and Blinn-Phong + Fresnel + hemisphere AO + atmospheric fog shading.
 
-struct CameraUniformsGpu {
-    view: mat4x4<f32>,
-    proj: mat4x4<f32>,
-    view_proj: mat4x4<f32>,
-    inv_proj: mat4x4<f32>,
-    cam_pos: vec4<f32>,
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,
-    cam_forward: vec4<f32>,
-    viewport: vec4<f32>,
-};
-
-struct VisualUniformsGpu {
-    modes: vec4<u32>,
-    select_meta: vec4<u32>,
-    range_params: vec4<f32>,
-    lighting: vec4<f32>,
-    bg_color: vec4<f32>,
-};
-
-struct ParticleGpu {
-    pos_radius: vec4<f32>,
-    vel_inv_mass: vec4<f32>,
-    force_pot: vec4<f32>,
-    p_meta: vec4<u32>,
-};
+// #include "common/sim_types.wgsl"
+// #include "common/render_types.wgsl"
+// #include "common/color_space.wgsl"
 
 @group(0) @binding(0) var<uniform> camera: CameraUniformsGpu;
 @group(0) @binding(1) var<uniform> visual: VisualUniformsGpu;
@@ -47,17 +24,63 @@ struct FsOut {
     @builtin(frag_depth) depth: f32,
 };
 
-fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
-    let low = c / 12.92;
-    let high = pow(max((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(0.0)), vec3<f32>(2.4));
-    return select(high, low, c <= vec3<f32>(0.04045));
+fn species_visible(tid: u32) -> bool {
+    if (tid >= 64u) {
+        return true;
+    }
+    if (tid < 32u) {
+        return ((visual.filter_meta.x >> tid) & 1u) != 0u;
+    }
+    return ((visual.filter_meta.y >> (tid - 32u)) & 1u) != 0u;
 }
 
-fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
-    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
-    let low = clamped * 12.92;
-    let high = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
-    return select(high, low, clamped <= vec3<f32>(0.0031308));
+fn in_slab(pos: vec3<f32>) -> bool {
+    let mask = (visual.filter_meta.z >> 4u) & 7u;
+    if ((mask & 1u) != 0u && (pos.x < visual.slab_min.x || pos.x > visual.slab_max.x)) {
+        return false;
+    }
+    if ((mask & 2u) != 0u && (pos.y < visual.slab_min.y || pos.y > visual.slab_max.y)) {
+        return false;
+    }
+    if ((mask & 4u) != 0u && (pos.z < visual.slab_min.z || pos.z > visual.slab_max.z)) {
+        return false;
+    }
+    return true;
+}
+
+fn cluster_visible(cid: u32) -> bool {
+    let flags = visual.filter_meta.z;
+    if (((flags >> 2u) & 1u) != 0u && cid == 0xFFFFFFFFu) {
+        return false;
+    }
+    if (((flags >> 3u) & 1u) != 0u && cid != visual.filter_meta.w) {
+        return false;
+    }
+    return true;
+}
+
+fn matches_plot_brush(p: ParticleGpu) -> bool {
+    let bmode = (visual.filter_meta.z >> 8u) & 15u;
+    let bmin = visual.filter_bounds.z;
+    let bmax = visual.filter_bounds.w;
+    if (bmode == 1u) {
+        let spd = length(p.vel_inv_mass.xyz);
+        return spd >= bmin && spd <= bmax;
+    } else if (bmode == 2u) {
+        let cid = p.p_meta.z;
+        if (cid == 0xFFFFFFFFu || bmin > bmax) {
+            return false;
+        }
+        let cid_f = f32(cid);
+        return cid_f >= bmin && cid_f <= bmax;
+    } else if (bmode == 3u) {
+        return p.pos_radius.x >= bmin && p.pos_radius.x <= bmax;
+    } else if (bmode == 4u) {
+        return p.pos_radius.y >= bmin && p.pos_radius.y <= bmax;
+    } else if (bmode == 5u) {
+        return p.pos_radius.z >= bmin && p.pos_radius.z <= bmax;
+    }
+    return false;
 }
 
 @vertex
@@ -82,6 +105,17 @@ fn vs_main(
     let show_hidden = visual.modes.w != 0u;
     let r_raw = p.pos_radius.w;
 
+    // Cull particles hidden by species mask, slab bounds, cluster filters, or scalar-hide pass.
+    if (col.a <= 0.0
+        || !species_visible(p.p_meta.x)
+        || !in_slab(p.pos_radius.xyz)
+        || !cluster_visible(p.p_meta.z))
+    {
+        out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+        out.radius = -1.0;
+        return out;
+    }
+
     var r = r_raw * scale;
     var final_col = col;
     if (r_raw <= 0.0) {
@@ -103,6 +137,7 @@ fn vs_main(
     }
 
     let is_selected = visual.select_meta.y != 0u && p.p_meta.y == visual.select_meta.x;
+    let is_brushed = matches_plot_brush(p);
     // The selected particle's quad also covers its halo ring (drawn here on the GPU).
     let expand = r * select(1.45, 1.95, is_selected);
     let z_quad = min(center_view.z, -near - 0.02);
@@ -113,7 +148,8 @@ fn vs_main(
     out.center_view = center_view;
     out.color = final_col;
     out.radius = r;
-    out.selected = select(0.0, 1.0, is_selected);
+    // 2.0 = clicked selection (cyan rim + halo ring), 1.0 = plot-brushed (cyan rim), 0.0 = normal
+    out.selected = select(select(0.0, 1.0, is_brushed), 2.0, is_selected);
     return out;
 }
 
@@ -138,7 +174,7 @@ fn fs_main(in: VsOut) -> FsOut {
     let disc = b * b - c;
     let t = -b - sqrt(max(disc, 0.0));
     if (disc < 0.0 || t <= 0.0) {
-        if (in.selected < 0.5 || disc >= 0.0) {
+        if (in.selected < 1.5 || disc >= 0.0) {
             discard;
         }
         // Selection halo: a ring around the sphere's silhouette, at the depth of its centre.

@@ -5,6 +5,8 @@
 // plus a blueprint grid). Values are sRGB-encoded like the rest of the offscreen image; a one-step
 // ordered dither keeps 8-bit gradients free of banding.
 
+// #include "common_physics.wgsl"
+
 struct BackgroundUniforms {
     top: vec4<f32>,           // rgb, mode (0 = solid, 1 = two stops, 2 = three stops)
     mid: vec4<f32>,           // rgb, 0
@@ -43,14 +45,8 @@ fn bayer4(p: vec2<u32>) -> f32 {
 }
 
 // Integer hashing (PCG): stable at any screen size, unlike sin-based hashes.
-fn pcg(x: u32) -> u32 {
-    let v = x * 747796405u + 2891336453u;
-    let w = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-
 fn hash2(c: vec2<i32>, salt: u32) -> f32 {
-    let h = pcg(bitcast<u32>(c.x) ^ pcg(bitcast<u32>(c.y) ^ (salt * 2654435761u)));
+    let h = pcg_hash(bitcast<u32>(c.x) ^ pcg_hash(bitcast<u32>(c.y) ^ (salt * 2654435761u)));
     return f32(h) / 4294967295.0;
 }
 
