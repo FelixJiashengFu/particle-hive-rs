@@ -2574,3 +2574,159 @@ fn fluctuation_classification_uses_the_integrators_active_thermostat() {
     assert!(ensemble_of(&cfg, false).1);
     assert!(!ensemble_of(&cfg, true).1);
 }
+
+#[test]
+fn materials_counts_cross_contacts_once_and_normalizes_the_axis_profiles() {
+    use hive_analytics::{materials_morphology, MaterialsOptions};
+    let mut snapshot = make_snapshot_from_positions(
+        vec![
+            [0.25, 1., 0.],
+            [5., 1., 0.],
+            [9.75, 1., 0.],
+            [0.75, 1., 0.],
+            [2.25, 1., 0.],
+        ],
+        false,
+        BoundaryMode::Periodic,
+        [10.; 3],
+    );
+    snapshot.types = vec![0, 0, 1, 1, 1];
+    snapshot.species_names = vec!["A".into(), "B".into()];
+    let options = MaterialsOptions {
+        axis: 0,
+        bins: 2,
+        cutoff: 1.,
+        ..Default::default()
+    };
+    let m = materials_morphology(&snapshot, options).unwrap();
+    assert_eq!(m.pair_count, 2);
+    assert_eq!(
+        (m.coordination_a, m.coordination_b),
+        (Some(1.), Some(2. / 3.))
+    );
+    assert_eq!(m.bins_a, [1, 1]);
+    assert_eq!(m.bins_b, [2, 1]);
+    assert!((m.overlap.unwrap() - 5. / 6.).abs() < 1e-12);
+    assert_eq!(m.aggregate_count, None);
+    let all = materials_morphology(
+        &snapshot,
+        MaterialsOptions {
+            cutoff: 11.,
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(all.pair_count, 6);
+
+    snapshot.boundary = BoundaryMode::Reflect;
+    let m = materials_morphology(&snapshot, options).unwrap();
+    assert_eq!(m.pair_count, 1);
+    let stacked = materials_morphology(&snapshot, MaterialsOptions { axis: 1, ..options }).unwrap();
+    assert_eq!(stacked.overlap, Some(1.));
+    snapshot.positions[0][0] = -1.;
+    let outside = materials_morphology(&snapshot, options).unwrap();
+    assert_eq!((outside.axis_min, outside.axis_length), (-1., 11.));
+    assert_eq!(outside.bins_a.iter().sum::<usize>(), 2);
+}
+
+#[test]
+fn materials_same_species_components_include_isolates_and_exclude_cutoff_equality() {
+    use hive_analytics::{materials_morphology, MaterialsOptions};
+    let mut s = make_snapshot_from_positions(
+        vec![
+            [0., 0., 0.],
+            [0.75, 0., 0.],
+            [1.5, 0., 0.],
+            [5., 5., 0.],
+            [6., 5., 0.],
+        ],
+        false,
+        BoundaryMode::Reflect,
+        [10.; 3],
+    );
+    s.species_names = vec!["A".into(), "B".into()];
+    let options = MaterialsOptions {
+        species_b: 0,
+        cutoff: 1.,
+        ..Default::default()
+    };
+    let m = materials_morphology(&s, options).unwrap();
+    assert_eq!(m.pair_count, 2);
+    assert_eq!(m.coordination_a, Some(4. / 5.));
+    assert_eq!(m.coordination_b, m.coordination_a);
+    assert_eq!((m.aggregate_count, m.largest_aggregate), (Some(3), Some(3)));
+    assert_eq!(m.overlap, None);
+    let missing = materials_morphology(
+        &s,
+        MaterialsOptions {
+            species_b: 1,
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (missing.coordination_a, missing.coordination_b),
+        (Some(0.), None)
+    );
+    assert_eq!(missing.overlap, None);
+    assert!(materials_morphology(&s, MaterialsOptions { axis: 2, ..options }).is_err());
+    assert!(materials_morphology(
+        &s,
+        MaterialsOptions {
+            species_b: 2,
+            ..options
+        }
+    )
+    .is_err());
+    assert!(materials_morphology(
+        &s,
+        MaterialsOptions {
+            cutoff: f32::NAN,
+            ..options
+        }
+    )
+    .is_err());
+    s.positions[1][0] = f32::NAN;
+    assert!(materials_morphology(&s, options).is_err());
+}
+
+#[test]
+fn materials_csv_identifies_original_snapshot_and_has_a_rectangular_slab_table() {
+    use hive_analytics::export::write_materials_csv;
+    use hive_analytics::{materials_morphology, MaterialsOptions};
+    let mut s = make_snapshot_from_positions(
+        vec![[1., 1., 1.], [1., 1., 4.]],
+        true,
+        BoundaryMode::Reflect,
+        [8.; 3],
+    );
+    s.step = 125;
+    s.types = vec![0, 1];
+    s.species_names = vec!["HTL".into(), "ETL".into()];
+    let m = materials_morphology(
+        &s,
+        MaterialsOptions {
+            axis: 2,
+            bins: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!((m.pair_count, m.overlap), (0, Some(0.)));
+    let dir = std::env::temp_dir().join(format!("hive-materials-{}", std::process::id()));
+    let path = dir.join("materials.csv");
+    write_materials_csv(&path, &m).unwrap();
+    let csv = std::fs::read_to_string(path).unwrap();
+    let rows: Vec<_> = csv
+        .lines()
+        .map(|line| line.split(',').collect::<Vec<_>>())
+        .collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r.len() == rows[0].len()));
+    assert_eq!(rows[1][0], "125");
+    assert_eq!(rows[1][5], "\"HTL\"");
+    assert_eq!(rows[1][7], "\"ETL\"");
+    assert_eq!(&rows[1][17..], &["z", "2", "0", "0", "4", "1", "0"]);
+    assert_eq!(&rows[2][17..], &["z", "2", "1", "4", "8", "0", "1"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

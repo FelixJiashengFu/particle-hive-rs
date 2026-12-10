@@ -236,15 +236,20 @@ impl AnalyticsController {
         sim: &dyn SimulationBackend,
         targets: TargetedFlags,
     ) {
+        self.try_submit_targeted(state, sim, targets);
+    }
+
+    fn try_submit_targeted(
+        &self,
+        state: &mut StudioState,
+        sim: &dyn SimulationBackend,
+        targets: TargetedFlags,
+    ) -> Option<u64> {
         if targets.is_empty() {
-            return;
+            return None;
         }
-        let Some(snapshot) = self.cached_snapshot.clone() else {
-            return;
-        };
-        let Some(buffer_generation) = Self::current_generation(state, sim) else {
-            return;
-        };
+        let snapshot = self.cached_snapshot.clone()?;
+        let buffer_generation = Self::current_generation(state, sim)?;
         self.worker.submit(AnalyticsJob::Targeted {
             buffer_generation,
             snapshot,
@@ -255,6 +260,7 @@ impl AnalyticsController {
             },
             targets,
         });
+        Some(buffer_generation)
     }
 
     /// Polls non-blocking GPU readbacks, drains completed background analytics results
@@ -272,6 +278,13 @@ impl AnalyticsController {
             }
         };
         let current_gen = polled.buffer_generation;
+        if self
+            .cache
+            .materials_pending
+            .is_some_and(|generation| generation != current_gen)
+        {
+            self.cache.materials_pending = None;
+        }
 
         if let Some(lp) = polled.particle {
             if lp.buffer_generation == current_gen
@@ -328,6 +341,19 @@ impl AnalyticsController {
             if let Some(bundle) = res.rdf {
                 self.cache
                     .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
+            }
+            if let Some(materials) = res.materials {
+                self.cache.materials_pending = None;
+                match materials {
+                    Ok(result) => {
+                        self.cache.materials = Some(result);
+                        self.cache.materials_error = None;
+                    }
+                    Err(error) => {
+                        self.cache.materials = None;
+                        self.cache.materials_error = Some(error);
+                    }
+                }
             }
             if let Some(density) = res.density {
                 self.cache.set_density_profile(density);
@@ -432,6 +458,36 @@ impl AnalyticsController {
                     ..Default::default()
                 },
             ),
+            AnalyticsAction::ComputeMaterials => {
+                if self.cache.materials_pending.is_none() {
+                    self.cache.materials_error = None;
+                    self.cache.materials_pending = self.try_submit_targeted(
+                        state,
+                        sim,
+                        TargetedFlags {
+                            materials: Some(state.analytics.materials),
+                            ..Default::default()
+                        },
+                    );
+                    if self.cache.materials_pending.is_none() {
+                        self.cache.materials_error = Some(
+                            state
+                                .chrome
+                                .lang
+                                .tr("等待粒子快照", "Waiting for a particle snapshot")
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            AnalyticsAction::SaveMaterialsCsv => {
+                return self
+                    .cache
+                    .materials
+                    .as_ref()
+                    .filter(|r| r.options == state.analytics.materials)
+                    .map(|_| DialogKind::ExportMaterialsCsv);
+            }
             AnalyticsAction::SaveClustersCsv => {
                 return self
                     .cache
@@ -489,6 +545,7 @@ impl AnalyticsController {
             density: options.analytics_visible,
             order: options.need_order && within_limit,
             clusters: options.dbscan_auto && options.analytics_visible,
+            materials: None,
         }
     }
 
@@ -991,6 +1048,46 @@ mod tests {
                 snapshot: true,
                 stats: true
             }
+        );
+    }
+
+    #[test]
+    fn materials_worker_keeps_request_parameters_and_exports_only_matching_results() {
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).unwrap();
+        let snapshot = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 11);
+        let backend = MockSimBackend::new(snapshot.clone());
+        let mut ctrl = AnalyticsController::new(&state, snapshot, GpuStatsOut::default());
+        let requested = state.analytics.materials;
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        assert!(ctrl.cache.materials_pending.is_some());
+        state.analytics.materials.cutoff *= 2.;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let result = ctrl
+            .cache
+            .materials
+            .as_ref()
+            .expect("background measurement");
+        assert_eq!(result.options, requested);
+        assert_eq!(result.step, 11);
+        assert_eq!(
+            ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::SaveMaterialsCsv),
+            None
+        );
+        state.analytics.materials = requested;
+        assert_eq!(
+            ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::SaveMaterialsCsv),
+            Some(DialogKind::ExportMaterialsCsv)
+        );
+        ctrl.cache.materials_pending = Some(backend.buffer_generation().unwrap().wrapping_add(1));
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert!(
+            ctrl.cache.materials_pending.is_none(),
+            "a replaced buffer cannot leave a pending request stuck"
         );
     }
 

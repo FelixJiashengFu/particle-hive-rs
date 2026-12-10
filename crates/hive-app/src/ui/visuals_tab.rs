@@ -6,6 +6,7 @@ use hive_gpu::ScalarFilterMode;
 use crate::app_state::StudioState;
 use crate::cli::{ColorModeChoice, ColormapChoice};
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
+use crate::ui::math::formula_styled;
 use crate::ui::theme::{
     accent, accent_dim, colormap_legend_bar, format_legend_value, section_header, text_muted,
     text_primary, text_secondary, wash,
@@ -192,16 +193,11 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                             }
                         });
                     } else if let LegendRange::Auto(lo, hi) = legend {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} {} … {}",
-                                lang.tr("实时数据范围", "Live data range"),
-                                format_legend_value(lo),
-                                format_legend_value(hi)
-                            ))
-                            .size(11.0)
-                            .color(text_muted()),
-                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(lang.tr("实时数据范围", "Live data range"));
+                            let bounds = format!("{} … {}", format_legend_value(lo), format_legend_value(hi));
+                            formula_styled(ui, &bounds, 13.0, text_muted());
+                        });
                     }
                 }
             }
@@ -246,22 +242,17 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     for br in &rules {
                         let a = &state.sim.effective_config.particles[br.species_a].name;
                         let b = &state.sim.effective_config.particles[br.species_b].name;
-                        ui.label(
-                            RichText::new(format!(
-                                "{a}–{b}  r ≤ {:.2}  {}",
-                                br.cutoff,
-                                bond_style_label(lang, br.style)
-                            ))
-                            .size(11.0)
-                            .monospace()
-                            .color(text_secondary()),
-                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!("{a}–{b}"));
+                            formula_styled(ui, &format!("r ≤ {:.2}", br.cutoff), 13.0, text_secondary());
+                            ui.small(bond_style_label(lang, br.style));
+                        });
                     }
                 }
             }
             ui.checkbox(
                 &mut state.visuals.show_hidden_sites,
-                lang.tr("显示隐藏位点 (r = 0)", "Show hidden sites (r = 0)"),
+                lang.tr("显示零半径位点", "Show zero-radius sites"),
             )
             .on_hover_text(lang.tr(
                 "显示半径为 0 的虚设位点（例如 TIP5P 水分子的孤对电子位点 L1/L2）",

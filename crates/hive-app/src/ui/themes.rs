@@ -110,6 +110,30 @@ pub enum UiTone {
     Light,
 }
 
+/// The interface face is independent of the color theme and the math font.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceFont {
+    #[default]
+    WenKai,
+    NotoSans,
+    NotoSerif,
+    XiaoWei,
+}
+
+impl InterfaceFont {
+    pub const ALL: [Self; 4] = [Self::WenKai, Self::NotoSans, Self::NotoSerif, Self::XiaoWei];
+
+    pub fn label(self, lang: UiLang) -> &'static str {
+        match self {
+            Self::WenKai => lang.tr("霞鹜文楷", "LXGW WenKai"),
+            Self::NotoSans => lang.tr("Noto 黑体", "Noto Sans CJK SC"),
+            Self::NotoSerif => lang.tr("Noto 宋体", "Noto Serif CJK SC"),
+            Self::XiaoWei => lang.tr("站酷小薇", "ZCOOL XiaoWei"),
+        }
+    }
+}
+
 /// One built-in theme.
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePreset {
@@ -737,6 +761,7 @@ impl CustomBackdrop {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceState {
+    pub interface_font: InterfaceFont,
     /// A built-in theme id, or `custom`.
     pub theme_id: String,
     pub accent: Accent,
@@ -751,6 +776,7 @@ pub struct AppearanceState {
 impl Default for AppearanceState {
     fn default() -> Self {
         Self {
+            interface_font: InterfaceFont::default(),
             theme_id: THEMES[0].id.to_string(),
             accent: Accent::Auto,
             tone: UiTone::Auto,

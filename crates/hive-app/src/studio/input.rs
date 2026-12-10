@@ -856,7 +856,9 @@ pub fn apply_panel_events(
         analytics.on_color_mode_changed(state, sim);
     }
     if let Some(kind) = analytics.handle_analytics_action(state, sim, events.analytics_action) {
-        io.open_dialog(kind, ctx, state.chrome.lang);
+        if io.open_dialog(kind, ctx, state.chrome.lang) && kind == DialogKind::ExportMaterialsCsv {
+            io.materials_to_export = analytics.cache.materials.clone();
+        }
     }
 }
 

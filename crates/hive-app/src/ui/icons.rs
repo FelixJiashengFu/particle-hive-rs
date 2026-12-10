@@ -90,18 +90,12 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
     let stroke = Stroke::new(w, color);
     match icon {
         Icon::Orbit => {
-            // An ellipse orbit around a dot, with an arrow on the orbit.
-            let pts: Vec<Pos2> = (0..=40)
-                .map(|i| {
-                    let a = i as f32 / 40.0 * TAU;
-                    c + Vec2::new(a.cos() * r, a.sin() * r * 0.42)
-                })
-                .collect();
-            polyline(p, pts, stroke);
-            p.circle_filled(c, r * 0.22, color);
-            let a = 0.35_f32;
-            let tip = c + Vec2::new(a.cos() * r, a.sin() * r * 0.42);
-            arrow_head(p, tip, Vec2::new(-a.sin(), a.cos() * 0.42), r * 0.3, stroke);
+            p.add(Shape::ellipse_stroke(
+                c,
+                Vec2::new(r * 0.90, r * 0.58),
+                stroke,
+            ));
+            p.circle_filled(c, r * 0.23, color);
         }
         Icon::Inspect => {
             p.circle_stroke(c - Vec2::splat(r * 0.18), r * 0.55, stroke);

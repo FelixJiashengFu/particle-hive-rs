@@ -56,6 +56,19 @@ pub struct StudioApp {
     help_focus: ModalFocusState,
     /// The palette egui was last styled with (restyled only when the theme changes).
     applied_palette: Option<Palette>,
+    applied_font: crate::ui::themes::InterfaceFont,
+}
+
+fn initialize_interface(
+    ctx: &egui::Context,
+    use_saved: bool,
+    font: crate::ui::themes::InterfaceFont,
+) {
+    if !use_saved {
+        ctx.memory_mut(|m| *m = egui::Memory::default());
+    }
+    // set_fonts queues its definitions in egui memory until the first layout pass.
+    install_fonts(ctx, font);
 }
 
 impl StudioApp {
@@ -115,16 +128,12 @@ impl StudioApp {
         gui_args: GuiArgs,
         lang: Option<UiLang>,
     ) -> Result<Self> {
-        install_fonts(&cc.egui_ctx);
         let rs = cc
             .wgpu_render_state
             .clone()
             .context("eframe CreationContext did not provide wgpu_render_state")?;
 
         let use_saved = !gui_args.fresh && gui_args.exit_after_frames.is_none();
-        if !use_saved {
-            cc.egui_ctx.memory_mut(|m| *m = egui::Memory::default());
-        }
         let saved: Option<UiPrefs> = if use_saved {
             cc.storage
                 .and_then(|s| eframe::get_value(s, UiPrefs::STORAGE_KEY))
@@ -145,6 +154,8 @@ impl StudioApp {
         if let Some(prefs) = &saved {
             prefs.apply_to(&mut state);
         }
+        let applied_font = state.appearance.interface_font;
+        initialize_interface(&cc.egui_ctx, use_saved, applied_font);
         let mut palette = PaletteState::default();
         let mut help_focus = ModalFocusState::default();
         apply_startup_overrides(
@@ -183,6 +194,13 @@ impl StudioApp {
         let mut analytics = AnalyticsController::new(&state, snap, stats);
         analytics.attach_generation(initial_generation);
         analytics.on_color_mode_changed(&mut state, &sim);
+        if gui_args.ui_demo == Some(UiDemo::Materials) {
+            analytics.handle_analytics_action(
+                &mut state,
+                &sim,
+                crate::ui::analytics_tab::AnalyticsAction::ComputeMaterials,
+            );
+        }
 
         Ok(Self {
             sim,
@@ -196,6 +214,7 @@ impl StudioApp {
             palette,
             help_focus,
             applied_palette: None,
+            applied_font,
         })
     }
 
@@ -260,6 +279,11 @@ impl StudioApp {
     }
 
     fn sync_theme_and_frame(&mut self, ctx: &egui::Context) {
+        if self.applied_font != self.state.appearance.interface_font {
+            self.applied_font = self.state.appearance.interface_font;
+            install_fonts(ctx, self.applied_font);
+            ctx.request_repaint();
+        }
         let palette = self.state.appearance.palette();
         if self.applied_palette != Some(palette) {
             apply_palette(ctx, &palette);
@@ -438,6 +462,31 @@ impl eframe::App for StudioApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_fonts_survive_fresh_and_restored_studio_startup() {
+        for use_saved in [false, true] {
+            let ctx = egui::Context::default();
+            let key = egui::Id::unique("saved test preference");
+            ctx.data_mut(|d| d.insert_temp(key, true));
+            initialize_interface(&ctx, use_saved, Default::default());
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                assert_eq!(
+                    ui.data(|d| d.get_temp::<bool>(key)),
+                    use_saved.then_some(true)
+                );
+                ui.fonts_mut(|f| {
+                    let math = egui::FontFamily::Name("STIX Two Math".into());
+                    assert_eq!(f.characters(&math)[&'𝑇'][0], "STIX Two Math");
+                    assert_eq!(
+                        f.characters(&egui::FontFamily::Proportional)[&'动'][0],
+                        "LXGW WenKai"
+                    );
+                });
+            });
+            output.textures_delta.clear();
+        }
+    }
 
     #[test]
     fn embedded_app_icon_has_transparent_corners_and_opaque_center() {

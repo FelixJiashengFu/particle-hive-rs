@@ -44,3 +44,15 @@ Copyright (c) 2026 Yejian PDF Contributors. The patterns are redrawn as procedur
 ## LXGW WenKai
 
 The executable embeds the unmodified Regular face of LXGW WenKai v1.530 by the LXGW WenKai and Klee project authors. Its license is the SIL Open Font License 1.1. The upstream copyright and license text are shipped as `LXGW-WenKai-OFL.txt` in release archives. The upstream TTF has SHA-256 `2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b`. [Font release](https://github.com/lxgw/LxgwWenKai/releases/tag/v1.530) · [Bundled license](https://github.com/lxgw/LxgwWenKai/blob/v1.530/OFL.txt)
+
+## STIX Two Math
+
+The native Studio uses the unmodified STIX Two Math Regular face for formulas. The font is copyright 2001–2021 The STIX Fonts Project Authors and is distributed under the SIL Open Font License 1.1. [Font project](https://github.com/stipub/stixfonts) · [Copyright and license](docs/licenses/STIXTwoMath-OFL.txt)
+
+### Interface fonts
+
+The optional Noto sans-serif and serif choices use regular, offline subsets of Google Noto CJK SC. The sources are [Noto Sans CJK SC 2.004](https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78) (© 2014–2021 Adobe) and [Noto Serif CJK SC 2.003](https://github.com/notofonts/noto-cjk/tree/9b0f1436e455d902de067a2501422e5dc71ad16b) (© 2017–2024 Adobe). The CJK subsets retain supported GB 2312 characters, punctuation and characters used in the Studio UI. The original WenKai provides fallback for additional characters in user data. [CJK license](docs/licenses/NotoCJK-OFL.txt)
+
+The Latin and Ukrainian companion faces were instantiated at normal width and weight 400, then subset, from [Noto Sans](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notosans) and [Noto Serif](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/notoserif), copyright The Noto Project Authors. The modified faces use internal HIVE family names. [Latin and Cyrillic license](docs/licenses/NotoLatin-OFL.txt)
+
+[ZCOOL XiaoWei Regular](https://github.com/google/fonts/tree/1179807583d55291a13604e30b6affd988d08bb4/ofl/zcoolxiaowei), copyright 2018 The ZCOOL XiaoWei Project Authors, is included unmodified. Its SHA-256 is `a42b620140f493db42f741351dfbf343c0936d58588ee8004b8b2a218d997ff1`. [ZCOOL license](docs/licenses/ZCOOLXiaoWei-OFL.txt)

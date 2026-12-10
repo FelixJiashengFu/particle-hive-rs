@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-[English](README.md) · **简体中文** · [下载 v0.5.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.1) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+[English](README.md) · **简体中文** · [下载 v0.6.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.6.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
 
 ## 粒子怎样成序，又怎样散开？
 
@@ -18,7 +18,7 @@
 | 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](presets/13_colloid_demixing.yml) |
 | 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](presets/14_argon_film.yml) |
 
-**v0.5.1 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md)
+**v0.6.0 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md)
 
 <details>
 <summary>展开四组实验的三帧图</summary>
@@ -55,15 +55,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ## ⬇️ Release 下载与快速启动
 
-下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、中英文使用说明书及许可声明。[v0.5.1 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.5.1)
+下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、中英文使用说明书及许可声明。[v0.6.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.6.0)
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.5.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.1/particle-hive-rs-v0.5.1-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.5.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.1/particle-hive-rs-v0.5.1-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.5.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.1/particle-hive-rs-v0.5.1-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.5.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.1/particle-hive-rs-v0.5.1-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.5.1/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.6.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.6.0/particle-hive-rs-v0.6.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.6.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.6.0/particle-hive-rs-v0.6.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.6.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.6.0/particle-hive-rs-v0.6.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.6.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.6.0/particle-hive-rs-v0.6.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.6.0/SHA256SUMS.txt) |
 
 在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
 
@@ -71,15 +71,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.5.1-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.5.1-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.6.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.6.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
-tar -xzf particle-hive-rs-v0.5.1-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.5.1-macos-aarch64
+tar -xzf particle-hive-rs-v0.6.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.6.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -156,7 +156,19 @@ flowchart LR
 
 </details>
 
+### 工作室 v0.6.0
+
+| 热力学读数与热容 | 材料形貌测量 |
+| :---: | :---: |
+| ![教科书式数学排版的热力学面板](docs/assets/studio-v060-analytics.webp) | ![OLED 界面的接触数、配位数和逐层组分曲线](docs/assets/studio-v060-materials.webp) |
+
+[查看字体选择器](docs/assets/studio-v060-appearance.webp)
+
 ### OLED 薄膜形貌
+
+v0.6.0 的「分析 → 材料形貌」可对最近的采样快照计算指定物种之间的接触数与平均配位数、同种粒子的连通团簇，以及沿所选方向的组成剖面重叠度。每次结果都记录采样步，可直接导出 CSV。[操作手册](docs/USER-GUIDE.zh-CN.md#材料形貌)
+
+「外观」可切换霞鹜文楷、Noto 黑体、Noto 宋体和站酷小薇。科学读数使用 STIX Two Math，变量、上下标和分式按教科书样式排印。
 
 在工作室的预设面板搜索 **OLED**，可找到三个采用约化单位的粗粒化模型。每个粒子代表一种材料组分，模拟输出可用于观察空间分布和近邻接触。亮度和器件效率需要电子与光学模型另行计算。
 

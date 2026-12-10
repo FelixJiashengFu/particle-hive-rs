@@ -328,6 +328,8 @@ pub struct AnalyticsUiState {
     pub stats_discard: f32,
     /// Share of the MSD's time span skipped (ballistic regime) before fitting D.
     pub msd_fit_skip: f32,
+    pub materials: hive_analytics::MaterialsOptions,
+    pub show_materials: bool,
     /// Density profile: axis (0 = x, 1 = y, 2 = z) and slabs.
     pub density_axis: usize,
     pub density_bins: usize,
@@ -360,6 +362,8 @@ impl Default for AnalyticsUiState {
             robust_y: true,
             stats_discard: 0.2,
             msd_fit_skip: 0.3,
+            materials: hive_analytics::MaterialsOptions::default(),
+            show_materials: false,
             density_axis: 0,
             density_bins: 40,
             jump_to: None,
@@ -544,6 +548,10 @@ impl StudioState {
             dbscan_min_points: default_params.dbscan_min_points,
             stats_discard: default_params.stats_discard as f32,
             msd_fit_skip: default_params.msd_fit_skip as f32,
+            materials: hive_analytics::MaterialsOptions {
+                species_b: usize::from(cfg.particles.len() > 1),
+                ..Default::default()
+            },
             density_axis: default_params.density_axis,
             density_bins: default_params.density_bins,
             ..Default::default()
@@ -1049,6 +1057,7 @@ mod tests {
         state.chrome.panels.workbench.width = 420.0;
         state.chrome.panels.inspector.side = crate::ui::panels::DockSide::Bottom;
         state.appearance.theme_id = "rice_paper".into();
+        state.appearance.interface_font = crate::ui::themes::InterfaceFont::NotoSerif;
         state.chrome.right_tab = RightTab::Appearance;
         state.visuals.colormap = ColormapChoice::Turbo;
         state.chrome.glass.frost = 0.5;
@@ -1081,6 +1090,10 @@ mod tests {
             crate::ui::panels::DockSide::Bottom
         );
         assert_eq!(fresh.appearance.theme_id, "rice_paper");
+        assert_eq!(
+            fresh.appearance.interface_font,
+            crate::ui::themes::InterfaceFont::NotoSerif
+        );
         assert!(!fresh.appearance.is_dark());
         assert_eq!(fresh.chrome.right_tab, RightTab::Appearance);
         assert_eq!(fresh.visuals.colormap, ColormapChoice::Turbo);
@@ -1113,6 +1126,10 @@ mod tests {
             "missing = default"
         );
         assert_eq!(fresh.appearance.theme_id, "studio_navy");
+        assert_eq!(
+            fresh.appearance.interface_font,
+            crate::ui::themes::InterfaceFont::WenKai
+        );
         assert_eq!(fresh.visuals.sphere_scale, 0.2);
         assert_eq!(
             fresh.chrome.single_key_shortcuts,

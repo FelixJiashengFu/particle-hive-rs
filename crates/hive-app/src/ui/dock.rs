@@ -1052,6 +1052,16 @@ pub struct TimelineInfo {
     pub max_bytes: usize,
 }
 
+/// Reserve the same leading column for both lines of the status capsule.
+fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) {
+    let spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, dot);
+    ui.spacing_mut().item_spacing.x = spacing;
+    ui.label(label);
+}
+
 /// The status capsule at the bottom of the viewport, with the history timeline above it.
 pub fn show_status_bar(
     ctx: &egui::Context,
@@ -1097,9 +1107,9 @@ pub fn show_status_bar(
                     } else {
                         (emerald(), lang.tr("运行中", "Running").to_string())
                     };
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4.0, dot);
-                    ui.label(
+                    status_indicator(
+                        ui,
+                        dot,
                         RichText::new(label)
                             .size(12.0)
                             .strong()
@@ -1119,11 +1129,26 @@ pub fn show_status_bar(
                             lang.tr("步/秒", "steps/s")
                         )));
                     }
-                    ui.label(mono(format!("N {}", t.count)));
+                    crate::ui::math::formula_styled(
+                        ui,
+                        &format!("N={}", t.count),
+                        12.0,
+                        text_secondary(),
+                    );
                     ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
-                    ui.label(mono(format!("t {:.3}", t.time)));
+                    crate::ui::math::formula_styled(
+                        ui,
+                        &format!("t={:.3}", t.time),
+                        12.0,
+                        text_secondary(),
+                    );
                     if let Some(temp) = t.temperature {
-                        ui.label(mono(format!("T {temp:.3}")));
+                        crate::ui::math::formula_styled(
+                            ui,
+                            &format!("T={temp:.3}"),
+                            12.0,
+                            text_secondary(),
+                        );
                     }
                     if let Some(drift) = t.energy_drift {
                         let col = if drift.abs() < 0.01 {
@@ -1131,11 +1156,11 @@ pub fn show_status_bar(
                         } else {
                             amber()
                         };
-                        ui.label(
-                            RichText::new(format!("ΔE/E₀ {:+.3}%", drift * 100.0))
-                                .size(12.0)
-                                .monospace()
-                                .color(col),
+                        crate::ui::math::formula_styled(
+                            ui,
+                            &format!(r"\frac{{\Delta E}}{{E_0}}={:+.3}\%", drift * 100.0),
+                            12.0,
+                            col,
                         )
                         .on_hover_text(lang.tr(
                             "微正则 (NVE) 运行自上次重置以来的总能量相对漂移",
@@ -1195,9 +1220,9 @@ fn timeline_row(
         } else {
             (emerald(), lang.tr("实时", "Live"))
         };
-        let (dot_r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-        ui.painter().circle_filled(dot_r.center(), 3.5, badge_col);
-        ui.label(
+        status_indicator(
+            ui,
+            badge_col,
             RichText::new(badge_text)
                 .size(11.0)
                 .strong()

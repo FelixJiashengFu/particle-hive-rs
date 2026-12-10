@@ -121,11 +121,13 @@ jobs:
           cargo build --locked -p hive-app
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/hive-xdg"
           mkdir -m 700 -p "$XDG_RUNTIME_DIR"
-          for lang in zh uk; do
-            png="$RUNNER_TEMP/studio-$lang.png"
-            log="$RUNNER_TEMP/studio-$lang.log"
+          for scenario in zh-appearance uk-appearance zh-materials zh-stats; do
+            lang="${scenario%%-*}"
+            panel="${scenario#*-}"
+            png="$RUNNER_TEMP/studio-$scenario.png"
+            log="$RUNNER_TEMP/studio-$scenario.log"
             timeout 120s xvfb-run -a -s "-screen 0 1600x1000x24" target/debug/particle-hive-rs gui \
-              --fresh --lang "$lang" --preset 18_oled_host_guest --ui-demo appearance \
+              --fresh --lang "$lang" --preset 18_oled_host_guest --ui-demo "$panel" \
               --exit-after-frames 8 --screenshot "$png" 2>&1 | tee "$log"
             grep -F "Saved GUI screenshot" "$log"
             test -s "$png"

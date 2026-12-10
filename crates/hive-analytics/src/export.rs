@@ -1010,6 +1010,36 @@ pub fn write_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<(
     Ok(())
 }
 
+/// Writes one row per slab. Snapshot metadata and contact observables are repeated
+/// so that a filtered row still identifies the measurement. Undefined values are empty.
+pub fn write_materials_csv(path: &Path, m: &crate::MaterialMorphology) -> Result<()> {
+    ensure_parent_dir(path)?;
+    let mut out = BufWriter::new(File::create(path)?);
+    let quote = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
+    let a = quote(&m.species_a_name);
+    let b = quote(&m.species_b_name);
+    let coordination_a = m.coordination_a.map(|v| v.to_string()).unwrap_or_default();
+    let coordination_b = m.coordination_b.map(|v| v.to_string()).unwrap_or_default();
+    let components = m.aggregate_count.map(|v| v.to_string()).unwrap_or_default();
+    let largest = m
+        .largest_aggregate
+        .map(|v| v.to_string())
+        .unwrap_or_default();
+    let overlap = m.overlap.map(|v| v.to_string()).unwrap_or_default();
+    let axis = ["x", "y", "z"][m.options.axis];
+    let width = m.axis_length / m.options.bins as f64;
+    writeln!(out, "step,time_reduced,dimensions,boundary,species_a_id,species_a,species_b_id,species_b,strict_cutoff_reduced_length,count_a,count_b,unique_pairs,coordination_a_to_b,coordination_b_to_a,aggregate_count,largest_aggregate,slab_overlap,axis,slabs,slab_index,lower_reduced_length,upper_reduced_length,slab_count_a,slab_count_b")?;
+    for (i, (na, nb)) in m.bins_a.iter().zip(&m.bins_b).enumerate() {
+        let low = m.axis_min + i as f64 * width;
+        let high = m.axis_min + (i + 1) as f64 * width;
+        writeln!(out, "{},{},{},{:?},{},{a},{},{b},{},{},{},{},{coordination_a},{coordination_b},{components},{largest},{overlap},{axis},{},{i},{low},{high},{na},{nb}",
+            m.step, m.sim_time, m.dimensions, m.boundary, m.options.species_a, m.options.species_b,
+            m.options.cutoff, m.count_a, m.count_b, m.pair_count, m.options.bins)?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
 /// Writes slab density profile `rho(x)` (total and per-species) to CSV.
 pub fn write_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result<()> {
     ensure_parent_dir(path)?;
