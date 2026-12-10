@@ -40,6 +40,23 @@ const OPTIONAL_SUMMARY_NULL_KEYS: &[&str] = &[
     "rows",
 ];
 
+// Optional observables in AnalyticsExportPipeline. Match their full paths: for instance,
+// a missing peak is valid, but a non-finite coordinate inside a detected peak is not.
+const OPTIONAL_OBSERVABLE_PATHS: &[&str] = &[
+    "rdf",
+    "rdf.shells",
+    "structure_factor",
+    "structure_factor.peak",
+    "msd.latest",
+    "order_parameters",
+    "order_history.latest",
+    "density_profile",
+    "curves.rdf",
+    "curves.structure_factor",
+    "curves.structure_factor.peak",
+    "curves.density_profile",
+];
+
 fn ensure_finite_f32(val: f32, context: &str) -> Result<()> {
     if !val.is_finite() {
         bail!("non-finite value ({val}) in {context}");
@@ -59,7 +76,10 @@ fn validate_json_value(val: &serde_json::Value, path: &str, key: Option<&str>) -
         serde_json::Value::Null => {
             if let Some(k) = key {
                 // Runtime overrides are sparse by design: unset fields serialise as null.
-                if OPTIONAL_SUMMARY_NULL_KEYS.contains(&k) || path.contains(".overrides.") {
+                if OPTIONAL_SUMMARY_NULL_KEYS.contains(&k)
+                    || OPTIONAL_OBSERVABLE_PATHS.contains(&path)
+                    || path.contains(".overrides.")
+                {
                     return Ok(());
                 }
             }

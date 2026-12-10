@@ -1,4 +1,4 @@
-# Particle HIVE v0.5.0 完整使用指南
+# Particle HIVE v0.5.1 完整使用指南
 
 本指南对应 `crates/hive-app` 中实现的原生程序 `particle-hive-rs`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-hive-rs` 换为 `.\particle-hive-rs.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
 

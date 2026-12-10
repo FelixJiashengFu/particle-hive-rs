@@ -226,7 +226,15 @@ jobs:
           "$BIN" --version
           "$BIN" presets
           "$BIN" validate presets/*.yml
-          "$BIN" run --preset 18_oled_host_guest --backend cpu --set simulation.count=32 --steps 2 --out-json "$RUNNER_TEMP/smoke-summary.json"
+          for preset in 18_oled_host_guest 19_oled_bilayer_interface 20_oled_emitter_aggregation; do
+            summary="$RUNNER_TEMP/$preset.json"
+            "$BIN" run --preset "$preset" --backend cpu --steps 100 --out-json "$summary"
+            jq -e --arg preset "$preset" '
+              .provenance.preset_id == $preset and .step == 100 and
+              (.rdf | has("shells")) and (.statistics | has("rdf_shells")) and
+              .rdf.shells == .statistics.rdf_shells
+            ' "$summary"
+          done
 
       - name: Smoke-test Windows binary
         if: runner.os == 'Windows'

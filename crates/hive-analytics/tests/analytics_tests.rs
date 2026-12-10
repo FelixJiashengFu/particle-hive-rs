@@ -2263,10 +2263,39 @@ fn test_exports_reject_non_finite_data() {
     });
     assert!(write_summary_json(&bad_json, &bad_array_json).is_err());
 
+    // A first shell or peak may be absent. If present its coordinates must be finite.
+    for (payload, expected_path) in [
+        (
+            serde_json::json!({ "rdf": { "shells": { "first_peak_g": f64::NAN } } }),
+            "rdf.shells.first_peak_g",
+        ),
+        (
+            serde_json::json!({ "structure_factor": { "peak": { "q": f64::INFINITY } } }),
+            "structure_factor.peak.q",
+        ),
+        (
+            serde_json::json!({ "curves": { "structure_factor": { "peak": [1.0, f64::NAN] } } }),
+            "curves.structure_factor.peak[1]",
+        ),
+        (
+            serde_json::json!({ "thermodynamics": { "peak": f64::NAN } }),
+            "thermodynamics.peak",
+        ),
+    ] {
+        let error = write_summary_json(&bad_json, &payload).unwrap_err();
+        assert!(error.to_string().contains(expected_path), "{error}");
+        assert!(!bad_json.exists());
+    }
+
     // Optional null fields (e.g. wall_seconds, drift_err) remain valid.
     let valid_json = dir.join("valid.json");
     let valid_payload = serde_json::json!({
         "wall_seconds": null,
+        "rdf": { "r_max": 3.0, "bins": 80, "shells": null },
+        "structure_factor": { "q_points": 80, "peak": null },
+        "curves": { "structure_factor": { "q": [1.0], "s": [1.0], "peak": null } },
+        "msd": { "samples_recorded": 0, "latest": null },
+        "order_history": { "samples_recorded": 0, "latest": null },
         "thermodynamics": { "temperature": 1.25 },
         "statistics": { "thermo": { "temperature": { "drift_err": null } } }
     });
@@ -2444,6 +2473,10 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
         .as_str()
         .unwrap()
         .contains("max_heavy_particles"));
+
+    guarded
+        .write_summary_json(&dir.join("guarded.json"))
+        .expect("skipped observables are valid summary and raw-curve nulls");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
