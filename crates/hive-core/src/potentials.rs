@@ -7,6 +7,60 @@ use crate::gpu_types::{
     PAIR_YUKAWA,
 };
 
+/// Shared numeric guard constants mirrored in `crates/hive-gpu/src/shaders/common_physics.wgsl`.
+pub const R_SAFE_MIN: f32 = 1e-4;
+pub const SIGMA_RATIO_MAX: f32 = 20.0;
+pub const MIE_RATIO_MIN: f32 = 1e-6;
+pub const EXP_CLAMP_MIN: f32 = -60.0;
+pub const EXP_CLAMP_MAX: f32 = 60.0;
+pub const EXP_REPULSIVE_MAX: f32 = 30.0;
+pub const TERSOFF_BZ_MIN: f32 = 1e-12;
+pub const SW_S_MIN: f32 = 1e-4;
+pub const SW_DENOM_EPS: f32 = -1e-3;
+pub const SOFT_WALL_CLAMP_EPS: f32 = 1e-4;
+
+/// Derives the 32-bit simulation RNG seed shared between CPU and GPU backends.
+#[inline]
+pub fn derive_rng_seed(seed: u64) -> u32 {
+    (seed as u32) ^ ((seed >> 32) as u32) ^ 0x9e37_79b9
+}
+
+/// 32-bit PCG hash matching `pcg_hash` in `common_physics.wgsl`.
+#[inline]
+pub fn pcg_hash(input: u32) -> u32 {
+    let state = input.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let word = ((state >> ((state >> 28).wrapping_add(4))) ^ state).wrapping_mul(277_803_737);
+    (word >> 22) ^ word
+}
+
+/// Uniform `f32` in `[0, 1)` matching `rand_f32` in `common_physics.wgsl`.
+#[inline]
+pub fn rand_f32(seed: u32) -> f32 {
+    (pcg_hash(seed) as f32) / 4_294_967_296.0
+}
+
+/// Pair of standard normal `f32` variates via Box-Muller matching `rand_normal2` in `common_physics.wgsl`.
+#[inline]
+pub fn rand_normal2(s0: u32, s1: u32) -> [f32; 2] {
+    let u1 = rand_f32(s0).clamp(1e-6, 0.999_999);
+    let u2 = rand_f32(s1);
+    let r = (-2.0 * u1.ln()).sqrt();
+    let ang = std::f32::consts::TAU * u2;
+    [r * ang.cos(), r * ang.sin()]
+}
+
+/// 2D/3D standard normal vector derived from `base_seed` matching GPU Langevin noise generation.
+#[inline]
+pub fn rand_normal3(base_seed: u32, is_3d: bool) -> Vec3 {
+    let mix0 = pcg_hash(base_seed);
+    let mix1 = pcg_hash(mix0 ^ 0x9e37_79b9);
+    let mix2 = pcg_hash(mix1 ^ 0x85eb_ca6b);
+    let mix3 = pcg_hash(mix2 ^ 0xc2b2_ae35);
+    let g01 = rand_normal2(mix0, mix1);
+    let g23 = rand_normal2(mix2, mix3);
+    Vec3::new(g01[0], g01[1], if is_3d { g23[0] } else { 0.0 })
+}
+
 /// Smooth Tersoff cutoff `f_c(r)` and derivative `df_c/dr`.
 #[inline]
 pub fn tersoff_cutoff(r: f32, cutoff_r: f32, cutoff_d: f32) -> (f32, f32) {
@@ -28,8 +82,8 @@ pub fn tersoff_cutoff(r: f32, cutoff_r: f32, cutoff_d: f32) -> (f32, f32) {
 /// 1. Lennard-Jones 12-6 potential: `(V(r), F(r) = -dV/dr)`.
 #[inline]
 pub fn lennard_jones(r: f32, sigma: f32, epsilon: f32) -> (f32, f32) {
-    let r_safe = r.max(1e-4);
-    let sr = sigma / r_safe;
+    let r_safe = r.max(R_SAFE_MIN);
+    let sr = (sigma / r_safe).min(SIGMA_RATIO_MAX);
     let sr2 = sr * sr;
     let sr6 = sr2 * sr2 * sr2;
     let sr12 = sr6 * sr6;
@@ -41,7 +95,7 @@ pub fn lennard_jones(r: f32, sigma: f32, epsilon: f32) -> (f32, f32) {
 /// 2. Morse potential: `V(r) = De * ((1 - exp(-a*(r - re)))^2 - 1)`, `F(r) = -dV/dr`.
 #[inline]
 pub fn morse(r: f32, de: f32, a: f32, re: f32) -> (f32, f32) {
-    let exp_arg = (-a * (r - re)).clamp(-60.0, 30.0);
+    let exp_arg = (-a * (r - re)).clamp(EXP_CLAMP_MIN, EXP_REPULSIVE_MAX);
     let e = exp_arg.exp();
     let one_minus_e = 1.0 - e;
     let v = de * (one_minus_e * one_minus_e - 1.0);
@@ -73,12 +127,17 @@ pub fn tersoff_simple(
     }
     let z = local_count.max(0.0);
     let n_safe = n.max(1e-3);
-    let bz_n = (beta.max(0.0) * z).powf(n_safe);
+    let bz = beta.max(0.0) * z;
+    let bz_n = if bz > TERSOFF_BZ_MIN {
+        (n_safe * bz.ln()).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp()
+    } else {
+        0.0
+    };
     let b_ij = (1.0 + bz_n).powf(-1.0 / (2.0 * n_safe));
 
-    let vr = big_a * (-lambda1 * r).clamp(-60.0, 30.0).exp();
+    let vr = big_a * (-lambda1 * r).clamp(EXP_CLAMP_MIN, EXP_REPULSIVE_MAX).exp();
     let dvr = -lambda1 * vr;
-    let va = -b_ij * big_b * (-lambda2 * r).clamp(-60.0, 30.0).exp();
+    let va = -b_ij * big_b * (-lambda2 * r).clamp(EXP_CLAMP_MIN, EXP_REPULSIVE_MAX).exp();
     let dva = -lambda2 * va;
 
     let inner = vr + va;
@@ -159,11 +218,15 @@ pub fn mie(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32) -> (f32, f32) {
     } else {
         (n, m)
     };
-    let r_safe = r.max(1e-4);
-    let c = (n / (n - m)) * (n / m).powf(m / (n - m));
-    let sr = sigma / r_safe;
-    let sr_n = sr.powf(n);
-    let sr_m = sr.powf(m);
+    let r_safe = r.max(R_SAFE_MIN);
+    let sr = (sigma / r_safe).clamp(MIE_RATIO_MIN, SIGMA_RATIO_MAX);
+    let c = (n / (n - m))
+        * ((m / (n - m)) * (n / m).ln())
+            .clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX)
+            .exp();
+    let log_sr = sr.ln();
+    let sr_n = (n * log_sr).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+    let sr_m = (m * log_sr).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
     let v = c * epsilon * (sr_n - sr_m);
     let f = c * epsilon * (n * sr_n - m * sr_m) / r_safe;
     (v, f)
@@ -174,7 +237,7 @@ pub fn mie(r: f32, sigma: f32, epsilon: f32, n: f32, m: f32) -> (f32, f32) {
 pub fn gaussian(r: f32, a: f32, sigma: f32, r0: f32) -> (f32, f32) {
     let s2 = (sigma * sigma).max(1e-8);
     let d = r - r0;
-    let e = (-0.5 * d * d / s2).clamp(-60.0, 0.0).exp();
+    let e = (-0.5 * d * d / s2).clamp(EXP_CLAMP_MIN, 0.0).exp();
     let v = a * e;
     let f = a * (d / s2) * e;
     (v, f)
@@ -193,20 +256,23 @@ pub fn stillinger_weber_two_body(
     p: f32,
     q: f32,
 ) -> (f32, f32) {
-    let sig = sigma.max(1e-4);
+    let sig = sigma.max(R_SAFE_MIN);
     let r_cut = a_cut * sig;
     if r >= r_cut {
         return (0.0, 0.0);
     }
     let denom = r - r_cut;
-    if denom >= -1e-3 {
+    if denom >= SW_DENOM_EPS {
         return (0.0, 0.0);
     }
-    let r_safe = r.max(1e-4);
-    let s = r_safe / sig;
-    let g = big_b * s.powf(-p) - s.powf(-q);
-    let dg = (-p * big_b * s.powf(-p - 1.0) + q * s.powf(-q - 1.0)) / sig;
-    let exp_term = (sig / denom).clamp(-60.0, 0.0).exp();
+    let r_safe = r.max(R_SAFE_MIN);
+    let s = (r_safe / sig).max(SW_S_MIN);
+    let log_s = s.ln();
+    let sp = (-p * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+    let sq = (-q * log_s).clamp(EXP_CLAMP_MIN, EXP_CLAMP_MAX).exp();
+    let g = big_b * sp - sq;
+    let dg = (-p * big_b * (sp / s) + q * (sq / s)) / sig;
+    let exp_term = (sig / denom).clamp(EXP_CLAMP_MIN, 0.0).exp();
     let dexp = exp_term * (-sig / (denom * denom));
 
     let pref = epsilon * big_a;
@@ -393,7 +459,7 @@ pub fn eval_pairwise_entry(
             entry.buckingham[0],
             entry.buckingham[1],
             entry.buckingham[2],
-            entry.sw_angle[2],
+            entry.buckingham[3],
         );
         total_v += v;
         total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
@@ -420,12 +486,7 @@ pub fn eval_pairwise_entry(
         total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
     }
     if flags & PAIR_GAUSSIAN != 0 {
-        let (v, f) = gaussian(
-            r,
-            entry.harm_gauss[2],
-            entry.harm_gauss[3],
-            entry.buckingham[3],
-        );
+        let (v, f) = gaussian(r, entry.gaussian[0], entry.gaussian[1], entry.gaussian[2]);
         total_v += v;
         total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
     }
