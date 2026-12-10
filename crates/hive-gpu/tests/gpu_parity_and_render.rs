@@ -2026,3 +2026,118 @@ interactions:
         0
     );
 }
+
+#[test]
+fn batched_multi_chunk_step_matches_single_step_across_thermostats() {
+    use std::time::Instant;
+
+    let base_yaml = r#"
+simulation:
+  count: 128
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  targetVelocity: 2.0
+  targetVelocityStrength: 2.0
+  langevinGamma: 1.5
+  initTemperature: 0.8
+  size: { width: 48, height: 48, depth: 48 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 1.0 }
+"#;
+
+    let passes = hive_gpu::compute::BATCH_UNIFORM_SLOTS as u32 + 12;
+    assert!(passes > hive_gpu::compute::BATCH_UNIFORM_SLOTS as u32);
+
+    let modes = [
+        ("NVE", ThermostatMode::None),
+        ("Berendsen", ThermostatMode::Berendsen),
+        ("NoseHoover", ThermostatMode::NoseHoover),
+        ("Langevin", ThermostatMode::Langevin),
+    ];
+
+    for (label, thermostat) in modes {
+        let mut cfg = parse_yaml_config(base_yaml).expect("valid yaml");
+        cfg.simulation.thermostat = thermostat;
+
+        let mut batched = GpuSimulation::new_headless(&cfg, 9001).expect("GPU headless init");
+        let mut single = GpuSimulation::new_headless(&cfg, 9001).expect("GPU headless init");
+
+        // Zero-step call must preserve fresh initial stats_out
+        let init_stats = batched.readback_stats().expect("GPU stats readback");
+        batched.step(0);
+        let after_zero_stats = batched.readback_stats().expect("GPU stats readback");
+        assert_eq!(init_stats.sum_v2, after_zero_stats.sum_v2);
+        assert_eq!(init_stats.sum_ke, after_zero_stats.sum_ke);
+        assert_eq!(init_stats.sum_pe, after_zero_stats.sum_pe);
+        assert_eq!(init_stats.sum_virial, after_zero_stats.sum_virial);
+
+        let t0 = Instant::now();
+        batched.step(passes);
+        let batched_stats = batched.readback_stats().expect("GPU stats readback");
+        let batched_elapsed = t0.elapsed();
+
+        for _ in 0..passes {
+            single.step(1);
+        }
+        let single_stats = single.readback_stats().expect("GPU stats readback");
+
+        eprintln!(
+            "[{label}] batched step({passes}) + readback_stats: {:.2} ms",
+            batched_elapsed.as_secs_f64() * 1e3
+        );
+
+        let batched_snap = batched.readback_snapshot().expect("GPU snapshot readback");
+        let single_snap = single.readback_snapshot().expect("GPU snapshot readback");
+        assert_eq!(batched_snap.len(), single_snap.len());
+
+        let stat_checks = [
+            ("sum_v2", batched_stats.sum_v2, single_stats.sum_v2),
+            ("sum_ke", batched_stats.sum_ke, single_stats.sum_ke),
+            ("sum_pe", batched_stats.sum_pe, single_stats.sum_pe),
+            (
+                "sum_virial",
+                batched_stats.sum_virial,
+                single_stats.sum_virial,
+            ),
+        ];
+        for (name, b_val, s_val) in stat_checks {
+            let tol = 1e-4 * s_val.abs().max(1.0) + 1e-5;
+            assert!(
+                (b_val - s_val).abs() <= tol,
+                "[{label}] {name} mismatch after {passes} steps: batched={b_val} single={s_val}"
+            );
+        }
+
+        for i in 0..batched_snap.len() {
+            assert_eq!(batched_snap.orig_ids[i], single_snap.orig_ids[i]);
+            let delta =
+                single_snap.min_image_delta(single_snap.positions[i], batched_snap.positions[i]);
+            let pos_err = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+            assert!(
+                pos_err < 1e-3,
+                "[{label}] position mismatch at orig_id {}: err={pos_err}",
+                batched_snap.orig_ids[i]
+            );
+            for d in 0..3 {
+                let vel_err = (batched_snap.velocities[i][d] - single_snap.velocities[i][d]).abs();
+                let vel_tol = 1e-3 * single_snap.velocities[i][d].abs().max(1.0);
+                assert!(
+                    vel_err < vel_tol,
+                    "[{label}] velocity mismatch at orig_id {} axis {d}: batched={} single={}",
+                    batched_snap.orig_ids[i],
+                    batched_snap.velocities[i][d],
+                    single_snap.velocities[i][d]
+                );
+            }
+        }
+    }
+}
