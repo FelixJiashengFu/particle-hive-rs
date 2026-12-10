@@ -63,6 +63,11 @@ impl ThermoHistory {
         self.points.clear();
     }
 
+    /// Removes all thermodynamic samples strictly after `max_step` (used when branching from a historical frame).
+    pub fn truncate_after_step(&mut self, max_step: u64) {
+        self.points.retain(|p| p.step <= max_step);
+    }
+
     pub fn points(&self) -> &[ThermoPoint] {
         &self.points
     }

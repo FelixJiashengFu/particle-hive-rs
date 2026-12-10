@@ -209,7 +209,8 @@ impl PanelController {
         let has_selection = state.tool.selected_orig_id.is_some();
         action = action.or(dock::show_camera_pill(ctx, state, layout, has_selection));
         let telemetry = analytics.telemetry(state, counters.0, counters.1, counters.2);
-        let status_rect = dock::show_status_bar(ctx, state, layout, telemetry);
+        let (status_action, status_rect) = dock::show_status_bar(ctx, state, layout, telemetry);
+        action = action.or(status_action);
 
         let anchor = if layout.rail == panels::RailSide::Right {
             Pos2::new(layout.free.left(), layout.free.top() + 48.0)

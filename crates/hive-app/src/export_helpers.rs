@@ -5,10 +5,10 @@ use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_thermo, diffusion_fit_with_origin, number_density, rdf_shells,
     structure_factor, thermo_summary, write_clusters_csv, write_density_profile_csv,
-    write_extended_xyz, write_msd_csv, write_order_history_csv, write_rdf_csv,
-    write_structure_factor_csv, write_summary_json, write_thermo_csv, write_velocity_csv,
-    ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult, SeriesStats, StructureFactor,
-    ThermoHistory, VelocityHistogram,
+    write_extended_xyz, write_extended_xyz_trajectory, write_msd_csv, write_order_history_csv,
+    write_rdf_csv, write_structure_factor_csv, write_summary_json, write_thermo_csv,
+    write_velocity_csv, ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult,
+    SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
 };
 use hive_analytics::{
     AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
@@ -364,6 +364,15 @@ pub fn save_xyz(
     append: bool,
 ) -> Result<()> {
     write_extended_xyz(path, snapshot, config, order, clusters, append)
+}
+
+/// Writes every buffered history frame as one multi-frame Extended XYZ trajectory.
+pub fn save_trajectory_xyz(
+    path: &Path,
+    snapshots: &[ParticleSnapshot],
+    config: &SimulationConfig,
+) -> Result<()> {
+    write_extended_xyz_trajectory(path, snapshots, config)
 }
 
 pub fn save_thermo_csv(

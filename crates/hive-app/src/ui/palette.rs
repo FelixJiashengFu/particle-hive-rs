@@ -162,13 +162,37 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         shortcut_mode.format_hint("Space"),
         play.1,
     ));
-    let e = both("单步推进", "Step one pass");
+    let e = both("单步推进 / 前进一帧", "Step forward");
     out.push(entry(
         StudioAction::StepOnce,
         e.0,
         group_action,
         shortcut_mode.format_hint("."),
         e.1,
+    ));
+    let e = both("后退一帧", "Step back one frame");
+    out.push(entry(
+        StudioAction::StepBack,
+        e.0,
+        group_action,
+        // Alt+`,` stays "adjust split" in RequireAlt mode, so step-back has no key there.
+        if shortcut_mode == SingleKeyShortcutMode::Enabled {
+            ",".to_string()
+        } else {
+            String::new()
+        },
+        e.1 + " rewind timeline",
+    ));
+    let e = both(
+        "从当前历史帧恢复实时模拟",
+        "Resume live simulation from here",
+    );
+    out.push(entry(
+        StudioAction::ReturnToLive,
+        e.0,
+        group_action,
+        String::new(),
+        e.1 + " branch live replay",
     ));
     let e = both("重置模拟", "Reset simulation");
     out.push(entry(
@@ -570,9 +594,15 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     for (action, zh, en, keys) in [
         (
             StudioAction::OpenYaml,
-            "打开 YAML 配置",
-            "Open YAML configuration",
+            "打开 YAML 配置 / 轨迹",
+            "Open YAML configuration or trajectory",
             "Ctrl O",
+        ),
+        (
+            StudioAction::OpenTrajectory,
+            "打开 Extended XYZ 轨迹",
+            "Open Extended XYZ trajectory",
+            "",
         ),
         (
             StudioAction::SaveYaml,
@@ -589,8 +619,14 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
         ),
         (
             StudioAction::ExportXyz,
-            "导出 Extended XYZ",
-            "Export Extended XYZ",
+            "导出当前帧 Extended XYZ",
+            "Export Extended XYZ (current frame)",
+            "",
+        ),
+        (
+            StudioAction::ExportTrajectoryXyz,
+            "导出完整轨迹 Extended XYZ",
+            "Export Trajectory Extended XYZ",
             "",
         ),
         (
@@ -896,7 +932,20 @@ pub fn help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'st
     };
     let candidates: Vec<(String, &'static str, &'static str)> = vec![
         (mode.format_hint("Space"), "运行 / 暂停", "Play / pause"),
-        (mode.format_hint("."), "单步推进", "Step one pass"),
+        (
+            mode.format_hint("."),
+            "单步推进 / 前进一帧",
+            "Step forward / one pass",
+        ),
+        (
+            if mode == SingleKeyShortcutMode::Enabled {
+                ",".to_string()
+            } else {
+                String::new()
+            },
+            "后退一帧（历史回放）",
+            "Step back one frame",
+        ),
         (mode.format_hint("R"), "重置模拟", "Reset simulation"),
         (
             mode.format_pair_hint("1", "8", " – "),
@@ -953,7 +1002,11 @@ pub fn help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'st
             "浅色 / 深色面板",
             "Light / dark panels",
         ),
-        ("Ctrl/⌘ O".to_string(), "打开 YAML", "Open YAML"),
+        (
+            "Ctrl/⌘ O".to_string(),
+            "打开 YAML / XYZ 轨迹",
+            "Open YAML / XYZ trajectory",
+        ),
         ("Ctrl/⌘ S".to_string(), "保存 YAML", "Save YAML"),
         (
             "Ctrl/⌘ ⇧ S".to_string(),
@@ -970,7 +1023,11 @@ pub fn help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'st
             "缩放（画刷：半径）",
             "Zoom (brush: radius)",
         ),
-        ("Drop .yml".to_string(), "拖入即加载", "Load a dropped YAML"),
+        (
+            "Drop .yml/.xyz".to_string(),
+            "拖入加载配置或轨迹",
+            "Load dropped YAML or XYZ",
+        ),
         (
             "Grip".to_string(),
             "拖动面板把手：停靠任意边缘 / 浮动",

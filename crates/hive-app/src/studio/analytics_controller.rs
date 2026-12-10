@@ -14,10 +14,11 @@ use crate::analytics_worker::{
 
 use crate::app_state::{RightTab, StudioState};
 use crate::cli::ColorModeChoice;
+use crate::history::{PlaybackMode, SnapshotHistory};
 use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
-use crate::ui::dock::Telemetry;
+use crate::ui::dock::{Telemetry, TimelineInfo};
 use crate::ui::visuals_tab::LegendRange;
 
 /// The NVE energy-drift readout measures from the first sample at or after this step.
@@ -68,12 +69,20 @@ pub struct AnalyticsController {
     pub last_stats: GpuStatsOut,
     last_analytics_poll: Instant,
     last_inspect_poll: Instant,
+    /// Bounded ring buffer of captured frames (live rewind) or a loaded trajectory.
+    pub history: SnapshotHistory,
+    /// When the replay last advanced a frame (replay plays at ~30 frames per second).
+    pub last_replay_tick: Instant,
+    /// Temperature of the frame on screen while replaying; the thermo series is not touched.
+    pub replay_temperature: Option<f32>,
 }
 
 impl AnalyticsController {
     pub fn new(state: &StudioState, snap: ParticleSnapshot, stats: GpuStatsOut) -> Self {
         let mut cache = AnalyticsCache::new();
         populate_initial_analytics(&mut cache, state, &snap, stats);
+        let mut history = SnapshotHistory::default();
+        history.push(snap.clone());
         Self {
             cache,
             worker: AnalyticsWorker::new(),
@@ -85,6 +94,9 @@ impl AnalyticsController {
             last_stats: stats,
             last_analytics_poll: Instant::now(),
             last_inspect_poll: Instant::now(),
+            history,
+            last_replay_tick: Instant::now(),
+            replay_temperature: None,
         }
     }
 
@@ -112,7 +124,24 @@ impl AnalyticsController {
         self.last_stats = stats;
         self.worker
             .reset_for_generation(generation, Arc::clone(&snap));
+        // A fresh run starts a fresh timeline.
+        self.history.clear();
+        self.history.push((*snap).clone());
+        self.replay_temperature = None;
         self.set_cached_snapshot(snap);
+    }
+
+    /// Live frames feed the rewind buffer at its capture stride; frames shown while replaying
+    /// never do (they are already in the buffer).
+    fn capture_for_history(&mut self, state: &StudioState, snap: &ParticleSnapshot) {
+        if Self::is_live(state) && self.history.should_capture(snap.step) {
+            self.history.push(snap.clone());
+        }
+    }
+
+    /// Whether the viewport is showing the live run (not a buffered or loaded frame).
+    pub fn is_live(state: &StudioState) -> bool {
+        state.sim.playback_mode == PlaybackMode::Live
     }
 
     /// Replaces the cached snapshot and invalidates everything derived from it.
@@ -277,6 +306,7 @@ impl AnalyticsController {
                 continue;
             }
             if let Some(snap) = res.snapshot {
+                self.capture_for_history(state, &snap);
                 self.set_cached_snapshot(snap);
             }
             if let Some((point, step, n_particles)) = res.thermo {
@@ -508,14 +538,23 @@ impl AnalyticsController {
         cur_count: usize,
     ) {
         let elapsed_inspect = self.last_inspect_poll.elapsed();
-        let readback_plan = periodic_readback_plan(
-            state.sim.paused,
-            state.timing.frame_count,
-            state.tool.selected_orig_id.is_some(),
-            elapsed_inspect,
-            self.last_analytics_poll.elapsed(),
-            cur_count,
-        );
+        // While replaying, the GPU holds a recorded frame: reading it back would feed old
+        // data into the live thermo and MSD series, so only worker/readback draining goes on.
+        let readback_plan = if Self::is_live(state) {
+            periodic_readback_plan(
+                state.sim.paused,
+                state.timing.frame_count,
+                state.tool.selected_orig_id.is_some(),
+                elapsed_inspect,
+                self.last_analytics_poll.elapsed(),
+                cur_count,
+            )
+        } else {
+            PeriodicReadbackPlan {
+                snapshot: false,
+                stats: false,
+            }
+        };
         let need_periodic_analytics = readback_plan.stats;
         let need_inspect_live = readback_plan.snapshot
             && (!need_periodic_analytics
@@ -543,6 +582,7 @@ impl AnalyticsController {
     }
 
     pub fn telemetry(&self, state: &StudioState, step: u64, time: f64, count: usize) -> Telemetry {
+        let live = Self::is_live(state);
         let nve = state.sim.effective_config.simulation.integrator
             == IntegratorMode::VelocityVerlet
             && state.sim.effective_config.simulation.thermostat == ThermostatMode::None
@@ -551,8 +591,23 @@ impl AnalyticsController {
             step,
             time,
             count,
-            temperature: self.cache.thermo_history.latest().map(|p| p.temperature),
-            energy_drift: if nve { self.cache.energy_drift() } else { None },
+            temperature: if live {
+                self.cache.thermo_history.latest().map(|p| p.temperature)
+            } else {
+                self.replay_temperature
+            },
+            energy_drift: if nve && live {
+                self.cache.energy_drift()
+            } else {
+                None
+            },
+            timeline: TimelineInfo {
+                mode: state.sim.playback_mode,
+                frame_index: self.history.cursor(),
+                frame_count: self.history.len(),
+                bytes_used: self.history.bytes_used(),
+                max_bytes: self.history.max_bytes(),
+            },
         }
     }
 }
@@ -684,6 +739,95 @@ mod tests {
         assert!(
             t.order && t.clusters,
             "paused picking refreshes order and clusters"
+        );
+    }
+
+    #[test]
+    fn live_frames_are_captured_at_the_stride_and_replayed_frames_never_are() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let cfg = state.sim.effective_config.clone();
+        let first = MockSimBackend::snapshot_for_config(&cfg, 12, 0);
+        let mut ctrl = AnalyticsController::new(&state, first, GpuStatsOut::default());
+        let stride = ctrl.history.stride();
+        assert_eq!(ctrl.history.len(), 1, "the initial frame is buffered");
+
+        ctrl.capture_for_history(
+            &state,
+            &MockSimBackend::snapshot_for_config(&cfg, 12, stride - 1),
+        );
+        assert_eq!(ctrl.history.len(), 1, "inside the stride: skipped");
+
+        ctrl.capture_for_history(
+            &state,
+            &MockSimBackend::snapshot_for_config(&cfg, 12, stride),
+        );
+        assert_eq!(ctrl.history.len(), 2);
+        assert_eq!(ctrl.history.last_step(), Some(stride));
+
+        state.sim.playback_mode = PlaybackMode::Replay;
+        ctrl.capture_for_history(
+            &state,
+            &MockSimBackend::snapshot_for_config(&cfg, 12, stride * 5),
+        );
+        assert_eq!(ctrl.history.len(), 2, "replayed frames are not re-captured");
+    }
+
+    #[test]
+    fn restart_analytics_starts_a_fresh_timeline() {
+        let preset = &builtin_presets()[0];
+        let state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let cfg = state.sim.effective_config.clone();
+        let mut ctrl = AnalyticsController::new(
+            &state,
+            MockSimBackend::snapshot_for_config(&cfg, 12, 0),
+            GpuStatsOut::default(),
+        );
+        ctrl.history
+            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+        ctrl.replay_temperature = Some(1.0);
+        assert_eq!(ctrl.history.len(), 2);
+
+        ctrl.restart_analytics(
+            &state,
+            Arc::new(MockSimBackend::snapshot_for_config(&cfg, 12, 0)),
+            GpuStatsOut::default(),
+            2,
+        );
+
+        assert_eq!(ctrl.history.len(), 1);
+        assert_eq!(ctrl.history.cursor(), 0);
+        assert!(ctrl.replay_temperature.is_none());
+    }
+
+    #[test]
+    fn telemetry_reports_the_timeline_and_replay_temperature() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let cfg = state.sim.effective_config.clone();
+        let mut ctrl = AnalyticsController::new(
+            &state,
+            MockSimBackend::snapshot_for_config(&cfg, 12, 0),
+            GpuStatsOut::default(),
+        );
+        ctrl.history
+            .push(MockSimBackend::snapshot_for_config(&cfg, 12, 50));
+        let live = ctrl.telemetry(&state, 50, 0.1, 12);
+        assert_eq!(live.timeline.mode, PlaybackMode::Live);
+        assert_eq!(live.timeline.frame_count, 2);
+        assert_eq!(live.timeline.frame_index, 1);
+        assert!(live.timeline.bytes_used > 0);
+
+        state.sim.playback_mode = PlaybackMode::Replay;
+        ctrl.replay_temperature = Some(0.75);
+        let replay = ctrl.telemetry(&state, 50, 0.1, 12);
+        assert_eq!(replay.timeline.mode, PlaybackMode::Replay);
+        assert_eq!(replay.temperature, Some(0.75));
+        assert!(
+            replay.energy_drift.is_none(),
+            "no drift readout on a recorded frame"
         );
     }
 

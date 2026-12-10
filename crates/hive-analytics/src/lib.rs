@@ -13,12 +13,14 @@ pub mod velocity;
 pub use bonds::{detect_bonds, BondSegment};
 pub use clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 pub use export::{
-    write_clusters_csv, write_clusters_csv_with_header, write_density_profile_csv,
-    write_density_profile_csv_with_header, write_extended_xyz, write_msd_csv,
-    write_msd_csv_with_header, write_order_history_csv, write_order_history_csv_with_header,
-    write_rdf_csv, write_rdf_csv_with_header, write_structure_factor_csv,
-    write_structure_factor_csv_with_header, write_summary_json, write_thermo_csv,
-    write_thermo_csv_with_header, write_velocity_csv, write_velocity_histogram_csv_with_header,
+    read_extended_xyz, read_extended_xyz_from_reader, write_clusters_csv,
+    write_clusters_csv_with_header, write_density_profile_csv,
+    write_density_profile_csv_with_header, write_extended_xyz, write_extended_xyz_trajectory,
+    write_msd_csv, write_msd_csv_with_header, write_order_history_csv,
+    write_order_history_csv_with_header, write_rdf_csv, write_rdf_csv_with_header,
+    write_structure_factor_csv, write_structure_factor_csv_with_header, write_summary_json,
+    write_thermo_csv, write_thermo_csv_with_header, write_velocity_csv,
+    write_velocity_histogram_csv_with_header,
 };
 pub use msd::{MsdPoint, MsdTracker};
 pub use order::{

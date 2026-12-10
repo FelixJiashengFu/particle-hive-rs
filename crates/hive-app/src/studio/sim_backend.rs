@@ -129,6 +129,13 @@ pub trait SimulationBackend {
         pos: [f32; 3],
         vel: [f32; 3],
     ) -> Result<u32, SimLockError>;
+    /// Writes a recorded frame back onto the GPU (history scrub, trajectory replay, resuming
+    /// the live run from a past frame). Bumps the buffer generation, so in-flight readbacks
+    /// and worker results from before the upload are discarded.
+    fn upload_snapshot(
+        &self,
+        snapshot: &ParticleSnapshot,
+    ) -> Result<anyhow::Result<()>, SimLockError>;
     fn upload_clusters(&self, cluster_by_orig_id: &[i32]) -> Result<(), SimLockError>;
     fn upload_order_params(&self, order_by_orig_id: &[f32]) -> Result<(), SimLockError>;
     fn readback_snapshot(&self) -> Result<ParticleSnapshot, SimLockError>;
@@ -220,6 +227,13 @@ impl SimulationBackend for GpuSimHandle {
         })
     }
 
+    fn upload_snapshot(
+        &self,
+        snapshot: &ParticleSnapshot,
+    ) -> Result<anyhow::Result<()>, SimLockError> {
+        self.with_sim("upload_snapshot", |sim| sim.upload_snapshot(snapshot))
+    }
+
     fn upload_clusters(&self, cluster_by_orig_id: &[i32]) -> Result<(), SimLockError> {
         self.with_sim("upload_clusters", |sim| {
             sim.upload_clusters(cluster_by_orig_id)
@@ -293,6 +307,7 @@ pub mod mock {
         pub reloads: usize,
         pub order_uploads: usize,
         pub cluster_uploads: usize,
+        pub snapshot_uploads: usize,
         pub spawns: usize,
         pub poison_reports: usize,
     }
@@ -387,6 +402,10 @@ pub mod mock {
                 local_counts,
                 cluster_ids: None,
             }
+        }
+
+        pub fn log_snapshot_uploads(&self) -> usize {
+            self.inner.lock().unwrap().log.snapshot_uploads
         }
 
         pub fn readback_requests(&self) -> (usize, Vec<u32>) {
@@ -510,6 +529,24 @@ pub mod mock {
             }
             g.log.spawns += 1;
             Ok(g.snapshot.len() as u32)
+        }
+
+        fn upload_snapshot(
+            &self,
+            snapshot: &ParticleSnapshot,
+        ) -> Result<anyhow::Result<()>, SimLockError> {
+            let mut g = self.inner.lock().unwrap();
+            if g.poisoned {
+                return Err(SimLockError {
+                    context: "upload_snapshot",
+                });
+            }
+            g.step = snapshot.step;
+            g.sim_time = snapshot.sim_time;
+            g.snapshot = snapshot.clone();
+            g.buffer_generation += 1;
+            g.log.snapshot_uploads += 1;
+            Ok(Ok(()))
         }
 
         fn upload_clusters(&self, _cluster_by_orig_id: &[i32]) -> Result<(), SimLockError> {

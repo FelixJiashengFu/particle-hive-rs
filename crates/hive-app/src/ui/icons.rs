@@ -21,6 +21,7 @@ pub enum Icon {
     Play,
     Pause,
     Step,
+    StepBack,
     Reset,
     Record,
     Stop,
@@ -199,6 +200,17 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             let bar =
                 Rect::from_center_size(c + Vec2::new(r * 0.62, 0.0), Vec2::new(r * 0.3, r * 1.4));
             p.rect_filled(bar, 1.5, color);
+        }
+        Icon::StepBack => {
+            let bar =
+                Rect::from_center_size(c + Vec2::new(-r * 0.62, 0.0), Vec2::new(r * 0.3, r * 1.4));
+            p.rect_filled(bar, 1.5, color);
+            let pts = vec![
+                c + Vec2::new(r * 0.75, -r * 0.7),
+                c + Vec2::new(-r * 0.35, 0.0),
+                c + Vec2::new(r * 0.75, r * 0.7),
+            ];
+            p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         Icon::Reset | Icon::AutoRotate => {
             let a0 = -PI * 0.85;

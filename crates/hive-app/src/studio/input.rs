@@ -10,10 +10,12 @@ use crate::actions::{CameraAction, StudioAction};
 use crate::analytics_worker::TargetedFlags;
 use crate::app_state::{InteractiveTool, RightTab, SingleKeyShortcutMode, StudioState};
 use crate::config_io::read_yaml_file_bounded;
+use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::io_worker::{DialogKind, IoWorker};
 use crate::studio::panel_controller::{PanelController, PanelEvents};
+use crate::studio::replay;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
 use crate::ui::dock::StudioLayout;
@@ -155,6 +157,8 @@ fn restart_after_reload(
     snap: ParticleSnapshot,
     stats: GpuStatsOut,
 ) {
+    // A fresh run is live; `restart_analytics` starts its timeline over.
+    state.sim.playback_mode = PlaybackMode::Live;
     let generation = match sim.buffer_generation() {
         Ok(g) => g,
         Err(err) => {
@@ -244,8 +248,14 @@ pub fn step_once(
     sim: &dyn SimulationBackend,
     analytics: &mut AnalyticsController,
 ) {
+    // Replaying: "step" moves one buffered frame forward instead of advancing the GPU run.
+    if state.sim.playback_mode == PlaybackMode::Replay {
+        replay::step_forward(state, sim, analytics);
+        return;
+    }
     match sim.step_once_with_snapshot(state.tool.selected_orig_id.is_some()) {
         Ok((stats, snap)) => {
+            analytics.history.push(snap.clone());
             analytics.last_stats = stats;
             analytics.cache.push_thermo(compute_thermo(
                 &snap,
@@ -345,37 +355,43 @@ pub fn process_global_inputs(
             .collect()
     });
     if let Some(path) = dropped.into_iter().find(|p| {
-        p.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
+        replay::is_trajectory_path(p)
+            || p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("yml") || e.eq_ignore_ascii_case("yaml"))
     }) {
-        match read_yaml_file_bounded(&path) {
-            Ok(text) => {
-                if reload_simulation_from_yaml(
-                    state,
-                    sim,
-                    camera,
-                    analytics,
-                    layout,
-                    &text,
-                    None,
-                    Some(path.clone()),
-                    true,
-                ) {
-                    state.notify(
-                        format!(
-                            "{}: {}",
-                            lang.tr("已拖入加载", "Loaded dropped"),
-                            path.display()
-                        ),
-                        ToastKind::Success,
-                    );
+        if replay::is_trajectory_path(&path) {
+            // Reports its own success / failure toast.
+            replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+        } else {
+            match read_yaml_file_bounded(&path) {
+                Ok(text) => {
+                    if reload_simulation_from_yaml(
+                        state,
+                        sim,
+                        camera,
+                        analytics,
+                        layout,
+                        &text,
+                        None,
+                        Some(path.clone()),
+                        true,
+                    ) {
+                        state.notify(
+                            format!(
+                                "{}: {}",
+                                lang.tr("已拖入加载", "Loaded dropped"),
+                                path.display()
+                            ),
+                            ToastKind::Success,
+                        );
+                    }
                 }
+                Err(e) => state.set_status(
+                    format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
+                    true,
+                ),
             }
-            Err(e) => state.set_status(
-                format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
-                true,
-            ),
         }
     }
 
@@ -552,6 +568,9 @@ fn match_single_key_shortcut(
         StudioAction::ResetSim
     } else if matches_key(Key::Period) {
         StudioAction::StepOnce
+    } else if mode == SingleKeyShortcutMode::Enabled && matches_key(Key::Comma) {
+        // Alt+`,` stays "adjust split" in RequireAlt mode, so step-back is Enabled-only.
+        StudioAction::StepBack
     } else if matches_key(Key::F) {
         StudioAction::Camera(CameraAction::Fit)
     } else if matches_key(Key::O) {
@@ -596,8 +615,11 @@ pub fn apply_action(
     let layout = panels.layout;
     match action {
         StudioAction::None => {}
-        StudioAction::TogglePlay => state.sim.paused = !state.sim.paused,
+        StudioAction::TogglePlay => replay::toggle_play(state, sim, analytics),
         StudioAction::StepOnce => step_once(state, sim, analytics),
+        StudioAction::StepBack => replay::step_back(state, sim, analytics),
+        StudioAction::SeekFrame(idx) => replay::seek_to_frame(state, sim, analytics, idx),
+        StudioAction::ReturnToLive => replay::return_to_live(state, sim, analytics),
         StudioAction::CycleParticle(delta) => cycle_particle(state, sim, analytics, delta),
         StudioAction::ResetSim => reset_simulation(state, sim, analytics),
         StudioAction::PassesChanged => sync_overrides_to_gpu(state, sim),
@@ -606,6 +628,9 @@ pub fn apply_action(
         }
         StudioAction::OpenYaml => {
             io.open_dialog(DialogKind::OpenYaml, ctx);
+        }
+        StudioAction::OpenTrajectory => {
+            io.open_dialog(DialogKind::OpenTrajectory, ctx);
         }
         StudioAction::SaveYaml => {
             io.open_dialog(DialogKind::SaveYaml, ctx);
@@ -627,6 +652,9 @@ pub fn apply_action(
         }
         StudioAction::ExportBundle => {
             io.open_dialog(DialogKind::ExportBundle, ctx);
+        }
+        StudioAction::ExportTrajectoryXyz => {
+            io.open_dialog(DialogKind::ExportTrajectoryXyz, ctx);
         }
         StudioAction::Camera(cam) => camera.handle_camera_action(state, layout.as_ref(), cam),
         StudioAction::ToggleLanguage => {
@@ -1105,6 +1133,7 @@ mod tests {
             StudioAction::None => "None",
             StudioAction::TogglePlay => "TogglePlay",
             StudioAction::StepOnce => "StepOnce",
+            StudioAction::StepBack => "StepBack",
             StudioAction::ResetSim => "ResetSim",
             StudioAction::SetTool(InteractiveTool::Orbit) => "Tool1",
             StudioAction::SetTool(InteractiveTool::Inspect) => "Tool2",
@@ -1127,6 +1156,46 @@ mod tests {
             StudioAction::SaveStudioScreenshot => "SaveStudioScreenshot",
             _ => "Other",
         }
+    }
+
+    #[test]
+    fn comma_steps_back_only_in_enabled_mode_and_leaves_alt_comma_to_the_split_adjust() {
+        let comma = |mods| key_raw_input(Key::Comma, mods);
+        assert_eq!(
+            action_discriminant(run_single_key(
+                comma(Modifiers::NONE),
+                SingleKeyShortcutMode::Enabled,
+                false
+            )),
+            "StepBack"
+        );
+        for extra in [Modifiers::CTRL, Modifiers::SHIFT] {
+            assert_eq!(
+                action_discriminant(run_single_key(
+                    comma(extra),
+                    SingleKeyShortcutMode::Enabled,
+                    false
+                )),
+                "None"
+            );
+        }
+        // RequireAlt: Alt+, is the existing "adjust split" shortcut; it must not be shadowed.
+        assert_eq!(
+            action_discriminant(run_single_key(
+                comma(Modifiers::ALT),
+                SingleKeyShortcutMode::RequireAlt,
+                false
+            )),
+            "None"
+        );
+        assert_eq!(
+            action_discriminant(run_single_key(
+                comma(Modifiers::NONE),
+                SingleKeyShortcutMode::Disabled,
+                false
+            )),
+            "None"
+        );
     }
 
     #[test]

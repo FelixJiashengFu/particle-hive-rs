@@ -10,12 +10,13 @@ use crate::config_io::read_yaml_file_bounded;
 use crate::export_helpers::{
     build_studio_export_bundle, save_clusters_csv, save_density_profile_csv, save_msd_csv,
     save_order_history_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv,
-    save_velocity_csv, save_xyz,
+    save_trajectory_xyz, save_velocity_csv, save_xyz,
 };
 use crate::png_worker::{EnqueueOutcome, PngEncodeJob, PngEncodeWorker, PNG_WORKER_QUEUE_BOUND};
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::camera_controller::CameraController;
 use crate::studio::input::reload_simulation_from_yaml;
+use crate::studio::replay;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::dock::StudioLayout;
 use crate::ui::theme::BG_OBSIDIAN;
@@ -30,10 +31,12 @@ type PendingShot = Arc<Mutex<Option<std::result::Result<PathBuf, String>>>>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DialogKind {
     OpenYaml,
+    OpenTrajectory,
     SaveYaml,
     SavePng,
     SaveStudioScreenshot,
     ExportXyz,
+    ExportTrajectoryXyz,
     ExportCsv,
     ExportJson,
     ExportBundle,
@@ -237,6 +240,13 @@ impl IoWorker {
         };
         let lang = state.chrome.lang;
         match kind {
+            DialogKind::OpenTrajectory => {
+                // Reports its own success / failure toast.
+                replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+            }
+            DialogKind::OpenYaml if replay::is_trajectory_path(&path) => {
+                replay::load_trajectory_from_path(state, sim, camera, analytics, layout, &path);
+            }
             DialogKind::OpenYaml => match read_yaml_file_bounded(&path) {
                 Ok(text) => {
                     if reload_simulation_from_yaml(
@@ -316,6 +326,31 @@ impl IoWorker {
                 },
                 Err(err) => sim.report_lock_error(state, &err),
             },
+            DialogKind::ExportTrajectoryXyz => {
+                let Some(frames) = replay::trajectory_frames_for_export(state, sim, analytics)
+                else {
+                    return;
+                };
+                match save_trajectory_xyz(&path, &frames, &state.sim.effective_config) {
+                    Ok(()) => state.notify(
+                        format!(
+                            "{}: {} ({} {})",
+                            lang.tr("已导出轨迹", "Exported trajectory"),
+                            path.display(),
+                            frames.len(),
+                            lang.tr("帧", "frames")
+                        ),
+                        ToastKind::Success,
+                    ),
+                    Err(e) => state.set_status(
+                        format!(
+                            "{}: {e}",
+                            lang.tr("轨迹导出失败", "Trajectory export failed")
+                        ),
+                        true,
+                    ),
+                }
+            }
             DialogKind::ExportCsv => {
                 let species_names = state.sim.effective_config.species_names();
                 match save_thermo_csv(&path, &analytics.cache.thermo_history, &species_names) {
@@ -551,7 +586,17 @@ impl IoWorker {
 async fn run_async_dialog(kind: DialogKind) -> DialogOutcome {
     let picked = match kind {
         DialogKind::OpenYaml => rfd::AsyncFileDialog::new()
+            .add_filter(
+                "YAML Config / Extended XYZ",
+                &["yml", "yaml", "xyz", "extxyz"],
+            )
             .add_filter("YAML Config", &["yml", "yaml"])
+            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
+            .pick_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::OpenTrajectory => rfd::AsyncFileDialog::new()
+            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
             .pick_file()
             .await
             .map(|h| h.path().to_path_buf()),
@@ -576,6 +621,12 @@ async fn run_async_dialog(kind: DialogKind) -> DialogOutcome {
         DialogKind::ExportXyz => rfd::AsyncFileDialog::new()
             .add_filter("Extended XYZ", &["xyz"])
             .set_file_name("particles.xyz")
+            .save_file()
+            .await
+            .map(|h| h.path().to_path_buf()),
+        DialogKind::ExportTrajectoryXyz => rfd::AsyncFileDialog::new()
+            .add_filter("Extended XYZ Trajectory", &["xyz", "extxyz"])
+            .set_file_name("trajectory.xyz")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),

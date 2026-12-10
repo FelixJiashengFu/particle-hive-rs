@@ -139,6 +139,16 @@ impl AnalyticsCache {
         self.cached_thermo_summary = None;
     }
 
+    /// Drops thermodynamic samples after `max_step` (branching live from a historical frame)
+    /// and invalidates derived thermo caches. The NVE energy reference is kept: a branch
+    /// continues the same run.
+    pub fn truncate_thermo_after_step(&mut self, max_step: u64) {
+        self.thermo_history.truncate_after_step(max_step);
+        self.thermo_gen = self.thermo_gen.wrapping_add(1);
+        self.cached_robust_range = None;
+        self.cached_thermo_summary = None;
+    }
+
     /// Samples MSD from `snapshot` and invalidates the cached diffusion fit.
     pub fn sample_msd(&mut self, snapshot: &ParticleSnapshot) -> MsdPoint {
         let pt = self.msd_tracker.sample(snapshot);

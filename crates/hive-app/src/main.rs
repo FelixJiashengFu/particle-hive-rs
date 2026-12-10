@@ -6,6 +6,7 @@ mod config_io;
 mod experiment;
 mod export_helpers;
 mod headless;
+mod history;
 mod orchestration;
 mod png_worker;
 mod studio;

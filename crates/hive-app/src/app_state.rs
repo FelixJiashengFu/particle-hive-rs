@@ -9,6 +9,7 @@ use hive_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::cli::{ColorModeChoice, ColormapChoice};
+use crate::history::PlaybackMode;
 use crate::ui::glass::GlassPrefs;
 use crate::ui::i18n::UiLang;
 use crate::ui::panels::PanelPrefs;
@@ -371,6 +372,8 @@ impl Default for AnalyticsUiState {
 /// Simulation configuration, runtime overrides, and annealing controls.
 pub struct SimConfigState {
     pub paused: bool,
+    /// Whether the viewport shows the live GPU run or a buffered/loaded history frame.
+    pub playback_mode: PlaybackMode,
     pub active_preset_id: Option<String>,
     pub active_file_path: Option<PathBuf>,
     pub base_config: SimulationConfig,
@@ -453,6 +456,33 @@ impl StudioState {
         lang: UiLang,
     ) -> anyhow::Result<Self> {
         let cfg = parse_yaml_config(yaml)?;
+        Self::from_parsed_config(cfg, yaml.to_string(), preset_id, file_path, seed, lang)
+    }
+
+    /// Builds a studio state straight from a config (an opened Extended XYZ trajectory
+    /// rebuilds one from its frame header): paused and in replay mode, since there is no live
+    /// run yet. The YAML editor shows the config's serialised form.
+    pub fn from_config(
+        cfg: SimulationConfig,
+        file_path: Option<PathBuf>,
+        seed: u64,
+        lang: UiLang,
+    ) -> anyhow::Result<Self> {
+        let yaml_text = hive_core::serialize_yaml_config(&cfg).unwrap_or_default();
+        let mut state = Self::from_parsed_config(cfg, yaml_text, None, file_path, seed, lang)?;
+        state.sim.paused = true;
+        state.sim.playback_mode = PlaybackMode::Replay;
+        Ok(state)
+    }
+
+    fn from_parsed_config(
+        cfg: SimulationConfig,
+        yaml_text: String,
+        preset_id: Option<String>,
+        file_path: Option<PathBuf>,
+        seed: u64,
+        lang: UiLang,
+    ) -> anyhow::Result<Self> {
         if cfg.simulation.count > MAX_PARTICLE_COUNT {
             anyhow::bail!(
                 "`simulation.count` ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
@@ -525,6 +555,7 @@ impl StudioState {
         Ok(Self {
             sim: SimConfigState {
                 paused: false,
+                playback_mode: PlaybackMode::Live,
                 active_preset_id: preset_id,
                 active_file_path: file_path,
                 effective_config,
@@ -542,7 +573,7 @@ impl StudioState {
                 selected_orig_id: None,
             },
             yaml: YamlEditorState {
-                text: yaml.to_string(),
+                text: yaml_text,
                 dirty: false,
                 parse_error: None,
                 validation,
@@ -731,7 +762,13 @@ impl StudioState {
             };
             self.timing.sims_per_sec = passes_executed as f32 * self.timing.fps_smoothed;
 
-            if self.timing.fps_calibration && !self.sim.paused && self.timing.frame_count > 10 {
+            // Replaying a recorded frame costs no simulation passes, so FPS says nothing about
+            // the pass budget: calibrate only while the live run is advancing.
+            if self.timing.fps_calibration
+                && !self.sim.paused
+                && self.sim.playback_mode == PlaybackMode::Live
+                && self.timing.frame_count > 10
+            {
                 let current = self.sim.effective_config.simulation.passes_per_frame;
                 if self.timing.fps_smoothed < self.timing.target_fps * 0.85 && current > 1 {
                     let next = (current.saturating_sub(1))
@@ -916,6 +953,50 @@ mod tests {
             assert_eq!(state.sim.active_preset_id.as_deref(), Some(preset.id));
             assert!(state.yaml_can_apply());
         }
+    }
+
+    #[test]
+    fn from_config_starts_paused_in_replay_and_matches_from_yaml_defaults() {
+        let preset = &builtin_presets()[0];
+        let live = StudioState::from_yaml(preset.yaml, None, None, 5, UiLang::En).unwrap();
+        assert!(!live.sim.paused);
+        assert_eq!(live.sim.playback_mode, PlaybackMode::Live);
+
+        let cfg = live.sim.base_config.clone();
+        let path = PathBuf::from("traj.xyz");
+        let replay = StudioState::from_config(cfg, Some(path.clone()), 5, UiLang::En).unwrap();
+        assert!(replay.sim.paused);
+        assert_eq!(replay.sim.playback_mode, PlaybackMode::Replay);
+        assert_eq!(replay.sim.active_file_path, Some(path));
+        assert!(replay.sim.active_preset_id.is_none());
+        assert!(replay.yaml_can_apply());
+        // The analytics defaults come from the same code path as a YAML load.
+        assert_eq!(replay.analytics.rdf_bins, live.analytics.rdf_bins);
+        assert_eq!(replay.visuals.slab_max, live.visuals.slab_max);
+    }
+
+    #[test]
+    fn fps_calibration_leaves_the_pass_budget_alone_while_replaying() {
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(preset.yaml, None, None, 5, UiLang::En).unwrap();
+        state.timing.fps_calibration = true;
+        state.timing.target_fps = 1.0; // far below the real frame rate: would raise the passes
+        state.sim.playback_mode = PlaybackMode::Replay;
+        for _ in 0..40 {
+            state.timing.last_frame_time =
+                Some(std::time::Instant::now() - std::time::Duration::from_millis(5));
+            assert!(!state.record_frame_timing(0));
+        }
+        assert!(state.sim.overrides.sim.passes_per_frame.is_none());
+
+        state.sim.playback_mode = PlaybackMode::Live;
+        let mut changed = false;
+        for _ in 0..4 {
+            state.timing.last_frame_time =
+                Some(std::time::Instant::now() - std::time::Duration::from_millis(5));
+            changed |= state.record_frame_timing(4);
+        }
+        assert!(changed, "the live run still calibrates");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use hive_gpu::{GlassCompositor, GpuSimulation, SceneRenderer};
 use crate::app_state::{StudioState, UiPrefs};
 use crate::cli::{GuiArgs, UiDemo};
 use crate::config_io::LoadedConfig;
+use crate::history::PlaybackMode;
 use crate::studio::analytics_controller::AnalyticsController;
 use crate::studio::automation::{apply_startup_overrides, AutomationController};
 use crate::studio::camera_controller::{CameraController, FollowSources};
@@ -18,6 +19,7 @@ use crate::studio::input::{
 };
 use crate::studio::io_worker::IoWorker;
 use crate::studio::panel_controller::PanelController;
+use crate::studio::replay;
 use crate::studio::sim_backend::{GpuSimHandle, SimulationBackend};
 use crate::studio::viewport_controller::{StudioGpu, ViewportController};
 use crate::ui::glass;
@@ -196,19 +198,27 @@ impl StudioApp {
     fn step_simulation(&mut self, ctx: &egui::Context) -> (u64, f64, usize) {
         let mut passes_executed = 0u32;
         if !self.state.sim.paused {
-            if self.state.sim.annealing_enabled && self.state.sim.annealing_stages_dirty {
-                sync_overrides_to_gpu(&mut self.state, &self.sim);
-            }
-            let passes = self
-                .state
-                .sim
-                .effective_config
-                .simulation
-                .passes_per_frame
-                .clamp(1, MAX_PASSES_PER_FRAME);
-            match self.sim.step(passes) {
-                Ok(()) => passes_executed = passes,
-                Err(err) => self.sim.report_lock_error(&mut self.state, &err),
+            match self.state.sim.playback_mode {
+                PlaybackMode::Live => {
+                    if self.state.sim.annealing_enabled && self.state.sim.annealing_stages_dirty {
+                        sync_overrides_to_gpu(&mut self.state, &self.sim);
+                    }
+                    let passes = self
+                        .state
+                        .sim
+                        .effective_config
+                        .simulation
+                        .passes_per_frame
+                        .clamp(1, MAX_PASSES_PER_FRAME);
+                    match self.sim.step(passes) {
+                        Ok(()) => passes_executed = passes,
+                        Err(err) => self.sim.report_lock_error(&mut self.state, &err),
+                    }
+                }
+                // Replay walks the buffered frames; the GPU run is not advanced.
+                PlaybackMode::Replay => {
+                    replay::tick_replay(&mut self.state, &self.sim, &mut self.analytics)
+                }
             }
             ctx.request_repaint();
         }
