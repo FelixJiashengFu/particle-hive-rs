@@ -1,0 +1,28 @@
+name: "Argon analogue | cool and reheat a Lennard-Jones film"
+description: "A dilute two-dimensional monatomic Lennard-Jones film in reduced units."
+simulation:
+  count: 1024
+  threeDimensions: false
+  size: { width: 64, height: 64, depth: 64 }
+  minGridSize: 4.5
+  boundary: periodic
+  dT: 0.004
+  initTemperature: 2.0
+  integrator: velocityVerlet
+  thermostat: berendsen
+  targetVelocity: 4.0
+  targetVelocityStrength: 5.0
+  maxForce: 1000.0
+  maxVelocity: 12.0
+  passesPerFrame: 20
+particles:
+  Ar: { color: "B5F6ED", radius: 0.51, mass: 1, distribution: 1 }
+interactions:
+  lennardJones:
+    Ar-Ar: { sigma: 1.0, epsilon: 1.0 }
+annealing:
+  - { name: "Hot hold", duration_steps: 1200, start_target_v2: 4.0, end_target_v2: 4.0, strength: 5.0 }
+  - { name: "Cooling ramp", duration_steps: 1800, start_target_v2: 4.0, end_target_v2: 0.16, strength: 6.0 }
+  - { name: "Cold hold", duration_steps: 6500, start_target_v2: 0.16, end_target_v2: 0.16, strength: 6.0 }
+  - { name: "Reheating ramp", duration_steps: 2100, start_target_v2: 0.16, end_target_v2: 4.0, strength: 6.0 }
+  - { name: "Hot hold after reheating", duration_steps: 1500, start_target_v2: 4.0, end_target_v2: 4.0, strength: 5.0 }

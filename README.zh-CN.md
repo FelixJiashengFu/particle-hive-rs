@@ -1,8 +1,43 @@
-<p align="center"><img src="docs/assets/icon.png" width="128" height="128" alt="particle-hive-rs 应用图标"></p>
-
 # particle-hive-rs
 
 [English](README.md) · **简体中文** · [下载 v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+
+## 粒子怎样成序，又怎样散开？
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/phase-gallery/images/cover-zh-mobile.webp">
+  <img src="docs/phase-gallery/images/cover-zh.webp" alt="Particle HIVE 图库封面，包含星空下的离子薄膜与二元胶体、落日背景中的硅网络与类氩薄膜">
+</picture>
+
+星空下，离子先连成链，再排成方格；红蓝胶体则各自聚成有序畴。落日背景中，硅在淬冷后恢复局部四面体有序，类氩薄膜的冷凝团簇在复热后散开。封面取自四张模拟截图的局部，下方每组三帧均来自同一条 GPU 轨迹。[完整图库、测量方法与复现命令](docs/phase-gallery/README.md)
+
+| 实验 | 图中各帧的观测依据 | 配置 |
+| --- | --- | --- |
+| 二维离子薄膜 | 每个离子的异类邻居均值由 0.85 升至 2.21，再到 3.31。末帧约 37% 的位点满足局部方形有序判据。 | [YAML](docs/phase-gallery/configs/ionic-film.yml) |
+| 三维硅网络 | 平均四面体序参量在升温时从 0.693 降至 0.436，淬冷后回升至 0.746。 | [YAML](docs/phase-gallery/configs/silicon-cycle.yml) |
+| 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](docs/phase-gallery/configs/colloid-demixing.yml) |
+| 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](docs/phase-gallery/configs/argon-film.yml) |
+
+<details>
+<summary>展开四组实验的三帧图</summary>
+
+**离子薄膜 · 高温分散 → 链状团簇 → 局部方形有序域**
+
+![离子薄膜从高温分散到链状团簇，再到局部方形有序域的三个阶段](docs/phase-gallery/images/ionic-film.webp)
+
+**硅网络 · 升温前的网络 → 高温下局部有序度降低 → 淬冷后的网络**
+
+![Stillinger–Weber 硅网络在升温前、高温和淬冷后的三个阶段](docs/phase-gallery/images/silicon-cycle.webp)
+
+**二元胶体 · 混合 → 有序域长大 → 局部六方有序**
+
+![二元胶体的混合、相分离与局部有序域形成过程](docs/phase-gallery/images/colloid-demixing.webp)
+
+**类氩薄膜 · 高温分散 → 冷凝团簇 → 复热分散**
+
+![类氩薄膜先分散、冷却时成团、复热后再分散的三个阶段](docs/phase-gallery/images/argon-film.webp)
+
+</details>
 
 [![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-rust?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-rust/releases/latest)
 [![CI](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml)

@@ -1,8 +1,43 @@
-<p align="center"><img src="docs/assets/icon.png" width="128" height="128" alt="particle-hive-rs app icon"></p>
-
 # particle-hive-rs
 
 **English** · [简体中文](README.zh-CN.md) · [Download v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+
+## How particles order and disperse
+
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/phase-gallery/images/cover-en-mobile.webp">
+  <img src="docs/phase-gallery/images/cover-en.webp" alt="Particle HIVE simulation details showing square ionic domains, a silicon network, two colloidal species, and cold argon-like clusters">
+</picture>
+
+Against Starry Sky, ions form chains and then square domains, while red and blue colloids separate into ordered patches. Against Sunset, silicon regains local tetrahedral order after a quench and cold clusters in an argon-like film disperse on reheating. The cover shows details from four simulation captures. Each three-frame sequence below follows one GPU trajectory. [Gallery, measurements, and reproduction commands](docs/phase-gallery/README.md)
+
+| Experiment | Evidence from the pictured states | Config |
+| --- | --- | --- |
+| 2D ionic film | Mean unlike-ion coordination rises from 0.85 to 2.21 to 3.31. About 37% of sites meet the local square-order criterion in the last frame. | [YAML](docs/phase-gallery/configs/ionic-film.yml) |
+| 3D silicon | Mean tetrahedral order falls from 0.693 to 0.436 during heating, then recovers to 0.746 after quenching. | [YAML](docs/phase-gallery/configs/silicon-cycle.yml) |
+| 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](docs/phase-gallery/configs/colloid-demixing.yml) |
+| 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](docs/phase-gallery/configs/argon-film.yml) |
+
+<details>
+<summary>Show all four three-frame sequences</summary>
+
+**Ionic film · hot dispersion → chains → square-ordered domains**
+
+![Three states of the ionic film showing a hot dispersion, chains, and square-ordered domains](docs/phase-gallery/images/ionic-film.webp)
+
+**Silicon · initial network → loss of local order on heating → quenched network**
+
+![Three states of Stillinger–Weber silicon before heating, at high temperature, and after quenching](docs/phase-gallery/images/silicon-cycle.webp)
+
+**Binary colloid · mixed particles → growing domains → locally hexagonal domains**
+
+![Three states of the binary colloid showing demixing and the growth of locally ordered domains](docs/phase-gallery/images/colloid-demixing.webp)
+
+**Argon-like film · hot dispersion → cold clusters → reheated dispersion**
+
+![Three states of the argon-like film showing dispersed particles, cold clusters, and dispersion on reheating](docs/phase-gallery/images/argon-film.webp)
+
+</details>
 
 [![GitHub Release](https://img.shields.io/github/v/release/FelixJiashengFu/particle-rust?label=Release&color=10b981)](https://github.com/FelixJiashengFu/particle-rust/releases/latest)
 [![CI](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/FelixJiashengFu/particle-rust/actions/workflows/ci.yml)
