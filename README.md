@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
 
 ## How particles order and disperse
 
@@ -13,10 +13,12 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 
 | Experiment | Evidence from the pictured states | Config |
 | --- | --- | --- |
-| 2D ionic film | Mean unlike-ion coordination rises from 0.85 to 2.21 to 3.31. About 37% of sites meet the local square-order criterion in the last frame. | [YAML](docs/phase-gallery/configs/ionic-film.yml) |
-| 3D silicon | Mean tetrahedral order falls from 0.693 to 0.436 during heating, then recovers to 0.746 after quenching. | [YAML](docs/phase-gallery/configs/silicon-cycle.yml) |
-| 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](docs/phase-gallery/configs/colloid-demixing.yml) |
-| 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](docs/phase-gallery/configs/argon-film.yml) |
+| 2D ionic film | Mean unlike-ion coordination rises from 0.85 to 2.21 to 3.31. About 37% of sites meet the local square-order criterion in the last frame. | [YAML](presets/11_ionic_film.yml) |
+| 3D silicon | Mean tetrahedral order falls from 0.693 to 0.436 during heating, then recovers to 0.746 after quenching. | [YAML](presets/12_silicon_cycle.yml) |
+| 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](presets/13_colloid_demixing.yml) |
+| 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](presets/14_argon_film.yml) |
+
+**v0.4.1 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md)
 
 <details>
 <summary>Show all four three-frame sequences</summary>
@@ -53,15 +55,15 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, ten YAML presets, the bilingual user guide and license notices. [Release v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0)
+Download the archive for your platform. Each package contains the executable, 17 YAML presets, the bilingual user guide and license notices. [Release v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1)
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.4.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.4.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -69,15 +71,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.4.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.4.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.4.1-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.4.1-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf particle-hive-rs-v0.4.0-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.4.0-macos-aarch64
+tar -xzf particle-hive-rs-v0.4.1-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.4.1-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -485,7 +487,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ### 2. Headless CLI Subcommands
 
 ```bash
-# List all 10 built-in presets
+# List all 17 built-in presets
 particle-hive-rs presets
 
 # Validate YAML files (including 0ffz/particle-hive scenes, UTF-8 BOM & multilingual comments)
@@ -517,7 +519,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
-## 10 Built-in Curated Presets
+## 17 Built-in Presets
 
 | ID | Dim | Default $`N`$ | Physics & Highlights |
 | --- | :---: | ---: | --- |
@@ -531,6 +533,13 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | `08_gravity_sedimentation` | 2D | 1,500 | Heavy & light Morse species stratifying under gravity inside soft walls (`BAOAB`) |
 | `09_catalytic_reaction` | 2D | 900 | Proximity catalytic reaction `A + C → B + C` alongside `B → A` regeneration |
 | `10_benchmark_100k` | 2D | 100,000 | 100,000-particle argon Morse liquid benchmark for GPU spatial-hash throughput |
+| [11_ionic_film](presets/11_ionic_film.yml) | 2D | 288 | An ionic film forms chains and square domains during cooling. |
+| [12_silicon_cycle](presets/12_silicon_cycle.yml) | 3D | 512 | Heat and quench a Stillinger–Weber network to compare local tetrahedral order. |
+| [13_colloid_demixing](presets/13_colloid_demixing.yml) | 2D | 512 | Track demixing and local sixfold order in a two-species colloid. |
+| [14_argon_film](presets/14_argon_film.yml) | 2D | 1,024 | Compare near-neighbor counts as an argon-like film cools and reheats. |
+| [15_electrolyte_dilute](presets/15_electrolyte_dilute.yml) | 3D | 512 | Measure anion and solvent neighbors around cations at the lower salt fraction. |
+| [16_electrolyte_concentrated](presets/16_electrolyte_concentrated.yml) | 3D | 512 | Repeat the electrolyte experiment at higher salt fraction in the same box and thermal bath. |
+| [17_dynamic_ion_traps](presets/17_dynamic_ion_traps.yml) | 2D | 96 | Vary binding strength and compare tracer contacts with mobile sites and finite-lag displacement. |
 
 ---
 

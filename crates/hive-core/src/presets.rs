@@ -66,6 +66,48 @@ static PRESETS: &[PresetInfo] = &[
         summary: "100,000-particle argon Morse benchmark for GPU spatial-hash throughput",
         yaml: include_str!("../../../presets/10_benchmark_100k.yml"),
     },
+    PresetInfo {
+        id: "11_ionic_film",
+        name: "11 · Ionic Film: Local Square Order (2D)",
+        summary: "Cool a screened Yukawa/WCA ionic film and inspect aggregation and local square coordination",
+        yaml: include_str!("../../../presets/11_ionic_film.yml"),
+    },
+    PresetInfo {
+        id: "12_silicon_cycle",
+        name: "12 · Silicon: Thermal Cycle (3D)",
+        summary: "Heat and quench a Stillinger-Weber silicon-like network to compare tetrahedral order",
+        yaml: include_str!("../../../presets/12_silicon_cycle.yml"),
+    },
+    PresetInfo {
+        id: "13_colloid_demixing",
+        name: "13 · Binary Colloid Demixing (2D)",
+        summary: "Like-species Morse attraction and unlike WCA repulsion grow locally hexagonal domains",
+        yaml: include_str!("../../../presets/13_colloid_demixing.yml"),
+    },
+    PresetInfo {
+        id: "14_argon_film",
+        name: "14 · Argon Film: Cool and Reheat (2D)",
+        summary: "Cool and reheat a reduced-unit Lennard-Jones film to compare aggregation and redispersion",
+        yaml: include_str!("../../../presets/14_argon_film.yml"),
+    },
+    PresetInfo {
+        id: "15_electrolyte_dilute",
+        name: "15 · Model Electrolyte: Dilute Salt (3D)",
+        summary: "Dilute Li-like salt with explicit neutral solvent beads, screened ions and ion-solvent attraction",
+        yaml: include_str!("../../../presets/15_electrolyte_dilute.yml"),
+    },
+    PresetInfo {
+        id: "16_electrolyte_concentrated",
+        name: "16 · Model Electrolyte: Concentrated Salt (3D)",
+        summary: "Concentrated Li-like salt at matched temperature and density for association and solvation comparisons",
+        yaml: include_str!("../../../presets/16_electrolyte_concentrated.yml"),
+    },
+    PresetInfo {
+        id: "17_dynamic_ion_traps",
+        name: "17 · Ion Trapping at Mobile Binding Sites (2D)",
+        summary: "Vary mobile-site affinity and compare Li-like tracer contacts and finite-lag displacement",
+        yaml: include_str!("../../../presets/17_dynamic_ion_traps.yml"),
+    },
 ];
 
 pub fn builtin_presets() -> &'static [PresetInfo] {
@@ -74,10 +116,69 @@ pub fn builtin_presets() -> &'static [PresetInfo] {
 
 pub fn find_preset(query: &str) -> Option<&'static PresetInfo> {
     let q = query.trim().to_lowercase();
-    PRESETS.iter().find(|p| {
-        let id_low = p.id.to_lowercase();
-        let short = id_low.split_once('_').map(|x| x.1).unwrap_or(&id_low);
-        let num = id_low.split('_').next().unwrap_or("");
-        id_low == q || short == q || num == q || id_low.contains(&q)
-    })
+    if q.is_empty() {
+        return None;
+    }
+    PRESETS
+        .iter()
+        .find(|p| {
+            let id = p.id.to_lowercase();
+            let (num, short) = id.split_once('_').unwrap_or(("", &id));
+            id == q || short == q || num == q
+        })
+        .or_else(|| PRESETS.iter().find(|p| p.id.to_lowercase().contains(&q)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn registry_matches_every_canonical_yaml_and_preserves_lookup_forms() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../presets");
+        let files: BTreeSet<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|s| s == "yml" || s == "yaml"))
+            .map(|p| p.file_stem().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        let ids: BTreeSet<_> = PRESETS.iter().map(|p| p.id.to_owned()).collect();
+        assert_eq!(
+            files, ids,
+            "every canonical YAML must have exactly one registry entry"
+        );
+        assert_eq!(ids.len(), PRESETS.len(), "preset IDs must be unique");
+        for preset in PRESETS {
+            assert!(!preset.name.trim().is_empty() && !preset.summary.trim().is_empty());
+            assert_eq!(
+                std::fs::read_to_string(root.join(format!("{}.yml", preset.id))).unwrap(),
+                preset.yaml
+            );
+            let (number, short) = preset.id.split_once('_').unwrap();
+            for query in [
+                preset.id.to_owned(),
+                short.to_owned(),
+                number.to_owned(),
+                preset.id.to_uppercase(),
+            ] {
+                assert!(
+                    std::ptr::eq(find_preset(&query).unwrap(), preset),
+                    "{query}"
+                );
+            }
+        }
+        for id in [
+            "11_ionic_film",
+            "12_silicon_cycle",
+            "13_colloid_demixing",
+            "14_argon_film",
+            "15_electrolyte_dilute",
+            "16_electrolyte_concentrated",
+            "17_dynamic_ion_traps",
+        ] {
+            assert!(ids.contains(id), "new model {id} is missing");
+        }
+        assert!(find_preset("  ").is_none());
+    }
 }

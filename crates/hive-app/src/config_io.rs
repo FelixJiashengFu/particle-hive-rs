@@ -122,7 +122,7 @@ pub fn scale_benchmark_config(base: &SimulationConfig, count: u32) -> Simulation
     cfg
 }
 
-/// Prints all 10 built-in presets cleanly to stdout.
+/// Prints all built-in presets cleanly to stdout.
 pub fn cmd_presets() -> Result<()> {
     println!(
         "{:<26} {:<4} {:>8} {:<11} SUMMARY",
@@ -262,6 +262,20 @@ mod tests {
             .expect("water preset");
         assert_eq!(ice.preset_id.as_deref(), Some("03_water_hexagonal_ice"));
         assert!(ice.config.simulation.three_dimensions);
+    }
+
+    #[test]
+    fn every_embedded_preset_loads_by_id_without_external_yaml() {
+        for preset in builtin_presets() {
+            let loaded = load_config_source(None, Some(preset.id), "01_morse_liquids").unwrap();
+            assert_eq!(loaded.preset_id.as_deref(), Some(preset.id));
+            assert_eq!(loaded.yaml_text, preset.yaml);
+            assert!(loaded.file_path.is_none());
+            assert_eq!(
+                loaded.config.name,
+                parse_yaml_config(preset.yaml).unwrap().name
+            );
+        }
     }
 
     #[test]

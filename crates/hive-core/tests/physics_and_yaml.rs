@@ -476,9 +476,9 @@ interactions:
 
 #[test]
 fn yaml_compatibility_layouts_tags_and_presets() {
-    // 1. All 10 built-in presets parse cleanly without validation errors
+    // 1. All built-in presets parse cleanly without validation errors
     let presets = builtin_presets();
-    assert_eq!(presets.len(), 10);
+    assert!(!presets.is_empty());
     for p in presets {
         let cfg = parse_yaml_config(p.yaml)
             .unwrap_or_else(|e| panic!("Preset `{}` failed to parse: {e:#}", p.id));

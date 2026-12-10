@@ -220,14 +220,13 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     ));
 
     for p in builtin_presets() {
-        let (title, summary) = preset_text(lang, p.id, p.name, p.summary);
-        let (other_title, _) = preset_text(other, p.id, p.name, p.summary);
+        let (title, _) = preset_text(lang, p.id, p.name, p.summary);
         out.push(entry(
             StudioAction::SelectPreset(p),
             title,
             group_preset,
             "",
-            format!("{other_title} {} {summary}", p.id),
+            super::presets_tab::preset_search_text(p),
         ));
     }
 

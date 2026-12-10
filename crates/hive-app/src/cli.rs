@@ -177,7 +177,7 @@ pub enum Command {
     Render(RenderArgs),
     /// Parse and validate one or more YAML simulation configuration files
     Validate(ValidateArgs),
-    /// List all 10 built-in simulation presets
+    /// List all built-in simulation presets
     Presets,
     /// List the 30 built-in themes (for `gui --theme` and `render --theme`)
     Themes,

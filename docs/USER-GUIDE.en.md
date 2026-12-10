@@ -1,4 +1,4 @@
-# Particle HIVE v0.4.0 user guide
+# Particle HIVE v0.4.1 user guide
 
 This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
@@ -184,6 +184,15 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | `08_gravity_sedimentation` | 2D heavy/light sedimentation under gravity. |
 | `09_catalytic_reaction` | 2D proximity reactions and spontaneous conversion. |
 | `10_benchmark_100k` | Large 2D Morse throughput benchmark. |
+| `11_ionic_film` | An ionic film forms chains and square domains during cooling. |
+| `12_silicon_cycle` | Heat and quench a Stillinger–Weber network to compare local tetrahedral order. |
+| `13_colloid_demixing` | Track demixing and local sixfold order in a two-species colloid. |
+| `14_argon_film` | Compare near-neighbor counts as an argon-like film cools and reheats. |
+| `15_electrolyte_dilute` | Measure anion and solvent neighbors around cations at the lower salt fraction. |
+| `16_electrolyte_concentrated` | Repeat the electrolyte experiment at higher salt fraction in the same box and thermal bath. |
+| `17_dynamic_ion_traps` | Vary binding strength and compare tracer contacts with mobile sites and finite-lag displacement. |
+
+In Studio, open **Presets** and load a card by its number. From the CLI, run `particle-hive-rs gui --preset 15_electrolyte_dilute`. Use the same seed when comparing presets 15 and 16. For 17, vary the Li–Site Morse well depth in Live Parameters. [Gallery and snapshots](phase-gallery/README.md) · [Electrolyte experiment](ELECTROLYTE-PRESETS.md) · [Ion trapping experiment](ION-TRAPS.md)
 
 The names describe model intent. Visible ordering or a preset name alone does not demonstrate the thermodynamic phase or reproduce a published result. CPU/GPU trajectories can diverge numerically even with the same seed.
 

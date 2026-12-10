@@ -12,6 +12,7 @@ use crate::ui::theme::{
 
 struct PresetCardMeta {
     preset: &'static PresetInfo,
+    search_text: String,
     is_3d: bool,
     count: u32,
     species_count: usize,
@@ -53,6 +54,7 @@ fn preset_meta_cache() -> &'static [PresetCardMeta] {
                     };
                     PresetCardMeta {
                         preset,
+                        search_text: build_search_text(preset, &force_summary),
                         is_3d: cfg.simulation.three_dimensions,
                         count: cfg.simulation.count,
                         species_count: cfg.species_count(),
@@ -63,6 +65,7 @@ fn preset_meta_cache() -> &'static [PresetCardMeta] {
                 } else {
                     PresetCardMeta {
                         preset,
+                        search_text: build_search_text(preset, "yaml"),
                         is_3d: false,
                         count: 0,
                         species_count: 0,
@@ -76,6 +79,38 @@ fn preset_meta_cache() -> &'static [PresetCardMeta] {
     })
 }
 
+/// Cache all display languages so a language switch keeps search results stable.
+fn build_search_text(preset: &PresetInfo, force_summary: &str) -> String {
+    let mut text = format!("{} {force_summary}", preset.id);
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let (title, summary) = preset_text(lang, preset.id, preset.name, preset.summary);
+        text.push_str(&format!(" {title} {summary}"));
+    }
+    if matches!(
+        preset.id,
+        "15_electrolyte_dilute" | "16_electrolyte_concentrated" | "17_dynamic_ion_traps"
+    ) {
+        text.push_str(" battery batteries electrolyte lithium 电池 电解液 锂离子 батарея батареї акумулятор електроліт");
+    }
+    text.to_lowercase()
+}
+
+pub(super) fn preset_search_text(preset: &PresetInfo) -> &'static str {
+    preset_meta_cache()
+        .iter()
+        .find(|meta| meta.preset.id == preset.id)
+        .map(|meta| meta.search_text.as_str())
+        .unwrap_or(preset.id)
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+fn matches_query(meta: &PresetCardMeta, terms: &[String]) -> bool {
+    terms.iter().all(|term| meta.search_text.contains(term))
+}
+
 /// Renders the Presets tab and returns the newly selected preset if clicked.
 pub fn show_presets_tab(
     ui: &mut Ui,
@@ -84,7 +119,11 @@ pub fn show_presets_tab(
 ) -> Option<&'static PresetInfo> {
     section_header(
         ui,
-        lang.tr("精选科学仿真预设 (10)", "Curated Scientific Presets (10)"),
+        &format!(
+            "{} ({})",
+            lang.tr("精选科学仿真预设", "Curated Scientific Presets"),
+            builtin_presets().len()
+        ),
     );
     ui.label(
         RichText::new(lang.tr(
@@ -96,13 +135,37 @@ pub fn show_presets_tab(
     );
     ui.add_space(4.0);
 
+    let search_id = egui::Id::unique("builtin_preset_search");
+    let mut query = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<String>(search_id).unwrap_or_default());
+    let width = ui.available_width();
+    let search = ui.add(
+        egui::TextEdit::singleline(&mut query)
+            .hint_text(lang.tr(
+                "搜索预设（ID、名称或力场）",
+                "Search presets (ID, name or force)",
+            ))
+            .desired_width(width),
+    );
+    if search.changed() {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(search_id, query.clone()));
+    }
+    ui.add_space(4.0);
+    let terms = query_terms(&query);
     let mut chosen: Option<&'static PresetInfo> = None;
 
     ScrollArea::vertical()
         .id_salt("presets_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for meta in preset_meta_cache() {
+            let mut any_visible = false;
+            for meta in preset_meta_cache()
+                .iter()
+                .filter(|meta| matches_query(meta, &terms))
+            {
+                any_visible = true;
                 let is_active = active_preset_id == Some(meta.preset.id);
                 let (title, summary) =
                     preset_text(lang, meta.preset.id, meta.preset.name, meta.preset.summary);
@@ -230,6 +293,9 @@ pub fn show_presets_tab(
                 }
                 ui.add_space(4.0);
             }
+            if !any_visible {
+                ui.label(lang.tr("没有匹配的预设", "No matching presets"));
+            }
         });
 
     chosen
@@ -238,6 +304,73 @@ pub fn show_presets_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_metadata_and_search_cover_every_registered_model() {
+        let cache = preset_meta_cache();
+        assert_eq!(cache.len(), builtin_presets().len());
+        for meta in cache {
+            let cfg = parse_yaml_config(meta.preset.yaml).unwrap();
+            assert_eq!(meta.count, cfg.simulation.count, "{}", meta.preset.id);
+            assert_eq!(meta.species_count, cfg.species_count());
+            assert_eq!(meta.is_3d, cfg.simulation.three_dimensions);
+            assert_eq!(meta.has_anneal, !cfg.annealing.is_empty());
+            assert_eq!(meta.has_bonds, !cfg.bond_rules.is_empty());
+            assert!(matches_query(meta, &query_terms(meta.preset.id)));
+            assert!(matches_query(meta, &query_terms("   ")));
+            for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+                let (title, summary) =
+                    preset_text(lang, meta.preset.id, meta.preset.name, meta.preset.summary);
+                assert!(matches_query(meta, &query_terms(title)));
+                assert!(matches_query(meta, &query_terms(summary)));
+            }
+        }
+        for query in ["battery", "BATTERY", "电池", "батаре", "акумулятор"] {
+            let ids: Vec<_> = cache
+                .iter()
+                .filter(|meta| matches_query(meta, &query_terms(query)))
+                .map(|meta| meta.preset.id)
+                .collect();
+            assert_eq!(
+                ids,
+                [
+                    "15_electrolyte_dilute",
+                    "16_electrolyte_concentrated",
+                    "17_dynamic_ion_traps"
+                ]
+            );
+        }
+        let ids: Vec<_> = cache
+            .iter()
+            .filter(|meta| matches_query(meta, &query_terms("17 lithium")))
+            .map(|meta| meta.preset.id)
+            .collect();
+        assert_eq!(ids, ["17_dynamic_ion_traps"]);
+    }
+
+    #[test]
+    fn search_exposes_last_preset_as_a_focusable_localized_card() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("builtin_preset_search"), "17".to_string())
+        });
+        let preset = builtin_presets().last().unwrap();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            show_presets_tab(ui, UiLang::Uk, Some(preset.id));
+        });
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.unwrap();
+        let buttons: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::Button)
+            .collect();
+        assert_eq!(buttons.len(), 1);
+        let title = preset_text(UiLang::Uk, preset.id, preset.name, preset.summary).0;
+        assert!(buttons[0].1.label().unwrap().contains(title));
+        assert_eq!(buttons[0].1.toggled(), Some(egui::accesskit::Toggled::True));
+    }
 
     #[test]
     fn preset_cards_have_single_focusable_button_per_card_with_accesskit_labels() {

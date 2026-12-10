@@ -1,8 +1,8 @@
 # Thermal protocols, domains and local order · 热循环、团簇与局部有序
 
-Follow each sequence from left to right. Every image has a matching particle snapshot. All four runs use periodic boundaries, velocity Verlet integration, a Berendsen thermostat and reduced model units. The ionic, silicon and colloid runs use seed 42. The argon-like film uses seed 37. [Measurements](measurements.csv) · [Model YAMLs](configs/) · [Particle coordinates and velocities](frames/)
+Follow each sequence from left to right. Every image has a matching particle snapshot. All four runs use periodic boundaries, velocity Verlet integration, a Berendsen thermostat and reduced model units. The ionic, silicon and colloid runs use seed 42. The argon-like film uses seed 37. [Measurements](measurements.csv) · [Model YAMLs](../../presets/) · [Particle coordinates and velocities](frames/)
 
-每组三联图从左到右记录同一次模拟，画面和粒子快照逐帧对应。四组模拟均使用周期边界、速度 Verlet 积分、Berendsen 恒温器和模型约化单位。离子、硅和胶体使用随机种子 42，类氩薄膜使用 37。[测量数据](measurements.csv) · [模型 YAML](configs/) · [粒子坐标与速度](frames/)
+每组三联图从左到右记录同一次模拟，画面和粒子快照逐帧对应。四组模拟均使用周期边界、速度 Verlet 积分、Berendsen 恒温器和模型约化单位。离子、硅和胶体使用随机种子 42，类氩薄膜使用 37。[测量数据](measurements.csv) · [模型 YAML](../../presets/) · [粒子坐标与速度](frames/)
 
 ## Ionic chains and square domains · 离子链与方形晶畴
 
@@ -22,7 +22,7 @@ Count each unlike pair once when its minimum-image separation satisfies **r ≤ 
 
 在最小镜像距离 **r ≤ 2.7** 内，每对异类粒子只计一次。平均异类配位数等于接触对数的两倍除以粒子总数。局部方形有序判据要求恰有四个异类近邻，且四条近邻方向上 exp(4iθ) 的均值模长至少为 0.8。
 
-[Configuration / 配置](configs/ionic-film.yml) · [Three exact frames / 三帧精确坐标](frames/ionic-film.xyz.gz)
+[Configuration / 配置](../../presets/11_ionic_film.yml) · [Three exact frames / 三帧精确坐标](frames/ionic-film.xyz.gz)
 
 ## Silicon through a thermal cycle · 硅的热循环
 
@@ -42,7 +42,7 @@ Coordination counts neighbors at **r < 2.8**. For each site, take its four neare
 
 配位数统计 **r < 2.8** 的邻居。计算四面体序参量 q 时，对每个位点取距离最近的四个邻居，代入六对邻居方向之间的夹角。正四面体的 q 等于 1。表中给出全部位点的 q 均值。
 
-[Configuration / 配置](configs/silicon-cycle.yml) · [Three exact frames / 三帧精确坐标](frames/silicon-cycle.xyz.gz)
+[Configuration / 配置](../../presets/12_silicon_cycle.yml) · [Three exact frames / 三帧精确坐标](frames/silicon-cycle.xyz.gz)
 
 ## Demixing in a binary colloid · 二元胶体的分相
 
@@ -62,7 +62,7 @@ Use a fixed cutoff of **r < 3.6**. The unlike fraction is the share of unique ne
 
 邻域统一取 **r < 3.6**。异类接触占比为 A–B 接触对占全部独立邻居对的比例。在至少有三个邻居的位点，对全部近邻方向计算 exp(6iθ) 的均值模长。表中列出合格位点占比及其局部六重序均值。只保留同类接触后，每个连通分量构成一个同类畴。末帧局部六重序为 0.964，全局值为 0.369，反映各畴取向不同。
 
-[Configuration / 配置](configs/colloid-demixing.yml) · [Three exact frames / 三帧精确坐标](frames/colloid-demixing.xyz.gz)
+[Configuration / 配置](../../presets/13_colloid_demixing.yml) · [Three exact frames / 三帧精确坐标](frames/colloid-demixing.xyz.gz)
 
 ## An argon-like film on cooling and reheating · 类氩薄膜的冷却与复热
 
@@ -82,7 +82,7 @@ Unique neighbor pairs satisfy **r < 1.45** under periodic minimum-image distance
 
 按周期边界下的最小镜像距离统计 **r < 1.45** 的独立邻居对。平均近邻数等于对数乘以二，再除以 1,024。冷却后形成致密团簇，复热后平均近邻数回落到接近初始值。
 
-[Configuration / 配置](configs/argon-film.yml) · [Three exact frames / 三帧精确坐标](frames/argon-film.xyz.gz)
+[Configuration / 配置](../../presets/14_argon_film.yml) · [Three exact frames / 三帧精确坐标](frames/argon-film.xyz.gz)
 
 ## Studio presentation / 工作室展示
 
@@ -119,24 +119,24 @@ The commands below assume this directory is the working directory and the releas
 以下命令从本目录运行，发行版可执行文件应位于 PATH 中。在 PowerShell 内可用 `particle-hive-rs.exe`，并将反斜杠续行的命令合并为一行。
 
 ```sh
-particle-hive-rs validate configs/ionic-film.yml configs/silicon-cycle.yml \
-  configs/colloid-demixing.yml configs/argon-film.yml
+particle-hive-rs validate ../../presets/11_ionic_film.yml ../../presets/12_silicon_cycle.yml \
+  ../../presets/13_colloid_demixing.yml ../../presets/14_argon_film.yml
 
-particle-hive-rs run configs/ionic-film.yml --backend gpu --seed 42 --steps 50000 \
+particle-hive-rs run ../../presets/11_ionic_film.yml --backend gpu --seed 42 --steps 50000 \
   --xyz-every 500 --thermo-every 500 --out-xyz ionic-run.xyz --out-csv ionic-run.csv
 
-particle-hive-rs run configs/silicon-cycle.yml --backend gpu --seed 42 --steps 6000 \
+particle-hive-rs run ../../presets/12_silicon_cycle.yml --backend gpu --seed 42 --steps 6000 \
   --xyz-every 2000 --thermo-every 100 --out-xyz silicon-run.xyz --out-csv silicon-run.csv
 
-particle-hive-rs run configs/colloid-demixing.yml --backend gpu --seed 42 --steps 12000 \
+particle-hive-rs run ../../presets/13_colloid_demixing.yml --backend gpu --seed 42 --steps 12000 \
   --xyz-every 1000 --thermo-every 100 --out-xyz colloid-run.xyz --out-csv colloid-run.csv
 
-particle-hive-rs run configs/argon-film.yml --backend gpu --seed 37 --steps 13100 \
+particle-hive-rs run ../../presets/14_argon_film.yml --backend gpu --seed 37 --steps 13100 \
   --xyz-every 100 --thermo-every 100 --out-xyz argon-run.xyz --out-csv argon-run.csv
 
 # Fresh interface demonstrations / 全新界面演示
-particle-hive-rs gui configs/ionic-film.yml --fresh --theme starry_sky --lang zh
-particle-hive-rs gui configs/silicon-cycle.yml --fresh --theme sunset --lang en
+particle-hive-rs gui ../../presets/11_ionic_film.yml --fresh --theme starry_sky --lang zh
+particle-hive-rs gui ../../presets/12_silicon_cycle.yml --fresh --theme sunset --lang en
 ```
 
 To inspect the archived states in Studio, decompress an XYZ archive, drop the resulting `.xyz` file onto the window and move the timeline through the three frames. The YAML defines the force field and thermal protocol. The `render` example below starts a fresh simulation.
@@ -145,6 +145,6 @@ To inspect the archived states in Studio, decompress an XYZ archive, drop the re
 
 ```sh
 gzip -dk frames/colloid-demixing.xyz.gz
-particle-hive-rs render configs/colloid-demixing.yml --seed 42 --steps 12000 \
+particle-hive-rs render ../../presets/13_colloid_demixing.yml --seed 42 --steps 12000 \
   --theme starry_sky --color-mode type --width 1800 --height 1800 --out new-colloid.png
 ```

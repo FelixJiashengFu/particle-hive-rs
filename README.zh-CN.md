@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-[English](README.md) · **简体中文** · [下载 v0.4.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+[English](README.md) · **简体中文** · [下载 v0.4.1](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
 
 ## 粒子怎样成序，又怎样散开？
 
@@ -9,14 +9,16 @@
   <img src="docs/phase-gallery/images/cover-zh.webp" alt="Particle HIVE 图库封面，包含星空下的离子薄膜与二元胶体、落日背景中的硅网络与类氩薄膜">
 </picture>
 
-星空下，离子先连成链，再排成方格；红蓝胶体则各自聚成有序畴。落日背景中，硅在淬冷后恢复局部四面体有序，类氩薄膜的冷凝团簇在复热后散开。封面取自四张模拟截图的局部，下方每组三帧均来自同一条 GPU 轨迹。[完整图库、测量方法与复现命令](docs/phase-gallery/README.md)
+星空下，离子先连成链，再排成方格。红蓝胶体则各自聚成有序畴。落日背景中，硅在淬冷后恢复局部四面体有序，类氩薄膜的冷凝团簇在复热后散开。封面取自四张模拟截图的局部，下方每组三帧均来自同一条 GPU 轨迹。[完整图库、测量方法与复现命令](docs/phase-gallery/README.md)
 
 | 实验 | 图中各帧的观测依据 | 配置 |
 | --- | --- | --- |
-| 二维离子薄膜 | 每个离子的异类邻居均值由 0.85 升至 2.21，再到 3.31。末帧约 37% 的位点满足局部方形有序判据。 | [YAML](docs/phase-gallery/configs/ionic-film.yml) |
-| 三维硅网络 | 平均四面体序参量在升温时从 0.693 降至 0.436，淬冷后回升至 0.746。 | [YAML](docs/phase-gallery/configs/silicon-cycle.yml) |
-| 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](docs/phase-gallery/configs/colloid-demixing.yml) |
-| 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](docs/phase-gallery/configs/argon-film.yml) |
+| 二维离子薄膜 | 每个离子的异类邻居均值由 0.85 升至 2.21，再到 3.31。末帧约 37% 的位点满足局部方形有序判据。 | [YAML](presets/11_ionic_film.yml) |
+| 三维硅网络 | 平均四面体序参量在升温时从 0.693 降至 0.436，淬冷后回升至 0.746。 | [YAML](presets/12_silicon_cycle.yml) |
+| 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](presets/13_colloid_demixing.yml) |
+| 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](presets/14_argon_film.yml) |
+
+**v0.4.1 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md)
 
 <details>
 <summary>展开四组实验的三帧图</summary>
@@ -53,15 +55,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ## ⬇️ Release 下载与快速启动
 
-下载对应平台的压缩包即可获得可执行文件、全部 10 个 YAML 预设、中英文使用说明书及许可声明。[v0.4.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.0)
+下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、中英文使用说明书及许可声明。[v0.4.1 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.4.1)
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.4.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/particle-hive-rs-v0.4.0-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.4.1-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.4.1-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.4.1-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.4.1-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/particle-hive-rs-v0.4.1-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.4.1/SHA256SUMS.txt) |
 
 在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
 
@@ -69,15 +71,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.4.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.4.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.4.1-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.4.1-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
-tar -xzf particle-hive-rs-v0.4.0-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.4.0-macos-aarch64
+tar -xzf particle-hive-rs-v0.4.1-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.4.1-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -485,7 +487,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ### 2. 无头命令行模式 (CLI)
 
 ```bash
-# 列出全部 10 个内置预设
+# 列出全部 17 个内置预设
 particle-hive-rs presets
 
 # 校验 YAML 配置文件（兼容 0ffz/particle-hive 配置、UTF-8 BOM 与中文注释）
@@ -516,7 +518,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
-## 10 个内置科学预设
+## 17 个内置科学预设
 
 | ID | 维度 | 默认 $`N`$ | 物理机制与亮点 |
 | --- | :---: | ---: | --- |
@@ -530,6 +532,13 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | `08_gravity_sedimentation` | 2D | 1,500 | 软墙盒子内重/轻双物种在向下重力下的沉降分层 (`BAOAB`) |
 | `09_catalytic_reaction` | 2D | 900 | 临近催化反应 `A + C → B + C` 与自发 `B → A` 再生循环 |
 | `10_benchmark_100k` | 2D | 100,000 | 10 万粒子氩 Morse 流体 GPU 空间哈希高吞吐基准 |
+| [11_ionic_film](presets/11_ionic_film.yml) | 2D | 288 | 离子薄膜冷却时先成链，再形成局部方形有序畴。 |
+| [12_silicon_cycle](presets/12_silicon_cycle.yml) | 3D | 512 | 对 Stillinger–Weber 硅网络升温、淬冷，比较局部四面体有序度。 |
+| [13_colloid_demixing](presets/13_colloid_demixing.yml) | 2D | 512 | 观察二元胶体分相，追踪同类畴和局部六重有序。 |
+| [14_argon_film](presets/14_argon_film.yml) | 2D | 1,024 | 比较类氩薄膜冷却成团和复热分散时的近邻数。 |
+| [15_electrolyte_dilute](presets/15_electrolyte_dilute.yml) | 3D | 512 | 在较低盐占比下测量阳离子周围的阴离子及溶剂近邻数。 |
+| [16_electrolyte_concentrated](presets/16_electrolyte_concentrated.yml) | 3D | 512 | 保持盒子和热浴不变，提高盐占比后重复同一配位实验。 |
+| [17_dynamic_ion_traps](presets/17_dynamic_ion_traps.yml) | 2D | 96 | 改变结合强度，比较示踪离子与可动位点的接触比例和给定时间间隔内的位移。 |
 
 ---
 

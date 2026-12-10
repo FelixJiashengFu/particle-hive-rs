@@ -1,4 +1,4 @@
-# Particle HIVE v0.4.0 完整使用指南
+# Particle HIVE v0.4.1 完整使用指南
 
 本指南对应 `crates/hive-app` 中实现的原生程序 `particle-hive-rs`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-hive-rs` 换为 `.\particle-hive-rs.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
 
@@ -171,7 +171,7 @@ sudo apt-get install -y libxkbcommon-x11-0
 
 `validate FILE...` 解析并验证一个或多个 UTF-8 YAML，报告错误与警告；它不进行模拟，也不保证数值稳定。`presets` 列出预设 ID、维数、粒子数、边界和简介。`themes` 列出内置界面主题。长时间计算前，建议先运行这些检查命令。
 
-## 十个内置预设
+## 十七个内置预设
 
 | ID | 用途 |
 | --- | --- |
@@ -185,6 +185,15 @@ sudo apt-get install -y libxkbcommon-x11-0
 | `08_gravity_sedimentation` | 二维重轻物种在重力下沉降。 |
 | `09_catalytic_reaction` | 二维邻近反应与自发转化。 |
 | `10_benchmark_100k` | 大规模二维 Morse 吞吐测试。 |
+| `11_ionic_film` | 离子薄膜冷却时先成链，再形成局部方形有序畴。 |
+| `12_silicon_cycle` | 对 Stillinger–Weber 硅网络升温、淬冷，比较局部四面体有序度。 |
+| `13_colloid_demixing` | 观察二元胶体分相，追踪同类畴和局部六重有序。 |
+| `14_argon_film` | 比较类氩薄膜冷却成团和复热分散时的近邻数。 |
+| `15_electrolyte_dilute` | 在较低盐占比下测量阳离子周围的阴离子及溶剂近邻数。 |
+| `16_electrolyte_concentrated` | 保持盒子和热浴不变，提高盐占比后重复同一配位实验。 |
+| `17_dynamic_ion_traps` | 改变结合强度，比较示踪离子与可动位点的接触比例和给定时间间隔内的位移。 |
+
+打开工作室的「预设」面板，按编号载入卡片。命令行也可用 `particle-hive-rs gui --preset 15_electrolyte_dilute` 直接打开。比较 15 和 16 时采用相同的随机种子。加载 17 后，可在「参数」中调节 Li–Site 的 Morse 势阱深度。[图库与轨迹快照](phase-gallery/README.md) · [电解液实验](ELECTROLYTE-PRESETS.md) · [离子捕获实验](ION-TRAPS.md)
 
 预设名描述模型意图。看到有序图像或使用某个预设，不足以证明热力学物相或复现某篇论文。同一种子下 CPU 与 GPU 轨迹也可能由于数值差异逐渐分离。
 

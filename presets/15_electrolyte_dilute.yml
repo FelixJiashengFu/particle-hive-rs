@@ -1,0 +1,39 @@
+name: "Model electrolyte | dilute salt (3D)"
+description: "Paired explicit neutral-solvent bead model for ion coordination and transport diagnostics in reduced units."
+simulation:
+  count: 512
+  threeDimensions: true
+  size: { width: 18.0, height: 18.0, depth: 18.0 }
+  boundary: periodic
+  minGridSize: 4.8
+  dT: 0.002
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.0
+  initTemperature: 0.5
+  targetVelocity: 1.5
+  maxVelocity: 15.0
+  maxForce: 2500.0
+  conversionRate: 0
+  passesPerFrame: 40
+particles:
+  Cation: { color: "ffbb66", radius: 0.62, mass: 1.0, charge: 1.0, distribution: 16 }
+  Anion: { color: "be93ff", radius: 0.68, mass: 1.0, charge: -1.0, distribution: 16 }
+  Solvent: { color: "547b9a", radius: 0.50, mass: 1.0, charge: 0.0, distribution: 480 }
+interactions:
+  wca:
+    Cation-Cation: { sigma: 1.20, epsilon: 1.0 }
+    Anion-Anion: { sigma: 1.30, epsilon: 1.0 }
+    Cation-Anion: { sigma: 1.25, epsilon: 1.0 }
+    Cation-Solvent: { sigma: 1.13, epsilon: 1.0 }
+    Anion-Solvent: { sigma: 1.18, epsilon: 1.0 }
+    Solvent-Solvent: { sigma: 1.05, epsilon: 1.0 }
+  yukawa:
+    Cation-Cation: { strength: 7.5, kappa: 0.8, cutoff: 4.6 }
+    Anion-Anion: { strength: 7.5, kappa: 0.8, cutoff: 4.6 }
+    Cation-Anion: { strength: -7.5, kappa: 0.8, cutoff: 4.6 }
+  morse:
+    Cation-Solvent: { De: 0.64, a: 2.1, re: 1.50 }
+    Anion-Solvent: { De: 0.49, a: 2.1, re: 1.55 }
+bond_rules:
+  - { pair: "Cation-Anion", cutoff: 1.95, style: glow, color: "#e3aaff", radius: 0.075 }
