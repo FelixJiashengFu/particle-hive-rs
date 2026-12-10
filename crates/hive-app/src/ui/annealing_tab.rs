@@ -2,6 +2,7 @@ use egui::{DragValue, ProgressBar, RichText, ScrollArea, Ui};
 use hive_core::AnnealStage;
 
 use crate::app_state::StudioState;
+use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
     accent, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim, pill_badge, rose,
@@ -12,20 +13,17 @@ use crate::ui::theme::{
 /// Returns `true` if the annealing schedule or enable toggle was modified.
 pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u64) -> bool {
     let mut changed = false;
-    let lang = state.lang;
+    let lang = state.chrome.lang;
 
     section_header(
         ui,
         lang.tr("退火控温调度", "Temperature Annealing Schedule"),
     );
 
-    let mut stages = state.base_config.annealing.clone();
-    let mut stages_changed = false;
-
     ui.horizontal(|ui| {
         if ui
             .checkbox(
-                &mut state.annealing_enabled,
+                &mut state.sim.annealing_enabled,
                 lang.tr("启用退火调度", "Enable annealing schedule"),
             )
             .changed()
@@ -34,28 +32,35 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(lang.tr("+ 新增阶段", "+ Add Stage")).clicked() {
-                let idx = stages.len() + 1;
-                stages.push(AnnealStage {
+                let idx = state.sim.base_config.annealing.len() + 1;
+                state.sim.base_config.annealing.push(AnnealStage {
                     name: match lang {
                         UiLang::Zh => format!("阶段 {idx}"),
                         UiLang::En => format!("Stage {idx}"),
                     },
                     duration_steps: 500,
-                    start_target_v2: state.effective_config.simulation.target_velocity.max(1.0),
+                    start_target_v2: state
+                        .sim
+                        .effective_config
+                        .simulation
+                        .target_velocity
+                        .max(1.0),
                     end_target_v2: 1.5,
                     strength: 3.0,
                     enabled: true,
                 });
-                state.annealing_enabled = true;
-                stages_changed = true;
+                state.sim.annealing_enabled = true;
                 changed = true;
             }
         });
     });
 
     // Live Annealing Status Banner
-    let active_info = if state.annealing_enabled {
-        state.effective_config.anneal_target_at_step(current_step)
+    let active_info = if state.sim.annealing_enabled {
+        state
+            .sim
+            .effective_config
+            .anneal_target_at_step(current_step)
     } else {
         None
     };
@@ -64,6 +69,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         ui.set_width(ui.available_width());
         if let Some((target_v2, strength, stage_idx, frac)) = active_info {
             let stage_name = state
+                .sim
                 .effective_config
                 .annealing
                 .get(stage_idx)
@@ -111,7 +117,7 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                     amber_dim(),
                 );
                 ui.label(
-                    RichText::new(if stages.is_empty() {
+                    RichText::new(if state.sim.base_config.annealing.is_empty() {
                         lang.tr("未定义退火阶段", "No annealing stages defined")
                     } else {
                         lang.tr("退火调度已暂停或关闭", "Schedule paused or disabled")
@@ -131,13 +137,15 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
     ScrollArea::vertical()
         .id_salt("annealing_scroll")
         .show(ui, |ui| {
-            for (idx, stage) in stages.iter_mut().enumerate() {
+            for (idx, stage) in state.sim.base_config.annealing.iter_mut().enumerate() {
                 let is_curr = active_idx == Some(idx);
                 card_frame(is_curr).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut stage.enabled, "").changed() {
-                            stages_changed = true;
+                        let stage_label = annealing_stage_checkbox_label(lang, idx, &stage.name);
+                        let cb = ui.checkbox(&mut stage.enabled, "");
+                        glass::a11y_selected(&cb, egui::Role::CheckBox, stage.enabled, stage_label);
+                        if cb.changed() {
                             changed = true;
                         }
                         ui.label(
@@ -153,7 +161,6 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                             )
                             .changed()
                         {
-                            stages_changed = true;
                             changed = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -181,7 +188,6 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
-                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -195,7 +201,6 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
-                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -209,7 +214,6 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
-                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -223,7 +227,6 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
                                 )
                                 .changed()
                             {
-                                stages_changed = true;
                                 changed = true;
                             }
                             ui.end_row();
@@ -234,17 +237,112 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
         });
 
     if let Some(idx) = remove_idx {
-        stages.remove(idx);
-        stages_changed = true;
+        state.sim.base_config.annealing.remove(idx);
         changed = true;
     }
 
-    if stages_changed {
-        if !state.update_annealing_stages(stages) {
-            changed = false;
-        }
-    } else if changed {
+    if changed {
         state.recompute_effective();
     }
     changed
+}
+
+fn annealing_stage_checkbox_label(lang: UiLang, idx: usize, name: &str) -> String {
+    let n = idx + 1;
+    let trimmed = name.trim();
+    match lang {
+        UiLang::Zh => {
+            if trimmed.is_empty() {
+                format!("启用退火阶段 #{n}")
+            } else {
+                format!("启用退火阶段 #{n}: {trimmed}")
+            }
+        }
+        UiLang::En => {
+            if trimmed.is_empty() {
+                format!("Enable annealing stage #{n}")
+            } else {
+                format!("Enable annealing stage #{n}: {trimmed}")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hive_core::builtin_presets;
+
+    #[test]
+    fn annealing_stage_checkbox_emits_localized_accesskit_label() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En)
+                .unwrap();
+        state.sim.base_config.annealing = vec![
+            AnnealStage {
+                name: "Cool down".into(),
+                duration_steps: 500,
+                start_target_v2: 4.0,
+                end_target_v2: 1.0,
+                strength: 2.0,
+                enabled: true,
+            },
+            AnnealStage {
+                name: String::new(),
+                duration_steps: 200,
+                start_target_v2: 1.0,
+                end_target_v2: 0.5,
+                strength: 1.0,
+                enabled: false,
+            },
+        ];
+        state.recompute_effective();
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_annealing_tab(ui, &mut state, 0);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let (_, cb1) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::Role::CheckBox
+                    && n.label() == Some("Enable annealing stage #1: Cool down")
+            })
+            .expect("missing labeled checkbox for stage #1");
+        assert_eq!(cb1.toggled(), Some(egui::accesskit::Toggled::True));
+
+        let (_, cb2) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::Role::CheckBox && n.label() == Some("Enable annealing stage #2")
+            })
+            .expect("missing labeled checkbox for unnamed stage #2");
+        assert_eq!(cb2.toggled(), Some(egui::accesskit::Toggled::False));
+
+        // Verify Chinese localization as well.
+        state.chrome.lang = UiLang::Zh;
+        let mut zh_out = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_annealing_tab(ui, &mut state, 0);
+        });
+        zh_out.textures_delta.clear();
+        let zh_update = zh_out
+            .platform_output
+            .accesskit_update
+            .expect("zh accesskit update");
+        assert!(zh_update.nodes.iter().any(|(_, n)| {
+            n.role() == egui::Role::CheckBox
+                && n.label() == Some("启用退火阶段 #1: Cool down")
+                && n.toggled() == Some(egui::accesskit::Toggled::True)
+        }));
+    }
 }

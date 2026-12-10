@@ -11,6 +11,50 @@ use serde::{Deserialize, Serialize};
 use crate::msd::MsdPoint;
 use crate::thermo::ThermoPoint;
 
+/// Summary statistics across an ensemble of independent runs (e.g. multiple random seeds).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EnsembleStats {
+    pub n: usize,
+    pub mean: f64,
+    /// Sample standard deviation (`0.0` when `n == 1`).
+    pub std: f64,
+    /// Standard error of the mean `std / sqrt(n)` (`0.0` when `n == 1`).
+    pub sem: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+/// Computes mean, sample standard deviation, standard error of the mean, min, and max
+/// over finite values from independent ensemble runs. Returns `None` if no finite values exist.
+pub fn ensemble_stats(values: &[f64]) -> Option<EnsembleStats> {
+    let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    let n = finite.len();
+    if n == 0 {
+        return None;
+    }
+    let mean = finite.iter().sum::<f64>() / n as f64;
+    let (std, sem) = if n >= 2 {
+        let var = finite.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+        let s = var.sqrt();
+        (s, s / (n as f64).sqrt())
+    } else {
+        (0.0, 0.0)
+    };
+    let (min, max) = finite
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+            (lo.min(v), hi.max(v))
+        });
+    Some(EnsembleStats {
+        n,
+        mean,
+        std,
+        sem,
+        min,
+        max,
+    })
+}
+
 /// Summary of one time series.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SeriesStats {
@@ -89,8 +133,8 @@ pub fn series_stats(t: &[f64], y: &[f64], discard: f64) -> Option<SeriesStats> {
 }
 
 /// Flyvbjerg–Petersen blocking: halve the series repeatedly and take the largest error
-/// estimate among levels that still have at least 32 blocks (fewer make the estimate itself
-/// too noisy; very short series fall back to 8).
+/// estimate among levels that still meet a block-count threshold with at least two
+/// qualifying levels (trying 32, 16, then 8 blocks; very short series fall back to 8).
 pub fn blocked_sem(y: &[f64]) -> f64 {
     let mut estimates: Vec<(usize, f64)> = Vec::new();
     let mut level: Vec<f64> = y.to_vec();
@@ -106,14 +150,22 @@ pub fn blocked_sem(y: &[f64]) -> f64 {
             .map(|[a, b]| 0.5 * (a + b))
             .collect();
     }
-    let max_with = |blocks: usize| {
-        estimates
-            .iter()
-            .filter(|(n, _)| *n >= blocks)
-            .map(|(_, e)| *e)
-            .fold(None, |a: Option<f64>, e| Some(a.map_or(e, |a| a.max(e))))
+    let max_with = |blocks: usize, min_levels: usize| {
+        let mut count = 0usize;
+        let mut best: Option<f64> = None;
+        for &(n, e) in &estimates {
+            if n >= blocks {
+                count += 1;
+                best = Some(best.map_or(e, |a| a.max(e)));
+            }
+        }
+        (count >= min_levels).then_some(best).flatten()
     };
-    max_with(32).or_else(|| max_with(8)).unwrap_or(0.0)
+    max_with(32, 2)
+        .or_else(|| max_with(16, 2))
+        .or_else(|| max_with(8, 2))
+        .or_else(|| max_with(8, 1))
+        .unwrap_or(0.0)
 }
 
 /// Ordinary least squares `y = slope·x + intercept`; returns `(slope, intercept, r²)`.
@@ -229,6 +281,18 @@ pub struct DiffusionFit {
 
 /// Fits the MSD after skipping the first `skip` share of its time span (the ballistic part).
 pub fn diffusion_fit(history: &[MsdPoint], is_3d: bool, skip: f64) -> Option<DiffusionFit> {
+    diffusion_fit_with_origin(history, is_3d, skip, None)
+}
+
+/// Fits the MSD after skipping the first `skip` share of its time span (the ballistic part),
+/// using `origin_time` as the MSD reference time `t₀` for the log–log exponent `α` when
+/// finite and not after the first retained sample.
+pub fn diffusion_fit_with_origin(
+    history: &[MsdPoint],
+    is_3d: bool,
+    skip: f64,
+    origin_time: Option<f64>,
+) -> Option<DiffusionFit> {
     let pts: Vec<(f64, f64)> = history
         .iter()
         .map(|p| (p.time, p.msd as f64))
@@ -237,23 +301,26 @@ pub fn diffusion_fit(history: &[MsdPoint], is_3d: bool, skip: f64) -> Option<Dif
     if pts.len() < 5 {
         return None;
     }
-    let t0 = pts[0].0;
-    let span = pts[pts.len() - 1].0 - t0;
+    let t_first = pts[0].0;
+    let span = pts[pts.len() - 1].0 - t_first;
     if span <= 0.0 {
         return None;
     }
-    let from = t0 + span * skip.clamp(0.0, 0.9);
+    let from = t_first + span * skip.clamp(0.0, 0.9);
     let window: Vec<(f64, f64)> = pts.iter().copied().filter(|p| p.0 >= from).collect();
     if window.len() < 3 {
         return None;
     }
     let (slope, intercept, r2) = linear_fit(&window)?;
     let d = slope / (2.0 * if is_3d { 3.0 } else { 2.0 });
-    // log–log slope over the same window, relative to the MSD's own origin in time.
+    // log–log slope over the same window, relative to the MSD's true origin in time.
+    let origin = origin_time
+        .filter(|&o| o.is_finite() && o <= t_first)
+        .unwrap_or(t_first);
     let logs: Vec<(f64, f64)> = window
         .iter()
-        .filter(|(t, m)| *t > t0 && *m > 0.0)
-        .map(|(t, m)| ((t - t0).ln(), m.ln()))
+        .filter(|(t, m)| *t > origin && *m > 0.0)
+        .map(|(t, m)| ((t - origin).ln(), m.ln()))
         .collect();
     let alpha = (logs.len() >= 3)
         .then(|| linear_fit(&logs).map(|f| f.0))
@@ -462,6 +529,8 @@ pub struct DensityProfile {
     pub segregation: f64,
 }
 
+const MAX_DENSITY_PROFILE_SPECIES: usize = 256;
+
 /// Slab densities along `axis` (0 = x, 1 = y, 2 = z) in `bins` slabs.
 pub fn density_profile(
     snapshot: &ParticleSnapshot,
@@ -471,27 +540,33 @@ pub fn density_profile(
     let bins = bins.clamp(4, 400);
     let axis = axis.min(if snapshot.is_3d { 2 } else { 1 });
     let len = snapshot.box_size[axis] as f64;
-    if len.is_nan() || len <= 0.0 || snapshot.is_empty() {
+    if !len.is_finite() || len <= 0.0 || snapshot.is_empty() {
         return None;
     }
-    let species = snapshot.species_names.len().max(
-        snapshot
-            .types
-            .iter()
-            .map(|&t| t as usize + 1)
-            .max()
-            .unwrap_or(1),
-    );
+    let mut species_ids: Vec<u32> = (0..snapshot.species_names.len().min(u32::MAX as usize))
+        .map(|i| i as u32)
+        .collect();
+    species_ids.extend(snapshot.types.iter().copied());
+    if snapshot.types.len() < snapshot.positions.len() || species_ids.is_empty() {
+        species_ids.push(0);
+    }
+    species_ids.sort_unstable();
+    species_ids.dedup();
+    species_ids.truncate(MAX_DENSITY_PROFILE_SPECIES);
+    let species = species_ids.len();
+
     let mut counts = vec![vec![0usize; bins]; species];
+    let mut total_counts = vec![0usize; bins];
     for (i, p) in snapshot.positions.iter().enumerate() {
         let x = p[axis] as f64;
         if !x.is_finite() {
             continue;
         }
-        let k = ((x.rem_euclid(len) / len) * bins as f64).floor() as usize;
-        let ty = snapshot.types.get(i).copied().unwrap_or(0) as usize;
-        if ty < species {
-            counts[ty][k.min(bins - 1)] += 1;
+        let bin = (((x.rem_euclid(len) / len) * bins as f64).floor() as usize).min(bins - 1);
+        total_counts[bin] += 1;
+        let ty = snapshot.types.get(i).copied().unwrap_or(0);
+        if let Ok(slot) = species_ids.binary_search(&ty) {
+            counts[slot][bin] += 1;
         }
     }
     let other: f64 = (0..if snapshot.is_3d { 3 } else { 2 })
@@ -505,18 +580,17 @@ pub fn density_profile(
     let per_species: Vec<(String, Vec<f64>)> = counts
         .iter()
         .enumerate()
-        .map(|(s, c)| {
+        .map(|(slot, c)| {
+            let raw_id = species_ids[slot];
             let name = snapshot
                 .species_names
-                .get(s)
+                .get(raw_id as usize)
                 .cloned()
-                .unwrap_or_else(|| format!("S{s}"));
+                .unwrap_or_else(|| format!("S{raw_id}"));
             (name, c.iter().map(|&v| v as f64 / slab).collect())
         })
         .collect();
-    let total: Vec<f64> = (0..bins)
-        .map(|k| counts.iter().map(|c| c[k]).sum::<usize>() as f64 / slab)
-        .collect();
+    let total: Vec<f64> = total_counts.iter().map(|&c| c as f64 / slab).collect();
     // Segregation: compare each slab's composition with the global one.
     let n_total: usize = counts.iter().map(|c| c.iter().sum::<usize>()).sum();
     let segregation = if species < 2 || n_total == 0 {
@@ -604,6 +678,33 @@ mod tests {
         let s = series_stats(&t, &white, 0.0).unwrap();
         assert!(s.inefficiency < 1.6, "{}", s.inefficiency);
         assert!(s.drift.abs() < 3.0 * s.drift_err, "noise is not a trend");
+    }
+
+    #[test]
+    fn blocking_evaluates_blocked_level_for_32_to_63_samples() {
+        for n in [32usize, 41, 48, 63] {
+            let y = ar1(n, 0.9, 17);
+            let t: Vec<f64> = (0..n).map(|i| i as f64).collect();
+            let s = series_stats(&t, &y, 0.0).unwrap();
+            assert_eq!(s.n, n);
+            assert!(
+                s.inefficiency > 1.2,
+                "n={n}: expected multi-level blocking to detect correlation, got inefficiency={}",
+                s.inefficiency
+            );
+        }
+        // Boundary checks: n < 8 returns 0.0; n = 8..15 evaluates level 0; n = 16..31 uses threshold 8.
+        assert_eq!(blocked_sem(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]), 0.0);
+        let y10 = ar1(10, 0.9, 17);
+        assert!(blocked_sem(&y10) > 0.0);
+        let y24 = ar1(24, 0.9, 17);
+        let t24: Vec<f64> = (0..24).map(|i| i as f64).collect();
+        let s24 = series_stats(&t24, &y24, 0.0).unwrap();
+        assert!(s24.inefficiency > 1.2, "n=24: {}", s24.inefficiency);
+        let y64 = ar1(64, 0.9, 17);
+        let t64: Vec<f64> = (0..64).map(|i| i as f64).collect();
+        let s64 = series_stats(&t64, &y64, 0.0).unwrap();
+        assert!(s64.inefficiency > 1.2, "n=64: {}", s64.inefficiency);
     }
 
     #[test]
@@ -854,5 +955,107 @@ mod tests {
         }
         let p = density_profile(&snap, 0, 10).unwrap();
         assert!(p.segregation < 0.1, "{}", p.segregation);
+    }
+
+    #[test]
+    fn ensemble_stats_handles_empty_single_and_multi_seed() {
+        assert!(ensemble_stats(&[]).is_none());
+        assert!(ensemble_stats(&[f64::NAN, f64::INFINITY]).is_none());
+
+        let s1 = ensemble_stats(&[4.2]).unwrap();
+        assert_eq!(s1.n, 1);
+        assert!((s1.mean - 4.2).abs() < 1e-12);
+        assert_eq!(s1.std, 0.0);
+        assert_eq!(s1.sem, 0.0);
+
+        let s4 = ensemble_stats(&[2.0, 4.0, 4.0, 6.0, f64::NAN]).unwrap();
+        assert_eq!(s4.n, 4);
+        assert!((s4.mean - 4.0).abs() < 1e-12);
+        let expected_std = (8.0f64 / 3.0).sqrt();
+        assert!((s4.std - expected_std).abs() < 1e-12);
+        assert!((s4.sem - expected_std / 2.0).abs() < 1e-12);
+        assert!((s4.min - 2.0).abs() < 1e-12);
+        assert!((s4.max - 6.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn blocked_sem_runs_blocking_on_length_41_correlated_series() {
+        let y = ar1(41, 0.9, 17);
+        let t: Vec<f64> = (0..y.len()).map(|i| i as f64).collect();
+        let s = series_stats(&t, &y, 0.0).unwrap();
+        assert_eq!(s.n, 41);
+        assert!(
+            s.inefficiency > 1.5,
+            "expected blocked SEM to exceed naive SEM on n=41 correlated series, got inefficiency={}",
+            s.inefficiency
+        );
+    }
+
+    #[test]
+    fn structure_factor_detects_low_q_primary_peak_below_one_sixth_index() {
+        // Nearest-neighbour spacing d ≈ 2.61 -> primary diffraction peak near q* ≈ 2π / 2.61 ≈ 2.41.
+        // With dr = 0.1 and n = 120, r_max = 12.0, q_min ≈ 0.524, q_max ≈ 31.4, so q[140/6] ≈ 5.6 > 2.41.
+        let r: Vec<f32> = (0..120).map(|i| 0.05 + i as f32 * 0.1).collect();
+        let d_spacing = 2.6137f64;
+        let g: Vec<f32> = r
+            .iter()
+            .map(|&x| {
+                let x = x as f64;
+                if x < 2.0 {
+                    0.0
+                } else {
+                    (1.0 + 1.8
+                        * (-(x - 2.0) * 0.35).exp()
+                        * (2.0 * PI * (x - d_spacing) / d_spacing).cos()) as f32
+                }
+            })
+            .collect();
+        let q_points = 140;
+        let sq = structure_factor(&r, &g, 0.08, true, q_points).unwrap();
+        let (q_star, s_star) = sq.peak.unwrap();
+        let old_cutoff_q = sq.q[q_points / 6];
+        assert!(
+            q_star < old_cutoff_q,
+            "expected primary peak q*={q_star} below old cutoff q[q_points/6]={old_cutoff_q}"
+        );
+        assert!(
+            (q_star - 2.0 * PI / d_spacing).abs() < 0.6,
+            "expected q* near {:.3}, got {q_star:.3}",
+            2.0 * PI / d_spacing
+        );
+        assert!(s_star > 1.2, "expected S(q*) > 1.2, got {s_star}");
+    }
+
+    #[test]
+    fn diffusion_fit_with_origin_preserves_alpha_after_ring_buffer_wrap() {
+        // Simulate an MSD ring buffer that drained early points (t < 400) while t0 = 0.0.
+        let wrapped: Vec<MsdPoint> = (400..500)
+            .map(|i| {
+                let t = i as f64 * 0.1;
+                MsdPoint {
+                    time: t,
+                    msd: (6.0 * 0.25 * t) as f32,
+                    diffusion_coeff: 0.25,
+                }
+            })
+            .collect();
+        let with_origin = diffusion_fit_with_origin(&wrapped, true, 0.3, Some(0.0)).unwrap();
+        assert!((with_origin.d - 0.25).abs() < 1e-4, "d = {}", with_origin.d);
+        assert!(
+            (with_origin.alpha.unwrap() - 1.0).abs() < 1e-3,
+            "expected alpha ≈ 1.0 with true origin, got {:?}",
+            with_origin.alpha
+        );
+
+        // Without origin_time, t0 falls back to pts[0].0, depressing alpha.
+        let without_origin = diffusion_fit(&wrapped, true, 0.3).unwrap();
+        assert!(without_origin.alpha.unwrap() < 0.5);
+
+        // Non-finite or future origin_time safely falls back to pts[0].0.
+        let nan_origin = diffusion_fit_with_origin(&wrapped, true, 0.3, Some(f64::NAN)).unwrap();
+        let future_origin =
+            diffusion_fit_with_origin(&wrapped, true, 0.3, Some(wrapped[0].time + 10.0)).unwrap();
+        assert_eq!(nan_origin.alpha, without_origin.alpha);
+        assert_eq!(future_origin.alpha, without_origin.alpha);
     }
 }

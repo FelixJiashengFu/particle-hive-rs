@@ -1,16 +1,6 @@
 // Line list shader for simulation box, spatial grid, brush indicator, selection ring, and trails.
 
-struct CameraUniformsGpu {
-    view: mat4x4<f32>,
-    proj: mat4x4<f32>,
-    view_proj: mat4x4<f32>,
-    inv_proj: mat4x4<f32>,
-    cam_pos: vec4<f32>,
-    cam_right: vec4<f32>,
-    cam_up: vec4<f32>,
-    cam_forward: vec4<f32>,
-    viewport: vec4<f32>,
-};
+// #include "common/render_types.wgsl"
 
 @group(0) @binding(0) var<uniform> camera: CameraUniformsGpu;
 

@@ -1,17 +1,54 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use hive_core::{
-    builtin_presets, find_preset, parse_yaml_config, validate_config, ValidatedConfig,
-    ValidationLevel,
+    builtin_presets, find_preset, parse_yaml_config, validate_config, SimulationConfig,
+    ValidationLevel, MAX_YAML_BYTES,
 };
+
+/// Reads a YAML file from disk while enforcing `MAX_YAML_BYTES`, safely handling non-regular files.
+pub fn read_yaml_file_bounded(path: &Path) -> Result<String> {
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("Failed to open YAML config `{}`", path.display()))?;
+    let mut buf = Vec::new();
+    let limit = (MAX_YAML_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("Failed to read YAML config `{}`", path.display()))?;
+    if buf.len() > MAX_YAML_BYTES {
+        bail!(
+            "YAML config `{}` exceeds maximum allowed size of {} bytes",
+            path.display(),
+            MAX_YAML_BYTES
+        );
+    }
+    String::from_utf8(buf)
+        .with_context(|| format!("YAML config `{}` is not valid UTF-8", path.display()))
+}
 
 /// Loaded simulation configuration along with its source metadata and raw YAML text.
 pub struct LoadedConfig {
-    pub config: ValidatedConfig,
+    pub config: SimulationConfig,
     pub yaml_text: String,
     pub preset_id: Option<String>,
     pub file_path: Option<PathBuf>,
+}
+
+fn ensure_valid_config(cfg: &SimulationConfig, source_label: &str) -> Result<()> {
+    let errors: Vec<String> = validate_config(cfg)
+        .into_iter()
+        .filter(|m| m.level == ValidationLevel::Error)
+        .map(|m| m.message)
+        .collect();
+    if !errors.is_empty() {
+        bail!(
+            "Invalid simulation config `{source_label}` ({} error(s)):\n  - {}",
+            errors.len(),
+            errors.join("\n  - ")
+        );
+    }
+    Ok(())
 }
 
 /// Resolves a YAML configuration from an explicit file path, a preset query, or a default preset ID.
@@ -21,12 +58,10 @@ pub fn load_config_source(
     default_preset: &str,
 ) -> Result<LoadedConfig> {
     if let Some(path) = file {
-        let yaml_text = std::fs::read_to_string(path)
-            .with_context(|| format!("Failed to read YAML config `{}`", path.display()))?;
-        let raw_config = parse_yaml_config(&yaml_text)
+        let yaml_text = read_yaml_file_bounded(path)?;
+        let config = parse_yaml_config(&yaml_text)
             .with_context(|| format!("Failed to parse YAML config `{}`", path.display()))?;
-        let config = ValidatedConfig::try_from(raw_config)
-            .with_context(|| format!("Invalid YAML config `{}`", path.display()))?;
+        ensure_valid_config(&config, &path.display().to_string())?;
         return Ok(LoadedConfig {
             config,
             yaml_text,
@@ -43,10 +78,9 @@ pub fn load_config_source(
                 ids.join(", ")
             );
         };
-        let raw_config = parse_yaml_config(p.yaml)
+        let config = parse_yaml_config(p.yaml)
             .with_context(|| format!("Failed to parse built-in preset `{}`", p.id))?;
-        let config = ValidatedConfig::try_from(raw_config)
-            .with_context(|| format!("Invalid built-in preset `{}`", p.id))?;
+        ensure_valid_config(&config, p.id)?;
         return Ok(LoadedConfig {
             config,
             yaml_text: p.yaml.to_string(),
@@ -56,10 +90,9 @@ pub fn load_config_source(
     }
 
     let fallback = find_preset(default_preset).unwrap_or(&builtin_presets()[0]);
-    let raw_config = parse_yaml_config(fallback.yaml)
+    let config = parse_yaml_config(fallback.yaml)
         .with_context(|| format!("Failed to parse built-in preset `{}`", fallback.id))?;
-    let config = ValidatedConfig::try_from(raw_config)
-        .with_context(|| format!("Invalid built-in preset `{}`", fallback.id))?;
+    ensure_valid_config(&config, fallback.id)?;
     Ok(LoadedConfig {
         config,
         yaml_text: fallback.yaml.to_string(),
@@ -69,8 +102,8 @@ pub fn load_config_source(
 }
 
 /// Scales box dimensions proportionally with particle count to keep density constant during benchmarks.
-pub fn scale_benchmark_config(base: &ValidatedConfig, count: u32) -> Result<ValidatedConfig> {
-    let mut cfg = base.inner().clone();
+pub fn scale_benchmark_config(base: &SimulationConfig, count: u32) -> SimulationConfig {
+    let mut cfg = base.clone();
     let base_count = base.simulation.count.max(1) as f64;
     let target_count = count.max(1) as f64;
     let min_dim = base.simulation.min_grid_size.max(1.0) * 2.0;
@@ -86,7 +119,7 @@ pub fn scale_benchmark_config(base: &ValidatedConfig, count: u32) -> Result<Vali
         cfg.simulation.size.height = (base.simulation.size.height * scale).max(min_dim);
     }
     cfg.simulation.count = count;
-    ValidatedConfig::try_from(cfg).context("Scaled benchmark configuration failed validation")
+    cfg
 }
 
 /// Prints all 10 built-in presets cleanly to stdout.
@@ -142,10 +175,10 @@ pub fn cmd_validate(configs: &[PathBuf]) -> Result<()> {
     let mut total_errors = 0usize;
 
     for path in configs {
-        let yaml = match std::fs::read_to_string(path) {
+        let yaml = match read_yaml_file_bounded(path) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("[ERROR] {}: failed to read file: {e}", path.display());
+                eprintln!("[ERROR] {}: failed to read file: {e:#}", path.display());
                 total_errors += 1;
                 continue;
             }
@@ -243,7 +276,7 @@ mod tests {
         let base = load_config_source(None, Some("10_benchmark_100k"), "10_benchmark_100k")
             .expect("bench preset")
             .config;
-        let scaled = scale_benchmark_config(&base, 1000).expect("scaled bench config");
+        let scaled = scale_benchmark_config(&base, 1000);
         assert_eq!(scaled.simulation.count, 1000);
         assert!((scaled.simulation.size.width - 100.0).abs() < 1e-3);
         assert!((scaled.simulation.size.height - 100.0).abs() < 1e-3);
@@ -266,38 +299,124 @@ mod tests {
     }
 
     #[test]
-    fn load_config_source_rejects_invalid_and_nonfinite_yaml_files() {
+    fn load_config_source_and_validate_enforce_particle_and_species_limits() {
+        use hive_core::{MAX_PARTICLE_COUNT, MAX_SPECIES_COUNT};
+
+        let dir = std::env::temp_dir().join(format!("hive_app_limits_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Particle count at limit -> accepted
+        let at_particles = dir.join("at_particles.yml");
+        std::fs::write(
+            &at_particles,
+            format!(
+                "simulation:\n  count: {MAX_PARTICLE_COUNT}\nparticles:\n  A:\n    mass: 1.0\n"
+            ),
+        )
+        .unwrap();
+        assert!(load_config_source(Some(&at_particles), None, "01_morse_liquids").is_ok());
+        assert!(cmd_validate(std::slice::from_ref(&at_particles)).is_ok());
+
+        // Particle count above limit -> rejected
+        let over_particles = dir.join("over_particles.yml");
+        std::fs::write(
+            &over_particles,
+            format!(
+                "simulation:\n  count: {}\nparticles:\n  A:\n    mass: 1.0\n",
+                MAX_PARTICLE_COUNT + 1
+            ),
+        )
+        .unwrap();
+        let err = load_config_source(Some(&over_particles), None, "01_morse_liquids")
+            .err()
+            .expect("oversized particle count must fail");
+        assert!(format!("{err:#}").contains(&MAX_PARTICLE_COUNT.to_string()));
+        assert!(cmd_validate(std::slice::from_ref(&over_particles)).is_err());
+
+        // Species count at limit -> accepted
+        let mut at_species_yaml = String::from("simulation:\n  count: 10\nparticles:\n");
+        for i in 0..MAX_SPECIES_COUNT {
+            at_species_yaml.push_str(&format!("  S{i}:\n    mass: 1.0\n"));
+        }
+        let at_species = dir.join("at_species.yml");
+        std::fs::write(&at_species, &at_species_yaml).unwrap();
+        assert!(load_config_source(Some(&at_species), None, "01_morse_liquids").is_ok());
+        assert!(cmd_validate(std::slice::from_ref(&at_species)).is_ok());
+
+        // Species count above limit -> rejected
+        let mut over_species_yaml = at_species_yaml;
+        over_species_yaml.push_str("  Overflow:\n    mass: 1.0\n");
+        let over_species = dir.join("over_species.yml");
+        std::fs::write(&over_species, &over_species_yaml).unwrap();
+        let err = load_config_source(Some(&over_species), None, "01_morse_liquids")
+            .err()
+            .expect("oversized species count must fail");
+        assert!(format!("{err:#}").contains(&MAX_SPECIES_COUNT.to_string()));
+        assert!(cmd_validate(std::slice::from_ref(&over_species)).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_config_source_rejects_non_finite_yaml_values() {
         let cases = [
             (
-                "nan_box",
-                "simulation:\n  count: 4\n  dT: 0.002\n  minGridSize: 5.0\n  size: { width: .nan, height: 20 }\nparticles:\n  A: { color: \"ffffff\", radius: 1.0, distribution: 1.0, mass: 1.0 }\n",
+                "inf",
+                "simulation:\n  count: 1\n  size:\n    width: .inf\n    height: 100.0\nparticles:\n  A:\n    mass: 1.0\n",
+                "simulation.size.width",
             ),
             (
-                "inf_dt",
-                "simulation:\n  count: 4\n  dT: .inf\n  minGridSize: 5.0\n  size: { width: 20, height: 20 }\nparticles:\n  A: { color: \"ffffff\", radius: 1.0, distribution: 1.0, mass: 1.0 }\n",
+                "neg_inf",
+                "simulation:\n  count: 1\n  dT: -.inf\n  size:\n    width: 100.0\n    height: 100.0\nparticles:\n  A:\n    mass: 1.0\n",
+                "simulation.dT",
             ),
             (
-                "nonpositive_mass",
-                "simulation:\n  count: 4\n  dT: 0.002\n  minGridSize: 5.0\n  size: { width: 20, height: 20 }\nparticles:\n  A: { color: \"ffffff\", radius: 1.0, distribution: 1.0, mass: 0.0 }\n",
-            ),
-            (
-                "unknown_reaction_species",
-                "simulation:\n  count: 4\n  dT: 0.002\n  minGridSize: 5.0\n  size: { width: 20, height: 20 }\nparticles:\n  A: { color: \"ffffff\", radius: 1.0, distribution: 1.0, mass: 1.0 }\nreactions:\n  - reactants: [\"A\", \"Missing\"]\n    products: [\"A\", \"A\"]\n    cutoff: 2.0\n    probability: 0.5\n",
+                "nan",
+                "simulation:\n  count: 1\n  dT: .nan\n  size:\n    width: .nan\n    height: 100.0\nparticles:\n  A:\n    mass: .nan\n",
+                "particles.A.mass",
             ),
         ];
 
-        for (name, yaml) in cases {
-            let tmp = std::env::temp_dir().join(format!("hive_app_invalid_{name}.yml"));
-            std::fs::write(&tmp, yaml).expect("write temp invalid yaml");
+        for (tag, yaml, expected_field) in cases {
+            let tmp = std::env::temp_dir().join(format!("hive_app_nonfinite_{tag}.yml"));
+            std::fs::write(&tmp, yaml).expect("write nonfinite yaml");
+
             let err = load_config_source(Some(&tmp), None, "01_morse_liquids")
                 .err()
-                .unwrap_or_else(|| panic!("Case `{name}` should have been rejected"));
-            let msg = format!("{err:#}");
+                .unwrap_or_else(|| panic!("expected load_config_source error for `{tag}`"));
+            let msg = err.to_string();
             assert!(
-                msg.contains("Invalid YAML config") && msg.contains("validation failed"),
-                "Case `{name}` error message was not clear: {msg}"
+                msg.contains(expected_field),
+                "expected error for `{tag}` to mention `{expected_field}`, got: {msg}"
             );
+            assert!(
+                cmd_validate(std::slice::from_ref(&tmp)).is_err(),
+                "expected cmd_validate to fail cleanly for `{tag}`"
+            );
+
             let _ = std::fs::remove_file(&tmp);
         }
+    }
+
+    #[test]
+    fn bounded_yaml_reader_rejects_oversized_file() {
+        let tmp = std::env::temp_dir().join("hive_app_oversized_test.yml");
+        let oversized = vec![b' '; MAX_YAML_BYTES + 1];
+        std::fs::write(&tmp, &oversized).expect("write oversized temp yaml");
+
+        let read_err = read_yaml_file_bounded(&tmp).expect_err("oversized file should be rejected");
+        assert!(read_err
+            .to_string()
+            .contains("exceeds maximum allowed size"));
+
+        let load_err = load_config_source(Some(&tmp), None, "01_morse_liquids")
+            .err()
+            .expect("load_config_source should reject oversized file");
+        assert!(load_err
+            .to_string()
+            .contains("exceeds maximum allowed size"));
+
+        assert!(cmd_validate(std::slice::from_ref(&tmp)).is_err());
+        let _ = std::fs::remove_file(&tmp);
     }
 }

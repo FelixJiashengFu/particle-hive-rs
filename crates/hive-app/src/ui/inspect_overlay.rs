@@ -4,6 +4,7 @@
 use egui::{Align2, Color32, Id, Pos2, RichText, Vec2};
 use hive_analytics::{ClusterResult, OrderMetrics};
 use hive_core::ParticleSnapshot;
+use hive_gpu::InspectedParticle;
 
 use crate::app_state::StudioState;
 use crate::ui::glass::{self, GlassKind};
@@ -16,6 +17,8 @@ pub enum InspectAction {
     None,
     Close,
     ToggleFollow,
+    PrevParticle,
+    NextParticle,
 }
 
 /// The order parameter of particle `orig_id`, looked up by id: the metrics were computed on an
@@ -45,32 +48,59 @@ pub fn show_inspector(
     ctx: &egui::Context,
     anchor: Pos2,
     state: &StudioState,
+    live_particle: Option<&InspectedParticle>,
     snapshot: Option<&ParticleSnapshot>,
     order: Option<&OrderMetrics>,
     order_orig_ids: &[u32],
     clusters: Option<&ClusterResult>,
 ) -> InspectAction {
-    let lang = state.lang;
+    let lang = state.chrome.lang;
     let mut action = InspectAction::None;
-    let (Some(sel_oid), Some(snap)) = (state.selected_orig_id, snapshot) else {
+    let Some(sel_oid) = state.tool.selected_orig_id else {
         return action;
     };
-    let Some(idx) = snap.orig_ids.iter().position(|&oid| oid == sel_oid) else {
-        return action;
-    };
-    let type_id = snap.types.get(idx).copied().unwrap_or(0) as usize;
-    let sp_name = snap
-        .species_names
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let (type_id, pos, vel, frc, pe, local_n) =
+        if let Some(lp) = live_particle.filter(|p| p.orig_id == sel_oid) {
+            let p = &lp.particle;
+            let a = &lp.aux;
+            (
+                p.meta[0] as usize,
+                [p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]],
+                [p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]],
+                [p.force_pot[0], p.force_pot[1], p.force_pot[2]],
+                p.force_pot[3],
+                a.unwrapped_local[3],
+            )
+        } else if let Some(snap) = snapshot {
+            let Some(idx) = snap.orig_ids.iter().position(|&oid| oid == sel_oid) else {
+                return action;
+            };
+            (
+                snap.types.get(idx).copied().unwrap_or(0) as usize,
+                snap.positions[idx],
+                snap.velocities[idx],
+                snap.forces[idx],
+                snap.potential_energies.get(idx).copied().unwrap_or(0.0),
+                snap.local_counts.get(idx).copied().unwrap_or(0.0),
+            )
+        } else {
+            return action;
+        };
+    let sp_name = state
+        .sim
+        .effective_config
+        .particles
         .get(type_id)
-        .map(String::as_str)
+        .map(|s| s.name.as_str())
+        .or_else(|| {
+            snapshot
+                .and_then(|s| s.species_names.get(type_id))
+                .map(String::as_str)
+        })
         .unwrap_or("?");
-    let pos = snap.positions[idx];
-    let vel = snap.velocities[idx];
-    let frc = snap.forces[idx];
     let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
     let fmag = (frc[0] * frc[0] + frc[1] * frc[1] + frc[2] * frc[2]).sqrt();
-    let pe = snap.potential_energies.get(idx).copied().unwrap_or(0.0);
-    let local_n = snap.local_counts.get(idx).copied().unwrap_or(0.0);
     let cluster_str = if let Some(cl) = clusters {
         match cl.assignments_by_orig_id.get(sel_oid as usize).copied() {
             Some(c) if c >= 0 => format!("#{c}"),
@@ -79,12 +109,13 @@ pub fn show_inspector(
     } else {
         "–".to_string()
     };
-    let order_str = match order.and_then(|o| order_for(o, order_orig_ids, sel_oid, snap.is_3d)) {
-        Some((a, b)) if snap.is_3d => format!("q₄ {a:.3}  q₆ {b:.3}"),
+    let order_str = match order.and_then(|o| order_for(o, order_orig_ids, sel_oid, is_3d)) {
+        Some((a, b)) if is_3d => format!("q₄ {a:.3}  q₆ {b:.3}"),
         Some((a, b)) => format!("ψ₄ {a:.3}  ψ₆ {b:.3}"),
         None => "–".to_string(),
     };
     let sp_color = state
+        .sim
         .effective_config
         .species_def(type_id)
         .map(|d| d.color_rgba())
@@ -105,7 +136,7 @@ pub fn show_inspector(
         egui::Margin::symmetric(14, 10),
         1.0,
         |ui| {
-            ui.set_width(268.0);
+            ui.set_width(292.0);
             ui.horizontal(|ui| {
                 let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot.center(), 5.5, swatch);
@@ -115,21 +146,45 @@ pub fn show_inspector(
                 };
                 ui.label(RichText::new(title).strong().size(13.5).color(strong()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if glass::icon_button(ui, 24.0, false, |p, r, c| {
+                    let close_tip = lang.tr("取消选中 (Esc)", "Deselect (Esc)");
+                    if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
                         icons::paint(p, Icon::Close, r, c)
                     })
-                    .on_hover_text(lang.tr("取消选中 (Esc)", "Deselect (Esc)"))
+                    .on_hover_text(close_tip)
                     .clicked()
                     {
                         action = InspectAction::Close;
                     }
-                    if glass::icon_button(ui, 24.0, state.follow_selected, |p, r, c| {
-                        icons::paint(p, Icon::Follow, r, c)
-                    })
-                    .on_hover_text(lang.tr("相机跟随 (G)", "Camera follows (G)"))
+                    let follow_tip = lang.tr("相机跟随 (G)", "Camera follows (G)");
+                    if glass::icon_button(
+                        ui,
+                        24.0,
+                        state.chrome.follow_selected,
+                        follow_tip,
+                        |p, r, c| icons::paint(p, Icon::Follow, r, c),
+                    )
+                    .on_hover_text(follow_tip)
                     .clicked()
                     {
                         action = InspectAction::ToggleFollow;
+                    }
+                    let next_tip = lang.tr("下一个粒子 (N)", "Next particle (N)");
+                    if glass::icon_button(ui, 24.0, false, next_tip, |p, r, c| {
+                        icons::paint(p, Icon::ChevronRight, r, c)
+                    })
+                    .on_hover_text(next_tip)
+                    .clicked()
+                    {
+                        action = InspectAction::NextParticle;
+                    }
+                    let prev_tip = lang.tr("上一个粒子 (Shift+N)", "Previous particle (Shift+N)");
+                    if glass::icon_button(ui, 24.0, false, prev_tip, |p, r, c| {
+                        icons::paint(p, Icon::ChevronLeft, r, c)
+                    })
+                    .on_hover_text(prev_tip)
+                    .clicked()
+                    {
+                        action = InspectAction::PrevParticle;
                     }
                 });
             });
@@ -172,7 +227,7 @@ pub fn show_inspector(
                     );
                     ui.end_row();
                 });
-            if state.follow_selected {
+            if state.chrome.follow_selected {
                 ui.label(
                     RichText::new(lang.tr("● 相机正在跟随", "● Camera is following"))
                         .size(11.0)
@@ -191,14 +246,9 @@ mod tests {
     #[test]
     fn order_lookup_uses_ids_not_indices() {
         let order = OrderMetrics {
-            psi4_global: 0.0,
-            psi6_global: 0.0,
-            q4_global: 0.0,
-            q6_global: 0.0,
             per_particle_psi4: vec![0.1, 0.2, 0.3],
             per_particle_psi6: vec![0.4, 0.5, 0.6],
-            per_particle_q4: Vec::new(),
-            per_particle_q6: Vec::new(),
+            ..Default::default()
         };
         // Computed on a snapshot holding particles 0, 1 and 5 (2..=4 were spawned later).
         let ids = [0, 1, 5];
