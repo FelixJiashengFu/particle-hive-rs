@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Rect, Vec2};
+use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Vec2};
 use hive_gpu::{
     BrushMode, BrushPreview, BrushState, Camera3D, GlassCompositor, GlassFrame, GlassShape,
     OffscreenRenderContext, SceneRenderer, VisualOptions,
@@ -604,7 +604,7 @@ mod tests {
     #[test]
     fn native_gestures_only_move_the_uncovered_viewport() {
         use crate::ui::i18n::UiLang;
-        use egui::{pos2, vec2, Area, Context, Pos2, RawInput, Sense};
+        use egui::{pos2, vec2, Area, Context, Pos2, RawInput, Rect, Sense};
 
         let ctx = Context::default();
         let size = vec2(640.0, 480.0);
