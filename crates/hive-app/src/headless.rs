@@ -15,6 +15,7 @@ use crate::cli::{
     RunArgs,
 };
 use crate::config_io::{load_config_source, scale_benchmark_config};
+use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
     build_summary_json, save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
     save_structure_factor_csv, save_summary_json, save_thermo_csv, save_velocity_csv, save_xyz,
@@ -111,7 +112,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         args.preset.as_deref(),
         "01_morse_liquids",
     )?;
-    let cfg = loaded.config;
+    let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
+    let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
 
     let mut sim = match args.backend {
@@ -313,6 +315,10 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             msd_origin_time: Some(msd.origin_time()),
             rdf: computed_rdf.as_ref(),
             annealing: !cfg.annealing.is_empty(),
+            seed: Some(args.seed),
+            preset: loaded.preset_id.as_deref(),
+            config_path: loaded.file_path.as_deref().and_then(|p| p.to_str()),
+            overrides: Some(&overrides.params),
             equilibration_discard: args.equilibration_discard,
             msd_fit_skip: args.msd_fit_skip,
         });
@@ -435,7 +441,8 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
         args.preset.as_deref(),
         "03_water_hexagonal_ice",
     )?;
-    let cfg = loaded.config;
+    let overrides = parse_and_validate_set_overrides(&args.set, &loaded.config)?;
+    let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
     let is_3d = cfg.simulation.three_dimensions;
     let box_arr = cfg.simulation.size.as_array(is_3d);
@@ -628,6 +635,7 @@ interactions:
             width: 640,
             height: 480,
             xyz_every: None,
+            set: Vec::new(),
             thermo_every: None,
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
@@ -719,6 +727,7 @@ interactions:
             height: 240,
             xyz_every: Some(500),
             thermo_every: None,
+            set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         })
@@ -779,6 +788,7 @@ interactions:
             height: 240,
             xyz_every: None,
             thermo_every: Some(1),
+            set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         })
@@ -824,6 +834,7 @@ interactions:
             height: 240,
             xyz_every: None,
             thermo_every: Some(0),
+            set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         })
@@ -856,6 +867,7 @@ interactions:
             height: 240,
             xyz_every: None,
             thermo_every: None,
+            set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         })
@@ -973,6 +985,7 @@ interactions:
             height: 240,
             xyz_every: None,
             thermo_every: None,
+            set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         });
@@ -1015,6 +1028,7 @@ interactions:
             height: 240,
             xyz_every: Some(5),
             thermo_every: None,
+            set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
         })

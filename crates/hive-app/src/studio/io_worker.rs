@@ -346,6 +346,14 @@ impl IoWorker {
                         msd_origin_time: Some(analytics.cache.msd_tracker.origin_time()),
                         rdf: analytics.cache.rdf.as_ref(),
                         annealing: state.sim.annealing_enabled,
+                        seed: Some(state.sim.seed),
+                        preset: state.sim.active_preset_id.as_deref(),
+                        config_path: state
+                            .sim
+                            .active_file_path
+                            .as_deref()
+                            .and_then(|p| p.to_str()),
+                        overrides: Some(&state.sim.overrides.params),
                         equilibration_discard: state.analytics.stats_discard as f64,
                         msd_fit_skip: state.analytics.msd_fit_skip as f64,
                     });

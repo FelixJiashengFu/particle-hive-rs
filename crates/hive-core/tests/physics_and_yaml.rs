@@ -877,6 +877,260 @@ bond_rules:
     assert_eq!(cfg_rt.individual[0].target, None);
     assert_eq!(cfg_rt.individual[0].kind, ForceKind::Gravity);
     assert!((cfg_rt.individual[0].params.get("force").copied().unwrap() - (-0.25)).abs() < 1e-6);
+    assert_eq!(cfg_rt.live_params.len(), cfg.live_params.len());
+}
+
+#[test]
+fn all_builtin_preset_live_params_resolve_mutate_and_roundtrip() {
+    let mut total_params = 0usize;
+    for preset in builtin_presets() {
+        let cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+        total_params += cfg.live_params.len();
+
+        // Every !param must resolve via get_param_by_path and mutate via set_param_by_path
+        for spec in &cfg.live_params {
+            let orig = cfg.get_param_by_path(&spec.path).unwrap_or_else(|| {
+                panic!(
+                    "preset `{}` live_param `{}` failed get_param_by_path",
+                    preset.id, spec.path
+                )
+            });
+            assert!(
+                (orig - spec.default).abs() < 1e-4,
+                "preset `{}` param `{}`: got {orig}, expected {}",
+                preset.id,
+                spec.path,
+                spec.default
+            );
+
+            let mut mutated = cfg.clone();
+            let target_val = (spec.min + spec.max) * 0.5;
+            assert!(
+                mutated.set_param_by_path(&spec.path, target_val),
+                "preset `{}` live_param `{}` failed set_param_by_path",
+                preset.id,
+                spec.path
+            );
+            let after = mutated
+                .get_param_by_path(&spec.path)
+                .expect("get after set");
+            assert!(
+                (after - target_val).abs() < 1e-4,
+                "preset `{}` param `{}`: after set got {after}, expected {target_val}",
+                preset.id,
+                spec.path
+            );
+        }
+
+        // Round-trip YAML serialization must preserve all !param metadata
+        let yaml_out = serialize_yaml_config(&cfg).expect("serialize preset");
+        let rt = parse_yaml_config(&yaml_out).expect("re-parse serialized preset");
+        assert_eq!(
+            rt.live_params.len(),
+            cfg.live_params.len(),
+            "preset `{}` lost !param entries on round-trip:\n{yaml_out}",
+            preset.id
+        );
+        for orig_spec in &cfg.live_params {
+            let orig_val = cfg.get_param_by_path(&orig_spec.path).unwrap();
+            let rt_spec = rt
+                .live_params
+                .iter()
+                .find(|s| {
+                    let rt_val = rt.get_param_by_path(&s.path);
+                    rt_val.is_some_and(|v| (v - orig_val).abs() < 1e-4)
+                        && (s.min - orig_spec.min).abs() < 1e-4
+                        && (s.max - orig_spec.max).abs() < 1e-4
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "preset `{}` missing round-tripped !param `{}` (min={}, max={}, default={}) in {:?}",
+                        preset.id, orig_spec.path, orig_spec.min, orig_spec.max, orig_spec.default, rt.live_params
+                    )
+                });
+            assert!(rt.get_param_by_path(&rt_spec.path).is_some());
+        }
+    }
+    assert_eq!(
+        total_params, 21,
+        "expected 21 !param entries across built-in presets"
+    );
+}
+
+#[test]
+fn three_body_scopes_direct_indiv_and_sim_paths() {
+    use hive_core::canonicalize_param_path;
+
+    let yaml = r#"
+simulation:
+  count: 100
+  dT: 0.002
+  threeDimensions: true
+  size:
+    width: 30
+    height: 40
+    depth: 50
+particles:
+  Si:
+    color: "f59e0b"
+    radius: 1.0
+    distribution: 1
+  O:
+    color: "38bdf8"
+    radius: 0.8
+    distribution: 1
+interactions:
+  stillinger_weber:
+    Si:
+      lambda: !param;min=0.0;max=50.0 21.0
+    Si-O:
+      lambda: !param;min=0.0;max=50.0 12.0
+    "*":
+      lambda: !param;min=0.0;max=50.0 5.0
+  gravity:
+    force: !param;min=-5.0;max=5.0 -1.2
+"#;
+    let mut cfg = parse_yaml_config(yaml).expect("parse multi-scope yaml");
+
+    // Verify canonicalization of 1-part, 2-part, wildcard 3-body and 3-part global individual paths
+    assert_eq!(
+        canonicalize_param_path("interactions.stillinger_weber.Si.lambda", &cfg).as_deref(),
+        Some("interactions.stillinger_weber.Si-Si-Si.lambda")
+    );
+    assert_eq!(
+        canonicalize_param_path("interactions.stillinger_weber.Si-O.lambda", &cfg).as_deref(),
+        Some("interactions.stillinger_weber.Si-O-O.lambda")
+    );
+    assert_eq!(
+        canonicalize_param_path("interactions.stillinger_weber.*.lambda", &cfg).as_deref(),
+        Some("interactions.stillinger_weber.global.lambda")
+    );
+    assert_eq!(
+        canonicalize_param_path("interactions.gravity.force", &cfg).as_deref(),
+        Some("interactions.gravity.global.force")
+    );
+
+    // Distinct three-body triplets must resolve independently (no first-kind bug)
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-Si-Si.lambda")
+            .unwrap()
+            - 21.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si.lambda")
+            .unwrap()
+            - 21.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-O-O.lambda")
+            .unwrap()
+            - 12.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-O.lambda")
+            .unwrap()
+            - 12.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.global.lambda")
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.*.lambda")
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.all.lambda")
+            .unwrap()
+            - 5.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(cfg
+        .get_param_by_path("interactions.stillinger_weber.O-O-O.lambda")
+        .is_none());
+    assert!(cfg
+        .get_param_by_path("interactions.stillinger_weber.Unknown.lambda")
+        .is_none());
+
+    // Mutate via shorthand and wildcard scopes
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.Si.lambda", 33.0));
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.Si-O.lambda", 17.5));
+    assert!(cfg.set_param_by_path("interactions.stillinger_weber.*.lambda", 7.25));
+    assert!(!cfg.set_param_by_path("interactions.stillinger_weber.Unknown.lambda", 99.0));
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-Si-Si.lambda")
+            .unwrap()
+            - 33.0)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.Si-O-O.lambda")
+            .unwrap()
+            - 17.5)
+            .abs()
+            < 1e-5
+    );
+    assert!(
+        (cfg.get_param_by_path("interactions.stillinger_weber.global.lambda")
+            .unwrap()
+            - 7.25)
+            .abs()
+            < 1e-5
+    );
+
+    // 3-part direct global individual force path
+    assert!((cfg.get_param_by_path("interactions.gravity.force").unwrap() - (-1.2)).abs() < 1e-5);
+    assert!(cfg.set_param_by_path("interactions.gravity.force", -2.5));
+    assert!(
+        (cfg.get_param_by_path("interactions.gravity.global.force")
+            .unwrap()
+            - (-2.5))
+            .abs()
+            < 1e-5
+    );
+
+    // simulation.count, simulation.initTemperature, simulation.size.x/y/z
+    assert_eq!(cfg.get_param_by_path("simulation.count"), Some(100.0));
+    assert!(cfg.set_param_by_path("simulation.count", 256.0));
+    assert_eq!(cfg.simulation.count, 256);
+
+    assert_eq!(cfg.get_param_by_path("simulation.initTemperature"), None);
+    assert!(cfg.set_param_by_path("simulation.initTemperature", 1.75));
+    assert_eq!(
+        cfg.get_param_by_path("simulation.initTemperature"),
+        Some(1.75)
+    );
+
+    assert_eq!(cfg.get_param_by_path("simulation.size.x"), Some(30.0));
+    assert_eq!(cfg.get_param_by_path("simulation.size.y"), Some(40.0));
+    assert_eq!(cfg.get_param_by_path("simulation.size.z"), Some(50.0));
+    assert!(cfg.set_param_by_path("simulation.size.x", 32.0));
+    assert!(cfg.set_param_by_path("simulation.size.y", 42.0));
+    assert!(cfg.set_param_by_path("simulation.size.z", 52.0));
+    assert_eq!(cfg.simulation.size.width, 32.0);
+    assert_eq!(cfg.simulation.size.height, 42.0);
+    assert_eq!(cfg.simulation.size.depth, 52.0);
+
+    // Round-trip preserves all 4 !param tags
+    let yaml_out = serialize_yaml_config(&cfg).expect("serialize");
+    let rt = parse_yaml_config(&yaml_out).expect("re-parse");
+    assert_eq!(rt.live_params.len(), 4);
 }
 
 #[test]

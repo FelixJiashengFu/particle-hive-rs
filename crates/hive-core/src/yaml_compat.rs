@@ -1,13 +1,14 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result};
+use serde_yaml_ng::value::{Tag, TaggedValue};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::config::{
-    split_pair_name, AnnealStage, BondRule, ForceKind, IndividualForceRule, LiveParamSpec,
-    PairwiseForceRule, ParticleDef, ReactionDef, SimSettings, SimulationConfig, SpeciesSpec,
-    ThreeBodyForceRule, MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME,
-    MAX_SPECIES_COUNT,
+    normalize_ident, parse_three_body_scope, split_pair_name, AnnealStage, BondRule, ForceKind,
+    IndividualForceRule, LiveParamSpec, PairwiseForceRule, ParticleDef, ReactionDef, SimSettings,
+    SimulationConfig, SpeciesSpec, ThreeBodyForceRule, ThreeBodyScopeMatch, MAX_GRID_CELLS,
+    MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
 };
 
 /// Maximum allowed YAML input size (1 MiB) to prevent memory exhaustion on untrusted configs.
@@ -806,8 +807,17 @@ pub fn parse_yaml_config(yaml_str: &str) -> Result<SimulationConfig> {
     Ok(cfg)
 }
 
-fn canonicalize_param_path(raw_path: &str, cfg: &SimulationConfig) -> Option<String> {
+pub fn canonicalize_param_path(raw_path: &str, cfg: &SimulationConfig) -> Option<String> {
     let parts: Vec<&str> = raw_path.split('.').collect();
+    if parts.len() == 3 && parts[0] == "interactions" {
+        let kind = ForceKind::from_yaml_name(parts[1])?;
+        if kind.is_individual() {
+            return Some(SimulationConfig::canonical_indiv_param_path(
+                None, kind, parts[2],
+            ));
+        }
+        return None;
+    }
     if parts.len() == 4 && parts[0] == "interactions" {
         let (kind, scope_str) = if let Some(k) = ForceKind::from_yaml_name(parts[1]) {
             (k, parts[2])
@@ -826,12 +836,15 @@ fn canonicalize_param_path(raw_path: &str, cfg: &SimulationConfig) -> Option<Str
                 ));
             }
         } else if kind.is_three_body() {
-            return Some(format!(
-                "interactions.{}.{}.{}",
-                kind.canonical_name(),
-                scope_str,
-                param
-            ));
+            let names = cfg.species_names();
+            return match parse_three_body_scope(scope_str, &names)? {
+                ThreeBodyScopeMatch::Global => {
+                    Some(SimulationConfig::canonical_sw_param_path(None, param))
+                }
+                ThreeBodyScopeMatch::Triplet(triplet) => Some(
+                    SimulationConfig::canonical_sw_param_path(Some(&triplet), param),
+                ),
+            };
         } else if kind.is_individual() {
             let tgt = if matches!(scope_str, "global" | "all" | "*") {
                 None
@@ -844,6 +857,137 @@ fn canonicalize_param_path(raw_path: &str, cfg: &SimulationConfig) -> Option<Str
         }
     }
     None
+}
+
+fn format_param_tag_encoded(spec: &LiveParamSpec) -> String {
+    let mut tag = format!(
+        "!param__SC__min__EQ__{}__SC__max__EQ__{}",
+        spec.min, spec.max
+    );
+    let default_label = spec
+        .path
+        .split('.')
+        .rev()
+        .take(2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join(".");
+    if !spec.label.is_empty()
+        && spec.label != default_label
+        && !spec.label.chars().any(char::is_whitespace)
+    {
+        tag.push_str("__SC__label__EQ__");
+        tag.push_str(&spec.label);
+    }
+    tag
+}
+
+fn find_mapping_value_mut<'a>(map: &'a mut Mapping, key: &str) -> Option<&'a mut Value> {
+    let target_norm = normalize_ident(key);
+    let found_key = map
+        .keys()
+        .find(|k| {
+            k.as_str()
+                .is_some_and(|s| normalize_ident(s) == target_norm)
+        })
+        .cloned()?;
+    map.get_mut(&found_key)
+}
+
+fn resolve_param_value_mut<'a>(
+    root: &'a mut Mapping,
+    path: &str,
+    config: &SimulationConfig,
+) -> Option<&'a mut Value> {
+    let canon = canonicalize_param_path(path, config);
+    let effective = canon.as_deref().unwrap_or(path);
+    let parts: Vec<&str> = effective.split('.').collect();
+
+    if parts.len() == 2 && parts[0] == "simulation" {
+        let sim_map = root
+            .get_mut(Value::String("simulation".into()))?
+            .as_mapping_mut()?;
+        return find_mapping_value_mut(sim_map, parts[1]);
+    }
+    if parts.len() == 3 && parts[0] == "simulation" && normalize_ident(parts[1]) == "size" {
+        let sim_map = root
+            .get_mut(Value::String("simulation".into()))?
+            .as_mapping_mut()?;
+        let size_map = find_mapping_value_mut(sim_map, "size")?.as_mapping_mut()?;
+        let norm_axis = normalize_ident(parts[2]);
+        let axis_key = match norm_axis.as_str() {
+            "x" | "width" => "width",
+            "y" | "height" => "height",
+            "z" | "depth" => "depth",
+            other => other,
+        };
+        return find_mapping_value_mut(size_map, axis_key);
+    }
+    if parts.len() == 3 && parts[0] == "particles" {
+        let pmap = root
+            .get_mut(Value::String("particles".into()))?
+            .as_mapping_mut()?;
+        let sp_map = pmap
+            .get_mut(Value::String(parts[1].into()))?
+            .as_mapping_mut()?;
+        return find_mapping_value_mut(sp_map, parts[2]);
+    }
+    if parts.len() == 4 && parts[0] == "interactions" {
+        let kind = ForceKind::from_yaml_name(parts[1])?;
+        let scope_str = parts[2];
+        let param_key = parts[3];
+        let imap = root
+            .get_mut(Value::String("interactions".into()))?
+            .as_mapping_mut()?;
+        let kind_map = imap
+            .get_mut(Value::String(kind.canonical_name().into()))?
+            .as_mapping_mut()?;
+
+        let scope_val = if kind.is_pairwise() {
+            let names = config.species_names();
+            let (a, b) = split_pair_name(scope_str, &names)?;
+            let ab = format!("{a}-{b}");
+            let ba = format!("{b}-{a}");
+            if kind_map.contains_key(Value::String(ab.clone())) {
+                kind_map.get_mut(Value::String(ab))
+            } else {
+                kind_map.get_mut(Value::String(ba))
+            }
+        } else {
+            kind_map.get_mut(Value::String(scope_str.into()))
+        }?;
+
+        let params_map = scope_val.as_mapping_mut()?;
+        return find_mapping_value_mut(params_map, param_key);
+    }
+    None
+}
+
+fn decode_param_tags_in_yaml(yaml: &str) -> String {
+    let mut out = String::with_capacity(yaml.len());
+    let mut i = 0;
+    while i < yaml.len() {
+        if yaml[i..].starts_with("!param") {
+            let start = i;
+            i += "!param".len();
+            while let Some(ch) = yaml[i..].chars().next() {
+                if ch.is_whitespace() || ch == ',' || ch == '}' || ch == ']' {
+                    break;
+                }
+                i += ch.len_utf8();
+            }
+            let decoded = yaml[start..i].replace("__SC__", ";").replace("__EQ__", "=");
+            out.push_str(&decoded);
+        } else if let Some(ch) = yaml[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 /// Serializes a `SimulationConfig` back to clean YAML (used when saving configs or presets).
@@ -930,7 +1074,18 @@ pub fn serialize_yaml_config(config: &SimulationConfig) -> Result<String> {
         );
     }
 
-    Ok(serde_yaml_ng::to_string(&Value::Mapping(root))?)
+    for spec in &config.live_params {
+        if let Some(slot) = resolve_param_value_mut(&mut root, &spec.path, config) {
+            if !matches!(slot, Value::Tagged(_)) {
+                let inner = slot.clone();
+                let tag = Tag::new(format_param_tag_encoded(spec));
+                *slot = Value::Tagged(Box::new(TaggedValue { tag, value: inner }));
+            }
+        }
+    }
+
+    let raw_yaml = serde_yaml_ng::to_string(&Value::Mapping(root))?;
+    Ok(decode_param_tags_in_yaml(&raw_yaml))
 }
 
 /// Pushes a `ValidationLevel::Error` if `value` is NaN or infinite.

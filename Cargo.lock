@@ -1692,6 +1692,7 @@ dependencies = [
  "image",
  "log",
  "pollster 1.0.3",
+ "rayon",
  "rfd",
  "serde",
  "serde_json",
