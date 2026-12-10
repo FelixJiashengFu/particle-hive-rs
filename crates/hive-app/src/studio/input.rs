@@ -205,6 +205,8 @@ pub fn reset_simulation(
 ) {
     // A restarted simulation ends any active recording; its worker is drained next frame.
     state.chrome.recording = None;
+    // Reset is the recovery path from a poisoned engine lock: clear it, then reinitialise.
+    sim.recover_from_poison();
     let cfg = state.sim.base_config.clone();
     let ov = effective_overrides_for_gpu(state, 0);
     match sim.reload_config(&cfg, &ov, state.sim.seed) {
@@ -217,6 +219,7 @@ pub fn reset_simulation(
             return;
         }
         Ok(Ok((snap, stats))) => {
+            state.chrome.gpu_fault = false;
             let need_order = state.analytics.auto_order && snap.len() <= HEAVY_ANALYTICS_LIMIT;
             restart_after_reload(state, sim, analytics, snap, stats);
             if need_order {
@@ -1067,7 +1070,7 @@ mod tests {
     }
 
     #[test]
-    fn poisoned_backend_reports_error_toast_on_reset() {
+    fn poisoned_backend_reports_error_toast_and_reset_recovers() {
         let preset = &builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
@@ -1075,7 +1078,7 @@ mod tests {
         let sim = MockSimBackend::new(snap.clone()).with_poisoned(true);
         let mut analytics = AnalyticsController::new(&state, snap, GpuStatsOut::default());
 
-        reset_simulation(&mut state, &sim, &mut analytics);
+        step_once(&mut state, &sim, &mut analytics);
         assert!(
             state
                 .chrome
@@ -1084,6 +1087,12 @@ mod tests {
                 .any(|t| t.kind == ToastKind::Error),
             "expected an error toast when backend reports lock poison"
         );
+        assert!(state.chrome.gpu_fault);
+
+        // Reset is the recovery path: it clears the poison and reinitialises the engine.
+        reset_simulation(&mut state, &sim, &mut analytics);
+        assert!(!state.chrome.gpu_fault);
+        assert!(sim.step_count().is_ok());
     }
 
     fn key_raw_input(key: Key, modifiers: Modifiers) -> (egui::RawInput, Modifiers) {

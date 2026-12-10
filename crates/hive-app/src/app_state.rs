@@ -432,6 +432,9 @@ pub struct UiChromeState {
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub toast_prefs: ToastPrefs,
+    /// The GPU simulation lock was poisoned (a panic mid-update): stepping is paused until
+    /// "Reset simulation" clears the poison and reinitialises the engine.
+    pub gpu_fault: bool,
 }
 
 /// Pure UI/simulation controller state independent of `wgpu` handles.
@@ -602,6 +605,7 @@ impl StudioState {
                 toasts: Vec::new(),
                 next_toast_id: 0,
                 toast_prefs: ToastPrefs::default(),
+                gpu_fault: false,
             },
             visuals,
             analytics,

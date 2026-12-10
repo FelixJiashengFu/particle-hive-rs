@@ -537,6 +537,24 @@ mod tests {
     }
 
     #[test]
+    fn a_poisoned_engine_pauses_and_reset_recovers_it() {
+        let (mut state, sim, mut analytics) = setup();
+        let sim = sim.with_poisoned(true);
+        state.sim.paused = false;
+
+        crate::studio::input::step_once(&mut state, &sim, &mut analytics);
+        assert!(state.chrome.gpu_fault, "the fault indicator is raised");
+        assert!(state.sim.paused, "stepping pauses");
+
+        crate::studio::input::reset_simulation(&mut state, &sim, &mut analytics);
+        assert!(
+            !state.chrome.gpu_fault,
+            "reset clears the poison and the fault"
+        );
+        assert_eq!(sim.log_snapshot().1, 1, "the engine was reinitialised");
+    }
+
+    #[test]
     fn trajectory_paths_are_recognised_case_insensitively() {
         assert!(is_trajectory_path(Path::new("run.xyz")));
         assert!(is_trajectory_path(Path::new("run.EXTXYZ")));

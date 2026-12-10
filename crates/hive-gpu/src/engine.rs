@@ -78,7 +78,7 @@ impl GpuSimulation {
         config: &SimulationConfig,
         seed: u64,
     ) -> anyhow::Result<Self> {
-        let mut pipelines = ComputePipelines::new(&device);
+        let mut pipelines = ComputePipelines::new(&device)?;
         let effective_config = config.clone();
         let init = try_init_particles(&effective_config, seed)?;
         let particle_count = init.particles.len() as u32;
@@ -150,7 +150,7 @@ impl GpuSimulation {
         config: &SimulationConfig,
         snapshot: &ParticleSnapshot,
     ) -> anyhow::Result<Self> {
-        let mut pipelines = ComputePipelines::new(&device);
+        let mut pipelines = ComputePipelines::new(&device)?;
         let effective_config = config.clone();
         let (particles, aux, next_orig_id) = pack_snapshot_particles(&effective_config, snapshot);
         let particle_count = particles.len() as u32;
@@ -279,7 +279,7 @@ impl GpuSimulation {
                 &self.queue,
                 &mut self.pipelines,
                 total_cells,
-            );
+            )?;
         }
 
         // Always bump generation and drop staging rings on snapshot upload so any in-flight
@@ -445,9 +445,15 @@ impl GpuSimulation {
             }
         }
 
-        self.pipelines
+        // The dispatch was validated when the buffers were sized; a failure here means the grid
+        // was left unscanned for this pass, which the log records.
+        if let Err(err) = self
+            .pipelines
             .prefix_sum
-            .encode(encoder, &self.buffers.prefix_sum_dispatch);
+            .encode(encoder, &self.buffers.prefix_sum_dispatch)
+        {
+            log::error!("GPU prefix sum skipped: {err}");
+        }
 
         if self.particle_count > 0 {
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -710,24 +716,29 @@ impl GpuSimulation {
             log::warn!("Rejected invalid RuntimeOverrides in GpuSimulation::update_overrides");
             return;
         };
-        self.overrides = overrides.clone();
-        self.effective_config = effective.into_inner();
-
-        let species = self.effective_config.to_gpu_species();
-        let pair_table = self.effective_config.to_gpu_pair_table();
-        let reactions = self.effective_config.to_gpu_reactions();
-        let (_, cells) = self.effective_config.effective_grid();
+        let effective = effective.into_inner();
+        let (_, cells) = effective.effective_grid();
         let total_cells = cells[0].saturating_mul(cells[1]).saturating_mul(cells[2]);
-
+        // Resize the grid scan first: if the device cannot take the new cell count, the
+        // previous overrides stay in force (nothing has been changed yet).
         if total_cells != self.buffers.total_cells {
-            self.buffers.refresh_prefix_sum_count(
+            if let Err(err) = self.buffers.refresh_prefix_sum_count(
                 &self.device,
                 &self.queue,
                 &mut self.pipelines,
                 total_cells,
-            );
+            ) {
+                log::warn!("Rejected RuntimeOverrides exceeding GPU limits: {err:#}");
+                return;
+            }
             self.grid_dirty = true;
         }
+        self.overrides = overrides.clone();
+        self.effective_config = effective;
+
+        let species = self.effective_config.to_gpu_species();
+        let pair_table = self.effective_config.to_gpu_pair_table();
+        let reactions = self.effective_config.to_gpu_reactions();
 
         if !species.is_empty() {
             self.queue
@@ -798,7 +809,7 @@ impl GpuSimulation {
                 &self.queue,
                 &mut self.pipelines,
                 total_cells,
-            );
+            )?;
         }
         // Always bump generation and drop staging rings on reset/reload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.

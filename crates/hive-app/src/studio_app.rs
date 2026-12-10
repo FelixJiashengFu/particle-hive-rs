@@ -201,7 +201,7 @@ impl StudioApp {
 
     fn step_simulation(&mut self, ctx: &egui::Context) -> (u64, f64, usize) {
         let mut passes_executed = 0u32;
-        if !self.state.sim.paused {
+        if !self.state.sim.paused && !self.state.chrome.gpu_fault {
             match self.state.sim.playback_mode {
                 PlaybackMode::Live => {
                     if self.state.sim.annealing_enabled && self.state.sim.annealing_stages_dirty {

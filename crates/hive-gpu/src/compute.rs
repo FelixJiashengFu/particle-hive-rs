@@ -7,6 +7,7 @@ use hive_core::{
 };
 use wgpu::util::DeviceExt;
 
+use crate::limits::GpuLimitsValidator;
 use crate::prefix_sum::{PrefixSumDispatch, PrefixSumPipeline};
 use crate::readback::{PickParamsGpu, PickedParticleGpu};
 use crate::types::{
@@ -188,8 +189,8 @@ struct PickStage {
 }
 
 impl ComputePipelines {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let prefix_sum = PrefixSumPipeline::new(device, MAX_GRID_CELLS);
+    pub fn new(device: &wgpu::Device) -> anyhow::Result<Self> {
+        let prefix_sum = PrefixSumPipeline::new(device, MAX_GRID_CELLS)?;
         let sim_sz = Some(std::mem::size_of::<SimUniformsGpu>() as u64);
         let vis_sz = Some(std::mem::size_of::<VisualUniformsGpu>() as u64);
 
@@ -202,7 +203,7 @@ impl ComputePipelines {
         let bonds = Self::build_bond_stage(device, sim_sz, vis_sz);
         let pick = Self::build_pick_stage(device);
 
-        Self {
+        Ok(Self {
             prefix_sum,
             zero_cells: spatial_hash.zero_cells,
             count_cells: spatial_hash.count_cells,
@@ -236,7 +237,7 @@ impl ComputePipelines {
             bgl_color: color.bgl,
             bgl_bonds: bonds.bgl,
             bgl_pick: pick.bgl,
-        }
+        })
     }
 
     fn build_pick_stage(device: &wgpu::Device) -> PickStage {
@@ -747,6 +748,14 @@ impl GpuBuffers {
         // Every size the helpers below compute is checked here first (overflow and device
         // limits), so they can multiply plainly.
         Self::validate_buffer_sizes(device, particle_cap, species_cap, reaction_cap)?;
+        // Grid cells, prefix-sum capacity, dispatch workgroups and binding sizes, all against
+        // this device's limits, before anything is allocated.
+        GpuLimitsValidator::from_device(device).validate_simulation_workload(
+            particle_count,
+            species_count,
+            reaction_count,
+            cell_cap,
+        )?;
 
         let allocated = AllocatedBuffers {
             uniforms: Self::allocate_uniform_buffers(device),
@@ -771,7 +780,7 @@ impl GpuBuffers {
             &allocated.grid.cell_counts,
             &allocated.grid.cell_offsets,
             cell_cap,
-        );
+        )?;
 
         let AllocatedBuffers {
             uniforms,
@@ -1524,15 +1533,17 @@ impl GpuBuffers {
         queue: &wgpu::Queue,
         pipelines: &mut ComputePipelines,
         total_cells: u32,
-    ) {
-        self.total_cells = total_cells.clamp(1, MAX_GRID_CELLS);
+    ) -> anyhow::Result<()> {
+        let total_cells = total_cells.clamp(1, MAX_GRID_CELLS);
         self.prefix_sum_dispatch = pipelines.prefix_sum.prepare_bind_groups(
             device,
             queue,
             &self.cell_counts,
             &self.cell_offsets,
-            self.total_cells,
-        );
+            total_cells,
+        )?;
+        self.total_cells = total_cells;
+        Ok(())
     }
 }
 

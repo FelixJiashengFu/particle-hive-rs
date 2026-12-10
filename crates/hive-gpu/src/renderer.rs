@@ -547,8 +547,9 @@ impl SceneRenderer {
     }
 
     fn ensure_offscreen_size(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        // Interactive targets follow the window but never exceed the device's texture limit.
+        let (w, h) = crate::limits::GpuLimitsValidator::from_device(device)
+            .clamp_offscreen_dimensions(width, height);
         if self.width == w && self.height == h {
             return;
         }
@@ -859,6 +860,9 @@ impl SceneRenderer {
     ) -> anyhow::Result<Vec<u8>> {
         validate_png_dimensions(width, height)?;
         let device = sim.device().clone();
+        // Oversized exports are refused before any texture or staging buffer is allocated.
+        crate::limits::GpuLimitsValidator::from_device(&device)
+            .validate_texture_export(width, height)?;
         let queue = sim.queue().clone();
 
         let mut encoder = device.create_command_encoder(&Default::default());

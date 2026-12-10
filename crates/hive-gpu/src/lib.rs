@@ -2,6 +2,7 @@ pub mod camera;
 pub mod compute;
 pub mod engine;
 pub mod glass;
+pub mod limits;
 pub mod prefix_sum;
 pub mod readback;
 pub mod renderer;
@@ -15,6 +16,7 @@ pub use engine::GpuSimulation;
 pub use glass::{
     GlassCompositor, GlassFrame, GlassMaterial, GlassPress, GlassShape, MAX_GLASS_SHAPES,
 };
+pub use limits::{GpuLimitError, GpuLimitsValidator};
 pub use readback::{
     build_particle_snapshot, InspectedParticle, RawSnapshotReadback, READBACK_RING_SLOTS,
 };

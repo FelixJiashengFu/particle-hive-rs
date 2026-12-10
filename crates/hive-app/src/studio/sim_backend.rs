@@ -68,6 +68,7 @@ impl<T> SimMutex<T> {
 
     /// Displays an error toast once per poison incident so the UI is not flooded every frame.
     pub fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {
+        mark_gpu_fault(state);
         if !self.poison_notified.swap(true, Ordering::AcqRel) {
             let prefix = state.chrome.lang.tr(
                 "模拟引擎锁已损坏，请重置或重启工作室",
@@ -75,6 +76,19 @@ impl<T> SimMutex<T> {
             );
             state.set_status(format!("{prefix} ({err})"), true);
         }
+    }
+
+    /// Clears a poisoned lock so "Reset simulation" can reinitialise the engine. Returns
+    /// whether the lock was poisoned.
+    pub fn recover_from_poison(&self) -> bool {
+        if !self.inner.is_poisoned() {
+            return false;
+        }
+        self.inner.clear_poison();
+        self.poison_logged.store(false, Ordering::Release);
+        self.poison_notified.store(false, Ordering::Release);
+        log::warn!("Cleared poisoned GPU simulation lock; reinitialising the simulation");
+        true
     }
 
     #[cfg(test)]
@@ -180,6 +194,14 @@ pub trait SimulationBackend {
     /// True while either staging ring still has a readback in flight.
     fn has_inflight_readbacks(&self) -> Result<bool, SimLockError>;
     fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError);
+    /// Clears a poisoned lock before a reset; true if it was poisoned.
+    fn recover_from_poison(&self) -> bool;
+}
+
+/// A poisoned lock pauses stepping and raises the persistent fault indicator.
+pub fn mark_gpu_fault(state: &mut StudioState) {
+    state.sim.paused = true;
+    state.chrome.gpu_fault = true;
 }
 
 impl SimulationBackend for GpuSimHandle {
@@ -317,6 +339,10 @@ impl SimulationBackend for GpuSimHandle {
 
     fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {
         SimMutex::report_lock_error(self, state, err);
+    }
+
+    fn recover_from_poison(&self) -> bool {
+        SimMutex::recover_from_poison(self)
     }
 }
 
@@ -675,11 +701,17 @@ pub mod mock {
         }
 
         fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {
+            mark_gpu_fault(state);
             let mut g = self.inner.lock().unwrap();
             if g.log.poison_reports == 0 {
                 state.set_status(format!("Mock lock error: {err}"), true);
             }
             g.log.poison_reports += 1;
+        }
+
+        fn recover_from_poison(&self) -> bool {
+            let mut g = self.inner.lock().unwrap();
+            std::mem::replace(&mut g.poisoned, false)
         }
     }
 }

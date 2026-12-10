@@ -20,7 +20,7 @@ fn run_gpu_scan(input: &[u32]) -> Vec<u32> {
     .expect("GPU device required");
 
     let n = input.len() as u32;
-    let mut pipeline = PrefixSumPipeline::new(&device, n.max(1));
+    let mut pipeline = PrefixSumPipeline::new(&device, n.max(1)).expect("valid prefix sum");
 
     let src = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("ps_src"),
@@ -40,9 +40,13 @@ fn run_gpu_scan(input: &[u32]) -> Vec<u32> {
         mapped_at_creation: false,
     });
 
-    let dispatch = pipeline.prepare_bind_groups(&device, &queue, &src, &dst, n);
+    let dispatch = pipeline
+        .prepare_bind_groups(&device, &queue, &src, &dst, n)
+        .expect("prepare prefix sum");
     let mut encoder = device.create_command_encoder(&Default::default());
-    pipeline.encode(&mut encoder, &dispatch);
+    pipeline
+        .encode(&mut encoder, &dispatch)
+        .expect("encode prefix sum");
     encoder.copy_buffer_to_buffer(&dst, 0, &readback, 0, (input.len() as u64) * 4);
     queue.submit(Some(encoder.finish()));
 

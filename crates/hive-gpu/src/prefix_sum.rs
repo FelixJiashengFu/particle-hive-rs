@@ -1,7 +1,11 @@
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-const BLOCK_ELEMS: u32 = 512;
+use crate::limits::{
+    GpuLimitError, GpuLimitsValidator, MAX_PREFIX_SUM_ELEMENTS, PREFIX_SUM_BLOCK_ELEMS,
+};
+
+const BLOCK_ELEMS: u32 = PREFIX_SUM_BLOCK_ELEMS;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
@@ -30,10 +34,10 @@ pub struct PrefixSumPipeline {
 }
 
 impl PrefixSumPipeline {
-    pub fn new(device: &wgpu::Device, max_elements: u32) -> Self {
+    pub fn new(device: &wgpu::Device, max_elements: u32) -> Result<Self, GpuLimitError> {
         let max_elems = max_elements.max(1);
-        let max_l1 = max_elems.div_ceil(BLOCK_ELEMS).max(1);
-        let max_l2 = max_l1.div_ceil(BLOCK_ELEMS).max(1);
+        let validator = GpuLimitsValidator::from_device(device);
+        let (max_l1, max_l2) = validator.validate_prefix_sum(max_elems, MAX_PREFIX_SUM_ELEMENTS)?;
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("prefix_sum_shader"),
@@ -127,7 +131,7 @@ impl PrefixSumPipeline {
             })
         };
 
-        Self {
+        Ok(Self {
             scan_pipeline,
             add_pipeline,
             bind_group_layout,
@@ -141,7 +145,7 @@ impl PrefixSumPipeline {
             sums_l3: mk_u32_buf("prefix_sum_l3", 4),
             max_elements: max_elems,
             cached_count: u32::MAX,
-        }
+        })
     }
 
     pub fn prepare_bind_groups(
@@ -151,15 +155,10 @@ impl PrefixSumPipeline {
         src: &wgpu::Buffer,
         dst: &wgpu::Buffer,
         count: u32,
-    ) -> PrefixSumDispatch {
-        assert!(
-            count <= self.max_elements,
-            "PrefixSumPipeline count {count} exceeds max_elements {}",
-            self.max_elements
-        );
+    ) -> Result<PrefixSumDispatch, GpuLimitError> {
+        let validator = GpuLimitsValidator::from_device(device);
+        let (num_l1, num_l2) = validator.validate_prefix_sum(count, self.max_elements)?;
         let n = count.max(1);
-        let num_l1 = n.div_ceil(BLOCK_ELEMS);
-        let num_l2 = num_l1.div_ceil(BLOCK_ELEMS);
 
         if self.cached_count != n {
             queue.write_buffer(
@@ -242,7 +241,7 @@ impl PrefixSumPipeline {
         );
         let bg_add_l0 = mk_bg("ps_bg_add_l0", &self.params_l0, src, dst, &self.scanned_l1);
 
-        PrefixSumDispatch {
+        Ok(PrefixSumDispatch {
             count,
             num_l1,
             num_l2,
@@ -251,12 +250,25 @@ impl PrefixSumPipeline {
             bg_l2,
             bg_add_l1,
             bg_add_l0,
-        }
+        })
     }
 
-    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, d: &PrefixSumDispatch) {
+    pub fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        d: &PrefixSumDispatch,
+    ) -> Result<(), GpuLimitError> {
         if d.count == 0 {
-            return;
+            return Ok(());
+        }
+        if d.num_l2 > 1 {
+            let num_l3 = d.num_l2.div_ceil(BLOCK_ELEMS);
+            if num_l3 > 1 {
+                return Err(GpuLimitError::PrefixSumElementsExceeded {
+                    requested: d.count,
+                    max_supported: MAX_PREFIX_SUM_ELEMENTS,
+                });
+            }
         }
         let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("prefix_sum_pass"),
@@ -271,8 +283,6 @@ impl PrefixSumPipeline {
             cpass.dispatch_workgroups(d.num_l2, 1, 1);
 
             if d.num_l2 > 1 {
-                let num_l3 = d.num_l2.div_ceil(BLOCK_ELEMS);
-                assert_eq!(num_l3, 1, "PrefixSum supports up to 512^3 elements");
                 cpass.set_bind_group(0, &d.bg_l2, &[]);
                 cpass.dispatch_workgroups(1, 1, 1);
 
@@ -285,6 +295,7 @@ impl PrefixSumPipeline {
             cpass.set_bind_group(0, &d.bg_add_l0, &[]);
             cpass.dispatch_workgroups(d.num_l1, 1, 1);
         }
+        Ok(())
     }
 }
 

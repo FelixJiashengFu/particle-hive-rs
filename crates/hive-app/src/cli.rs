@@ -17,6 +17,9 @@ fn parse_window_fraction(s: &str) -> Result<f64, String> {
     Ok(if v == 0.0 { 0.0 } else { v })
 }
 
+/// Largest `--width` / `--height` accepted for rendered images (the GPU may cap it lower).
+pub const MAX_IMAGE_DIMENSION: u32 = 16_384;
+
 /// GUI interface language override.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LangChoice {
@@ -325,11 +328,11 @@ pub struct RunArgs {
     pub render_png: Option<PathBuf>,
 
     /// Output image width when `--render-png` is specified
-    #[arg(long, default_value_t = 1280)]
+    #[arg(long, default_value_t = 1280, value_parser = clap::value_parser!(u32).range(1..=MAX_IMAGE_DIMENSION as i64))]
     pub width: u32,
 
     /// Output image height when `--render-png` is specified
-    #[arg(long, default_value_t = 720)]
+    #[arg(long, default_value_t = 720, value_parser = clap::value_parser!(u32).range(1..=MAX_IMAGE_DIMENSION as i64))]
     pub height: u32,
 
     /// Write an Extended XYZ frame every K steps (default: final frame only)
@@ -480,11 +483,11 @@ pub struct RenderArgs {
     pub out: PathBuf,
 
     /// Output image width in pixels
-    #[arg(long, default_value_t = 1440)]
+    #[arg(long, default_value_t = 1440, value_parser = clap::value_parser!(u32).range(1..=MAX_IMAGE_DIMENSION as i64))]
     pub width: u32,
 
     /// Output image height in pixels
-    #[arg(long, default_value_t = 900)]
+    #[arg(long, default_value_t = 900, value_parser = clap::value_parser!(u32).range(1..=MAX_IMAGE_DIMENSION as i64))]
     pub height: u32,
 
     /// Particle coloring mode
@@ -546,6 +549,23 @@ pub struct ValidateArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_and_run_dimensions_are_bounded() {
+        for (cmd, extra) in [
+            ("render", vec!["--out", "out.png"]),
+            ("run", vec!["--render-png", "out.png"]),
+        ] {
+            for (w, ok) in [("0", false), ("1", true), ("16384", true), ("16385", false)] {
+                let mut args = vec!["particle-hive-rs", cmd, "--width", w];
+                args.extend(extra.iter().copied());
+                assert_eq!(Cli::try_parse_from(&args).is_ok(), ok, "{cmd} --width {w}");
+            }
+            let mut args = vec!["particle-hive-rs", cmd, "--height", "20000"];
+            args.extend(extra.iter().copied());
+            assert!(Cli::try_parse_from(&args).is_err(), "{cmd} --height 20000");
+        }
+    }
 
     #[test]
     fn parse_default_gui_no_args() {
