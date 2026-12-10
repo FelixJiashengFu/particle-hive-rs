@@ -114,54 +114,12 @@ impl Colormap {
     pub fn sample_rgb(self, t: f32) -> [f32; 3] {
         let x = t.clamp(0.0, 1.0);
         let stops: &[[f32; 3]] = match self {
-            Self::Inferno => &[
-                [0.001, 0.000, 0.014],
-                [0.258, 0.039, 0.406],
-                [0.578, 0.148, 0.404],
-                [0.865, 0.317, 0.226],
-                [0.988, 0.645, 0.039],
-                [0.988, 0.998, 0.645],
-            ],
-            Self::Viridis => &[
-                [0.267, 0.005, 0.329],
-                [0.283, 0.141, 0.458],
-                [0.207, 0.372, 0.553],
-                [0.128, 0.567, 0.551],
-                [0.369, 0.789, 0.383],
-                [0.993, 0.906, 0.144],
-            ],
-            Self::Plasma => &[
-                [0.050, 0.030, 0.528],
-                [0.417, 0.001, 0.658],
-                [0.693, 0.165, 0.565],
-                [0.881, 0.393, 0.383],
-                [0.988, 0.653, 0.211],
-                [0.940, 0.975, 0.131],
-            ],
-            Self::Magma => &[
-                [0.001, 0.000, 0.014],
-                [0.233, 0.059, 0.438],
-                [0.549, 0.161, 0.506],
-                [0.870, 0.289, 0.407],
-                [0.994, 0.624, 0.427],
-                [0.987, 0.991, 0.749],
-            ],
-            Self::Turbo => &[
-                [0.190, 0.072, 0.232],
-                [0.172, 0.470, 0.937],
-                [0.101, 0.855, 0.641],
-                [0.642, 0.989, 0.235],
-                [0.985, 0.533, 0.114],
-                [0.480, 0.018, 0.010],
-            ],
-            Self::Coolwarm => &[
-                [0.230, 0.299, 0.754],
-                [0.440, 0.573, 0.949],
-                [0.672, 0.780, 0.992],
-                [0.865, 0.865, 0.865],
-                [0.958, 0.604, 0.482],
-                [0.706, 0.016, 0.150],
-            ],
+            Self::Inferno => &crate::shader_data::INFERNO_STOPS,
+            Self::Viridis => &crate::shader_data::VIRIDIS_STOPS,
+            Self::Plasma => &crate::shader_data::PLASMA_STOPS,
+            Self::Magma => &crate::shader_data::MAGMA_STOPS,
+            Self::Turbo => &crate::shader_data::TURBO_STOPS,
+            Self::Coolwarm => &crate::shader_data::COOLWARM_STOPS,
         };
         let n = (stops.len() - 1) as f32;
         let scaled = x * n;
@@ -315,6 +273,46 @@ impl SceneBackground {
     }
 }
 
+/// How particles outside the locked scalar range are treated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum ScalarFilterMode {
+    #[default]
+    Off = 0,
+    Hide = 1,
+    Dim = 2,
+}
+
+impl ScalarFilterMode {
+    pub fn as_u32(self) -> u32 {
+        self as u32
+    }
+}
+
+/// Active 2D analytics plot brush mode forwarded to the GPU shaders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u32)]
+pub enum PlotBrushMode {
+    #[default]
+    None = 0,
+    /// Highlight particles whose speed `|v|` lies in `[plot_brush_min, plot_brush_max]`.
+    Speed = 1,
+    /// Highlight particles whose cluster ID lies in `[plot_brush_min as u32, plot_brush_max as u32]`.
+    ClusterIdRange = 2,
+    /// Highlight particles whose X coordinate lies in `[plot_brush_min, plot_brush_max]`.
+    PosX = 3,
+    /// Highlight particles whose Y coordinate lies in `[plot_brush_min, plot_brush_max]`.
+    PosY = 4,
+    /// Highlight particles whose Z coordinate lies in `[plot_brush_min, plot_brush_max]`.
+    PosZ = 5,
+}
+
+impl PlotBrushMode {
+    pub fn as_u32(self) -> u32 {
+        self as u32
+    }
+}
+
 /// Visual configuration passed to `SceneRenderer::render_to_offscreen` and `render_to_png`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisualOptions {
@@ -336,6 +334,55 @@ pub struct VisualOptions {
     pub brush_preview: Option<BrushPreview>,
     pub color_range_min: Option<f32>,
     pub color_range_max: Option<f32>,
+    /// 64-bit species visibility bitmask (bit `i` = 1 means species `i` is visible).
+    pub species_visibility_mask: u64,
+    /// Filtering behavior for particles outside `[scalar_filter_min, scalar_filter_max]`.
+    pub scalar_filter_mode: ScalarFilterMode,
+    pub scalar_filter_min: f32,
+    pub scalar_filter_max: f32,
+    /// Hide DBSCAN noise particles (`cluster_id == u32::MAX`).
+    pub hide_cluster_noise: bool,
+    /// If `Some(cid)`, show only particles belonging to cluster `cid`.
+    pub isolate_cluster_id: Option<u32>,
+    /// Bitmask of active axis-aligned slab slices (bit 0 = X, bit 1 = Y, bit 2 = Z).
+    pub slab_axis_mask: u32,
+    pub slab_min: [f32; 3],
+    pub slab_max: [f32; 3],
+    /// Active 2D-to-3D plot brush mode and inclusive range `[plot_brush_min, plot_brush_max]`.
+    pub plot_brush_mode: PlotBrushMode,
+    pub plot_brush_min: f32,
+    pub plot_brush_max: f32,
+}
+
+impl VisualOptions {
+    /// Returns whether species `tid` is visible under `species_visibility_mask`.
+    pub fn is_species_visible(&self, tid: usize) -> bool {
+        if tid >= 64 {
+            true
+        } else {
+            ((self.species_visibility_mask >> tid) & 1) != 0
+        }
+    }
+
+    /// Returns whether world position `pos` lies inside all enabled slab slice intervals.
+    pub fn is_in_slab(&self, pos: [f32; 3]) -> bool {
+        if (self.slab_axis_mask & 1) != 0
+            && (pos[0] < self.slab_min[0] || pos[0] > self.slab_max[0])
+        {
+            return false;
+        }
+        if (self.slab_axis_mask & 2) != 0
+            && (pos[1] < self.slab_min[1] || pos[1] > self.slab_max[1])
+        {
+            return false;
+        }
+        if (self.slab_axis_mask & 4) != 0
+            && (pos[2] < self.slab_min[2] || pos[2] > self.slab_max[2])
+        {
+            return false;
+        }
+        true
+    }
 }
 
 impl Default for VisualOptions {
@@ -359,11 +406,24 @@ impl Default for VisualOptions {
             brush_preview: None,
             color_range_min: None,
             color_range_max: None,
+            species_visibility_mask: u64::MAX,
+            scalar_filter_mode: ScalarFilterMode::Off,
+            scalar_filter_min: 0.0,
+            scalar_filter_max: 1.0,
+            hide_cluster_noise: false,
+            isolate_cluster_id: None,
+            slab_axis_mask: 0,
+            slab_min: [0.0, 0.0, 0.0],
+            slab_max: [f32::MAX, f32::MAX, f32::MAX],
+            plot_brush_mode: PlotBrushMode::None,
+            plot_brush_min: 0.0,
+            plot_brush_max: 0.0,
         }
     }
 }
 
-/// 80-byte GPU uniform struct for coloring, bond extraction, and fragment shading.
+/// 144-byte GPU uniform struct for coloring, filtering, slab slicing, plot brushing,
+/// bond extraction, and fragment shading.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
 pub struct VisualUniformsGpu {
@@ -373,10 +433,89 @@ pub struct VisualUniformsGpu {
     pub select_meta: [u32; 4],
     /// `[color_min, color_max, use_manual_range (0/1), bond_radius_scale]`
     pub range_params: [f32; 4],
-    /// `[ambient, fog_strength, sphere_scale, 0.0]`
+    /// `[ambient, fog_strength, sphere_scale, cam_distance]`
     pub lighting: [f32; 4],
     /// `[r, g, b, a]` in sRGB 0..1
     pub bg_color: [f32; 4],
+    /// `[species_mask_lo, species_mask_hi, filter_flags, isolate_cluster_id]`
+    /// `filter_flags` layout:
+    /// - bits `0..2`: `scalar_filter_mode` (0 = off, 1 = hide, 2 = dim)
+    /// - bit `2`: `hide_cluster_noise`
+    /// - bit `3`: `has_isolate_cluster`
+    /// - bits `4..7`: `slab_axis_mask` (bit 4 = X, bit 5 = Y, bit 6 = Z)
+    /// - bits `8..12`: `plot_brush_mode`
+    pub filter_meta: [u32; 4],
+    /// `[scalar_filter_min, scalar_filter_max, plot_brush_min, plot_brush_max]`
+    pub filter_bounds: [f32; 4],
+    /// `[slab_min_x, slab_min_y, slab_min_z, 0.0]`
+    pub slab_min: [f32; 4],
+    /// `[slab_max_x, slab_max_y, slab_max_z, 0.0]`
+    pub slab_max: [f32; 4],
+}
+
+impl VisualUniformsGpu {
+    /// Packs `VisualOptions` and camera distance into the 16-byte-aligned GPU uniform buffer.
+    pub fn from_options(visual: &VisualOptions, cam_distance: f32) -> Self {
+        let use_manual = visual.color_range_min.is_some() && visual.color_range_max.is_some();
+        let species_lo = visual.species_visibility_mask as u32;
+        let species_hi = (visual.species_visibility_mask >> 32) as u32;
+        let filter_flags = (visual.scalar_filter_mode.as_u32() & 0x3)
+            | (u32::from(visual.hide_cluster_noise) << 2)
+            | (u32::from(visual.isolate_cluster_id.is_some()) << 3)
+            | ((visual.slab_axis_mask & 0x7) << 4)
+            | ((visual.plot_brush_mode.as_u32() & 0xF) << 8);
+        Self {
+            modes: [
+                visual.color_mode.as_u32(),
+                visual.colormap.as_u32(),
+                u32::from(visual.show_bonds),
+                u32::from(visual.show_hidden_sites),
+            ],
+            select_meta: [
+                visual.selected_orig_id.unwrap_or(u32::MAX),
+                u32::from(visual.selected_orig_id.is_some()),
+                MAX_GPU_BONDS,
+                0,
+            ],
+            range_params: [
+                visual.color_range_min.unwrap_or(0.0),
+                visual.color_range_max.unwrap_or(1.0),
+                if use_manual { 1.0 } else { 0.0 },
+                visual.bond_radius_scale.max(0.1),
+            ],
+            lighting: [
+                visual.ambient,
+                visual.fog_strength,
+                visual.sphere_scale.max(0.05),
+                cam_distance.max(1.0),
+            ],
+            bg_color: visual.background_color,
+            filter_meta: [
+                species_lo,
+                species_hi,
+                filter_flags,
+                visual.isolate_cluster_id.unwrap_or(u32::MAX),
+            ],
+            filter_bounds: [
+                visual.scalar_filter_min,
+                visual.scalar_filter_max,
+                visual.plot_brush_min,
+                visual.plot_brush_max,
+            ],
+            slab_min: [
+                visual.slab_min[0],
+                visual.slab_min[1],
+                visual.slab_min[2],
+                0.0,
+            ],
+            slab_max: [
+                visual.slab_max[0],
+                visual.slab_max[1],
+                visual.slab_max[2],
+                0.0,
+            ],
+        }
+    }
 }
 
 /// 336-byte GPU camera uniform struct shared across sphere, bond, and line render passes.
@@ -457,4 +596,51 @@ pub struct BackgroundUniformsGpu {
     pub pattern: [f32; 4],
     /// `[r, g, b, 0]` pattern colour.
     pub pattern_color: [f32; 4],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_uniforms_gpu_packs_filters_slab_and_brush_bits() {
+        let mask: u64 = (1u64 << 0) | (1u64 << 35);
+        let vis = VisualOptions {
+            species_visibility_mask: mask,
+            scalar_filter_mode: ScalarFilterMode::Dim,
+            scalar_filter_min: -5.0,
+            scalar_filter_max: 2.5,
+            hide_cluster_noise: true,
+            isolate_cluster_id: Some(7),
+            slab_axis_mask: 0b101,
+            slab_min: [1.0, 2.0, 3.0],
+            slab_max: [10.0, 20.0, 30.0],
+            plot_brush_mode: PlotBrushMode::Speed,
+            plot_brush_min: 1.5,
+            plot_brush_max: 4.5,
+            ..Default::default()
+        };
+        assert!(vis.is_species_visible(0));
+        assert!(!vis.is_species_visible(1));
+        assert!(vis.is_species_visible(35));
+        assert!(vis.is_species_visible(64));
+        assert!(vis.is_in_slab([5.0, 999.0, 15.0]));
+        assert!(!vis.is_in_slab([11.0, 5.0, 15.0]));
+        assert!(!vis.is_in_slab([5.0, 5.0, 2.0]));
+
+        let u = VisualUniformsGpu::from_options(&vis, 120.0);
+        assert_eq!(std::mem::size_of::<VisualUniformsGpu>(), 144);
+        assert_eq!(u.filter_meta[0], 1u32);
+        assert_eq!(u.filter_meta[1], 1u32 << 3);
+        let flags = u.filter_meta[2];
+        assert_eq!(flags & 0x3, ScalarFilterMode::Dim.as_u32());
+        assert_eq!((flags >> 2) & 1, 1);
+        assert_eq!((flags >> 3) & 1, 1);
+        assert_eq!((flags >> 4) & 0x7, 0b101);
+        assert_eq!((flags >> 8) & 0xF, PlotBrushMode::Speed.as_u32());
+        assert_eq!(u.filter_meta[3], 7);
+        assert_eq!(u.filter_bounds, [-5.0, 2.5, 1.5, 4.5]);
+        assert_eq!(u.slab_min, [1.0, 2.0, 3.0, 0.0]);
+        assert_eq!(u.slab_max, [10.0, 20.0, 30.0, 0.0]);
+    }
 }

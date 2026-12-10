@@ -37,6 +37,12 @@ pub enum Icon {
     Appearance,
     /// A window split into panels.
     Layout,
+    /// Four-way directional arrows for single-click camera navigation.
+    Navigate,
+    /// Left chevron for previous item.
+    ChevronLeft,
+    /// Right chevron for next item.
+    ChevronRight,
 }
 
 impl Icon {
@@ -294,6 +300,45 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             let y = b.top() + b.height() * 0.62;
             p.line_segment([Pos2::new(x, y), Pos2::new(b.right(), y)], stroke);
         }
+        Icon::Navigate => {
+            let arm = r * 0.85;
+            p.line_segment([c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
+            p.line_segment([c - Vec2::new(0.0, arm), c + Vec2::new(0.0, arm)], stroke);
+            for dir in [
+                Vec2::new(1.0, 0.0),
+                Vec2::new(-1.0, 0.0),
+                Vec2::new(0.0, 1.0),
+                Vec2::new(0.0, -1.0),
+            ] {
+                arrow_head(p, c + dir * arm, dir, r * 0.3, stroke);
+            }
+        }
+        Icon::ChevronLeft => {
+            let dx = r * 0.35;
+            let dy = r * 0.62;
+            polyline(
+                p,
+                vec![
+                    c + Vec2::new(dx, -dy),
+                    c + Vec2::new(-dx, 0.0),
+                    c + Vec2::new(dx, dy),
+                ],
+                stroke,
+            );
+        }
+        Icon::ChevronRight => {
+            let dx = r * 0.35;
+            let dy = r * 0.62;
+            polyline(
+                p,
+                vec![
+                    c + Vec2::new(-dx, -dy),
+                    c + Vec2::new(dx, 0.0),
+                    c + Vec2::new(-dx, dy),
+                ],
+                stroke,
+            );
+        }
     }
 }
 
@@ -332,6 +377,9 @@ mod tests {
                 Icon::Close,
                 Icon::Appearance,
                 Icon::Layout,
+                Icon::Navigate,
+                Icon::ChevronLeft,
+                Icon::ChevronRight,
             ] {
                 paint(&painter, icon, rect, Color32::WHITE);
             }
