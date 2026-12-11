@@ -6,7 +6,7 @@ use hive_core::{
 };
 
 use crate::compute::BATCH_UNIFORM_SLOTS;
-use crate::types::{BondInstanceGpu, MAX_GPU_BONDS};
+use crate::types::{BondInstanceGpu, SwBondGpu, MAX_GPU_BONDS, SW_MAX_BONDS_PER_PARTICLE};
 
 /// Maximum number of elements supported by the 3-level Blelloch prefix sum (`512^3`).
 pub const PREFIX_SUM_BLOCK_ELEMS: u32 = 512;
@@ -259,6 +259,31 @@ impl GpuLimitsValidator {
         Ok((num_l1, num_l2))
     }
 
+    /// Validates the lazily allocated Stillinger-Weber neighbor buffers (`sw_bonds` and
+    /// `sw_counts`) for `particle_count` particles against `max_buffer_size` and
+    /// `max_storage_buffer_binding_size`.
+    pub fn validate_sw_buffers(&self, particle_count: usize) -> Result<(), GpuLimitError> {
+        let particle_cap = particle_count.max(64);
+        let particle_cap_u64 =
+            u64::try_from(particle_cap).map_err(|_| GpuLimitError::Overflow {
+                context: "sw_particle_count",
+            })?;
+        let bond_slots = Self::checked_buffer_bytes(
+            particle_cap_u64,
+            SW_MAX_BONDS_PER_PARTICLE as u64,
+            "sw_bonds_slots",
+        )?;
+        let sw_bonds_bytes = Self::checked_buffer_bytes(
+            bond_slots,
+            std::mem::size_of::<SwBondGpu>() as u64,
+            "sw_bonds",
+        )?;
+        let sw_counts_bytes = Self::checked_buffer_bytes(particle_cap_u64, 4, "sw_counts")?;
+        self.validate_storage_buffer("sw_bonds", sw_bonds_bytes.max(64))?;
+        self.validate_storage_buffer("sw_counts", sw_counts_bytes.max(64))?;
+        Ok(())
+    }
+
     /// Validates all storage buffers, staging buffers, uniform ring buffers, prefix-sum
     /// levels, and compute workgroup counts required for a simulation workload.
     pub fn validate_simulation_workload(
@@ -267,6 +292,26 @@ impl GpuLimitsValidator {
         species_count: usize,
         reaction_count: usize,
         total_cells: u32,
+    ) -> Result<(), GpuLimitError> {
+        self.validate_simulation_workload_with_sw(
+            particle_count,
+            species_count,
+            reaction_count,
+            total_cells,
+            false,
+        )
+    }
+
+    /// Validates all storage buffers, staging buffers, uniform ring buffers, prefix-sum
+    /// levels, compute workgroup counts, and optional Stillinger-Weber neighbor buffers
+    /// required for a simulation workload.
+    pub fn validate_simulation_workload_with_sw(
+        &self,
+        particle_count: usize,
+        species_count: usize,
+        reaction_count: usize,
+        total_cells: u32,
+        sw_enabled: bool,
     ) -> Result<(), GpuLimitError> {
         let particle_cap = particle_count.max(64);
         let particle_cap_u32 =
@@ -387,6 +432,10 @@ impl GpuLimitsValidator {
             "sim_uniform_ring",
         )?;
         self.validate_buffer_size("sim_uniform_ring", uniform_ring_bytes)?;
+
+        if sw_enabled {
+            self.validate_sw_buffers(particle_count)?;
+        }
 
         Ok(())
     }
@@ -615,5 +664,36 @@ mod tests {
         let v = GpuLimitsValidator::new(limits);
         assert_eq!(v.clamp_offscreen_dimensions(0, 5000), (1, 2048));
         assert_eq!(v.clamp_offscreen_dimensions(1920, 1080), (1920, 1080));
+    }
+
+    #[test]
+    fn sw_neighbor_buffers_validated_against_storage_binding_limit() {
+        let limits = wgpu::Limits {
+            max_buffer_size: 256 * 1024 * 1024,
+            max_storage_buffer_binding_size: 16 * 1024 * 1024,
+            ..Default::default()
+        };
+        let v = GpuLimitsValidator::new(limits);
+
+        // 4096 particles -> sw_bonds = 4096 * 32 * 32 = 4 MiB <= 16 MiB.
+        v.validate_sw_buffers(4096)
+            .expect("4096-particle SW buffers should fit within 16 MiB");
+        v.validate_simulation_workload_with_sw(4096, 2, 1, 1024, true)
+            .expect("4096-particle SW workload should fit within 16 MiB");
+
+        // 20_000 particles -> sw_bonds = 20_000 * 1024 = 20.48 MB > 16 MiB storage binding limit,
+        // while pairwise-only (sw_enabled = false) still passes (particles_a = 1.28 MB).
+        v.validate_simulation_workload_with_sw(20_000, 2, 1, 1024, false)
+            .expect("non-SW workload should not allocate or check sw_bonds");
+        let err = v
+            .validate_simulation_workload_with_sw(20_000, 2, 1, 1024, true)
+            .expect_err("oversized sw_bonds must be rejected");
+        assert!(matches!(
+            err,
+            GpuLimitError::StorageBindingSizeExceeded {
+                label: "sw_bonds",
+                ..
+            }
+        ));
     }
 }

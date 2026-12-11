@@ -3069,3 +3069,119 @@ particles:
         }
     }
 }
+
+#[test]
+fn sw_buffers_are_lazily_allocated_and_released_on_config_reload() {
+    let lj_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 4.5
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  A: { color: "38bdf8", radius: 0.9, distribution: 1 }
+interactions:
+  lennard_jones:
+    A-A: { sigma: 1.5, epsilon: 1.0 }
+"#;
+    let sw_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 4.5
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  Si: { color: "f59e0b", radius: 0.95, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+
+    let lj_cfg = parse_yaml_config(lj_yaml).unwrap();
+    let sw_cfg = parse_yaml_config(sw_yaml).unwrap();
+
+    let mut gpu = GpuSimulation::new_headless(&lj_cfg, 7).expect("init LJ GPU sim");
+    assert!(
+        !gpu.has_sw_buffers(),
+        "pairwise-only simulation must not allocate Stillinger-Weber neighbor buffers"
+    );
+    gpu.step(2);
+
+    gpu.reload_config(&sw_cfg, 7)
+        .expect("reload SW config on existing GPU sim");
+    assert!(
+        gpu.has_sw_buffers(),
+        "reloading Stillinger-Weber config must lazily allocate SW neighbor buffers"
+    );
+    gpu.step(2);
+
+    gpu.reload_config(&lj_cfg, 7)
+        .expect("reload back to pairwise-only config");
+    assert!(
+        !gpu.has_sw_buffers(),
+        "reloading non-SW config must release SW neighbor buffers"
+    );
+}
+
+#[test]
+fn gpu_vs_cpu_parity_reactive_stillinger_weber_refreshes_3body_forces() {
+    let reactive_sw_yaml = r#"
+simulation:
+  count: 36
+  minGridSize: 4.5
+  dT: 0.001
+  conversionRate: 2
+  maxVelocity: 10.0
+  maxForce: 15000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.3
+  size: { width: 12, height: 12, depth: 12 }
+particles:
+  A:
+    color: "38bdf8"
+    radius: 0.9
+    distribution: 0.5
+    convertTo: { target_type: Si, chance: 1.0 }
+  Si:
+    color: "f59e0b"
+    radius: 0.95
+    distribution: 0.5
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    // Step across conversionRate=2 so A -> Si mutates species and triggers indirect
+    // SW neighbor rebuild + 3-body eval + compute_forces_only refresh, then continues stepping.
+    compare_gpu_vs_cpu_parity(reactive_sw_yaml, 6, 314, 5e-3, 5e-3);
+}

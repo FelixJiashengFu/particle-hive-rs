@@ -99,6 +99,7 @@ impl GpuSimulation {
             species_data.len(),
             rxn_data.len(),
             total_cells,
+            effective_config.has_stillinger_weber(),
         )?;
 
         let has_convert_to = effective_config
@@ -171,6 +172,7 @@ impl GpuSimulation {
             species_data.len(),
             rxn_data.len(),
             total_cells,
+            effective_config.has_stillinger_weber(),
         )?;
 
         let has_convert_to = effective_config
@@ -260,6 +262,7 @@ impl GpuSimulation {
             .saturating_mul(grid_cells[1])
             .saturating_mul(grid_cells[2]);
 
+        let sw_enabled = self.effective_config.has_stillinger_weber();
         let need_realloc = particles.len() > self.buffers.particle_cap
             || species_data.len() > self.buffers.species_cap
             || rxn_data.len() > self.buffers.reaction_cap;
@@ -273,14 +276,19 @@ impl GpuSimulation {
                 species_data.len(),
                 rxn_data.len(),
                 total_cells,
+                sw_enabled,
             )?;
-        } else if total_cells != self.buffers.total_cells {
-            self.buffers.refresh_prefix_sum_count(
-                &self.device,
-                &self.queue,
-                &mut self.pipelines,
-                total_cells,
-            )?;
+        } else {
+            if total_cells != self.buffers.total_cells {
+                self.buffers.refresh_prefix_sum_count(
+                    &self.device,
+                    &self.queue,
+                    &mut self.pipelines,
+                    total_cells,
+                )?;
+            }
+            self.buffers
+                .sync_sw_buffers(&self.device, &self.pipelines, sw_enabled)?;
         }
 
         // Always bump generation and drop staging rings on snapshot upload so any in-flight
@@ -339,6 +347,11 @@ impl GpuSimulation {
 
     pub fn particle_count(&self) -> u32 {
         self.particle_count
+    }
+
+    /// Returns whether the lazily allocated Stillinger-Weber 3-body neighbor buffers are currently allocated.
+    pub fn has_sw_buffers(&self) -> bool {
+        self.buffers.sw.is_some()
     }
 
     fn upload_initial_buffers(
@@ -455,6 +468,59 @@ impl GpuSimulation {
         }
     }
 
+    fn encode_sw_three_body(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        dyn_offset: u32,
+        part_wg: u32,
+    ) {
+        let Some(sw) = self.buffers.sw.as_ref() else {
+            return;
+        };
+        {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("sw_build_neighbors"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&self.pipelines.sw_build_neighbors);
+            cpass.set_bind_group(0, &sw.bg_sw_build, &[dyn_offset]);
+            cpass.dispatch_workgroups(part_wg, 1, 1);
+        }
+        {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("sw_eval_three_body"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&self.pipelines.sw_eval_three_body);
+            cpass.set_bind_group(0, &sw.bg_sw_eval, &[dyn_offset]);
+            cpass.dispatch_workgroups(part_wg, 1, 1);
+        }
+    }
+
+    fn encode_sw_three_body_indirect(&self, encoder: &mut wgpu::CommandEncoder, dyn_offset: u32) {
+        let Some(sw) = self.buffers.sw.as_ref() else {
+            return;
+        };
+        {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("refresh_sw_build_neighbors"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&self.pipelines.sw_build_neighbors);
+            cpass.set_bind_group(0, &sw.bg_sw_build, &[dyn_offset]);
+            cpass.dispatch_workgroups_indirect(&self.buffers.reaction_claims, 0);
+        }
+        {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("refresh_sw_eval_three_body"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&self.pipelines.sw_eval_three_body);
+            cpass.set_bind_group(0, &sw.bg_sw_eval, &[dyn_offset]);
+            cpass.dispatch_workgroups_indirect(&self.buffers.reaction_claims, 0);
+        }
+    }
+
     fn encode_reduce_stats(&self, encoder: &mut wgpu::CommandEncoder, dyn_offset: u32) {
         let wg_256 = self.particle_count.div_ceil(256).max(1);
         let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -512,6 +578,11 @@ impl GpuSimulation {
             cpass.dispatch_workgroups(part_wg, 1, 1);
         }
 
+        let sw_enabled = self.effective_config.has_stillinger_weber();
+        if sw_enabled {
+            self.encode_sw_three_body(&mut encoder, 0, part_wg);
+        }
+
         {
             let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("init_forces"),
@@ -550,6 +621,7 @@ impl GpuSimulation {
         let a_bytes = (self.particle_count as u64) * (std::mem::size_of::<AuxParticleGpu>() as u64);
 
         let need_local = self.effective_config.requires_local_count();
+        let sw_enabled = self.effective_config.has_stillinger_weber();
         let integrator = self.effective_config.simulation.integrator;
         let thermostat = self.effective_config.simulation.thermostat;
         let need_thermostat = integrator == IntegratorMode::VelocityVerlet
@@ -628,7 +700,12 @@ impl GpuSimulation {
                     cpass.dispatch_workgroups(part_wg, 1, 1);
                 }
 
-                // 4. Pairwise + 3-body + external forces + SoftWall + brush + 2nd half-kick
+                // 3b. Optional precomputed 3-body Stillinger-Weber passes
+                if sw_enabled {
+                    self.encode_sw_three_body(&mut encoder, dyn_off, part_wg);
+                }
+
+                // 4. Pairwise + external forces + SoftWall + brush + 2nd half-kick
                 {
                     let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("forces_and_step"),
@@ -705,6 +782,9 @@ impl GpuSimulation {
                         0,
                         p_bytes,
                     );
+                    if sw_enabled {
+                        self.encode_sw_three_body_indirect(&mut encoder, dyn_off);
+                    }
                     {
                         let mut refresh =
                             encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -767,6 +847,14 @@ impl GpuSimulation {
             }
             self.grid_dirty = true;
         }
+        if let Err(err) = self.buffers.sync_sw_buffers(
+            &self.device,
+            &self.pipelines,
+            effective.has_stillinger_weber(),
+        ) {
+            log::warn!("Rejected RuntimeOverrides exceeding GPU SW limits: {err:#}");
+            return;
+        }
         self.overrides = overrides.clone();
         self.effective_config = effective;
 
@@ -826,6 +914,7 @@ impl GpuSimulation {
             .saturating_mul(grid_cells[1])
             .saturating_mul(grid_cells[2]);
 
+        let sw_enabled = effective_config.has_stillinger_weber();
         let need_realloc = init.particles.len() > self.buffers.particle_cap
             || species_data.len() > self.buffers.species_cap
             || rxn_data.len() > self.buffers.reaction_cap;
@@ -839,14 +928,19 @@ impl GpuSimulation {
                 species_data.len(),
                 rxn_data.len(),
                 total_cells,
+                sw_enabled,
             )?;
-        } else if total_cells != self.buffers.total_cells {
-            self.buffers.refresh_prefix_sum_count(
-                &self.device,
-                &self.queue,
-                &mut self.pipelines,
-                total_cells,
-            )?;
+        } else {
+            if total_cells != self.buffers.total_cells {
+                self.buffers.refresh_prefix_sum_count(
+                    &self.device,
+                    &self.queue,
+                    &mut self.pipelines,
+                    total_cells,
+                )?;
+            }
+            self.buffers
+                .sync_sw_buffers(&self.device, &self.pipelines, sw_enabled)?;
         }
         // Always bump generation and drop staging rings on reset/reload so any in-flight
         // async readbacks or background analytics jobs from the previous state are discarded.
@@ -947,6 +1041,7 @@ impl GpuSimulation {
                 self.buffers.species_cap,
                 self.buffers.reaction_cap,
                 self.buffers.total_cells,
+                self.effective_config.has_stillinger_weber(),
             ) else {
                 self.next_orig_id = orig_id;
                 return 0;

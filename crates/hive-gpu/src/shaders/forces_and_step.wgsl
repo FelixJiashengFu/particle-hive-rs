@@ -273,140 +273,11 @@ fn eval_pairwise(entry: PairInteractionGpu, r: f32, local_count: f32, max_f_pair
     return vec2<f32>(total_v, total_f);
 }
 
-struct SwThreeResult {
-    energy: f32,
-    f_apex: vec3<f32>,
-    f_arm_u: vec3<f32>,
-    f_arm_v: vec3<f32>,
-};
-
-// u = pos_arm1 - pos_apex, v = pos_arm2 - pos_apex
-fn eval_sw_three_body(u: vec3<f32>, v: vec3<f32>, entry: PairInteractionGpu) -> SwThreeResult {
-    var out = SwThreeResult(0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
-    let eps = entry.sw_two.x;
-    let sig = max(entry.sw_two.y, 1e-4);
-    let r_cut = entry.sw_two.z * sig;
-    let lambda = entry.sw_three.w;
-    let gamma = entry.sw_angle.x;
-    let cos_theta0 = entry.sw_angle.y;
-
-    let r_ij = length(u);
-    let r_ik = length(v);
-    if (r_ij < 1e-5 || r_ik < 1e-5 || r_ij >= r_cut || r_ik >= r_cut) {
-        return out;
-    }
-    let denom_ij = r_ij - r_cut;
-    let denom_ik = r_ik - r_cut;
-    if (denom_ij >= -1e-3 || denom_ik >= -1e-3) {
-        return out;
-    }
-
-    let u_hat = u / r_ij;
-    let v_hat = v / r_ik;
-    let cos_t = clamp(dot(u_hat, v_hat), -1.0, 1.0);
-    let dc = cos_t - cos_theta0;
-
-    let e_ij = exp(clamp(gamma * sig / denom_ij, -60.0, 0.0));
-    let e_ik = exp(clamp(gamma * sig / denom_ik, -60.0, 0.0));
-    let pref = eps * lambda * e_ij * e_ik;
-    let energy = pref * dc * dc;
-
-    let alpha_ij = -gamma * sig / (denom_ij * denom_ij);
-    let alpha_ik = -gamma * sig / (denom_ik * denom_ik);
-
-    let grad_j = u_hat * (energy * alpha_ij) + (v_hat - u_hat * cos_t) * (2.0 * pref * dc / r_ij);
-    let grad_k = v_hat * (energy * alpha_ik) + (u_hat - v_hat * cos_t) * (2.0 * pref * dc / r_ik);
-
-    out.energy = energy;
-    out.f_arm_u = -grad_j;
-    out.f_arm_v = -grad_k;
-    out.f_apex = -(out.f_arm_u + out.f_arm_v);
-    return out;
-}
-
 struct ForceEvalResult {
     force: vec3<f32>,
     pe: f32,
     virial: f32,
 };
-
-fn accum_sw_arm_for_neighbor(
-    id: u32,
-    type_i: u32,
-    j: u32,
-    pos_j: vec3<f32>,
-    type_j: u32,
-    u_vec: vec3<f32>,
-    is_3d: bool,
-    boundary: u32,
-    num_species: u32,
-    nx: u32,
-    ny: u32,
-    nz: u32,
-    g: f32,
-    dx_min: i32,
-    dx_max: i32,
-    dy_min: i32,
-    dy_max: i32,
-    dz_min: i32,
-    dz_max: i32,
-) -> vec4<f32> {
-    let entry_ji = pair_table[type_j * num_species + type_i];
-    let sw_cut = entry_ji.sw_two.z * max(entry_ji.sw_two.y, R_SAFE_MIN);
-
-    // `g` (the narrowest cell width) is kept for the call signature; binning uses the exact
-    // per-axis widths so it matches the spatial-hash scatter.
-    let cell_j = grid_cell_coord(pos_j, vec3<u32>(nx, ny, nz), uniforms.box_size.xyz, boundary, is_3d);
-    let jcx = cell_j.x;
-    let jcy = cell_j.y;
-    let jcz = cell_j.z;
-
-    var acc_force = vec3<f32>(0.0, 0.0, 0.0);
-    var acc_pe = 0.0;
-
-    for (var dz = dz_min; dz <= dz_max; dz += 1) {
-        var ncz = jcz + dz;
-        if (is_3d) {
-            if (boundary == 0u) { ncz = wrap_i32(ncz, i32(nz)); }
-            else if (ncz < 0 || ncz >= i32(nz)) { continue; }
-        } else {
-            ncz = 0;
-        }
-        for (var dy = dy_min; dy <= dy_max; dy += 1) {
-            var ncy = jcy + dy;
-            if (boundary == 0u) { ncy = wrap_i32(ncy, i32(ny)); }
-            else if (ncy < 0 || ncy >= i32(ny)) { continue; }
-            for (var dx = dx_min; dx <= dx_max; dx += 1) {
-                var ncx = jcx + dx;
-                if (boundary == 0u) { ncx = wrap_i32(ncx, i32(nx)); }
-                else if (ncx < 0 || ncx >= i32(nx)) { continue; }
-                let cid = (u32(ncz) * ny + u32(ncy)) * nx + u32(ncx);
-                let start = cell_offsets[cid];
-                let end = start + cell_counts[cid];
-                for (var m = start; m < end; m += 1u) {
-                    if (m == id || m == j) {
-                        continue;
-                    }
-                    let pm = particles_in[m];
-                    let entry_jm = pair_table[type_j * num_species + pm.p_meta.x];
-                    if ((entry_jm.p_meta.x & PAIR_STILLINGER_WEBER) == 0u) {
-                        continue;
-                    }
-                    let v_vec = min_image(pm.pos_radius.xyz, pos_j);
-                    let vm_d2 = dot(v_vec, v_vec);
-                    if (vm_d2 < 1e-10 || vm_d2 >= sw_cut * sw_cut) {
-                        continue;
-                    }
-                    let sw_arm = eval_sw_three_body(u_vec, v_vec, entry_ji);
-                    acc_force += sw_arm.f_arm_u;
-                    acc_pe += sw_arm.energy / 3.0;
-                }
-            }
-        }
-    }
-
-    return vec4<f32>(acc_force, acc_pe);
-}
 
 fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEvalResult {
     let is_3d = uniforms.counts.z != 0u;
@@ -415,7 +286,6 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     let nx = max(uniforms.grid_cells.x, 1u);
     let ny = max(uniforms.grid_cells.y, 1u);
     let nz = max(uniforms.grid_cells.z, 1u);
-    let g = max(uniforms.box_size.w, 1e-3);
     let max_f = max(uniforms.step_params.z, 100.0);
     let sw_enabled = uniforms.flags.y != 0u;
 
@@ -439,14 +309,13 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
     var total_pe = 0.0;
     var total_virial = 0.0;
 
-    // Cache up to 32 Stillinger-Weber neighbors for apex & arm evaluation without atomics;
-    // falls back to spatial-grid loops when dense neighborhoods exceed 32 neighbors.
-    var sw_u: array<vec3<f32>, 32>;
-    var sw_pos_j: array<vec3<f32>, 32>;
-    var sw_idx_j: array<u32, 32>;
-    var sw_type_j: array<u32, 32>;
-    var sw_count = 0u;
-    var sw_overflow = false;
+    // Seed with precomputed 3-body Stillinger-Weber force/PE/virial from `sw_eval_three_body`.
+    if (sw_enabled) {
+        let sw_fp = particles_out[id].force_pot;
+        total_force = sw_fp.xyz;
+        total_pe = sw_fp.w;
+        total_virial = virial_out[id];
+    }
 
     for (var dz = dz_min; dz <= dz_max; dz += 1) {
         var ncz = cz + dz;
@@ -487,177 +356,6 @@ fn compute_particle_forces(id: u32, p_i: ParticleGpu, local_i: f32) -> ForceEval
                         total_force += dir * vf.y;
                         total_pe += 0.5 * vf.x;
                         total_virial += 0.5 * r * vf.y;
-                    }
-
-                    if (sw_enabled && (entry.p_meta.x & PAIR_STILLINGER_WEBER) != 0u) {
-                        let sw_cut = entry.sw_two.z * max(entry.sw_two.y, R_SAFE_MIN);
-                        if (r < sw_cut) {
-                            if (sw_count < 32u) {
-                                sw_u[sw_count] = -dr; // pos_j - pos_i
-                                sw_pos_j[sw_count] = pj.pos_radius.xyz;
-                                sw_idx_j[sw_count] = j;
-                                sw_type_j[sw_count] = type_j;
-                                sw_count += 1u;
-                            } else {
-                                sw_overflow = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // True 3-body Stillinger-Weber evaluation (apex + arm contributions)
-    if (sw_enabled && sw_count > 0u) {
-        if (!sw_overflow) {
-            // Fast path: <= 32 SW neighbors fit in register cache
-            // 1) id as apex over unordered pairs (a < b)
-            for (var a = 0u; a < sw_count; a += 1u) {
-                let entry_a = pair_table[type_i * num_species + sw_type_j[a]];
-                for (var b = a + 1u; b < sw_count; b += 1u) {
-                    let sw_res = eval_sw_three_body(sw_u[a], sw_u[b], entry_a);
-                    total_force += sw_res.f_apex;
-                    total_pe += sw_res.energy / 3.0;
-                    total_virial += dot(sw_u[a], sw_res.f_arm_u) + dot(sw_u[b], sw_res.f_arm_v);
-                }
-            }
-
-            // 2) id as arm around each SW neighbor j
-            for (var a = 0u; a < sw_count; a += 1u) {
-                let arm = accum_sw_arm_for_neighbor(
-                    id,
-                    type_i,
-                    sw_idx_j[a],
-                    sw_pos_j[a],
-                    sw_type_j[a],
-                    -sw_u[a],
-                    is_3d,
-                    boundary,
-                    num_species,
-                    nx,
-                    ny,
-                    nz,
-                    g,
-                    dx_min,
-                    dx_max,
-                    dy_min,
-                    dy_max,
-                    dz_min,
-                    dz_max,
-                );
-                total_force += arm.xyz;
-                total_pe += arm.w;
-            }
-        } else {
-            // Dense fallback (> 32 SW neighbors): re-scan spatial grid without truncation
-            for (var dz1 = dz_min; dz1 <= dz_max; dz1 += 1) {
-                var ncz1 = cz + dz1;
-                if (is_3d) {
-                    if (boundary == 0u) { ncz1 = wrap_i32(ncz1, i32(nz)); }
-                    else if (ncz1 < 0 || ncz1 >= i32(nz)) { continue; }
-                } else {
-                    ncz1 = 0;
-                }
-                for (var dy1 = dy_min; dy1 <= dy_max; dy1 += 1) {
-                    var ncy1 = cy + dy1;
-                    if (boundary == 0u) { ncy1 = wrap_i32(ncy1, i32(ny)); }
-                    else if (ncy1 < 0 || ncy1 >= i32(ny)) { continue; }
-                    for (var dx1 = dx_min; dx1 <= dx_max; dx1 += 1) {
-                        var ncx1 = cx + dx1;
-                        if (boundary == 0u) { ncx1 = wrap_i32(ncx1, i32(nx)); }
-                        else if (ncx1 < 0 || ncx1 >= i32(nx)) { continue; }
-                        let cid1 = (u32(ncz1) * ny + u32(ncy1)) * nx + u32(ncx1);
-                        let start1 = cell_offsets[cid1];
-                        let end1 = start1 + cell_counts[cid1];
-                        for (var j = start1; j < end1; j += 1u) {
-                            if (j == id) {
-                                continue;
-                            }
-                            let pj = particles_in[j];
-                            let type_j = pj.p_meta.x;
-                            let entry_j = pair_table[type_i * num_species + type_j];
-                            if ((entry_j.p_meta.x & PAIR_STILLINGER_WEBER) == 0u) {
-                                continue;
-                            }
-                            let dr_j = min_image(pos_i, pj.pos_radius.xyz);
-                            let d2_j = dot(dr_j, dr_j);
-                            let sw_cut_j = entry_j.sw_two.z * max(entry_j.sw_two.y, R_SAFE_MIN);
-                            if (d2_j < 1e-10 || d2_j >= sw_cut_j * sw_cut_j) {
-                                continue;
-                            }
-                            let u_j = -dr_j; // pos_j - pos_i
-
-                            // 1) id as apex with unordered pairs (j < k)
-                            for (var dz2 = dz_min; dz2 <= dz_max; dz2 += 1) {
-                                var ncz2 = cz + dz2;
-                                if (is_3d) {
-                                    if (boundary == 0u) { ncz2 = wrap_i32(ncz2, i32(nz)); }
-                                    else if (ncz2 < 0 || ncz2 >= i32(nz)) { continue; }
-                                } else {
-                                    ncz2 = 0;
-                                }
-                                for (var dy2 = dy_min; dy2 <= dy_max; dy2 += 1) {
-                                    var ncy2 = cy + dy2;
-                                    if (boundary == 0u) { ncy2 = wrap_i32(ncy2, i32(ny)); }
-                                    else if (ncy2 < 0 || ncy2 >= i32(ny)) { continue; }
-                                    for (var dx2 = dx_min; dx2 <= dx_max; dx2 += 1) {
-                                        var ncx2 = cx + dx2;
-                                        if (boundary == 0u) { ncx2 = wrap_i32(ncx2, i32(nx)); }
-                                        else if (ncx2 < 0 || ncx2 >= i32(nx)) { continue; }
-                                        let cid2 = (u32(ncz2) * ny + u32(ncy2)) * nx + u32(ncx2);
-                                        let start2 = cell_offsets[cid2];
-                                        let end2 = start2 + cell_counts[cid2];
-                                        for (var k = start2; k < end2; k += 1u) {
-                                            if (k <= j || k == id) {
-                                                continue;
-                                            }
-                                            let pk = particles_in[k];
-                                            let entry_k = pair_table[type_i * num_species + pk.p_meta.x];
-                                            if ((entry_k.p_meta.x & PAIR_STILLINGER_WEBER) == 0u) {
-                                                continue;
-                                            }
-                                            let dr_k = min_image(pos_i, pk.pos_radius.xyz);
-                                            let d2_k = dot(dr_k, dr_k);
-                                            let sw_cut_k = entry_k.sw_two.z * max(entry_k.sw_two.y, R_SAFE_MIN);
-                                            if (d2_k < 1e-10 || d2_k >= sw_cut_k * sw_cut_k) {
-                                                continue;
-                                            }
-                                            let u_k = -dr_k;
-                                            let sw_res = eval_sw_three_body(u_j, u_k, entry_j);
-                                            total_force += sw_res.f_apex;
-                                            total_pe += sw_res.energy / 3.0;
-                                            total_virial += dot(u_j, sw_res.f_arm_u) + dot(u_k, sw_res.f_arm_v);
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 2) id as arm around SW neighbor j
-                            let arm = accum_sw_arm_for_neighbor(
-                                id,
-                                type_i,
-                                j,
-                                pj.pos_radius.xyz,
-                                type_j,
-                                dr_j,
-                                is_3d,
-                                boundary,
-                                num_species,
-                                nx,
-                                ny,
-                                nz,
-                                g,
-                                dx_min,
-                                dx_max,
-                                dy_min,
-                                dy_max,
-                                dz_min,
-                                dz_max,
-                            );
-                            total_force += arm.xyz;
-                            total_pe += arm.w;
-                        }
                     }
                 }
             }
