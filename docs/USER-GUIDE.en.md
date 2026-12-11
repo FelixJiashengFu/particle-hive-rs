@@ -1,4 +1,4 @@
-# Particle HIVE v0.6.0 user guide
+# Particle HIVE v0.7.0 user guide
 
 This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
@@ -87,6 +87,7 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
 | `--out-clusters PATH` | DBSCAN assignments indexed by original particle ID. |
 | `--out-sq PATH` | Static structure factor. |
 | `--out-density PATH` | Density profile. |
+| `--out-materials PATH` | Material morphology CSV with contact counts, coordination, aggregates or overlap, and slab profiles. |
 | `--out-dir DIR` | Complete analytics bundle with manifest, summary, and available curve CSVs. |
 | `--include-curves` | Include raw curve arrays inside the summary JSON. |
 | `--equilibration-discard FRAC` | Fraction of thermodynamic samples discarded initially; default `0.2`, allowed `0..=0.9`. Alias: `--stats-discard`. |
@@ -103,6 +104,23 @@ Supply a file or `--preset ID`. Default backend is GPU, seed is `42`, and length
 
 Simulation time is the accumulated integration timestep, not wall-clock time. XYZ cadence and thermodynamic cadence are independent. `--steps 0` exports the initial state. A single state cannot provide a meaningful diffusion fit or time-series uncertainty.
 
+### Material morphology options for `run` and `sweep`
+
+| Option | Meaning |
+| --- | --- |
+| `--materials-species-a NAME`, `--materials-species-b NAME` | Species name or zero-based index in the YAML `particles` list. Select the same species for aggregates. |
+| `--materials-cutoff D` | Positive, finite contact cutoff in simulation length units. |
+| `--materials-axis x\|y\|z` | Profile direction. Also accepts `0`, `1`, `2`. Two-dimensional runs accept x or y. |
+| `--materials-slabs N` | Number of slabs, from 2 to 400. Alias `--materials-bins`. |
+
+```sh
+./particle-hive-rs run --preset 18_oled_host_guest --backend cpu \
+  --steps 100 --materials-species-a Host --materials-species-b Guest \
+  --materials-axis y --materials-slabs 32 --out-dir results/host-guest
+```
+
+When morphology is available, the bundle includes `materials.csv`, its manifest entry, and the `materials` section in `summary.json`. To write a standalone CSV, use `run --out-materials PATH`. Check the summary caveats if the result is omitted.
+
 ### `sweep [CONFIG_YML]`
 
 Run a Cartesian product of numeric parameter values and random seeds. A file or preset and `--out-dir DIR` are required. CPU is the default backend; default run length is `1000` and default seed is `42`.
@@ -116,6 +134,7 @@ Run a Cartesian product of numeric parameter values and random seeds. A file or 
 | `--seed-count N --seed-start S` | N sequential seeds, starting at S (default start `1`); conflicts with `--seeds`. |
 | `--steps N --backend cpu\|gpu` | Per-run simulation controls. |
 | `--out-dir DIR` | Destination for per-run JSON, `sweep_summary.json`, and `sweep_table.csv`. |
+| `--out-materials` | Write a `*_materials.csv` file for each run with morphology data. Use the same morphology settings across the sweep. |
 
 ```sh
 ./particle-hive-rs sweep --preset 01_morse_liquids --backend cpu \
@@ -123,18 +142,19 @@ Run a Cartesian product of numeric parameter values and random seeds. A file or 
   --seed-count 3 --seed-start 1 --steps 100 --out-dir results/sweep
 ```
 
-This produces six runs. CPU jobs use Rayon in parallel; GPU jobs run sequentially. Duplicate axis paths, duplicate seeds, zero seed counts and overflowing seed sequences are rejected. Every combination must validate. A failed job can leave earlier output files, so use a new directory for each experiment. Reusing a directory can overwrite matching run names and leave unrelated older runs there. Sweeps without axes are valid multi-seed ensembles.
+This produces six runs. CPU jobs use Rayon in parallel and GPU jobs run sequentially. The limits are 10,000 values per axis, 10,000 seeds and 100,000 total jobs. Duplicate axis paths and seeds, zero seed counts and overflowing seed sequences are rejected. Every combination must validate. A failed job can leave earlier output files, so use a new directory for each experiment. Reusing a directory can overwrite matching run names and leave unrelated older runs there. Sweeps without axes are valid multi-seed ensembles.
 
 ### `compare BASELINE_PATH... --against CANDIDATE_PATH...`
 
-Compare ensembles of run-summary JSON files. Each side accepts explicit files or directories; directory scans are nonrecursive. Run-summary JSONs contribute numeric thermodynamic, order, statistics and cluster observables; manifests and sweep aggregate JSON are not independent runs. Supply optional `--out-json PATH` and `--out-csv PATH` to save reports.
+Each side accepts run-summary JSON files or a directory. For a sweep directory, `compare` reads the run files listed in `sweep_summary.json`. If the sweep has several conditions, select one with `--baseline-condition INDEX` or `--against-condition INDEX`. Use `--pool-conditions` when you intend to combine runs across conditions. Indices are the `condition_index` values in the manifest. For example, compare the two conditions produced by the preceding sweep with:
 
 ```sh
-./particle-hive-rs compare results/liquid/summary.json \
-  --against results/sweep --out-json results/comparison.json --out-csv results/comparison.csv
+./particle-hive-rs compare results/sweep --baseline-condition 0 \
+  --against results/sweep --against-condition 1 \
+  --out-json results/comparison.json --out-csv results/comparison.csv
 ```
 
-Use disjoint files on each side and avoid overlapping directory/file arguments. The command aggregates available numeric observables and reports candidate/baseline differences; it does not establish causality, verify equilibrium, or automatically match physical conditions. Compare ensembles with the same units, duration, sampling and analysis settings.
+The report summarizes thermodynamics, order, clustering and materials measurements. Each side reports the source of its standard error. With two or more contributing runs, the estimate comes from the variation between runs. For one run, a thermodynamic mean can use its recorded blocked standard error. A missing uncertainty stays unavailable, and a z-score requires a positive combined standard error. Use distinct runs on the two sides, with comparable units, sampling and analysis windows.
 
 ### `bench`
 
@@ -253,11 +273,13 @@ In **Appearance**, choose LXGW WenKai, Noto Sans CJK SC, Noto Serif CJK SC or ZC
 
 Visuals controls particle coloring, colormap, scalar range, range lock/filtering, species visibility, rendering, bonds and scene appearance. A locked range makes successive images comparable; without it a scalar color can change because the displayed range changed. Cluster and order colors require corresponding computed observables. Bonds are geometric render rules; drawing a cylinder does not create a new force or chemical bond.
 
-Analytics includes thermodynamics, speed histograms, RDF, MSD/diffusion, order metrics, clustering, structure factor and slab density. Adjust bin counts, RDF extent, density axis and DBSCAN radius/minimum points to suit the scale. Use explicit compute controls when automatic heavy calculations are limited. Linked plot selections can filter/highlight particles in the viewport; clear the selection/filter before concluding particles disappeared physically.
+Analytics includes thermodynamics, speed histograms, RDF, MSD/diffusion, order metrics, clustering, structure factor and slab density. Adjust bin counts, RDF extent, density axis and DBSCAN radius/minimum points to suit the scale. Above 12,000 particles, automatic DBSCAN is paused. **Calculate** can still request it manually. The shared export pipeline omits DBSCAN above 20,000 particles by default and records the omission in the summary caveats. Linked plot selections can filter/highlight particles in the viewport; clear the selection/filter before concluding particles disappeared physically.
 
 ### Material morphology
 
-Open **Analytics → Materials**, choose species A and B, a contact cutoff, the profile axis and the number of slabs, then select **Analyze latest snapshot**. Each result identifies its sampling step. Repeat the measurement to sample the evolving simulation. **Save CSV** exports the measured frame with its settings.
+In **Analytics**, use the **Materials** shortcut to jump to **8. Material morphology** in the same panel. Choose species A and B, a contact cutoff, a profile axis and the number of slabs. Studio refreshes morphology automatically while Analytics is open and the snapshot fits the automatic-analysis limit, including when you scrub a trajectory. **Analyze latest snapshot** requests a refresh on demand.
+
+Check **Sample step** before comparing results. When settings change, the previous plot remains visible with **Stale · Updating…** until a matching result arrives. **Save CSV** becomes available with a matching result. Drag horizontally across the composition profile to select a slab range in the viewport. A matching density plot shares the selection.
 
 - **Contacts and coordination.** A pair closer than the cutoff counts once. For distinct species, $Z_{AB}=n_{AB}/N_A$ gives the mean number of B neighbors per A particle. Reverse coordination uses the B population. Periodic boxes use minimum-image distances. In preset 18, inspect the guest environment as host–guest affinity changes.
 - **Aggregates.** Select the same species twice to count connected contact clusters, including singletons, and measure the largest cluster in particles. In preset 20 choose Emitter twice and use a cutoff of 1.5 to compare aggregation.
@@ -277,7 +299,11 @@ Values use the configuration's simulation units. The program does not infer SI c
 
 The live timeline captures snapshots with a default stride of 50 simulation steps and a 256 MiB ring-buffer budget. Old frames are evicted; it is not an unlimited recording of every integration step. Comma steps backward, the timeline seeks recorded frames, and Play in replay mode advances buffered frames at approximately 30 fps. Return/Resume Live restores the live tip. Historical viewing does not append replayed frames to live thermodynamic/MSD history.
 
-Open or drag `.xyz` / `.extxyz` files to replay trajectories. Loaded coordinates do not reconstruct the original complete force field or all stochastic/integrator state. Treat a loaded trajectory as a visualization/analysis source; use the original YAML and provenance for the physical setup. Replay loading is limited to 256 MiB of trajectory data and the in-memory history budget can further limit retained frames.
+Open or drag in `.xyz`, `.extxyz`, `.xyz.gz` or `.extxyz.gz`. Studio reads available Extended XYZ fields such as unwrapped coordinates, local counts, cluster IDs, species masses and radii, and embedded order parameters. On load it populates thermodynamics and MSD history, plus order history when the trajectory contains order data. Scrubbing backward preserves the loaded order series.
+
+**Imported pressure is kinetic only.** XYZ frames omit the interaction virial. The thermodynamics panel and export provenance identify the affected imported samples. Use the original run’s thermodynamics export for pressure including interactions. Keep the original YAML and provenance for the physical setup, because coordinates alone cannot recover the force field or stochastic and integrator state.
+
+The file and decoded trajectory each have a 256 MiB loading limit. The in-memory timeline budget can further limit the frames available for scrubbing.
 
 | Save/export | What it preserves |
 | --- | --- |
@@ -318,7 +344,7 @@ Numeric CLI overrides use canonical dotted paths. Examples:
   --set interactions.morse.ligand-monomer.De=8
 ```
 
-CLI `--set` is numeric; change string/enum settings such as boundary or thermostat in YAML/the GUI. Quote paths or filenames containing shell-special characters. `!param;min=0.1;max=15.0 2.5` makes a numeric field a live slider with bounds and default 2.5. A slider range is not proof that every combination is stable. See the shipped presets and [README YAML example](../README.md#yaml-configuration-guide-param-annealing-reactions--bonds) for complete configurations.
+CLI `--set` is numeric; change string/enum settings such as boundary or thermostat in YAML/the GUI. Quote paths or filenames containing shell-special characters. `!param;min=0.1;max=15.0 2.5` makes a numeric field a live slider with bounds and default 2.5. Live updates to `particles.<Species>.mass` and `particles.<Species>.radius` take effect on existing particles without resetting positions, velocities, step count or simulated time. The effective mass has a floor of `0.0001`. Record when the change occurs if you interpret statistics spanning the edit. A slider range is not proof that every combination is stable. See the shipped presets and [README YAML example](../README.md#yaml-configuration-guide-param-annealing-reactions--bonds) for complete configurations.
 
 ## Limits and troubleshooting
 
@@ -331,4 +357,5 @@ CLI `--set` is numeric; change string/enum settings such as boundary or thermost
 - Exploding energies, capped velocities or unstable patterns call for a smaller timestep, less extreme forces, sensible initialization and thermostat review. Force/velocity caps change the modeled dynamics and can obscure a bad setup.
 - Empty/short histories and omitted large-system measurements cannot support uncertainty or diffusion claims. Increase run duration and inspect equilibration, drift and fit diagnostics.
 - Output paths are relative to the working directory. Use writable destinations and separate directories per run. Existing CLI outputs may be overwritten. A failed export can leave partial files; check the status, manifest and actual file contents.
+- If a background analysis fails, Studio clears the pending request and reports the error. Reset the simulation to retry a disconnected analysis worker.
 - Enable diagnostic logging with `RUST_LOG=info ./particle-hive-rs ...` on macOS/Linux, or `$env:RUST_LOG='info'` before launching from PowerShell. Include the command, YAML, backend, adapter, seed and full error text when reporting a bug.
