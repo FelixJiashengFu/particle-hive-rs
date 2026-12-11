@@ -9,11 +9,12 @@ use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, SingleKeyShortcutMode, StudioState};
 use crate::history::PlaybackMode;
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
-use crate::ui::i18n::{preset_text, tool_label};
+use crate::ui::i18n::{preset_text, tool_label, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockLayout, DockSide, LayoutPreset, PanelId, RailSide};
 use crate::ui::theme::{
-    accent, accent_dim, amber, emerald, rose, strong, text_muted, text_primary, text_secondary,
+    self, accent, accent_dim, amber, emerald, rose, strong, text_muted, text_primary,
+    text_secondary,
 };
 
 pub const MARGIN: f32 = 12.0;
@@ -23,6 +24,31 @@ const RAIL_CELL: f32 = 38.0;
 
 /// Where everything goes this frame: the dockable panels' geometry.
 pub type StudioLayout = DockLayout;
+
+fn panel_action_label(id: PanelId, lang: UiLang, zh: &str, en: &str) -> String {
+    format!("{}: {}", id.label(lang), lang.tr(zh, en))
+}
+
+fn panel_reset_label(id: PanelId, lang: UiLang, kind: DockSide) -> String {
+    let panel = id.label(lang);
+    match (lang, kind) {
+        (UiLang::En, DockSide::Left | DockSide::Right) => format!("Reset {panel} width"),
+        (UiLang::En, DockSide::Top | DockSide::Bottom) => format!("Reset {panel} height"),
+        (UiLang::En, DockSide::Float) => format!("Reset {panel} floating size"),
+        (UiLang::Zh, DockSide::Left | DockSide::Right) => format!("重置{panel}宽度"),
+        (UiLang::Zh, DockSide::Top | DockSide::Bottom) => format!("重置{panel}高度"),
+        (UiLang::Zh, DockSide::Float) => format!("重置{panel}浮动尺寸"),
+        (UiLang::Uk, DockSide::Left | DockSide::Right) => {
+            panel_action_label(id, lang, "重置面板宽度", "Reset panel width")
+        }
+        (UiLang::Uk, DockSide::Top | DockSide::Bottom) => {
+            panel_action_label(id, lang, "重置面板高度", "Reset panel height")
+        }
+        (UiLang::Uk, DockSide::Float) => {
+            panel_action_label(id, lang, "重置浮动尺寸", "Reset floating size")
+        }
+    }
+}
 
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
 fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
@@ -83,6 +109,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                     }
                 });
                 let place = *state.chrome.panels.get(id);
+                let step_min = Vec2::new(24.0, 24.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     match place.side {
@@ -96,24 +123,38 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(
+                                    id,
+                                    lang,
+                                    "变窄 (Alt+←)",
+                                    "Narrower (Alt+Left)",
+                                ),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, -1, 0);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加宽 (Alt+→)", "Wider (Alt+Right)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 1, 0);
                             }
-                            if ui
-                                .small_button(lang.tr("重置", "Reset"))
-                                .on_hover_text(lang.tr("重置面板宽度", "Reset panel width"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                lang.tr("重置", "Reset"),
+                                &panel_reset_label(id, lang, place.side),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResetPanelSize(id);
                             }
@@ -128,24 +169,33 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(id, lang, "变矮 (Alt+↓)", "Shorter (Alt+Down)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, -1);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加高 (Alt+↑)", "Taller (Alt+Up)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, 1);
                             }
-                            if ui
-                                .small_button(lang.tr("重置", "Reset"))
-                                .on_hover_text(lang.tr("重置面板高度", "Reset panel height"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                lang.tr("重置", "Reset"),
+                                &panel_reset_label(id, lang, place.side),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResetPanelSize(id);
                             }
@@ -160,17 +210,28 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(
+                                    id,
+                                    lang,
+                                    "变窄 (Alt+←)",
+                                    "Narrower (Alt+Left)",
+                                ),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, -1, 0);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加宽 (Alt+→)", "Wider (Alt+Right)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 1, 0);
                             }
@@ -183,24 +244,33 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(id, lang, "变矮 (Alt+↓)", "Shorter (Alt+Down)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, -1);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加高 (Alt+↑)", "Taller (Alt+Up)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, 1);
                             }
-                            if ui
-                                .small_button(lang.tr("重置", "Reset"))
-                                .on_hover_text(lang.tr("重置浮动尺寸", "Reset floating size"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                lang.tr("重置", "Reset"),
+                                &panel_reset_label(id, lang, place.side),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResetPanelSize(id);
                             }
@@ -209,6 +279,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                 });
             }
             if state.chrome.panels.shares_edge() {
+                let step_min = Vec2::new(24.0, 24.0);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -221,28 +292,33 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                         .size(11.5)
                         .color(text_muted()),
                     );
-                    if ui
-                        .small_button("−")
-                        .on_hover_text(
-                            lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"),
-                        )
-                        .clicked()
+                    if theme::labeled_compact_button(
+                        ui,
+                        "−",
+                        lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"),
+                        step_min,
+                    )
+                    .clicked()
                     {
                         *action = StudioAction::AdjustSplit(-1);
                     }
-                    if ui
-                        .small_button("+")
-                        .on_hover_text(
-                            lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"),
-                        )
-                        .clicked()
+                    if theme::labeled_compact_button(
+                        ui,
+                        "+",
+                        lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"),
+                        step_min,
+                    )
+                    .clicked()
                     {
                         *action = StudioAction::AdjustSplit(1);
                     }
-                    if ui
-                        .small_button(lang.tr("重置", "Reset"))
-                        .on_hover_text(lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"))
-                        .clicked()
+                    if theme::labeled_compact_button(
+                        ui,
+                        lang.tr("重置", "Reset"),
+                        lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"),
+                        step_min,
+                    )
+                    .clicked()
                     {
                         *action = StudioAction::ResetSplit;
                     }
@@ -910,11 +986,12 @@ pub fn show_camera_pill(
                     .show(|ui| {
                         ui.set_min_width(196.0);
                         let step_btn = |ui: &mut Ui, label: &str, tip: &str| {
-                            ui.add(
-                                egui::Button::new(RichText::new(label).size(12.5))
-                                    .min_size(Vec2::new(34.0, 26.0)),
+                            theme::labeled_compact_button(
+                                ui,
+                                RichText::new(label).size(12.5),
+                                tip,
+                                Vec2::new(34.0, 26.0),
                             )
-                            .on_hover_text(tip)
                             .clicked()
                         };
                         if is_3d {
@@ -1310,4 +1387,319 @@ fn timeline_row(
             *action = StudioAction::ReturnToLive;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    fn test_state(lang: UiLang) -> StudioState {
+        let preset = builtin_presets()
+            .iter()
+            .find(|p| p.id == "01_ideal_gas")
+            .unwrap_or(&builtin_presets()[0]);
+        StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang)
+            .expect("valid preset state")
+    }
+
+    fn pointer_click_input(screen: Rect, pos: Pos2, pressed: bool) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn run_open_popup<F>(
+        ctx: &egui::Context,
+        screen: Rect,
+        trigger_label: &str,
+        mut render: F,
+    ) -> egui::accesskit::TreeUpdate
+    where
+        F: FnMut(&egui::Context),
+    {
+        // Warmup frame so egui Areas settle their layout and emit AccessKit nodes.
+        let mut warmup = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        warmup.textures_delta.clear();
+
+        // Frame 2: locate trigger button via AccessKit bounds.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("frame 2 accesskit update");
+        let (_, trigger_node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(trigger_label))
+            .unwrap_or_else(|| {
+                let found: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label().map(|l| (n.role(), l)))
+                    .collect();
+                panic!("missing trigger button {trigger_label:?}; found labeled nodes: {found:?}")
+            });
+        let b = trigger_node.bounds().expect("trigger bounds");
+        let center = Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32);
+
+        // Pointer down + pointer up (triggers click & opens popup).
+        for pressed in [true, false] {
+            let mut click_out = ctx.run_ui(pointer_click_input(screen, center, pressed), |ui| {
+                render(ui.ctx())
+            });
+            click_out.textures_delta.clear();
+        }
+
+        // Run two frames after opening so the popup Area settles its layout and emits AccessKit nodes.
+        let mut open_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        open_out.textures_delta.clear();
+        let mut settled_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        settled_out.textures_delta.clear();
+        settled_out
+            .platform_output
+            .accesskit_update
+            .expect("open popup accesskit update")
+    }
+
+    fn assert_buttons_present_unique_and_sized(
+        update: &egui::accesskit::TreeUpdate,
+        expected_labels: &[&str],
+        min_w: f64,
+        min_h: f64,
+        forbidden_bare_labels: &[&str],
+    ) {
+        let buttons: Vec<&egui::accesskit::Node> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+            .map(|(_, n)| n)
+            .collect();
+
+        for node in &buttons {
+            if let Some(label) = node.label() {
+                assert!(
+                    !forbidden_bare_labels.contains(&label),
+                    "found forbidden bare/generic AccessKit button label: {label:?}"
+                );
+            }
+        }
+
+        let mut seen = HashSet::new();
+        for &expected in expected_labels {
+            let matches: Vec<_> = buttons
+                .iter()
+                .filter(|n| n.label() == Some(expected))
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "expected exactly one AccessKit button labeled {expected:?}, found {}",
+                matches.len()
+            );
+            assert!(seen.insert(expected));
+            let bounds = matches[0]
+                .bounds()
+                .unwrap_or_else(|| panic!("missing bounds for {expected:?}"));
+            let w = bounds.x1 - bounds.x0;
+            let h = bounds.y1 - bounds.y0;
+            assert!(
+                w >= min_w && h >= min_h,
+                "button {expected:?} too small: {w:.1}x{h:.1} < {min_w}x{min_h}"
+            );
+        }
+    }
+
+    #[test]
+    fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_labels() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        let forbidden = ["−", "+", "Reset", "重置"];
+
+        for lang in [UiLang::En, UiLang::Zh] {
+            // Case 1: Both panels docked on Left (exercises Left/Right width + shared-edge Split).
+            {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+                let mut state = test_state(lang);
+                state.chrome.panels.get_mut(PanelId::Workbench).side = DockSide::Left;
+                state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Left;
+                assert!(state.chrome.panels.shares_edge());
+
+                let trigger = lang.tr("布局菜单", "Layout menu");
+                let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+                    egui::Area::new(Id::unique("test_layout_menu_shared"))
+                        .fixed_pos(Pos2::new(20.0, 20.0))
+                        .show(ctx, |ui| {
+                            let mut action = StudioAction::None;
+                            layout_menu(ui, &mut state, &mut action);
+                        });
+                });
+
+                let expected: Vec<&str> = match lang {
+                    UiLang::En => vec![
+                        "Workbench: Narrower (Alt+Left)",
+                        "Workbench: Wider (Alt+Right)",
+                        "Reset Workbench width",
+                        "Inspector: Narrower (Alt+Left)",
+                        "Inspector: Wider (Alt+Right)",
+                        "Reset Inspector width",
+                        "Decrease workbench share (Alt+,)",
+                        "Increase workbench share (Alt+.)",
+                        "Reset split ratio to 50%",
+                    ],
+                    UiLang::Zh => vec![
+                        "工作台: 变窄 (Alt+←)",
+                        "工作台: 加宽 (Alt+→)",
+                        "重置工作台宽度",
+                        "检视器: 变窄 (Alt+←)",
+                        "检视器: 加宽 (Alt+→)",
+                        "重置检视器宽度",
+                        "减小工作台占比 (Alt+,)",
+                        "增大工作台占比 (Alt+.)",
+                        "重置分割比例为 50%",
+                    ],
+                    UiLang::Uk => unreachable!(),
+                };
+                assert_buttons_present_unique_and_sized(&update, &expected, 24.0, 24.0, &forbidden);
+            }
+
+            // Case 2: Workbench on Top, Inspector Floating (exercises Top/Bottom height + Float W/H).
+            {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+                let mut state = test_state(lang);
+                state.chrome.panels.get_mut(PanelId::Workbench).side = DockSide::Top;
+                state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Float;
+
+                let trigger = lang.tr("布局菜单", "Layout menu");
+                let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+                    egui::Area::new(Id::unique("test_layout_menu_mixed"))
+                        .fixed_pos(Pos2::new(20.0, 20.0))
+                        .show(ctx, |ui| {
+                            let mut action = StudioAction::None;
+                            layout_menu(ui, &mut state, &mut action);
+                        });
+                });
+
+                let expected: Vec<&str> = match lang {
+                    UiLang::En => vec![
+                        "Workbench: Shorter (Alt+Down)",
+                        "Workbench: Taller (Alt+Up)",
+                        "Reset Workbench height",
+                        "Inspector: Narrower (Alt+Left)",
+                        "Inspector: Wider (Alt+Right)",
+                        "Inspector: Shorter (Alt+Down)",
+                        "Inspector: Taller (Alt+Up)",
+                        "Reset Inspector floating size",
+                    ],
+                    UiLang::Zh => vec![
+                        "工作台: 变矮 (Alt+↓)",
+                        "工作台: 加高 (Alt+↑)",
+                        "重置工作台高度",
+                        "检视器: 变窄 (Alt+←)",
+                        "检视器: 加宽 (Alt+→)",
+                        "检视器: 变矮 (Alt+↓)",
+                        "检视器: 加高 (Alt+↑)",
+                        "重置检视器浮动尺寸",
+                    ],
+                    UiLang::Uk => unreachable!(),
+                };
+                assert_buttons_present_unique_and_sized(&update, &expected, 24.0, 24.0, &forbidden);
+            }
+        }
+    }
+
+    #[test]
+    fn camera_pill_navigate_step_buttons_have_24px_targets_and_unique_accesskit_labels() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        let forbidden = ["←", "→", "↑", "↓", "−", "+"];
+
+        for lang in [UiLang::En, UiLang::Zh] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+            let mut state = test_state(lang);
+            state.sim.effective_config.simulation.three_dimensions = true;
+            let layout = DockLayout::compute(screen, &state.chrome.panels, [1.0, 1.0], None);
+
+            let trigger = lang.tr(
+                "单步导航：旋转 / 平移 / 缩放 / 切换粒子",
+                "Navigate: single-click orbit, pan, zoom & particle selection",
+            );
+            let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+                let _ = show_camera_pill(ctx, &state, &layout, true);
+            });
+
+            let expected: Vec<&str> = match lang {
+                UiLang::En => vec![
+                    "Orbit left (Left)",
+                    "Orbit right (Right)",
+                    "Orbit up (Up)",
+                    "Orbit down (Down)",
+                    "Pan left (Shift+Left)",
+                    "Pan right (Shift+Right)",
+                    "Pan up (Shift+Up)",
+                    "Pan down (Shift+Down)",
+                    "Zoom out (-)",
+                    "Zoom in (+)",
+                    "Previous particle (Shift+N)",
+                    "Next particle (N)",
+                ],
+                UiLang::Zh => vec![
+                    "向左旋转 (←)",
+                    "向右旋转 (→)",
+                    "向上旋转 (↑)",
+                    "向下旋转 (↓)",
+                    "向左平移 (Shift+←)",
+                    "向右平移 (Shift+→)",
+                    "向上平移 (Shift+↑)",
+                    "向下平移 (Shift+↓)",
+                    "缩小 (-)",
+                    "放大 (+)",
+                    "选择上一个粒子 (Shift+N)",
+                    "选择下一个粒子 (N)",
+                ],
+                UiLang::Uk => unreachable!(),
+            };
+            assert_buttons_present_unique_and_sized(&update, &expected, 34.0, 26.0, &forbidden);
+        }
+    }
 }
