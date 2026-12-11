@@ -1,10 +1,11 @@
 //! Pair-resolved morphology of a single snapshot. Distances are in simulation length units.
 use anyhow::{ensure, Result};
 use hive_core::{BoundaryMode, ParticleSnapshot};
+use serde::{Deserialize, Serialize};
 
 use crate::spatial::{is_finite_pos, SpatialGrid};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MaterialsOptions {
     pub species_a: usize,
     pub species_b: usize,
@@ -25,7 +26,7 @@ impl Default for MaterialsOptions {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MaterialMorphology {
     pub options: MaterialsOptions,
     pub step: u64,
