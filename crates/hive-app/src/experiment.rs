@@ -18,6 +18,15 @@ use crate::config_io::load_config_source;
 use crate::export_helpers::{save_summary_json, APP_VERSION};
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 
+/// Maximum number of discrete values allowed on a single sweep axis (`--param` or `--linspace`).
+pub const MAX_SWEEP_AXIS_VALUES: usize = 10_000;
+
+/// Maximum number of seeds allowed in a single sweep (`--seeds` or `--seed-count`).
+pub const MAX_SWEEP_SEEDS: usize = 10_000;
+
+/// Maximum total number of sweep jobs (Cartesian grid conditions × seeds) allowed in one sweep.
+pub const MAX_SWEEP_JOBS: usize = 100_000;
+
 /// One validated parameter sweep axis with its canonical path and ordered values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SweepAxis {
@@ -82,16 +91,25 @@ pub fn parse_param_axis(spec: &str, base_cfg: &SimulationConfig) -> Result<Sweep
         bail!("Invalid `--param` argument `{spec}`: expected `PATH=V1,V2,...`.");
     };
     let flag_desc = format!("--param {spec}");
-    let mut values = Vec::new();
+    let count = raw_vals
+        .split(',')
+        .filter(|item| !item.trim().is_empty())
+        .count();
+    if count == 0 {
+        bail!("No numeric values provided in `{flag_desc}`.");
+    }
+    if count > MAX_SWEEP_AXIS_VALUES {
+        bail!(
+            "`--param` value count ({count}) exceeds maximum allowed per axis ({MAX_SWEEP_AXIS_VALUES}) in `{flag_desc}`."
+        );
+    }
+    let mut values = Vec::with_capacity(count);
     for item in raw_vals.split(',') {
         let trimmed = item.trim();
         if trimmed.is_empty() {
             continue;
         }
         values.push(parse_finite_f32(trimmed, &flag_desc)?);
-    }
-    if values.is_empty() {
-        bail!("No numeric values provided in `{flag_desc}`.");
     }
     let path = validate_and_canonicalize_path(raw_path, values[0], base_cfg, &flag_desc)?;
     Ok(SweepAxis { path, values })
@@ -116,6 +134,11 @@ pub fn parse_linspace_axis(spec: &str, base_cfg: &SimulationConfig) -> Result<Sw
     if count == 0 {
         bail!("`--linspace` count N must be >= 1 in `{flag_desc}`.");
     }
+    if count > MAX_SWEEP_AXIS_VALUES {
+        bail!(
+            "`--linspace` count ({count}) exceeds maximum allowed per axis ({MAX_SWEEP_AXIS_VALUES}) in `{flag_desc}`."
+        );
+    }
     let path = validate_and_canonicalize_path(raw_path, start, base_cfg, &flag_desc)?;
     let values = if count == 1 {
         vec![start]
@@ -138,6 +161,12 @@ pub fn resolve_seeds(
         if list.is_empty() {
             bail!("`--seeds` must contain at least one seed.");
         }
+        if list.len() > MAX_SWEEP_SEEDS {
+            bail!(
+                "`--seeds` count ({}) exceeds maximum allowed seeds ({MAX_SWEEP_SEEDS}).",
+                list.len()
+            );
+        }
         let unique: BTreeSet<_> = list.iter().copied().collect();
         if unique.len() != list.len() {
             bail!(
@@ -150,6 +179,9 @@ pub fn resolve_seeds(
         if n == 0 {
             bail!("`--seed-count` must be >= 1.");
         }
+        if n > MAX_SWEEP_SEEDS {
+            bail!("`--seed-count` ({n}) exceeds maximum allowed seeds ({MAX_SWEEP_SEEDS}).");
+        }
         let last_offset =
             u64::try_from(n - 1).context("`--seed-count` exceeds the supported seed range")?;
         seed_start
@@ -160,11 +192,67 @@ pub fn resolve_seeds(
     Ok(vec![42])
 }
 
+/// Computes the Cartesian grid cardinality using checked arithmetic and enforces `MAX_SWEEP_JOBS`.
+fn checked_grid_len(axes: &[SweepAxis]) -> Result<usize> {
+    let mut total: usize = 1;
+    for axis in axes {
+        if axis.values.len() > MAX_SWEEP_AXIS_VALUES {
+            bail!(
+                "Sweep axis `{}` has {} values, exceeding maximum allowed per axis ({MAX_SWEEP_AXIS_VALUES}).",
+                axis.path,
+                axis.values.len()
+            );
+        }
+        let Some(next) = total.checked_mul(axis.values.len()) else {
+            bail!(
+                "Sweep grid size overflows usize while expanding axis `{}` ({} * {}); maximum allowed jobs is {MAX_SWEEP_JOBS}.",
+                axis.path,
+                total,
+                axis.values.len()
+            );
+        };
+        if next > MAX_SWEEP_JOBS {
+            bail!(
+                "Sweep grid has {next} conditions (at axis `{}`), exceeding maximum allowed jobs ({MAX_SWEEP_JOBS}).",
+                axis.path
+            );
+        }
+        total = next;
+    }
+    Ok(total)
+}
+
+/// Computes total sweep jobs (`conditions * seeds`) using checked arithmetic and enforces `MAX_SWEEP_JOBS`.
+fn checked_total_jobs(condition_count: usize, seed_count: usize) -> Result<usize> {
+    let Some(total) = condition_count.checked_mul(seed_count) else {
+        bail!(
+            "Total sweep jobs ({condition_count} conditions x {seed_count} seeds) overflows usize; maximum allowed jobs is {MAX_SWEEP_JOBS}."
+        );
+    };
+    if total > MAX_SWEEP_JOBS {
+        bail!(
+            "Total sweep jobs ({condition_count} conditions x {seed_count} seeds = {total}) exceeds maximum allowed jobs ({MAX_SWEEP_JOBS})."
+        );
+    }
+    Ok(total)
+}
+
 /// Expands the deterministic Cartesian product of sweep axes.
-pub fn expand_cartesian_grid(axes: &[SweepAxis]) -> Vec<BTreeMap<String, f32>> {
+pub fn expand_cartesian_grid(axes: &[SweepAxis]) -> Result<Vec<BTreeMap<String, f32>>> {
+    checked_grid_len(axes)?;
     let mut grid: Vec<BTreeMap<String, f32>> = vec![BTreeMap::new()];
     for axis in axes {
-        let mut next = Vec::with_capacity(grid.len() * axis.values.len());
+        let next_len = grid
+            .len()
+            .checked_mul(axis.values.len())
+            .filter(|&n| n <= MAX_SWEEP_JOBS)
+            .with_context(|| {
+                format!(
+                    "Sweep grid size at axis `{}` exceeds maximum allowed jobs ({MAX_SWEEP_JOBS}).",
+                    axis.path
+                )
+            })?;
+        let mut next = Vec::with_capacity(next_len);
         for existing in &grid {
             for &val in &axis.values {
                 let mut point = existing.clone();
@@ -174,7 +262,7 @@ pub fn expand_cartesian_grid(axes: &[SweepAxis]) -> Vec<BTreeMap<String, f32>> {
         }
         grid = next;
     }
-    grid
+    Ok(grid)
 }
 
 fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, f64>) {
@@ -248,6 +336,17 @@ struct SweepRunOutcome {
     observables: BTreeMap<String, f64>,
 }
 
+fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
+    if overrides.is_empty() {
+        return "no overrides".to_string();
+    }
+    overrides
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn execute_sweep_job(
     base_cfg: &SimulationConfig,
     preset_id: Option<&str>,
@@ -262,7 +361,13 @@ fn execute_sweep_job(
         ..Default::default()
     };
     let cfg = base_cfg.apply_overrides(&overrides);
-    ensure_valid_config(&cfg)?;
+    ensure_valid_config(&cfg).with_context(|| {
+        let overrides_desc = format_overrides_for_error(&job.applied_overrides);
+        format!(
+            "Invalid configuration for sweep condition {} ({overrides_desc})",
+            job.condition_index
+        )
+    })?;
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
     export_cfg.params.stats_discard = analysis.equilibration_discard;
@@ -424,24 +529,42 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     }
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
 
-    let conditions = expand_cartesian_grid(&axes);
+    let condition_count = checked_grid_len(&axes)?;
+    let total_jobs = checked_total_jobs(condition_count, seeds.len())?;
+    let conditions = expand_cartesian_grid(&axes)?;
+
+    // Validate every condition's overridden configuration upfront before creating --out-dir or launching jobs.
+    let mut condition_overrides = Vec::with_capacity(conditions.len());
+    for (cond_idx, cond_params) in conditions.iter().enumerate() {
+        let mut applied = fixed_overrides.params.clone();
+        for (k, &v) in cond_params {
+            applied.insert(k.clone(), v);
+        }
+        let overrides = RuntimeOverrides {
+            params: applied.clone(),
+            ..Default::default()
+        };
+        let cfg = base_cfg.apply_overrides(&overrides);
+        ensure_valid_config(&cfg).with_context(|| {
+            let overrides_desc = format_overrides_for_error(&applied);
+            format!("Invalid configuration for sweep condition {cond_idx} ({overrides_desc})")
+        })?;
+        condition_overrides.push(applied);
+    }
+
     fs::create_dir_all(&args.out_dir)
         .with_context(|| format!("failed to create output dir {}", args.out_dir.display()))?;
 
-    let mut jobs = Vec::with_capacity(conditions.len() * seeds.len());
-    for (cond_idx, cond_params) in conditions.iter().enumerate() {
+    let mut jobs = Vec::with_capacity(total_jobs);
+    for (cond_idx, applied) in condition_overrides.into_iter().enumerate() {
         for &seed in &seeds {
-            let mut applied = fixed_overrides.params.clone();
-            for (k, &v) in cond_params {
-                applied.insert(k.clone(), v);
-            }
             let out_path = args
                 .out_dir
                 .join(format!("run_c{cond_idx:03}_s{seed}.json"));
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
-                applied_overrides: applied,
+                applied_overrides: applied.clone(),
                 out_path,
             });
         }
@@ -868,7 +991,7 @@ mod tests {
         .expect("linspace");
         assert_eq!(a1.values, vec![10.0, 20.0, 30.0]);
         let a2 = parse_param_axis("simulation.targetVelocity=0.5,1.5", &cfg).expect("param");
-        let grid = expand_cartesian_grid(&[a1, a2]);
+        let grid = expand_cartesian_grid(&[a1, a2]).expect("cartesian grid");
         assert_eq!(grid.len(), 6);
         assert_eq!(
             grid[0].get("interactions.stillinger_weber.Si-Si-Si.lambda"),
@@ -1088,12 +1211,12 @@ mod tests {
             out_sq: None,
             out_density: None,
             out_materials: None,
-            out_dir: Some(run_dir.clone()),
             materials_species_a: None,
             materials_species_b: None,
             materials_cutoff: None,
             materials_axis: None,
             materials_bins: None,
+            out_dir: Some(run_dir.clone()),
             include_curves: false,
             render_png: None,
             width: 320,
@@ -1231,6 +1354,240 @@ mod tests {
         assert!(!obs_names.contains("statistics.msd_fit_skip"));
 
         let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_invalid_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+
+        // 1. --set simulation.count above MAX_PARTICLE_COUNT
+        let count_dir = tmp_root.join("invalid_count");
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=1000001".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: count_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 0") && err_chain.contains("simulation.count=1000001"),
+            "unexpected error for invalid count: {err_chain}"
+        );
+        assert!(
+            !count_dir.exists(),
+            "output directory should not be created when upfront validation fails"
+        );
+
+        // 2. --set simulation.dT=-1
+        let dt_dir = tmp_root.join("invalid_dt");
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.dT=-1".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: dt_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 0") && err_chain.contains("simulation.dT=-1"),
+            "unexpected error for invalid dT: {err_chain}"
+        );
+        assert!(
+            !dt_dir.exists(),
+            "output directory should not be created when upfront validation fails"
+        );
+
+        // 3. --param simulation.dT=0.01,-1 (valid first value, invalid second value)
+        let param_dir = tmp_root.join("invalid_param_dt");
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec!["simulation.dT=0.01,-1".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: param_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 1") && err_chain.contains("simulation.dT=-1"),
+            "unexpected error for invalid param sweep: {err_chain}"
+        );
+        assert!(
+            !param_dir.exists(),
+            "output directory should not be created or partially populated when a later condition fails"
+        );
+
+        // 4. Defense in depth: execute_sweep_job directly rejects invalid config without panicking
+        let base_cfg = parse_yaml_config(find_preset("01_morse_liquids").unwrap().yaml).unwrap();
+        let mut bad_overrides = BTreeMap::new();
+        bad_overrides.insert("simulation.count".to_string(), 1_000_001.0);
+        let job = SweepJob {
+            condition_index: 0,
+            seed: 1,
+            applied_overrides: bad_overrides,
+            out_path: tmp_root.join("direct_job.json"),
+        };
+        let job_err = execute_sweep_job(
+            &base_cfg,
+            Some("01_morse_liquids"),
+            None,
+            BackendChoice::Cpu,
+            1,
+            &AnalysisWindowArgs::default(),
+            &job,
+        )
+        .err()
+        .expect("execute_sweep_job should reject invalid config");
+        let job_err_chain = format!("{job_err:#}");
+        assert!(
+            job_err_chain.contains("condition 0")
+                && job_err_chain.contains("simulation.count=1000001"),
+            "unexpected execute_sweep_job error: {job_err_chain}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn oversized_axis_and_seed_counts_are_rejected_before_allocation() {
+        let cfg = parse_yaml_config(find_preset("01_morse_liquids").unwrap().yaml).unwrap();
+
+        let over_axis = MAX_SWEEP_AXIS_VALUES + 1;
+        let linspace_err =
+            parse_linspace_axis(&format!("simulation.targetVelocity=1:2:{over_axis}"), &cfg)
+                .unwrap_err();
+        assert!(linspace_err.to_string().contains(&over_axis.to_string()));
+        assert!(linspace_err
+            .to_string()
+            .contains(&MAX_SWEEP_AXIS_VALUES.to_string()));
+
+        let max_usize_err = parse_linspace_axis(
+            &format!("simulation.targetVelocity=1:2:{}", usize::MAX),
+            &cfg,
+        )
+        .unwrap_err();
+        assert!(max_usize_err
+            .to_string()
+            .contains(&MAX_SWEEP_AXIS_VALUES.to_string()));
+
+        let oversized_param_vals = std::iter::repeat_n("1.0", over_axis)
+            .collect::<Vec<_>>()
+            .join(",");
+        let param_err = parse_param_axis(
+            &format!("simulation.targetVelocity={oversized_param_vals}"),
+            &cfg,
+        )
+        .unwrap_err();
+        assert!(param_err.to_string().contains(&over_axis.to_string()));
+        assert!(param_err
+            .to_string()
+            .contains(&MAX_SWEEP_AXIS_VALUES.to_string()));
+
+        let over_seeds = MAX_SWEEP_SEEDS + 1;
+        let seed_count_err = resolve_seeds(None, Some(over_seeds), 1).unwrap_err();
+        assert!(seed_count_err.to_string().contains(&over_seeds.to_string()));
+        assert!(seed_count_err
+            .to_string()
+            .contains(&MAX_SWEEP_SEEDS.to_string()));
+
+        let seed_max_err = resolve_seeds(None, Some(usize::MAX), 1).unwrap_err();
+        assert!(seed_max_err
+            .to_string()
+            .contains(&MAX_SWEEP_SEEDS.to_string()));
+
+        let oversized_seed_list: Vec<u64> = (0..over_seeds as u64).collect();
+        let seeds_list_err = resolve_seeds(Some(&oversized_seed_list), None, 1).unwrap_err();
+        assert!(seeds_list_err.to_string().contains(&over_seeds.to_string()));
+        assert!(seeds_list_err
+            .to_string()
+            .contains(&MAX_SWEEP_SEEDS.to_string()));
+    }
+
+    #[test]
+    fn cartesian_grid_and_total_jobs_enforce_checked_limits() {
+        let a1 = SweepAxis {
+            path: "simulation.targetVelocity".to_string(),
+            values: vec![1.0; 1_000],
+        };
+        let a2 = SweepAxis {
+            path: "simulation.dT".to_string(),
+            values: vec![0.001; 1_000],
+        };
+        let a3 = SweepAxis {
+            path: "simulation.size.x".to_string(),
+            values: vec![10.0; 1_000],
+        };
+        let grid_err = expand_cartesian_grid(&[a1, a2, a3]).unwrap_err();
+        assert!(grid_err.to_string().contains(&MAX_SWEEP_JOBS.to_string()));
+
+        let overflow_err = checked_total_jobs(usize::MAX, 2).unwrap_err();
+        assert!(overflow_err.to_string().contains("overflows usize"));
+
+        let over_jobs_err = checked_total_jobs(1_000, 101).unwrap_err();
+        assert!(over_jobs_err.to_string().contains("101000"));
+        assert!(over_jobs_err
+            .to_string()
+            .contains(&MAX_SWEEP_JOBS.to_string()));
+    }
+
+    #[test]
+    fn cmd_sweep_rejects_oversized_jobs_without_creating_out_dir() {
+        let out_dir = std::env::temp_dir().join(format!(
+            "hive_app_oversized_sweep_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+
+        // 1_000 conditions x 101 seeds = 101_000 > MAX_SWEEP_JOBS (100_000)
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec!["simulation.targetVelocity=1:2:1000".to_string()],
+            set: vec![],
+            seeds: None,
+            seed_count: Some(101),
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: out_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+
+        assert!(err.to_string().contains(&MAX_SWEEP_JOBS.to_string()));
+        assert!(
+            !out_dir.exists(),
+            "rejected sweep must not create output directory"
+        );
     }
 
     #[test]

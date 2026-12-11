@@ -154,6 +154,9 @@ impl AnalyticsExportConfig {
 /// Full run provenance recorded in `summary.json`, `manifest.json`, and copied Markdown tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunProvenance {
+    /// Last retained imported XYZ step whose pressure excludes the interaction virial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinetic_only_pressure_through_step: Option<u64>,
     pub schema_version: String,
     pub app_version: String,
     pub seed: u64,
@@ -180,6 +183,7 @@ impl RunProvenance {
         analytics_params: AnalyticsParams,
     ) -> Self {
         Self {
+            kinetic_only_pressure_through_step: None,
             schema_version: ANALYTICS_SCHEMA_VERSION.to_string(),
             app_version: app_version.into(),
             seed,
@@ -213,6 +217,9 @@ impl RunProvenance {
             self.analytics_params.stats_discard,
             self.analytics_params.msd_fit_skip,
         );
+        if let Some(step) = self.kinetic_only_pressure_through_step {
+            s.push_str(&format!(" kinetic_only_pressure_through_step={step}"));
+        }
         if !self.overrides.is_empty() {
             s.push_str(&format!(
                 " overrides_params={}",
@@ -665,10 +672,6 @@ struct SummaryMsd<'a> {
 
 #[derive(Serialize)]
 struct SummaryOrderParameters {
-    psi4_global: f32,
-    psi6_global: f32,
-    q4_global: f32,
-    q6_global: f32,
     psi4_local_mean: f32,
     psi6_local_mean: f32,
     q4_local_mean: f32,
@@ -676,6 +679,11 @@ struct SummaryOrderParameters {
     cutoff_used: f32,
     qualified_fraction: f32,
     mean_neighbors: f32,
+
+    psi4_global: f32,
+    psi6_global: f32,
+    q4_global: f32,
+    q6_global: f32,
 }
 
 #[derive(Serialize)]
@@ -938,10 +946,6 @@ impl SummaryReport<'_> {
             check_diffusion_fit(df, "msd.diffusion")?;
         }
         if let Some(ref ord) = self.order_parameters {
-            check_f32(ord.psi4_global, "order_parameters.psi4_global")?;
-            check_f32(ord.psi6_global, "order_parameters.psi6_global")?;
-            check_f32(ord.q4_global, "order_parameters.q4_global")?;
-            check_f32(ord.q6_global, "order_parameters.q6_global")?;
             check_f32(ord.psi4_local_mean, "order_parameters.psi4_local_mean")?;
             check_f32(ord.psi6_local_mean, "order_parameters.psi6_local_mean")?;
             check_f32(ord.q4_local_mean, "order_parameters.q4_local_mean")?;
@@ -952,6 +956,11 @@ impl SummaryReport<'_> {
                 "order_parameters.qualified_fraction",
             )?;
             check_f32(ord.mean_neighbors, "order_parameters.mean_neighbors")?;
+
+            check_f32(ord.psi4_global, "order_parameters.psi4_global")?;
+            check_f32(ord.psi6_global, "order_parameters.psi6_global")?;
+            check_f32(ord.q4_global, "order_parameters.q4_global")?;
+            check_f32(ord.q6_global, "order_parameters.q6_global")?;
         }
         if let Some(ref latest) = self.order_history.latest {
             check_f64(latest.time, "order_history.latest.time")?;
@@ -1200,12 +1209,16 @@ impl AnalyticsExportPipeline {
             } else {
                 ord.psi6_global as f64
             };
-            if primary.is_finite()
-                && order_history
-                    .last()
-                    .is_none_or(|p| snap.sim_time > p[0] + 1e-12)
-            {
-                order_history.push([snap.sim_time, primary]);
+            if primary.is_finite() {
+                match order_history.last_mut() {
+                    Some(last) if (snap.sim_time - last[0]).abs() <= 1e-12 => {
+                        *last = [snap.sim_time, primary];
+                    }
+                    Some(last) if snap.sim_time <= last[0] + 1e-12 => {}
+                    _ => {
+                        order_history.push([snap.sim_time, primary]);
+                    }
+                }
             }
         }
 
@@ -1307,10 +1320,6 @@ impl AnalyticsExportPipeline {
                 diffusion: diffusion.as_ref(),
             },
             order_parameters: order.as_ref().map(|o| SummaryOrderParameters {
-                psi4_global: o.psi4_global,
-                psi6_global: o.psi6_global,
-                q4_global: o.q4_global,
-                q6_global: o.q6_global,
                 psi4_local_mean: o.psi4_local_mean,
                 psi6_local_mean: o.psi6_local_mean,
                 q4_local_mean: o.q4_local_mean,
@@ -1318,6 +1327,11 @@ impl AnalyticsExportPipeline {
                 cutoff_used: o.cutoff_used,
                 qualified_fraction: o.qualified_fraction,
                 mean_neighbors: o.mean_neighbors,
+
+                psi4_global: o.psi4_global,
+                psi6_global: o.psi6_global,
+                q4_global: o.q4_global,
+                q6_global: o.q6_global,
             }),
             order_history: SummaryOrderHistory {
                 metric: order_metric_name,

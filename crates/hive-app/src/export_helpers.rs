@@ -53,8 +53,9 @@ pub fn provenance_from_studio(
     state: &StudioState,
     export_config: &AnalyticsExportConfig,
     backend: &str,
+    kinetic_only_pressure_through_step: Option<u64>,
 ) -> RunProvenance {
-    RunProvenance::new(
+    let mut provenance = RunProvenance::new(
         APP_VERSION,
         state.sim.seed,
         state.sim.active_preset_id.clone(),
@@ -68,7 +69,9 @@ pub fn provenance_from_studio(
         state.sim.annealing_enabled,
         state.sim.overrides.clone(),
         export_config.params.clone(),
-    )
+    );
+    provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+    provenance
 }
 
 /// Builds a complete [`AnalyticsExportBundle`] from GUI state and cache, refreshing any
@@ -82,7 +85,12 @@ pub fn build_studio_export_bundle(
     include_curves: bool,
 ) -> AnalyticsExportBundle {
     let export_config = export_config_from_ui(&state.analytics, include_curves);
-    let provenance = provenance_from_studio(state, &export_config, backend);
+    let provenance = provenance_from_studio(
+        state,
+        &export_config,
+        backend,
+        cache.kinetic_only_pressure_through_step,
+    );
     let cached = CachedObservables {
         step: cache.last_heavy_step,
         velocity_hist: cache.velocity_hist.as_ref(),

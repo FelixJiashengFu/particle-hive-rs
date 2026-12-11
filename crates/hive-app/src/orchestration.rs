@@ -1,7 +1,7 @@
 use anyhow::Result;
 use hive_analytics::{
     compute_order_metrics, compute_rdf, dbscan_clusters, number_density, rdf_shells,
-    ClusterOptions, ClusterResult, OrderMetrics, RdfResult,
+    AnalyticsParams, ClusterOptions, ClusterResult, OrderMetrics, RdfResult,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 use hive_gpu::{BrushPreview, GpuSimulation, SceneBackground, VisualOptions};
@@ -93,11 +93,8 @@ pub fn rdf_first_shell_cutoff(
     let rdf = match rdf {
         Some(r) => r,
         None => {
-            let box_min = snap.box_size[..if snap.is_3d { 3 } else { 2 }]
-                .iter()
-                .cloned()
-                .fold(f32::INFINITY, f32::min);
-            computed = compute_rdf(snap, cfg, (box_min * 0.45).clamp(4.0, 28.0), 120);
+            let params = AnalyticsParams::for_config(cfg);
+            computed = compute_rdf(snap, cfg, params.rdf_r_max, params.rdf_bins);
             &computed
         }
     };
