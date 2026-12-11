@@ -361,6 +361,17 @@ pub fn write_extended_xyz(
     if !species_radii_tokens.is_empty() {
         write!(w, " SpeciesRadii=\"{}\"", species_radii_tokens.join(" "))?;
     }
+    if let Some(ord) = order {
+        for (key, value) in [
+            ("Psi4Global", ord.psi4_global),
+            ("Psi6Global", ord.psi6_global),
+            ("Q4Global", ord.q4_global),
+            ("Q6Global", ord.q6_global),
+        ] {
+            ensure_finite_f32(value, key)?;
+            write!(w, " {key}={value}")?;
+        }
+    }
     writeln!(w)?;
 
     for &i in &indices {
@@ -1075,7 +1086,7 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
             None
         };
 
-        frames.push(ExtendedXyzFrame {
+        let mut frame = ExtendedXyzFrame {
             snapshot: ParticleSnapshot {
                 positions,
                 velocities,
@@ -1096,7 +1107,40 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                 species_radii: Vec::new(),
             },
             order,
-        });
+        };
+        if let Some(ref mut ord) = frame.order {
+            // Per-particle magnitudes do not contain the phase/orientation needed to
+            // reconstruct global order. Prefer explicit globals; legacy files are
+            // recomputed from geometry rather than relabelling local means.
+            let mut globals = [None; 4];
+            for (key, value) in &kvs {
+                if let Some(i) = ["psi4global", "psi6global", "q4global", "q6global"]
+                    .iter()
+                    .position(|name| key.eq_ignore_ascii_case(name))
+                {
+                    globals[i] = Some(parse_f32_finite(value, key, line_no)?);
+                }
+            }
+            let fallback = globals.iter().any(Option::is_none).then(|| {
+                if frame.snapshot.len() <= crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES {
+                    crate::order::compute_order_metrics(&frame.snapshot, None)
+                } else {
+                    // Unknown globals stay non-finite, so replay skips their history.
+                    OrderMetrics {
+                        psi4_global: f32::NAN,
+                        psi6_global: f32::NAN,
+                        q4_global: f32::NAN,
+                        q6_global: f32::NAN,
+                        ..Default::default()
+                    }
+                }
+            });
+            ord.psi4_global = globals[0].unwrap_or_else(|| fallback.as_ref().unwrap().psi4_global);
+            ord.psi6_global = globals[1].unwrap_or_else(|| fallback.as_ref().unwrap().psi6_global);
+            ord.q4_global = globals[2].unwrap_or_else(|| fallback.as_ref().unwrap().q4_global);
+            ord.q6_global = globals[3].unwrap_or_else(|| fallback.as_ref().unwrap().q6_global);
+        }
+        frames.push(frame);
     }
 
     if frames.is_empty() {
@@ -1853,6 +1897,30 @@ A 1.0 NaN 3.0
     }
 
     #[test]
+    fn global_order_roundtrips_independently_of_local_magnitudes_and_row_order() {
+        let mut snap = sample_snapshot(0, 0.0, true, BoundaryMode::Periodic);
+        let cfg = SimulationConfig::default();
+        snap.orig_ids = vec![20, 10];
+        let ord = OrderMetrics {
+            q4_global: 0.12,
+            q6_global: 0.23,
+            per_particle_q4: vec![0.7, 0.8],
+            per_particle_q6: vec![0.9, 1.0],
+            ..Default::default()
+        };
+        let path =
+            std::env::temp_dir().join(format!("hive_global_order_{}.xyz", std::process::id()));
+        write_extended_xyz(&path, &snap, &cfg, Some(&ord), None, false).unwrap();
+        let parsed = read_extended_xyz_frames(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let got = parsed[0].order.as_ref().unwrap();
+        assert_eq!(parsed[0].snapshot.orig_ids, vec![10, 20]);
+        assert_eq!(got.per_particle_q6, vec![1.0, 0.9]);
+        assert_eq!(got.q4_global, ord.q4_global);
+        assert_eq!(got.q6_global, ord.q6_global);
+    }
+
+    #[test]
     fn parses_order_mass_and_radius_columns() {
         let data = "\
 2
@@ -1872,8 +1940,10 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
         let ord = f.order.as_ref().expect("parsed order metrics");
         assert_eq!(ord.per_particle_psi4, vec![0.40, 0.60]);
         assert_eq!(ord.per_particle_psi6, vec![0.80, 0.90]);
-        assert!((ord.psi4_global - 0.50).abs() < 1e-5);
-        assert!((ord.psi6_global - 0.85).abs() < 1e-5);
+        assert!((ord.psi4_local_mean - 0.50).abs() < 1e-5);
+        assert_eq!(ord.psi4_global, 0.0);
+        assert!((ord.psi6_local_mean - 0.85).abs() < 1e-5);
+        assert_eq!(ord.psi6_global, 0.0);
     }
 
     #[test]

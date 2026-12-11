@@ -367,15 +367,9 @@ pub fn load_trajectory_from_path(
                 }
             }
         }
-        if let Some(ord0) = frame_orders[0].clone() {
-            analytics.cache.set_order_precomputed(
-                ord0,
-                frames[0].orig_ids.clone(),
-                frames[0].sim_time,
-                frames[0].is_3d,
-                false,
-            );
-        }
+        // Embedded local vectors do not carry complete neighborhood diagnostics.
+        // Leave the full-metrics cache empty until the normal worker recomputes it;
+        // report exports must not reuse default-zero diagnostics from the parser.
     }
 
     analytics.replay_temperature = analytics
