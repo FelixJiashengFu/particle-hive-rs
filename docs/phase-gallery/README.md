@@ -44,6 +44,39 @@ Coordination counts neighbors at **r < 2.8**. For each site, take its four neare
 
 [Configuration / 配置](../../presets/12_silicon_cycle.yml) · [Three exact frames / 三帧精确坐标](frames/silicon-cycle.xyz.gz)
 
+#### Which sites changed neighbors? · 哪些粒子更换了邻居？
+
+From the repository root, use Python 3.10+ with NumPy 1.24+. No simulator build
+is needed to reanalyze these frames. [Script](../../tools/silicon_order.py) ·
+[Trajectory requirements](../../tools/CONTACTS.md)
+
+```sh
+python3 tools/silicon_order.py docs/phase-gallery/frames/silicon-cycle.xyz.gz
+python3 tools/silicon_order.py docs/phase-gallery/frames/silicon-cycle.xyz.gz \
+  --per-site > silicon-sites.csv
+python3 -m unittest discover -s tools -p 'test_silicon_order.py'
+```
+
+The default summary reproduces the three mean q values and resolves sites below,
+at and above four neighbors. In the quenched frame, 63 of 512 sites have fewer
+than four neighbors, 301 have four and 148 have more. Thus the higher mean q
+coexists with a substantial overcoordinated population.
+
+With `--per-site`, join the CSV to the XYZ by Step and id. For each selected
+atom, q uses the nearest four atoms of the same species regardless of cutoff.
+Equal-distance ties use the lower id first. Compare `fourth_distance` with
+`--cutoff` (default 2.8). The coordination and neighbor sets use a strict
+distance less than the cutoff. `gained` and `lost` count differences from the
+previous selected frame and are empty for the first. A pair can leave and return
+between snapshots. These are changes in geometric membership, not reaction rates.
+Each frame sorts distances separately for each site, costing O(N² log N) time.
+Use this reference implementation for modest networks.
+
+在仓库根目录运行以上命令。淬火后，512 个位点中有 63 个欠配位、301 个四配位、
+148 个过配位。四面体序升高时，过配位仍可能很常见。逐粒子模式按步数和粒子 ID
+关联轨迹。四面体序始终取最近四个同种邻居，配位数仅计入距离严格小于截断值的邻居。
+新增与丢失的邻居按相邻选中帧比较，无法识别两帧之间发生的短暂离开与返回。
+
 ## Demixing in a binary colloid · 二元胶体的分相
 
 ![Binary colloid: prepared mixture, growing domains, locally hexagonal domains](images/colloid-demixing.webp)
