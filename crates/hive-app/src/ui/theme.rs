@@ -180,6 +180,39 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Circle;
 
+    apply_widget_visuals(&mut visuals, p);
+    ctx.set_visuals_of(theme, visuals);
+
+    ctx.style_mut_of(theme, |style| {
+        style.spacing.item_spacing = Vec2::new(7.0, 6.0);
+        style.spacing.button_padding = Vec2::new(10.0, 4.0);
+        style.spacing.slider_width = 140.0;
+        style.spacing.interact_size.x = style.spacing.interact_size.x.max(24.0);
+        style.spacing.interact_size.y = 24.0;
+        style.spacing.menu_margin = Margin::same(8);
+        style.spacing.window_margin = Margin::same(10);
+        style.spacing.combo_width = 120.0;
+        style.text_styles.insert(
+            TextStyle::Body,
+            egui::FontId::new(13.5, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            TextStyle::Button,
+            egui::FontId::new(13.5, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            TextStyle::Monospace,
+            egui::FontId::new(12.0, FontFamily::Monospace),
+        );
+        style.text_styles.insert(
+            TextStyle::Small,
+            egui::FontId::new(11.0, FontFamily::Proportional),
+        );
+    });
+}
+
+fn apply_widget_visuals(visuals: &mut egui::Visuals, p: &Palette) {
+    let w = |a: u8| p.wash(a);
     let radius = CornerRadius::same(9);
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.weak_bg_fill = w(6);
@@ -211,35 +244,6 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
     visuals.widgets.open.weak_bg_fill = w(26);
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.open.corner_radius = radius;
-
-    ctx.set_visuals_of(theme, visuals);
-
-    ctx.style_mut_of(theme, |style| {
-        style.spacing.item_spacing = Vec2::new(7.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 4.0);
-        style.spacing.slider_width = 140.0;
-        style.spacing.interact_size.x = style.spacing.interact_size.x.max(24.0);
-        style.spacing.interact_size.y = 24.0;
-        style.spacing.menu_margin = Margin::same(8);
-        style.spacing.window_margin = Margin::same(10);
-        style.spacing.combo_width = 120.0;
-        style.text_styles.insert(
-            TextStyle::Body,
-            egui::FontId::new(13.5, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Button,
-            egui::FontId::new(13.5, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Monospace,
-            egui::FontId::new(12.0, FontFamily::Monospace),
-        );
-        style.text_styles.insert(
-            TextStyle::Small,
-            egui::FontId::new(11.0, FontFamily::Proportional),
-        );
-    });
 }
 
 /// A card inside a glass panel: a faint white wash and hairline (the accent when selected).
@@ -269,6 +273,53 @@ pub fn section_header(ui: &mut Ui, title: &str) {
             .color(text_muted()),
     );
     ui.add_space(2.0);
+}
+
+/// Renders a fixed-width label column followed by child controls, passing the label's `egui::Id`
+/// so interactive children (e.g. `ComboBox`, `Slider`) can link to it via `.labelled_by(label_id)`
+/// (WCAG 2.2 SC 4.1.2 / ARIA16).
+pub fn labeled_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui, egui::Id) -> R) -> R {
+    ui.horizontal(|ui| {
+        let label_resp = ui
+            .allocate_ui_with_layout(
+                Vec2::new(108.0, 20.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(108.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(label)
+                                .size(12.5)
+                                .color(text_secondary()),
+                        )
+                        .truncate(),
+                    )
+                },
+            )
+            .inner;
+        add(ui, label_resp.id)
+    })
+    .inner
+}
+
+/// Renders a visible label followed by a `ComboBox` whose AccessKit node is linked to the label
+/// via `.labelled_by(label_resp.id)` (WCAG 2.2 SC 4.1.2 / ARIA16).
+pub fn labeled_combo_box<R>(
+    ui: &mut Ui,
+    label: impl Into<egui::WidgetText>,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    selected_text: impl Into<egui::WidgetText>,
+    width: Option<f32>,
+    show_ui: impl FnOnce(&mut Ui) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    let label_resp = ui.label(label);
+    let mut combo = egui::ComboBox::from_id_salt(id_salt).selected_text(selected_text);
+    if let Some(w) = width {
+        combo = combo.width(w);
+    }
+    let mut inner = combo.show_ui(ui, show_ui);
+    inner.response = inner.response.labelled_by(label_resp.id);
+    inner
 }
 
 fn compact_button_sized(
@@ -520,6 +571,71 @@ mod tests {
                 "AccessKit label should use descriptive name instead of visible glyph {visible:?}"
             );
         }
+    }
+
+    #[test]
+    fn labeled_row_and_labeled_combo_box_link_accesskit_labelled_by() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut slider_val = 0.5f32;
+        let mut choice = "A";
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            labeled_row(ui, "Sphere scale", |ui, label_id| {
+                ui.add(egui::Slider::new(&mut slider_val, 0.0..=1.0))
+                    .labelled_by(label_id);
+            });
+            labeled_row(ui, "Color mode", |ui, label_id| {
+                egui::ComboBox::from_id_salt("row_combo")
+                    .selected_text(choice)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut choice, "A", "A");
+                    })
+                    .response
+                    .labelled_by(label_id);
+            });
+            ui.horizontal(|ui| {
+                labeled_combo_box(ui, "Boundary", "direct_combo", "Periodic", None, |ui| {
+                    ui.selectable_value(&mut choice, "A", "Periodic");
+                });
+            });
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let label_for = |node: &egui::accesskit::Node| -> Option<String> {
+            node.labelled_by()
+                .iter()
+                .find_map(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, n)| n.value().or_else(|| n.label()))
+                })
+                .map(ToOwned::to_owned)
+        };
+
+        let (_, slider) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Slider)
+            .expect("slider node");
+        assert_eq!(label_for(slider).as_deref(), Some("Sphere scale"));
+        assert_eq!(slider.numeric_value(), Some(0.5));
+
+        let combos: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .collect();
+        assert_eq!(combos.len(), 2);
+        let combo_labels: Vec<_> = combos.iter().filter_map(|(_, n)| label_for(n)).collect();
+        assert!(combo_labels.contains(&"Color mode".to_string()));
+        assert!(combo_labels.contains(&"Boundary".to_string()));
     }
 }
 

@@ -55,7 +55,10 @@ pub struct TargetedFlags {
 }
 
 impl TargetedFlags {
-    pub fn from_distribution(target: DistributionTarget) -> Self {
+    pub fn from_distribution(
+        target: DistributionTarget,
+        materials: Option<hive_analytics::MaterialsOptions>,
+    ) -> Self {
         match target {
             DistributionTarget::Velocity => Self {
                 velocity: true,
@@ -69,10 +72,15 @@ impl TargetedFlags {
                 density: true,
                 ..Default::default()
             },
+            DistributionTarget::Materials => Self {
+                materials,
+                ..Default::default()
+            },
             DistributionTarget::All => Self {
                 velocity: true,
                 rdf: true,
                 density: true,
+                materials,
                 ..Default::default()
             },
         }
@@ -692,14 +700,27 @@ impl DistributionDebouncer {
     }
 
     /// Records a debounced slider edit at `now`.
-    pub fn schedule(&mut self, target: DistributionTarget, now: Instant) {
-        self.pending = self.pending.merge(TargetedFlags::from_distribution(target));
+    pub fn schedule(
+        &mut self,
+        target: DistributionTarget,
+        materials: Option<hive_analytics::MaterialsOptions>,
+        now: Instant,
+    ) {
+        self.pending = self
+            .pending
+            .merge(TargetedFlags::from_distribution(target, materials));
         self.last_edit = Some(now);
     }
 
     /// Immediately merges `target` with any pending debounced targets and clears the debouncer.
-    pub fn flush_now(&mut self, target: DistributionTarget) -> TargetedFlags {
-        let out = self.pending.merge(TargetedFlags::from_distribution(target));
+    pub fn flush_now(
+        &mut self,
+        target: DistributionTarget,
+        materials: Option<hive_analytics::MaterialsOptions>,
+    ) -> TargetedFlags {
+        let out = self
+            .pending
+            .merge(TargetedFlags::from_distribution(target, materials));
         self.clear();
         out
     }
@@ -778,13 +799,13 @@ interactions:
     fn debouncer_coalesces_drags_and_flushes_on_expiry_or_release() {
         let mut deb = DistributionDebouncer::new(Duration::from_millis(80));
         let t0 = Instant::now();
-        deb.schedule(DistributionTarget::Velocity, t0);
+        deb.schedule(DistributionTarget::Velocity, None, t0);
         assert!(deb.has_pending());
         assert!(deb.poll_ready(t0 + Duration::from_millis(40)).is_none());
 
         // Another drag extends the window and merges targets.
         let t1 = t0 + Duration::from_millis(50);
-        deb.schedule(DistributionTarget::Rdf, t1);
+        deb.schedule(DistributionTarget::Rdf, None, t1);
         assert!(deb.poll_ready(t0 + Duration::from_millis(100)).is_none());
 
         let ready = deb
@@ -795,8 +816,8 @@ interactions:
         assert!(!deb.has_pending());
 
         // Drag release flushes immediately.
-        deb.schedule(DistributionTarget::Density, t1);
-        let flushed = deb.flush_now(DistributionTarget::Density);
+        deb.schedule(DistributionTarget::Density, None, t1);
+        let flushed = deb.flush_now(DistributionTarget::Density, None);
         assert!(flushed.density && !flushed.velocity && !flushed.rdf);
         assert!(!deb.has_pending());
     }
@@ -820,7 +841,7 @@ interactions:
             snapshot: Arc::clone(&snap),
             config: cfg.clone(),
             options: default_options(),
-            targets: TargetedFlags::from_distribution(DistributionTarget::Velocity),
+            targets: TargetedFlags::from_distribution(DistributionTarget::Velocity, None),
         });
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -959,7 +980,7 @@ interactions:
             snapshot: snap,
             config: cfg,
             options: opts,
-            targets: TargetedFlags::from_distribution(DistributionTarget::Density),
+            targets: TargetedFlags::from_distribution(DistributionTarget::Density, None),
         });
         let res2 = loop {
             if let Some(r) = worker.try_recv() {

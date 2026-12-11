@@ -89,6 +89,28 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
     let w = (s * 0.11).clamp(1.2, 2.4);
     let stroke = Stroke::new(w, color);
     match icon {
+        Icon::Orbit
+        | Icon::Inspect
+        | Icon::Attract
+        | Icon::Repel
+        | Icon::Vortex
+        | Icon::Heat
+        | Icon::Freeze
+        | Icon::Spawn => paint_tool_icon(p, icon, c, r, color, stroke),
+        Icon::Play
+        | Icon::Pause
+        | Icon::Step
+        | Icon::StepBack
+        | Icon::Reset
+        | Icon::AutoRotate
+        | Icon::Record
+        | Icon::Stop => paint_transport_icon(p, icon, c, r, color, stroke),
+        _ => paint_chrome_icon(p, icon, c, r, w, color, stroke),
+    }
+}
+
+fn paint_tool_icon(p: &Painter, icon: Icon, c: Pos2, r: f32, color: Color32, stroke: Stroke) {
+    match icon {
         Icon::Orbit => {
             p.add(Shape::ellipse_stroke(
                 c,
@@ -132,7 +154,6 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             arrow_head(p, tip, tip - before, r * 0.28, stroke);
         }
         Icon::Heat => {
-            // A flame: two curved sides meeting at a point, with an inner tongue.
             let mut outline = arc(c + Vec2::new(0.0, r * 0.3), r * 0.55, 0.0, PI, 16);
             outline.push(c + Vec2::new(-r * 0.55, r * 0.05));
             outline.push(c + Vec2::new(-r * 0.15, -r * 0.45));
@@ -167,6 +188,12 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 stroke,
             );
         }
+        _ => {}
+    }
+}
+
+fn paint_transport_icon(p: &Painter, icon: Icon, c: Pos2, r: f32, color: Color32, stroke: Stroke) {
+    match icon {
         Icon::Play => {
             let pts = vec![
                 c + Vec2::new(-r * 0.5, -r * 0.75),
@@ -223,6 +250,20 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::Stop => {
             p.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 1.15)), 3.0, color);
         }
+        _ => {}
+    }
+}
+
+fn paint_chrome_icon(
+    p: &Painter,
+    icon: Icon,
+    c: Pos2,
+    r: f32,
+    w: f32,
+    color: Color32,
+    stroke: Stroke,
+) {
+    match icon {
         Icon::SidebarLeft | Icon::SidebarRight => {
             let frame = Rect::from_center_size(c, Vec2::new(r * 1.8, r * 1.5));
             p.rect_stroke(frame, 3.0, stroke, egui::StrokeKind::Middle);
@@ -250,8 +291,7 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             }
         }
         Icon::Fit => {
-            let k = r * 0.85;
-            let l = r * 0.42;
+            let (k, l) = (r * 0.85, r * 0.42);
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 let corner = c + Vec2::new(sx * k, sy * k);
                 polyline(
@@ -281,7 +321,6 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
         Icon::Appearance => {
             let rr = r * 0.82;
             p.circle_stroke(c, rr, stroke);
-            // The left half filled.
             let mut pts = arc(c, rr, FRAC_PI_2, FRAC_PI_2 + PI, 18);
             pts.push(c + Vec2::new(0.0, -rr));
             p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
@@ -294,6 +333,15 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
             let y = b.top() + b.height() * 0.62;
             p.line_segment([Pos2::new(x, y), Pos2::new(b.right(), y)], stroke);
         }
+        Icon::Navigate | Icon::ChevronLeft | Icon::ChevronRight => {
+            paint_nav_chrome_icon(p, icon, c, r, stroke);
+        }
+        _ => {}
+    }
+}
+
+fn paint_nav_chrome_icon(p: &Painter, icon: Icon, c: Pos2, r: f32, stroke: Stroke) {
+    match icon {
         Icon::Navigate => {
             let arm = r * 0.85;
             p.line_segment([c - Vec2::new(arm, 0.0), c + Vec2::new(arm, 0.0)], stroke);
@@ -307,8 +355,12 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 arrow_head(p, c + dir * arm, dir, r * 0.3, stroke);
             }
         }
-        Icon::ChevronLeft => {
-            let dx = r * 0.35;
+        Icon::ChevronLeft | Icon::ChevronRight => {
+            let dx = if icon == Icon::ChevronLeft {
+                r * 0.35
+            } else {
+                -r * 0.35
+            };
             let dy = r * 0.62;
             polyline(
                 p,
@@ -320,19 +372,7 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, color: Color32) {
                 stroke,
             );
         }
-        Icon::ChevronRight => {
-            let dx = r * 0.35;
-            let dy = r * 0.62;
-            polyline(
-                p,
-                vec![
-                    c + Vec2::new(-dx, -dy),
-                    c + Vec2::new(dx, 0.0),
-                    c + Vec2::new(-dx, dy),
-                ],
-                stroke,
-            );
-        }
+        _ => {}
     }
 }
 

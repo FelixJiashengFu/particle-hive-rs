@@ -329,7 +329,6 @@ pub struct AnalyticsUiState {
     /// Share of the MSD's time span skipped (ballistic regime) before fitting D.
     pub msd_fit_skip: f32,
     pub materials: hive_analytics::MaterialsOptions,
-    pub show_materials: bool,
     /// Density profile: axis (0 = x, 1 = y, 2 = z) and slabs.
     pub density_axis: usize,
     pub density_bins: usize,
@@ -363,7 +362,6 @@ impl Default for AnalyticsUiState {
             stats_discard: 0.2,
             msd_fit_skip: 0.3,
             materials: hive_analytics::MaterialsOptions::default(),
-            show_materials: false,
             density_axis: 0,
             density_bins: 40,
             jump_to: None,
@@ -548,10 +546,7 @@ impl StudioState {
             dbscan_min_points: default_params.dbscan_min_points,
             stats_discard: default_params.stats_discard as f32,
             msd_fit_skip: default_params.msd_fit_skip as f32,
-            materials: hive_analytics::MaterialsOptions {
-                species_b: usize::from(cfg.particles.len() > 1),
-                ..Default::default()
-            },
+            materials: default_params.materials.unwrap_or_default(),
             density_axis: default_params.density_axis,
             density_bins: default_params.density_bins,
             ..Default::default()

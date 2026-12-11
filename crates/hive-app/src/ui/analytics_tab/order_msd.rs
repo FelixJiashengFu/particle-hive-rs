@@ -1,0 +1,257 @@
+use egui::{RichText, Slider, Ui};
+use egui_plot::{Legend, Line, Plot, PlotPoints};
+use hive_analytics::DiffusionFit;
+
+use crate::app_state::StudioState;
+use crate::ui::i18n::{Msg, UiLang};
+use crate::ui::math::{formula, formula_styled};
+use crate::ui::theme::{
+    accent, amber, card_frame, compact_button, emerald, text_muted, text_secondary,
+};
+
+use super::cache::AnalyticsCache;
+use super::{
+    heavy_analytics_paused, section_header_with_csv, show_heavy_analytics_notice, AnalyticsAction,
+};
+
+fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &AnalyticsCache) {
+    card_frame(false).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if let Some(ord) = &cache.order {
+            let (symbol, global_a, global_b, local_a, local_b) = if is_3d {
+                (
+                    "q",
+                    ord.q4_global,
+                    ord.q6_global,
+                    ord.q4_local_mean,
+                    ord.q6_local_mean,
+                )
+            } else {
+                (
+                    "ψ",
+                    ord.psi4_global,
+                    ord.psi6_global,
+                    ord.psi4_local_mean,
+                    ord.psi6_local_mean,
+                )
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if is_3d {
+                    lang.tr(Msg::N3dSteinhardtOrder)
+                } else {
+                    lang.tr(Msg::N2dBondOrientationalOrder)
+                });
+                for (degree, value) in [(4, global_a), (6, global_b)] {
+                    let global = if is_3d {
+                        format!("Q_{degree}")
+                    } else {
+                        format!("|Ψ_{degree}|")
+                    };
+                    formula_styled(ui, &format!("{global} = {value:.4}"), 13.0, accent());
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(lang.tr(Msg::Local));
+                for (degree, value) in [(4, local_a), (6, local_b)] {
+                    let local = if is_3d {
+                        format!("⟨{symbol}_{degree}⟩")
+                    } else {
+                        format!("⟨|{symbol}_{degree}|⟩")
+                    };
+                    formula_styled(ui, &format!("{local} = {value:.3}"), 13.0, text_secondary());
+                }
+                formula_styled(
+                    ui,
+                    &format!("r_c = {:.2}", ord.cutoff_used),
+                    13.0,
+                    text_secondary(),
+                );
+                ui.label(lang.tr(Msg::QualifiedSites));
+                formula_styled(
+                    ui,
+                    &format!("{:.0}%", ord.qualified_fraction * 100.0),
+                    13.0,
+                    text_secondary(),
+                );
+                formula_styled(
+                    ui,
+                    &format!(r"⟨n_{{\mathrm{{nb}}}}⟩ = {:.1}", ord.mean_neighbors),
+                    13.0,
+                    text_secondary(),
+                );
+            });
+        } else {
+            ui.label(
+                RichText::new(lang.tr(Msg::OrderMetricsNotYetSampled))
+                    .size(11.0)
+                    .color(text_muted()),
+            );
+        }
+
+        if let Some(msd) = cache.msd_tracker.latest() {
+            ui.horizontal_wrapped(|ui| {
+                formula_styled(
+                    ui,
+                    &format!(r"\mathrm{{MSD}} = {:.4}", msd.msd),
+                    13.5,
+                    emerald(),
+                );
+                ui.label(lang.tr(Msg::DiffusionCoefficient));
+                formula_styled(
+                    ui,
+                    &format!("D = {:.5}", msd.diffusion_coeff),
+                    13.5,
+                    emerald(),
+                );
+            });
+        }
+    });
+}
+
+pub(super) fn order_msd_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &mut AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.chrome.lang;
+    let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    if section_header_with_csv(
+        ui,
+        lang.tr(Msg::N4OrderParametersAndMsd),
+        None,
+        !cache.msd_tracker.history().is_empty(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveMsdCsv;
+    }
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut state.analytics.auto_order, lang.tr(Msg::AutoOrder));
+        if compact_button(ui, lang.tr(Msg::ComputeOrder)).clicked() {
+            *action = AnalyticsAction::ComputeOrder;
+        }
+        if compact_button(ui, lang.tr(Msg::ResetMsdOrigin)).clicked() {
+            *action = AnalyticsAction::ResetMsd;
+        }
+        if ui
+            .add_enabled(
+                !cache.order_history.is_empty(),
+                egui::Button::new(RichText::new(lang.tr(Msg::OrderCsv)).size(11.0)).small(),
+            )
+            .clicked()
+        {
+            *action = AnalyticsAction::SaveOrderHistoryCsv;
+        }
+    });
+    if heavy_analytics_paused(cache.n_particles) {
+        show_heavy_analytics_notice(
+            ui,
+            lang,
+            Msg::MetricOrderParameter,
+            Msg::ClickComputeOrderToComputeManually,
+        );
+    }
+
+    order_msd_summary_card(ui, lang, is_3d, cache);
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(lang.tr(Msg::FitSkipsFirst))
+                .size(11.5)
+                .color(text_secondary()),
+        );
+        ui.add(
+            Slider::new(&mut state.analytics.msd_fit_skip, 0.0..=0.8)
+                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+        )
+        .on_hover_ui(|ui| {
+            ui.label(lang.tr(Msg::SkipTheInitialBallisticRegimeAndFitThe));
+            formula(ui, r"\mathrm{MSD} ∝ t^2");
+        });
+    });
+    let fit = cache.diffusion_fit(is_3d, state.analytics.msd_fit_skip as f64);
+    if let Some(f) = fit {
+        let regime = match f.alpha {
+            Some(a) if a > 1.6 => lang.tr(Msg::Ballistic),
+            Some(a) if a > 0.8 => lang.tr(Msg::Diffusive),
+            Some(_) => lang.tr(Msg::SubDiffusiveCaged),
+            None => "—",
+        };
+        let alpha_txt = f.alpha.map_or("—".into(), |a| format!("{a:.2}"));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(lang.tr(Msg::LinearFit));
+            for expression in [
+                format!("D = {:.5}", f.d),
+                format!("R^2 = {:.3}", f.r2),
+                format!("α = {alpha_txt}"),
+            ] {
+                formula_styled(ui, &expression, 13.5, emerald());
+            }
+            ui.label(regime);
+        })
+        .response
+        .on_hover_ui(|ui| {
+            ui.label(lang.tr(Msg::EinsteinRelationAndLogLogSlope));
+            formula(ui, r"\mathrm{MSD} = 2dDt");
+            formula(ui, r"\mathrm{MSD} ∝ t^{α}");
+        });
+    }
+    msd_and_order_plots(ui, lang, is_3d, cache, fit);
+}
+
+fn msd_and_order_plots(
+    ui: &mut Ui,
+    lang: UiLang,
+    is_3d: bool,
+    cache: &AnalyticsCache,
+    fit: Option<DiffusionFit>,
+) {
+    let msd_pts: Vec<[f64; 2]> = cache
+        .msd_tracker
+        .history()
+        .iter()
+        .map(|m| [m.time, m.msd as f64])
+        .collect();
+    Plot::new("msd_plot")
+        .height(125.0)
+        .legend(Legend::default())
+        .show(ui, |plot_ui| {
+            plot_ui.line(
+                Line::new(lang.tr(Msg::Msd), PlotPoints::new(msd_pts))
+                    .color(emerald())
+                    .width(2.0),
+            );
+            if let Some(f) = fit {
+                let line = vec![
+                    [f.t_from, f.slope * f.t_from + f.intercept],
+                    [f.t_to, f.slope * f.t_to + f.intercept],
+                ];
+                plot_ui.line(
+                    Line::new(lang.tr(Msg::LinearFit), PlotPoints::new(line))
+                        .color(amber())
+                        .style(egui_plot::LineStyle::dashed_dense())
+                        .width(1.5),
+                );
+            }
+        });
+    if cache.order_history.len() >= 2 {
+        let name = if is_3d {
+            lang.tr(Msg::SixthOrderSteinhardtParameter)
+        } else {
+            lang.tr(Msg::SixfoldBondOrder)
+        };
+        let pts = cache.order_history.clone();
+        Plot::new("order_history_plot")
+            .height(100.0)
+            .legend(Legend::default())
+            .include_y(0.0)
+            .include_y(1.0)
+            .show(ui, |plot_ui| {
+                plot_ui.line(
+                    Line::new(name, PlotPoints::new(pts))
+                        .color(accent())
+                        .width(1.8),
+                );
+            });
+    }
+}

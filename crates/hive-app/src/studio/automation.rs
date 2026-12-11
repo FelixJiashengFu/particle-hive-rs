@@ -39,7 +39,7 @@ pub fn apply_startup_overrides(
         Some(UiDemo::Appearance) => state.chrome.right_tab = RightTab::Appearance,
         Some(UiDemo::Materials) => {
             state.chrome.right_tab = RightTab::Analytics;
-            state.analytics.show_materials = true;
+            state.analytics.jump_to = Some(8);
         }
         Some(UiDemo::Stats) => {
             state.chrome.right_tab = RightTab::Analytics;

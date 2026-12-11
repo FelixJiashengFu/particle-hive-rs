@@ -13,11 +13,52 @@ use crate::ui::theme::{
 /// Renders the multi-stage Annealing schedule editor and live progress indicator.
 /// Returns `true` if the annealing schedule or enable toggle was modified.
 pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u64) -> bool {
-    let mut changed = false;
     let lang = state.chrome.lang;
-
     section_header(ui, lang.tr(Msg::TemperatureAnnealingSchedule));
 
+    let mut changed = annealing_toolbar(ui, state, lang);
+    let active_info = if state.sim.annealing_enabled {
+        state
+            .sim
+            .effective_config
+            .anneal_target_at_step(current_step)
+    } else {
+        None
+    };
+
+    annealing_status_banner(ui, state, lang, current_step, active_info);
+    ui.add_space(4.0);
+
+    let mut remove_idx: Option<usize> = None;
+    let active_idx = active_info.map(|(_, _, idx, _)| idx);
+
+    ScrollArea::vertical()
+        .id_salt("annealing_scroll")
+        .show(ui, |ui| {
+            for (idx, stage) in state.sim.base_config.annealing.iter_mut().enumerate() {
+                let (stage_changed, delete) =
+                    annealing_stage_card(ui, lang, idx, stage, active_idx == Some(idx));
+                changed |= stage_changed;
+                if delete {
+                    remove_idx = Some(idx);
+                }
+                ui.add_space(4.0);
+            }
+        });
+
+    if let Some(idx) = remove_idx {
+        state.sim.base_config.annealing.remove(idx);
+        changed = true;
+    }
+
+    if changed {
+        state.recompute_effective();
+    }
+    changed
+}
+
+fn annealing_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> bool {
+    let mut changed = false;
     ui.horizontal(|ui| {
         if ui
             .checkbox(
@@ -53,17 +94,16 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
             }
         });
     });
+    changed
+}
 
-    // Live Annealing Status Banner
-    let active_info = if state.sim.annealing_enabled {
-        state
-            .sim
-            .effective_config
-            .anneal_target_at_step(current_step)
-    } else {
-        None
-    };
-
+fn annealing_status_banner(
+    ui: &mut Ui,
+    state: &StudioState,
+    lang: UiLang,
+    current_step: u64,
+    active_info: Option<(f32, f32, usize, f32)>,
+) {
     card_frame(active_info.is_some()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if let Some((target_v2, strength, stage_idx, frac)) = active_info {
@@ -109,126 +149,95 @@ pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u6
             });
         }
     });
+}
 
-    ui.add_space(4.0);
-
-    let mut remove_idx: Option<usize> = None;
-    let active_idx = active_info.map(|(_, _, idx, _)| idx);
-
-    ScrollArea::vertical()
-        .id_salt("annealing_scroll")
-        .show(ui, |ui| {
-            for (idx, stage) in state.sim.base_config.annealing.iter_mut().enumerate() {
-                let is_curr = active_idx == Some(idx);
-                card_frame(is_curr).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let stage_label = annealing_stage_checkbox_label(lang, idx, &stage.name);
-                        let cb = ui.checkbox(&mut stage.enabled, "");
-                        glass::a11y_selected(&cb, egui::Role::CheckBox, stage.enabled, stage_label);
-                        if cb.changed() {
-                            changed = true;
-                        }
-                        ui.label(
-                            RichText::new(format!("#{}", idx + 1))
-                                .monospace()
-                                .color(text_muted()),
-                        );
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut stage.name)
-                                    .desired_width(140.0)
-                                    .hint_text(lang.tr(Msg::StageName)),
-                            )
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if compact_button(ui, RichText::new(lang.tr(Msg::Delete)).color(rose()))
-                                .clicked()
-                            {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                    });
-
-                    egui::Grid::new(format!("anneal_grid_{idx}"))
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label(lang.tr(Msg::DurationSteps));
-                            if ui
-                                .add(
-                                    DragValue::new(&mut stage.duration_steps)
-                                        .speed(10.0)
-                                        .range(1..=1_000_000),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.end_row();
-
-                            ui.horizontal(|ui| {
-                                ui.label(lang.tr(Msg::Start));
-                                formula(ui, "⟨v^2⟩");
-                            });
-                            if ui
-                                .add(
-                                    DragValue::new(&mut stage.start_target_v2)
-                                        .speed(0.05)
-                                        .range(0.0..=500.0),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.end_row();
-
-                            ui.horizontal(|ui| {
-                                ui.label(lang.tr(Msg::End));
-                                formula(ui, "⟨v^2⟩");
-                            });
-                            if ui
-                                .add(
-                                    DragValue::new(&mut stage.end_target_v2)
-                                        .speed(0.05)
-                                        .range(0.0..=500.0),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.end_row();
-
-                            ui.label(lang.tr(Msg::Strength));
-                            if ui
-                                .add(
-                                    DragValue::new(&mut stage.strength)
-                                        .speed(0.05)
-                                        .range(0.0..=50.0),
-                                )
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                            ui.end_row();
-                        });
-                });
-                ui.add_space(4.0);
-            }
+fn annealing_stage_card(
+    ui: &mut Ui,
+    lang: UiLang,
+    idx: usize,
+    stage: &mut AnnealStage,
+    is_curr: bool,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut delete = false;
+    card_frame(is_curr).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let stage_label = annealing_stage_checkbox_label(lang, idx, &stage.name);
+            let cb = ui.checkbox(&mut stage.enabled, "");
+            glass::a11y_selected(&cb, egui::Role::CheckBox, stage.enabled, stage_label);
+            changed |= cb.changed();
+            ui.label(
+                RichText::new(format!("#{}", idx + 1))
+                    .monospace()
+                    .color(text_muted()),
+            );
+            changed |= ui
+                .add(
+                    egui::TextEdit::singleline(&mut stage.name)
+                        .desired_width(140.0)
+                        .hint_text(lang.tr(Msg::StageName)),
+                )
+                .changed();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if compact_button(ui, RichText::new(lang.tr(Msg::Delete)).color(rose())).clicked() {
+                    delete = true;
+                }
+            });
         });
 
-    if let Some(idx) = remove_idx {
-        state.sim.base_config.annealing.remove(idx);
-        changed = true;
-    }
+        egui::Grid::new(format!("anneal_grid_{idx}"))
+            .num_columns(2)
+            .spacing([8.0, 4.0])
+            .show(ui, |ui| {
+                ui.label(lang.tr(Msg::DurationSteps));
+                changed |= ui
+                    .add(
+                        DragValue::new(&mut stage.duration_steps)
+                            .speed(10.0)
+                            .range(1..=1_000_000),
+                    )
+                    .changed();
+                ui.end_row();
 
-    if changed {
-        state.recompute_effective();
-    }
-    changed
+                ui.horizontal(|ui| {
+                    ui.label(lang.tr(Msg::Start));
+                    formula(ui, "⟨v^2⟩");
+                });
+                changed |= ui
+                    .add(
+                        DragValue::new(&mut stage.start_target_v2)
+                            .speed(0.05)
+                            .range(0.0..=500.0),
+                    )
+                    .changed();
+                ui.end_row();
+
+                ui.horizontal(|ui| {
+                    ui.label(lang.tr(Msg::End));
+                    formula(ui, "⟨v^2⟩");
+                });
+                changed |= ui
+                    .add(
+                        DragValue::new(&mut stage.end_target_v2)
+                            .speed(0.05)
+                            .range(0.0..=500.0),
+                    )
+                    .changed();
+                ui.end_row();
+
+                ui.label(lang.tr(Msg::Strength));
+                changed |= ui
+                    .add(
+                        DragValue::new(&mut stage.strength)
+                            .speed(0.05)
+                            .range(0.0..=50.0),
+                    )
+                    .changed();
+                ui.end_row();
+            });
+    });
+    (changed, delete)
 }
 
 fn annealing_stage_checkbox_label(lang: UiLang, idx: usize, name: &str) -> String {

@@ -118,8 +118,8 @@ fn to_pascal_case(key: &str) -> String {
         let mut chars = part.chars();
         let first = chars.next().unwrap();
         assert!(
-            first.is_ascii_alphanumeric(),
-            "locale key `{key}` contains invalid character `{first}`"
+            first.is_ascii_lowercase() || first.is_ascii_digit(),
+            "locale key `{key}` must be lowercase ASCII snake_case (found `{first}`)"
         );
         out.push(first.to_ascii_uppercase());
         for ch in chars {

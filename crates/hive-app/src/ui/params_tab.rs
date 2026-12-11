@@ -1,14 +1,15 @@
+use crate::ui::i18n::Msg;
 use std::collections::BTreeMap;
 
-use egui::{CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
+use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRAME};
 
 use crate::app_state::StudioState;
-use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, Msg, UiLang};
+use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    amber, amber_dim, compact_button, pill_badge, section_header, text_muted, text_primary,
-    text_secondary,
+    amber, amber_dim, compact_button, labeled_combo_box, pill_badge, section_header, text_muted,
+    text_primary, text_secondary,
 };
 
 /// Canonical force coefficients get their conventional printed symbols. The YAML key
@@ -44,32 +45,49 @@ fn force_symbol(key: &str) -> Option<&str> {
     })
 }
 
-fn override_badge_and_reset<T: PartialEq>(
+fn override_badge_and_reset(
     ui: &mut Ui,
     lang: UiLang,
     overridden: bool,
     reset_fn: impl FnOnce(),
 ) -> bool {
-    let mut changed = false;
-    if overridden {
-        pill_badge(ui, "(*)", amber(), amber_dim());
-        if compact_button(ui, lang.tr(Msg::Reset))
-            .on_hover_text(lang.tr(Msg::RestoreDefaultValueFromYaml))
-            .clicked()
-        {
-            reset_fn();
-            changed = true;
-        }
+    if !overridden {
+        return false;
     }
-    let _ = std::marker::PhantomData::<T>;
-    changed
+    pill_badge(ui, "(*)", amber(), amber_dim());
+    if compact_button(ui, lang.tr(Msg::Reset))
+        .on_hover_text(lang.tr(Msg::RestoreDefaultValueFromYaml))
+        .clicked()
+    {
+        reset_fn();
+        return true;
+    }
+    false
 }
 
 /// Renders the Live Parameters tab and returns true if any simulation parameter override changed.
 pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
+    let mut changed = params_header_bar(ui, state);
+
+    ScrollArea::vertical()
+        .id_salt("params_scroll")
+        .show(ui, |ui| {
+            changed |= live_params_section(ui, state);
+            changed |= simulation_core_section(ui, state);
+            changed |= simulation_modes_section(ui, state);
+            changed |= soft_wall_section(ui, state);
+            changed |= force_field_section(ui, state);
+        });
+
+    if changed {
+        state.recompute_effective();
+    }
+    changed
+}
+
+fn params_header_bar(ui: &mut Ui, state: &mut StudioState) -> bool {
     let mut changed = false;
     let lang = state.chrome.lang;
-
     ui.horizontal(|ui| {
         let count =
             state.sim.overrides.params.len() + usize::from(!state.sim.overrides.sim.is_empty());
@@ -100,440 +118,543 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
             }
         });
     });
+    changed
+}
 
-    ScrollArea::vertical()
-        .id_salt("params_scroll")
-        .show(ui, |ui| {
-            // 1. YAML !param Live Sliders
-            let live_specs = state.sim.base_config.live_params.clone();
-            if !live_specs.is_empty() {
-                section_header(ui, lang.tr(Msg::YamlParamLiveControls));
-                for spec in &live_specs {
-                    let is_ov = state.has_param_override(&spec.path);
-                    let mut val = state.current_param_value(&spec.path, spec.default);
+fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
+    let lang = state.chrome.lang;
+    let live_specs = state.sim.base_config.live_params.clone();
+    if live_specs.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    section_header(ui, lang.tr(Msg::YamlParamLiveControls));
+    for spec in &live_specs {
+        let is_ov = state.has_param_override(&spec.path);
+        let mut val = state.current_param_value(&spec.path, spec.default);
 
-                    ui.horizontal(|ui| {
-                        let color = if is_ov { amber() } else { text_primary() };
-                        let default_symbol = spec.label.rsplit_once('.').and_then(|(kind, key)| {
-                            spec.path
-                                .ends_with(&format!(".{}", spec.label))
-                                .then(|| force_symbol(key).map(|tex| (kind, tex)))
-                                .flatten()
-                        });
-                        if let Some((kind, tex)) = default_symbol {
-                            ui.label(RichText::new(kind).size(12.0).color(color));
-                            formula_styled(ui, tex, 14.0, color).on_hover_text(&spec.path);
-                        } else {
-                            ui.label(RichText::new(&spec.label).size(12.0).color(color))
-                                .on_hover_text(&spec.path);
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                                state.clear_param_override(&spec.path);
-                            }) {
-                                changed = true;
-                            }
-                            let def_txt = match lang {
-                                UiLang::Zh => format!("默认 {:.3}", spec.default),
-                                UiLang::En => format!("def {:.3}", spec.default),
-                                UiLang::Uk => format!("тип. {:.3}", spec.default),
-                            };
-                            ui.label(
-                                RichText::new(def_txt)
-                                    .size(10.0)
-                                    .monospace()
-                                    .color(text_muted()),
-                            );
-                        });
-                    });
-
-                    if ui
-                        .add(
-                            Slider::new(&mut val, spec.min..=spec.max)
-                                .step_by(((spec.max - spec.min) / 400.0).max(1e-5) as f64)
-                                .clamping(egui::SliderClamping::Never),
-                        )
-                        .changed()
-                        && state.set_param_override(&spec.path, val)
-                    {
-                        changed = true;
-                    }
-                }
+        ui.horizontal(|ui| {
+            let color = if is_ov { amber() } else { text_primary() };
+            let default_symbol = spec.label.rsplit_once('.').and_then(|(kind, key)| {
+                spec.path
+                    .ends_with(&format!(".{}", spec.label))
+                    .then(|| force_symbol(key).map(|tex| (kind, tex)))
+                    .flatten()
+            });
+            if let Some((kind, tex)) = default_symbol {
+                ui.label(RichText::new(kind).size(12.0).color(color));
+                formula_styled(ui, tex, 14.0, color).on_hover_text(&spec.path);
+            } else {
+                ui.label(RichText::new(&spec.label).size(12.0).color(color))
+                    .on_hover_text(&spec.path);
             }
-
-            // 2. Simulation Integrator, Thermostat, Boundary & Core Settings
-            section_header(ui, lang.tr(Msg::SimulationIntegrator));
-            let base_sim = &state.sim.base_config.simulation;
-            let eff_sim = &state.sim.effective_config.simulation;
-
-            // dT
-            {
-                let is_ov = state.sim.overrides.sim.dt.is_some();
-                let mut val = eff_sim.dt;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::TimeStep));
-                    formula(ui, "Δt");
-                    ui.add(
-                        DragValue::new(&mut val)
-                            .speed(0.0001)
-                            .range(1e-5..=0.1)
-                            .max_decimals(5),
-                    );
-                    if (val - eff_sim.dt).abs() > 1e-7 {
-                        state.sim.overrides.sim.dt = Some(val);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.dt = None;
-                    }) {
-                        changed = true;
-                    }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                changed |= override_badge_and_reset(ui, lang, is_ov, || {
+                    state.clear_param_override(&spec.path);
                 });
-            }
+                let def_txt = match lang {
+                    UiLang::Zh => format!("默认 {:.3}", spec.default),
+                    UiLang::En => format!("def {:.3}", spec.default),
+                    UiLang::Uk => format!("тип. {:.3}", spec.default),
+                };
+                ui.label(
+                    RichText::new(def_txt)
+                        .size(10.0)
+                        .monospace()
+                        .color(text_muted()),
+                );
+            });
+        });
 
-            // Passes per frame
-            {
-                let is_ov = state.sim.overrides.sim.passes_per_frame.is_some();
-                let mut val = eff_sim.passes_per_frame;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::PassesFrame));
-                    if ui
-                        .add(Slider::new(&mut val, 1..=MAX_PASSES_PER_FRAME))
-                        .changed()
-                    {
-                        state.sim.overrides.sim.passes_per_frame = Some(val);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<u32>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.passes_per_frame = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
+        if ui
+            .add(
+                Slider::new(&mut val, spec.min..=spec.max)
+                    .step_by(((spec.max - spec.min) / 400.0).max(1e-5) as f64)
+                    .clamping(egui::SliderClamping::Never),
+            )
+            .changed()
+            && state.set_param_override(&spec.path, val)
+        {
+            changed = true;
+        }
+    }
+    changed
+}
 
-            // Target velocity & strength
-            {
-                let is_ov = state.sim.overrides.sim.target_velocity.is_some();
-                let mut val = eff_sim.target_velocity;
-                let max_v2 = (base_sim.target_velocity.abs() * 4.0).max(20.0);
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::TargetMeanSquaredSpeed));
-                    formula(ui, "⟨v^2⟩");
-                    if ui
-                        .add(
-                            Slider::new(&mut val, 0.0..=max_v2)
-                                .clamping(egui::SliderClamping::Never),
-                        )
-                        .changed()
-                    {
-                        state.sim.overrides.sim.target_velocity = Some(val);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.target_velocity = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
-            {
-                let is_ov = state.sim.overrides.sim.target_velocity_strength.is_some();
-                let mut val = eff_sim.target_velocity_strength;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::ThermoCoupling));
-                    if ui
-                        .add(
-                            Slider::new(&mut val, 0.0..=15.0).clamping(egui::SliderClamping::Never),
-                        )
-                        .changed()
-                    {
-                        state.sim.overrides.sim.target_velocity_strength = Some(val);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.target_velocity_strength = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
+fn sim_field_row<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    lang: UiLang,
+    label: &str,
+    sym: Option<&str>,
+    eff: T,
+    slot: &mut Option<T>,
+    widget: impl FnOnce(&mut Ui, &mut T) -> bool,
+) -> bool {
+    let mut changed = false;
+    let is_ov = slot.is_some();
+    let mut val = eff;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        if let Some(tex) = sym {
+            formula(ui, tex);
+        }
+        if widget(ui, &mut val) {
+            *slot = Some(val);
+            changed = true;
+        }
+        changed |= override_badge_and_reset(ui, lang, is_ov, || *slot = None);
+    });
+    changed
+}
 
-            // Max velocity & Max force
-            {
-                let is_ov = state.sim.overrides.sim.max_velocity.is_some();
-                let mut val = eff_sim.max_velocity;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::Maxvelocity));
-                    if ui
-                        .add(DragValue::new(&mut val).speed(0.1).range(0.1..=500.0))
-                        .changed()
-                    {
-                        state.sim.overrides.sim.max_velocity = Some(val);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.max_velocity = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
-            {
-                let is_ov = state.sim.overrides.sim.max_force.is_some();
-                let mut val = eff_sim.max_force;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::Maxforce));
-                    if ui
-                        .add(
-                            DragValue::new(&mut val)
-                                .speed(50.0)
-                                .range(1.0..=1_000_000.0),
-                        )
-                        .changed()
-                    {
-                        state.sim.overrides.sim.max_force = Some(val);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.max_force = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
+fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
+    let lang = state.chrome.lang;
+    let mut changed = false;
+    section_header(ui, lang.tr(Msg::SimulationIntegrator));
+    let base_v2 = state.sim.base_config.simulation.target_velocity;
+    let eff = state.sim.effective_config.simulation.clone();
+    let ov = &mut state.sim.overrides.sim;
 
-            // Boundary ComboBox
-            {
-                let is_ov = state.sim.overrides.sim.boundary.is_some();
-                let mut val = eff_sim.boundary;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::Boundary));
-                    ComboBox::from_id_salt("sim_boundary")
-                        .selected_text(boundary_label(lang, val))
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                BoundaryMode::Periodic,
-                                BoundaryMode::SoftWall,
-                                BoundaryMode::Reflect,
-                            ] {
-                                if ui
-                                    .selectable_value(&mut val, mode, boundary_label(lang, mode))
-                                    .changed()
-                                {
-                                    state.sim.overrides.sim.boundary = Some(val);
-                                    changed = true;
-                                }
-                            }
-                        });
-                    if override_badge_and_reset::<BoundaryMode>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.boundary = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::TimeStep),
+        Some("Δt"),
+        eff.dt,
+        &mut ov.dt,
+        |ui, v| {
+            ui.add(
+                DragValue::new(v)
+                    .speed(0.0001)
+                    .range(1e-5..=0.1)
+                    .max_decimals(5),
+            );
+            (*v - eff.dt).abs() > 1e-7
+        },
+    );
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::PassesFrame),
+        None,
+        eff.passes_per_frame,
+        &mut ov.passes_per_frame,
+        |ui, v| ui.add(Slider::new(v, 1..=MAX_PASSES_PER_FRAME)).changed(),
+    );
+    let max_v2 = (base_v2.abs() * 4.0).max(20.0);
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::TargetMeanSquaredSpeed),
+        Some("⟨v^2⟩"),
+        eff.target_velocity,
+        &mut ov.target_velocity,
+        |ui, v| {
+            ui.add(Slider::new(v, 0.0..=max_v2).clamping(egui::SliderClamping::Never))
+                .changed()
+        },
+    );
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::ThermoCoupling),
+        None,
+        eff.target_velocity_strength,
+        &mut ov.target_velocity_strength,
+        |ui, v| {
+            ui.add(Slider::new(v, 0.0..=15.0).clamping(egui::SliderClamping::Never))
+                .changed()
+        },
+    );
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::Maxvelocity),
+        None,
+        eff.max_velocity,
+        &mut ov.max_velocity,
+        |ui, v| {
+            ui.add(DragValue::new(v).speed(0.1).range(0.1..=500.0))
+                .changed()
+        },
+    );
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::Maxforce),
+        None,
+        eff.max_force,
+        &mut ov.max_force,
+        |ui, v| {
+            ui.add(DragValue::new(v).speed(50.0).range(1.0..=1_000_000.0))
+                .changed()
+        },
+    );
+    changed
+}
 
-            // Integrator ComboBox
-            {
-                let is_ov = state.sim.overrides.sim.integrator.is_some();
-                let mut val = eff_sim.integrator;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::Integrator));
-                    ComboBox::from_id_salt("sim_integrator")
-                        .selected_text(integrator_label(lang, val))
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                IntegratorMode::VelocityVerlet,
-                                IntegratorMode::Langevin,
-                                IntegratorMode::Minimize,
-                            ] {
-                                if ui
-                                    .selectable_value(&mut val, mode, integrator_label(lang, mode))
-                                    .changed()
-                                {
-                                    state.sim.overrides.sim.integrator = Some(val);
-                                    changed = true;
-                                }
-                            }
-                        });
-                    if override_badge_and_reset::<IntegratorMode>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.integrator = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
-
-            // Thermostat ComboBox
-            {
-                let is_ov = state.sim.overrides.sim.thermostat.is_some();
-                let mut val = eff_sim.thermostat;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::Thermostat));
-                    ComboBox::from_id_salt("sim_thermostat")
-                        .selected_text(thermostat_label(lang, val))
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                ThermostatMode::None,
-                                ThermostatMode::Berendsen,
-                                ThermostatMode::Langevin,
-                                ThermostatMode::NoseHoover,
-                            ] {
-                                if ui
-                                    .selectable_value(&mut val, mode, thermostat_label(lang, mode))
-                                    .changed()
-                                {
-                                    state.sim.overrides.sim.thermostat = Some(val);
-                                    changed = true;
-                                }
-                            }
-                        });
-                    if override_badge_and_reset::<ThermostatMode>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.thermostat = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
-
-            // Langevin gamma
-            {
-                let is_ov = state.sim.overrides.sim.langevin_gamma.is_some();
-                let mut val = eff_sim.langevin_gamma;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::LangevinFriction));
-                    formula(ui, "γ");
-                    if ui
-                        .add(
-                            Slider::new(&mut val, 0.0..=10.0).clamping(egui::SliderClamping::Never),
-                        )
-                        .changed()
-                    {
-                        state.sim.overrides.sim.langevin_gamma = Some(val);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                        state.sim.overrides.sim.langevin_gamma = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
-
-            // SoftWall params if relevant
-            if eff_sim.boundary == BoundaryMode::SoftWall {
-                let is_ov_s = state.sim.overrides.sim.wall_sigma.is_some();
-                let mut ws = eff_sim.wall_sigma;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::WallLengthScale));
-                    formula(ui, "σ");
-                    if ui
-                        .add(DragValue::new(&mut ws).speed(0.05).range(0.1..=50.0))
-                        .changed()
-                    {
-                        state.sim.overrides.sim.wall_sigma = Some(ws);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov_s, || {
-                        state.sim.overrides.sim.wall_sigma = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-
-                let is_ov_e = state.sim.overrides.sim.wall_epsilon.is_some();
-                let mut we = eff_sim.wall_epsilon;
-                ui.horizontal(|ui| {
-                    ui.label(lang.tr(Msg::WallEnergyScale));
-                    formula(ui, "ε");
-                    if ui
-                        .add(
-                            DragValue::new(&mut we)
-                                .speed(0.0001)
-                                .range(0.0..=10.0)
-                                .max_decimals(5),
-                        )
-                        .changed()
-                    {
-                        state.sim.overrides.sim.wall_epsilon = Some(we);
-                        changed = true;
-                    }
-                    if override_badge_and_reset::<f32>(ui, lang, is_ov_e, || {
-                        state.sim.overrides.sim.wall_epsilon = None;
-                    }) {
-                        changed = true;
-                    }
-                });
-            }
-
-            // 3. All Pairwise / Three-body / Individual Force Params grouped cleanly
-            let editable =
-                super::param_metadata::list_editable_force_params(&state.sim.base_config);
-            if !editable.is_empty() {
-                section_header(ui, lang.tr(Msg::ForceFieldParameters));
-                let mut grouped: BTreeMap<String, Vec<super::param_metadata::EditableForceParam>> =
-                    BTreeMap::new();
-                for item in editable {
-                    grouped.entry(item.group.clone()).or_default().push(item);
-                }
-
-                for (group, items) in grouped {
-                    let any_overridden = items.iter().any(|it| state.has_param_override(&it.path));
-                    let header_title = if any_overridden {
-                        format!("{group} (*)")
-                    } else {
-                        group.clone()
-                    };
-                    CollapsingHeader::new(RichText::new(header_title).color(if any_overridden {
-                        amber()
-                    } else {
-                        text_primary()
-                    }))
-                    .id_salt(format!("fg_{group}"))
-                    .default_open(any_overridden)
-                    .show(ui, |ui| {
-                        for item in items {
-                            let is_ov = state.has_param_override(&item.path);
-                            let mut val = state.current_param_value(&item.path, item.value);
-                            ui.horizontal(|ui| {
-                                let color = if is_ov { amber() } else { text_secondary() };
-                                if let Some(symbol) = force_symbol(&item.label) {
-                                    formula_styled(ui, symbol, 14.0, color)
-                                        .on_hover_text(&item.path);
-                                } else {
-                                    ui.label(RichText::new(&item.label).size(11.5).color(color))
-                                        .on_hover_text(&item.path);
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if override_badge_and_reset::<f32>(ui, lang, is_ov, || {
-                                            state.clear_param_override(&item.path);
-                                        }) {
-                                            changed = true;
-                                        }
-                                    },
-                                );
-                            });
-                            if ui
-                                .add(
-                                    Slider::new(&mut val, item.min..=item.max)
-                                        .clamping(egui::SliderClamping::Never),
-                                )
-                                .changed()
-                                && state.set_param_override(&item.path, val)
-                            {
-                                changed = true;
-                            }
-                        }
-                    });
+fn sim_combo_row<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    lang: UiLang,
+    (label, id_salt): (&str, &str),
+    eff: T,
+    modes: &[T],
+    label_fn: fn(UiLang, T) -> &'static str,
+    slot: &mut Option<T>,
+) -> bool {
+    let mut changed = false;
+    let is_ov = slot.is_some();
+    let mut val = eff;
+    ui.horizontal(|ui| {
+        labeled_combo_box(ui, label, id_salt, label_fn(lang, val), None, |ui| {
+            for &mode in modes {
+                if ui
+                    .selectable_value(&mut val, mode, label_fn(lang, mode))
+                    .changed()
+                {
+                    *slot = Some(val);
+                    changed = true;
                 }
             }
         });
+        changed |= override_badge_and_reset(ui, lang, is_ov, || *slot = None);
+    });
+    changed
+}
 
-    if changed {
-        state.recompute_effective();
+fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
+    let lang = state.chrome.lang;
+    let eff = state.sim.effective_config.simulation.clone();
+    let ov = &mut state.sim.overrides.sim;
+    let mut changed = false;
+
+    changed |= sim_combo_row(
+        ui,
+        lang,
+        (lang.tr(Msg::Boundary), "sim_boundary"),
+        eff.boundary,
+        &[
+            BoundaryMode::Periodic,
+            BoundaryMode::SoftWall,
+            BoundaryMode::Reflect,
+        ],
+        boundary_label,
+        &mut ov.boundary,
+    );
+    changed |= sim_combo_row(
+        ui,
+        lang,
+        (lang.tr(Msg::Integrator), "sim_integrator"),
+        eff.integrator,
+        &[
+            IntegratorMode::VelocityVerlet,
+            IntegratorMode::Langevin,
+            IntegratorMode::Minimize,
+        ],
+        integrator_label,
+        &mut ov.integrator,
+    );
+    changed |= sim_combo_row(
+        ui,
+        lang,
+        (lang.tr(Msg::Thermostat), "sim_thermostat"),
+        eff.thermostat,
+        &[
+            ThermostatMode::None,
+            ThermostatMode::Berendsen,
+            ThermostatMode::Langevin,
+            ThermostatMode::NoseHoover,
+        ],
+        thermostat_label,
+        &mut ov.thermostat,
+    );
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::LangevinFriction),
+        Some("γ"),
+        eff.langevin_gamma,
+        &mut ov.langevin_gamma,
+        |ui, v| {
+            ui.add(Slider::new(v, 0.0..=10.0).clamping(egui::SliderClamping::Never))
+                .changed()
+        },
+    );
+    changed
+}
+
+fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
+    let eff = state.sim.effective_config.simulation.clone();
+    if eff.boundary != BoundaryMode::SoftWall {
+        return false;
+    }
+    let lang = state.chrome.lang;
+    let ov = &mut state.sim.overrides.sim;
+    let mut changed = false;
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::WallLengthScale),
+        Some("σ"),
+        eff.wall_sigma,
+        &mut ov.wall_sigma,
+        |ui, v| {
+            ui.add(DragValue::new(v).speed(0.05).range(0.1..=50.0))
+                .changed()
+        },
+    );
+    changed |= sim_field_row(
+        ui,
+        lang,
+        lang.tr(Msg::WallEnergyScale),
+        Some("ε"),
+        eff.wall_epsilon,
+        &mut ov.wall_epsilon,
+        |ui, v| {
+            ui.add(
+                DragValue::new(v)
+                    .speed(0.0001)
+                    .range(0.0..=10.0)
+                    .max_decimals(5),
+            )
+            .changed()
+        },
+    );
+    changed
+}
+
+fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
+    let lang = state.chrome.lang;
+    let editable = super::param_metadata::list_editable_force_params(&state.sim.base_config);
+    if editable.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    section_header(ui, lang.tr(Msg::ForceFieldParameters));
+    let mut grouped: BTreeMap<String, Vec<super::param_metadata::EditableForceParam>> =
+        BTreeMap::new();
+    for item in editable {
+        grouped.entry(item.group.clone()).or_default().push(item);
+    }
+
+    for (group, items) in grouped {
+        let any_overridden = items.iter().any(|it| state.has_param_override(&it.path));
+        let header_title = if any_overridden {
+            format!("{group} (*)")
+        } else {
+            group.clone()
+        };
+        CollapsingHeader::new(RichText::new(header_title).color(if any_overridden {
+            amber()
+        } else {
+            text_primary()
+        }))
+        .id_salt(format!("fg_{group}"))
+        .default_open(any_overridden)
+        .show(ui, |ui| {
+            for item in items {
+                let is_ov = state.has_param_override(&item.path);
+                let mut val = state.current_param_value(&item.path, item.value);
+                ui.horizontal(|ui| {
+                    let color = if is_ov { amber() } else { text_secondary() };
+                    if let Some(symbol) = force_symbol(&item.label) {
+                        formula_styled(ui, symbol, 14.0, color).on_hover_text(&item.path);
+                    } else {
+                        ui.label(RichText::new(&item.label).size(11.5).color(color))
+                            .on_hover_text(&item.path);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        changed |= override_badge_and_reset(ui, lang, is_ov, || {
+                            state.clear_param_override(&item.path);
+                        });
+                    });
+                });
+                if ui
+                    .add(
+                        Slider::new(&mut val, item.min..=item.max)
+                            .clamping(egui::SliderClamping::Never),
+                    )
+                    .changed()
+                    && state.set_param_override(&item.path, val)
+                {
+                    changed = true;
+                }
+            }
+        });
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> StudioState {
+        let yaml = r#"
+simulation:
+  boundary: soft_wall
+  size: { width: 20, height: 20, depth: 20 }
+  threeDimensions: true
+particles:
+  A:
+    count: 10
+    mass: 1.0
+    radius: 0.5
+"#;
+        let mut state = StudioState::from_yaml(yaml, None, None, 42, UiLang::En).unwrap();
+        state
+            .sim
+            .base_config
+            .live_params
+            .push(hive_core::LiveParamSpec {
+                path: "pairwise[0].lj.epsilon".into(),
+                label: "lj.epsilon".into(),
+                default: 1.0,
+                min: 0.1,
+                max: 5.0,
+            });
+        state
+    }
+
+    fn run_params_frame(
+        ctx: &egui::Context,
+        state: &mut StudioState,
+        events: Vec<egui::Event>,
+    ) -> (bool, egui::FullOutput) {
+        let mut changed = false;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                changed = show_params_tab(ui, state);
+            });
+        });
+        out.textures_delta.clear();
+        (changed, out)
+    }
+
+    fn find_topmost_node_center(out: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        let update = out.platform_output.accesskit_update.as_ref()?;
+        let ppp = out.pixels_per_point;
+        update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label().is_some_and(|l| l == label))
+            .filter_map(|(_, node)| {
+                let b = node.bounds()?;
+                Some(egui::pos2(
+                    ((b.x0 + b.x1) * 0.5) as f32 / ppp,
+                    ((b.y0 + b.y1) * 0.5) as f32 / ppp,
+                ))
+            })
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+    }
+
+    fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn headless_reset_all_button_clears_param_and_sim_overrides() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = test_state();
+        let param_path = state.sim.base_config.live_params[0].path.clone();
+        state.set_param_override(&param_path, 2.5);
+        state.sim.overrides.sim.dt = Some(0.005);
+        state.recompute_effective();
+        assert!(!state.sim.overrides.is_empty());
+
+        let _ = run_params_frame(&ctx, &mut state, vec![]);
+        let (_, out) = run_params_frame(&ctx, &mut state, vec![]);
+        let reset_all_pos = find_topmost_node_center(&out, "Reset All").expect("Reset All button");
+
+        let (changed, _) = run_params_frame(&ctx, &mut state, click_events(reset_all_pos));
+        assert!(changed);
+        assert!(state.sim.overrides.is_empty());
+        assert!((state.current_param_value(&param_path, 1.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn headless_single_param_reset_button_restores_yaml_default() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = test_state();
+        let param_path = state.sim.base_config.live_params[0].path.clone();
+        state.sim.overrides.params.insert(param_path.clone(), 3.0);
+        state.sim.overrides.sim.max_velocity = Some(42.0);
+        state.recompute_effective();
+        assert!(state.has_param_override(&param_path));
+
+        let _ = run_params_frame(&ctx, &mut state, vec![]);
+        let (_, out) = run_params_frame(&ctx, &mut state, vec![]);
+        let reset_pos = find_topmost_node_center(&out, "Reset").expect("per-param Reset button");
+
+        let (changed, _) = run_params_frame(&ctx, &mut state, click_events(reset_pos));
+        assert!(changed);
+        assert!(!state.has_param_override(&param_path));
+        // Unrelated sim override must remain intact.
+        assert_eq!(state.sim.overrides.sim.max_velocity, Some(42.0));
+    }
+
+    #[test]
+    fn params_combo_boxes_link_accesskit_labels() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_params_tab(ui, &mut state);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let combo_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .filter_map(|(_, n)| {
+                n.labelled_by().iter().find_map(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        .map(ToOwned::to_owned)
+                })
+            })
+            .collect();
+
+        for expected in ["Boundary", "Integrator", "Thermostat"] {
+            assert!(
+                combo_labels.iter().any(|l| l == expected),
+                "missing labelled_by `{expected}` in {combo_labels:?}"
+            );
+        }
+    }
 }

@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
+    materials_morphology,
 };
 use hive_core::{IntegratorMode, ParticleSnapshot, ThermostatMode};
 use hive_gpu::{GpuStatsOut, InspectedParticle};
@@ -11,6 +12,7 @@ use crate::analytics_worker::{
     AnalyticsJob, AnalyticsJobOptions, AnalyticsWorker, DistributionDebouncer, TargetedFlags,
     SLIDER_DEBOUNCE_WINDOW,
 };
+use crate::ui::i18n::Msg;
 
 use crate::app_state::{RightTab, StudioState};
 use crate::cli::ColorModeChoice;
@@ -19,7 +21,6 @@ use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
 use crate::ui::dock::{Telemetry, TimelineInfo};
-use crate::ui::i18n::Msg;
 use crate::ui::visuals_tab::LegendRange;
 
 /// The NVE energy-drift readout measures from the first sample at or after this step.
@@ -298,6 +299,16 @@ impl AnalyticsController {
         if let Some(raw) = polled.snapshot {
             if raw.buffer_generation == current_gen {
                 self.last_stats = raw.stats;
+                let job_options = AnalyticsJobOptions {
+                    order_cutoff: self.cache.rdf_order_cutoff(),
+                    ..Self::build_analytics_options(state)
+                };
+                let extra_targets = TargetedFlags {
+                    materials: (job_options.analytics_visible
+                        && !heavy_analytics_paused(raw.particles.len()))
+                    .then_some(state.analytics.materials),
+                    ..Default::default()
+                };
                 self.worker.submit(AnalyticsJob::FullSnapshot {
                     buffer_generation: raw.buffer_generation,
                     step: raw.step,
@@ -306,11 +317,8 @@ impl AnalyticsController {
                     particles: raw.particles,
                     aux: raw.aux,
                     config: state.sim.effective_config.clone(),
-                    options: AnalyticsJobOptions {
-                        order_cutoff: self.cache.rdf_order_cutoff(),
-                        ..Self::build_analytics_options(state)
-                    },
-                    extra_targets: TargetedFlags::default(),
+                    options: job_options,
+                    extra_targets,
                 });
             }
         }
@@ -374,6 +382,7 @@ impl AnalyticsController {
                     ord_res.orig_ids,
                     ord_res.sim_time,
                     ord_res.is_3d,
+                    Self::is_live(state),
                 );
             }
             if let Some(clusters) = res.clusters {
@@ -428,10 +437,12 @@ impl AnalyticsController {
                 self.cache.clear_thermo();
             }
             AnalyticsAction::RefreshDistribution { target, debounced } => {
+                let materials = Some(state.analytics.materials);
                 if debounced {
-                    self.distribution_debouncer.schedule(target, Instant::now());
+                    self.distribution_debouncer
+                        .schedule(target, materials, Instant::now());
                 } else {
-                    let targets = self.distribution_debouncer.flush_now(target);
+                    let targets = self.distribution_debouncer.flush_now(target, materials);
                     self.dispatch_targeted(state, sim, targets);
                 }
             }
@@ -535,8 +546,8 @@ impl AnalyticsController {
         None
     }
 
-    /// What a single (paused) step refreshes: distributions, and order / auto-DBSCAN when
-    /// shown, with RDF and order skipped above the heavy-analytics limit.
+    /// What a single (paused) step refreshes: distributions, materials, and order / auto-DBSCAN
+    /// when shown, with RDF, order, and materials skipped above the heavy-analytics limit.
     pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
         let options = Self::build_analytics_options(state);
         let within_limit = !heavy_analytics_paused(n_particles);
@@ -546,7 +557,8 @@ impl AnalyticsController {
             density: options.analytics_visible,
             order: options.need_order && within_limit,
             clusters: options.dbscan_auto && options.analytics_visible,
-            materials: None,
+            materials: (options.analytics_visible && within_limit)
+                .then_some(state.analytics.materials),
         }
     }
 
@@ -706,6 +718,10 @@ fn populate_initial_analytics(
         if state.analytics.auto_order && state.visuals.color_mode != ColorModeChoice::Order {
             let ord = compute_order_metrics(snap, cache.rdf_order_cutoff());
             cache.set_order(ord, snap);
+        }
+        if let Ok(mat) = materials_morphology(snap, state.analytics.materials) {
+            cache.materials = Some(mat);
+            cache.materials_error = None;
         }
     }
 }
@@ -1149,5 +1165,62 @@ mod tests {
         let (snapshot_requests, particle_requests) = backend.readback_requests();
         assert_eq!(snapshot_requests, 1);
         assert_eq!(particle_requests, vec![3]);
+    }
+
+    #[test]
+    fn step_refresh_targets_and_debouncer_include_materials_within_heavy_limit() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = RightTab::Analytics;
+
+        let targets = AnalyticsController::step_refresh_targets(&state, 64);
+        assert_eq!(targets.materials, Some(state.analytics.materials));
+
+        let heavy_targets = AnalyticsController::step_refresh_targets(&state, 50_000);
+        assert_eq!(heavy_targets.materials, None);
+
+        state.chrome.right_tab = RightTab::Appearance;
+        let hidden_targets = AnalyticsController::step_refresh_targets(&state, 64);
+        assert_eq!(hidden_targets.materials, None);
+
+        // Debounced RefreshDistribution for Materials updates cache.materials automatically.
+        state.chrome.right_tab = RightTab::Analytics;
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 24, 5);
+        let backend = MockSimBackend::new(snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
+
+        state.analytics.materials.cutoff = 2.75;
+        state.analytics.materials.bins = 12;
+        ctrl.handle_analytics_action(
+            &mut state,
+            &backend,
+            AnalyticsAction::RefreshDistribution {
+                target: crate::ui::analytics_tab::DistributionTarget::Materials,
+                debounced: false,
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            if ctrl
+                .cache
+                .materials
+                .as_ref()
+                .is_some_and(|m| m.options == state.analytics.materials)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let updated = ctrl
+            .cache
+            .materials
+            .as_ref()
+            .expect("updated materials morphology");
+        assert_eq!(updated.options, state.analytics.materials);
+        assert_eq!(updated.step, 5);
     }
 }

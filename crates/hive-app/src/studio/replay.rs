@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hive_analytics::{compute_thermo, read_extended_xyz};
+use hive_analytics::{compute_thermo, read_extended_xyz_frames};
 use hive_core::{ParticleSnapshot, RuntimeOverrides};
 use hive_gpu::CameraPreset;
 
@@ -29,7 +29,7 @@ use crate::ui::toasts::ToastKind;
 pub const REPLAY_TICK: Duration = Duration::from_millis(33);
 
 /// Largest trajectory file the studio will load into memory.
-pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_TRAJECTORY_BYTES: u64 = hive_analytics::MAX_TRAJECTORY_BYTES;
 
 /// Shows `snap` on the GPU and refreshes the analytics that follow the frame on screen.
 /// Returns whether the frame is now displayed.
@@ -205,6 +205,7 @@ pub fn return_to_live(
         return;
     }
     analytics.cache.truncate_thermo_after_step(snap.step);
+    analytics.cache.truncate_order_after_time(snap.sim_time);
     // The MSD reference restarts at the resumed frame: the worker and the UI series agree on it.
     analytics.cache.reset_msd(&snap);
     analytics.set_cached_snapshot(Arc::new(snap));
@@ -254,17 +255,17 @@ pub fn load_trajectory_from_path(
         Ok(_) => {}
         Err(e) => return failed(state, format!("{}: {e}", path.display())),
     }
-    let frames = match read_extended_xyz(path) {
+    let parsed_frames = match read_extended_xyz_frames(path) {
         Ok(frames) => frames,
         Err(e) => return failed(state, format!("{e:#}")),
     };
-    let frame_count = frames.len();
+    let frame_count = parsed_frames.len();
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("trajectory.xyz")
         .to_string();
-    let cfg = config_from_trajectory_frame(&frames[0], name);
+    let cfg = config_from_trajectory_frame(&parsed_frames[0].snapshot, name);
     let mut new_state =
         match StudioState::from_config(cfg, Some(path.to_path_buf()), state.sim.seed, lang) {
             Ok(s) => s,
@@ -284,7 +285,7 @@ pub fn load_trajectory_from_path(
             return false;
         }
     };
-    match sim.upload_snapshot(&frames[0]) {
+    match sim.upload_snapshot(&parsed_frames[0].snapshot) {
         Ok(Ok(())) => {}
         Ok(Err(err)) => return failed(state, format!("{err:#}")),
         Err(err) => {
@@ -306,13 +307,75 @@ pub fn load_trajectory_from_path(
     state.chrome.follow_selected = false;
     state.chrome.recording = None;
 
+    let mut frames = Vec::with_capacity(frame_count);
+    let mut frame_orders = Vec::with_capacity(frame_count);
+    let first_order_complete = parsed_frames[0].order_complete;
+    for parsed in parsed_frames {
+        frames.push(parsed.snapshot);
+        frame_orders.push(parsed.order);
+    }
+
     analytics.restart_analytics(state, Arc::new(frames[0].clone()), stats, generation);
+
+    // Hydrate thermodynamic time series across all loaded frames.
+    analytics.cache.clear_thermo();
+    for (index, frame) in frames.iter().enumerate() {
+        let point = compute_thermo(frame, &state.sim.effective_config, 0.0);
+        if index == 0 {
+            analytics.replay_temperature = Some(point.temperature);
+        }
+        analytics.cache.push_thermo(point);
+    }
+
+    analytics.cache.kinetic_only_pressure_through_step =
+        analytics.cache.thermo_history.latest().map(|p| p.step);
+
+    // Hydrate MSD series from frame 0 as the reference origin across all loaded frames.
+    analytics.cache.reset_msd(&frames[0]);
+    analytics.cache.sample_msd(&frames[0]);
+    for frame in &frames[1..] {
+        analytics.cache.sample_msd(frame);
+    }
+
+    // Seed order_history from embedded per-frame order columns when present.
+    if frame_orders.iter().any(Option::is_some) {
+        analytics.cache.order_history.clear();
+        for (frame, maybe_ord) in frames.iter().zip(&frame_orders) {
+            if let Some(ord) = maybe_ord {
+                let value = if frame.is_3d {
+                    ord.q6_global
+                } else {
+                    ord.psi6_global
+                } as f64;
+                if value.is_finite()
+                    && analytics
+                        .cache
+                        .order_history
+                        .last()
+                        .is_none_or(|p| frame.sim_time > p[0])
+                {
+                    analytics.cache.order_history.push([frame.sim_time, value]);
+                    if analytics.cache.order_history.len() > 1024 {
+                        let excess = analytics.cache.order_history.len() - 1024;
+                        analytics.cache.order_history.drain(0..excess);
+                    }
+                }
+            }
+        }
+        if first_order_complete {
+            if let Some(ord) = frame_orders[0].clone() {
+                analytics.cache.set_order_precomputed(
+                    ord,
+                    frames[0].orig_ids.clone(),
+                    frames[0].sim_time,
+                    frames[0].is_3d,
+                    false,
+                );
+            }
+        }
+    }
+
     analytics.history.load_trajectory(frames);
-    analytics.replay_temperature = analytics
-        .cache
-        .thermo_history
-        .latest()
-        .map(|p| p.temperature);
     analytics.on_color_mode_changed(state, sim);
 
     camera.frame_camera(state, layout, CameraPreset::AutoFit, false);
@@ -330,11 +393,23 @@ pub fn load_trajectory_from_path(
     true
 }
 
-/// Whether `path` names an Extended XYZ file (opened as a trajectory rather than as YAML).
+/// Whether `path` names an Extended XYZ file (plain or gzipped, opened as a trajectory rather
+/// than as YAML).
 pub fn is_trajectory_path(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("xyz") || e.eq_ignore_ascii_case("extxyz"))
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    if ext.eq_ignore_ascii_case("xyz") || ext.eq_ignore_ascii_case("extxyz") {
+        return true;
+    }
+    if ext.eq_ignore_ascii_case("gz") {
+        return path
+            .file_stem()
+            .and_then(|stem| Path::new(stem).extension())
+            .and_then(|inner| inner.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("xyz") || e.eq_ignore_ascii_case("extxyz"));
+    }
+    false
 }
 
 /// The frames to export as a trajectory: the buffered history, extended by the live tip when
@@ -550,6 +625,13 @@ mod tests {
     fn trajectory_paths_are_recognised_case_insensitively() {
         assert!(is_trajectory_path(Path::new("run.xyz")));
         assert!(is_trajectory_path(Path::new("run.EXTXYZ")));
+        assert!(is_trajectory_path(Path::new("run.xyz.gz")));
+        assert!(is_trajectory_path(Path::new("run.extxyz.gz")));
+        assert!(is_trajectory_path(Path::new("run.XYZ.GZ")));
+        assert!(is_trajectory_path(Path::new("run.ExtXyz.Gz")));
+        assert!(!is_trajectory_path(Path::new("run.gz")));
+        assert!(!is_trajectory_path(Path::new("run.tar.gz")));
+        assert!(!is_trajectory_path(Path::new("xyz.gz")));
         assert!(!is_trajectory_path(Path::new("run.yml")));
         assert!(!is_trajectory_path(Path::new("xyz")));
     }
@@ -574,8 +656,13 @@ mod tests {
         let (mut state, sim, mut analytics) = setup();
         state.tool.selected_orig_id = Some(3);
         let cfg = state.sim.effective_config.clone();
+        analytics.cache.thermo_history.set_capacity(2);
         let frames: Vec<_> = (0..4)
-            .map(|i| MockSimBackend::snapshot_for_config(&cfg, 12, i * 10))
+            .map(|i| {
+                let mut snapshot = MockSimBackend::snapshot_for_config(&cfg, 12, i * 10);
+                snapshot.velocities.fill([i as f32, 0.0, 0.0]);
+                snapshot
+            })
             .collect();
         let path = std::env::temp_dir().join(format!(
             "hive_replay_load_{}_{}.xyz",
@@ -600,7 +687,8 @@ mod tests {
         assert_eq!(analytics.history.len(), 4);
         assert_eq!(analytics.history.cursor(), 0);
         assert!(analytics.history.is_loaded_from_file());
-        assert!(analytics.replay_temperature.is_some());
+        assert_eq!(analytics.replay_temperature, Some(0.0));
+        assert_eq!(analytics.cache.thermo_history.points()[0].step, 20);
         assert_eq!(sim.log_snapshot_uploads(), 1, "first frame uploaded once");
         assert_eq!(sim.log_snapshot().1, 1, "one config reload");
         assert!(camera.pending_fit);
@@ -652,5 +740,204 @@ mod tests {
         assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
         assert_eq!(analytics.history.len(), before);
         assert_eq!(sim.log_snapshot_uploads(), 0);
+    }
+
+    #[test]
+    fn loading_six_frame_trajectory_hydrates_thermo_msd_and_order_history() {
+        let (mut state, sim, mut analytics) = setup();
+        let cfg = state.sim.effective_config.clone();
+        let path = std::env::temp_dir().join(format!(
+            "hive_replay_hydrate_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+
+        let mut expected_temp0 = 0.0f32;
+        for i in 0..6u64 {
+            let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 10);
+            snap.sim_time = i as f64 * 0.5;
+            for (p_idx, up) in snap.unwrapped_positions.iter_mut().enumerate() {
+                // Linear drift in unwrapped coordinates so MSD grows strictly with time.
+                let disp = (i as f32) * (0.2 + 0.05 * p_idx as f32);
+                up[0] += disp;
+                up[1] += disp * 0.5;
+            }
+            for vel in &mut snap.velocities {
+                vel[0] = 0.5 + 0.05 * i as f32;
+                vel[1] = -0.3;
+            }
+            if i == 0 {
+                expected_temp0 = compute_thermo(&snap, &cfg, 0.0).temperature;
+            }
+            let ord = hive_analytics::OrderMetrics {
+                psi4_global: 0.4 + 0.02 * i as f32,
+                psi6_global: 0.5 + 0.05 * i as f32,
+                per_particle_psi4: vec![0.4 + 0.02 * i as f32; snap.len()],
+                per_particle_psi6: vec![0.5 + 0.05 * i as f32; snap.len()],
+                ..Default::default()
+            };
+            hive_analytics::write_extended_xyz(&path, &snap, &cfg, Some(&ord), None, i > 0)
+                .unwrap();
+        }
+
+        let mut camera = CameraController::new([20.0, 20.0, 1.0], false);
+        let ok =
+            load_trajectory_from_path(&mut state, &sim, &mut camera, &mut analytics, None, &path);
+        let _ = std::fs::remove_file(&path);
+
+        assert!(ok);
+        assert_eq!(analytics.cache.thermo_history.len(), 6);
+        assert_eq!(analytics.cache.kinetic_only_pressure_through_step, Some(50));
+        let export_config = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+        let provenance = crate::export_helpers::provenance_from_studio(
+            &state,
+            &export_config,
+            "gpu",
+            analytics.cache.kinetic_only_pressure_through_step,
+        );
+        let mut json = serde_json::to_value(&provenance).unwrap();
+        assert_eq!(json["kinetic_only_pressure_through_step"], 50);
+        json.as_object_mut()
+            .unwrap()
+            .remove("kinetic_only_pressure_through_step");
+        let legacy: hive_analytics::RunProvenance = serde_json::from_value(json).unwrap();
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("kinetic_only_pressure_through_step")
+            .is_none());
+        let msd_len = analytics.cache.msd_tracker.history().len();
+        assert!(
+            msd_len == 5 || msd_len == 6,
+            "expected 5 or 6 MSD points, got {msd_len}"
+        );
+        let times: Vec<f64> = analytics
+            .cache
+            .thermo_history
+            .points()
+            .iter()
+            .map(|p| p.time)
+            .collect();
+        let temps: Vec<f64> = analytics
+            .cache
+            .thermo_history
+            .points()
+            .iter()
+            .map(|p| p.temperature as f64)
+            .collect();
+        assert!(
+            hive_analytics::series_stats(&times, &temps, 0.2).is_some(),
+            "series_stats should return Some for 6-frame trajectory"
+        );
+        assert!(
+            hive_analytics::diffusion_fit_with_origin(
+                analytics.cache.msd_tracker.history(),
+                state.sim.effective_config.simulation.three_dimensions,
+                0.2,
+                Some(analytics.cache.msd_tracker.origin_time()),
+            )
+            .is_some(),
+            "diffusion_fit_with_origin should return Some for 6-frame trajectory"
+        );
+        assert_eq!(analytics.cache.order_history.len(), 6);
+        assert!(
+            (analytics.replay_temperature.unwrap() - expected_temp0).abs() < 1e-3,
+            "replay_temperature should match frame 0"
+        );
+        analytics.cache.clear_all();
+        assert!(analytics.cache.kinetic_only_pressure_through_step.is_none());
+    }
+
+    #[test]
+    fn backward_scrubbing_keeps_order_history_and_return_to_live_truncates_it() {
+        let (mut state, sim, mut analytics) = setup();
+        let cfg = state.sim.effective_config.clone();
+        analytics.history.clear();
+        analytics.cache.order_history.clear();
+
+        for i in 0..5u64 {
+            let mut snap = MockSimBackend::snapshot_for_config(&cfg, 12, i * 50);
+            snap.sim_time = i as f64 * 1.0;
+            analytics.history.push(snap.clone());
+            let ord = hive_analytics::OrderMetrics {
+                psi6_global: 0.2 + 0.1 * i as f32,
+                per_particle_psi6: vec![0.2 + 0.1 * i as f32; snap.len()],
+                ..Default::default()
+            };
+            analytics.cache.set_order_precomputed(
+                ord,
+                snap.orig_ids.clone(),
+                snap.sim_time,
+                snap.is_3d,
+                true,
+            );
+        }
+        sim.step(200).unwrap();
+        assert_eq!(analytics.cache.order_history.len(), 5);
+
+        // Scrub backward to frame 2 (sim_time = 2.0).
+        seek_to_frame(&mut state, &sim, &mut analytics, 2);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Replay);
+
+        // Simulate targeted order refresh arriving while in Replay mode.
+        let earlier_ord = hive_analytics::OrderMetrics {
+            psi6_global: 0.42,
+            per_particle_psi6: vec![0.42; 12],
+            ..Default::default()
+        };
+        analytics.cache.set_order_precomputed(
+            earlier_ord,
+            (0..12).collect(),
+            2.0,
+            false,
+            AnalyticsController::is_live(&state),
+        );
+        assert!(
+            (analytics.cache.order.as_ref().unwrap().psi6_global - 0.42).abs() < 1e-6,
+            "displayed order metrics should update for the scrubbed frame"
+        );
+        assert_eq!(
+            analytics.cache.order_history.len(),
+            5,
+            "backward scrubbing in replay must not clear order_history"
+        );
+
+        // Resuming live from frame 2 (sim_time = 2.0) truncates future samples.
+        return_to_live(&mut state, &sim, &mut analytics);
+        assert_eq!(state.sim.playback_mode, PlaybackMode::Live);
+        assert_eq!(analytics.cache.order_history.len(), 3);
+        assert!(analytics.cache.order_history.iter().all(|p| p[0] <= 2.0));
+    }
+
+    #[test]
+    fn scrubbing_replay_frame_refreshes_materials_morphology() {
+        let (mut state, sim, mut analytics) = setup();
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = crate::app_state::RightTab::Analytics;
+        analytics.attach_generation(sim.buffer_generation().expect("generation"));
+
+        let snap_10 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 10);
+        let snap_20 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 20);
+        analytics.history.push(snap_10);
+        analytics.history.push(snap_20);
+
+        seek_to_frame(&mut state, &sim, &mut analytics, 1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            analytics.poll_async_readbacks_and_worker(&mut state, &sim);
+            if analytics
+                .cache
+                .materials
+                .as_ref()
+                .is_some_and(|m| m.step == 10)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            analytics.cache.materials.as_ref().map(|m| m.step),
+            Some(10),
+            "scrubbing to historical frame 10 should refresh materials morphology to step 10"
+        );
     }
 }

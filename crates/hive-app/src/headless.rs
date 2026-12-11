@@ -1,13 +1,17 @@
+use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, density_profile, number_density, structure_factor, AnalyticsExportConfig,
-    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker,
-    RunProvenance, StructureFactor, ThermoHistory,
+    compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
+    compute_velocity_histogram, dbscan_clusters, density_profile, materials_morphology,
+    number_density, structure_factor, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker, RunProvenance,
+    StructureFactor, ThermoHistory,
 };
-use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides};
+use hive_core::{
+    ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides, SimulationConfig,
+};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
 use crate::app_state::VisualSettingsState;
@@ -18,8 +22,9 @@ use crate::cli::{
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
-    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
-    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
+    resolve_materials_options, save_clusters_csv, save_density_profile_csv, save_materials_csv,
+    save_msd_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
+    save_xyz, APP_VERSION,
 };
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
@@ -35,17 +40,27 @@ pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
     }
 }
 
-enum SimBackend {
+pub(crate) enum SimBackend {
     Gpu(Box<GpuSimulation>),
     Cpu(Box<CpuSimulation>),
 }
 
 impl SimBackend {
-    fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
-        match self {
+    pub(crate) fn try_new(
+        cfg: &SimulationConfig,
+        backend: BackendChoice,
+        seed: u64,
+        overrides: &RuntimeOverrides,
+    ) -> Result<Self> {
+        let mut sim = match backend {
+            BackendChoice::Gpu => Self::Gpu(Box::new(GpuSimulation::new_headless(cfg, seed)?)),
+            BackendChoice::Cpu => Self::Cpu(Box::new(CpuSimulation::try_new(cfg, seed)?)),
+        };
+        match &mut sim {
             Self::Gpu(s) => s.update_overrides(overrides),
             Self::Cpu(s) => s.update_overrides(overrides),
         }
+        Ok(sim)
     }
 
     fn step(&mut self, passes: u32) {
@@ -69,12 +84,34 @@ impl SimBackend {
         }
     }
 
-    fn backend_label(&self) -> &'static str {
+    pub(crate) fn backend_label(&self) -> &'static str {
         match self {
             Self::Gpu(_) => "gpu",
             Self::Cpu(_) => "cpu",
         }
     }
+}
+
+/// Configuration for the shared headless simulation stepping and sampling loop.
+pub(crate) struct HeadlessDriverOptions<'a> {
+    pub steps: u64,
+    pub thermo_every: Option<u64>,
+    pub need_thermo: bool,
+    pub record_order_history: bool,
+    pub max_heavy_particles: usize,
+    pub out_xyz: Option<&'a Path>,
+    pub xyz_stride: Option<u64>,
+}
+
+/// Time-series histories and final state collected by [`drive_headless_simulation`].
+pub(crate) struct HeadlessDriverOutput {
+    pub final_snap: ParticleSnapshot,
+    pub final_virial: f32,
+    pub history: ThermoHistory,
+    pub msd: MsdTracker,
+    pub order_history: Vec<[f64; 2]>,
+    pub wall_secs: f64,
+    pub last_xyz_step: Option<u64>,
 }
 
 fn resolve_thermo_stride(steps: u64, thermo_every: Option<u64>, need_thermo: bool) -> Option<u64> {
@@ -110,19 +147,96 @@ fn next_scheduled_step(
 }
 
 /// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
-fn record_order_sample(history: &mut Vec<[f64; 2]>, snap: &ParticleSnapshot, max_heavy: usize) {
+fn record_order_sample(
+    history: &mut Vec<[f64; 2]>,
+    snap: &ParticleSnapshot,
+    cfg: &SimulationConfig,
+    max_heavy: usize,
+) {
     if snap.len() > max_heavy {
         return;
     }
-    let ord = compute_order_metrics(snap, None);
-    let primary = if snap.is_3d {
-        ord.q6_global as f64
-    } else {
-        ord.psi6_global as f64
-    };
+    let cutoff = rdf_first_shell_cutoff(snap, cfg, None);
+    let primary = compute_primary_global_order(snap, cutoff) as f64;
     if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
         history.push([snap.sim_time, primary]);
     }
+}
+
+/// Drives a headless CPU or GPU simulation while recording thermodynamics, MSD, order history,
+/// and optional periodic Extended XYZ frames.
+pub(crate) fn drive_headless_simulation(
+    sim: &mut SimBackend,
+    cfg: &SimulationConfig,
+    opts: &HeadlessDriverOptions<'_>,
+) -> Result<HeadlessDriverOutput> {
+    let thermo_stride = resolve_thermo_stride(opts.steps, opts.thermo_every, opts.need_thermo);
+    let xyz_stride = opts.out_xyz.is_some().then_some(opts.xyz_stride).flatten();
+    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k));
+    let mut history = ThermoHistory::new(history_cap);
+    let mut msd = MsdTracker::new();
+    let mut order_history: Vec<[f64; 2]> = Vec::new();
+    let mut last_xyz_step: Option<u64> = None;
+
+    if thermo_stride.is_some() || xyz_stride.is_some() {
+        let snap0 = sim.snapshot()?;
+        if thermo_stride.is_some() {
+            history.push(compute_thermo(&snap0, cfg, sim.virial()?));
+            msd.sample(&snap0);
+            if opts.record_order_history {
+                record_order_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
+            }
+        }
+        if xyz_stride.is_some() {
+            if let Some(xyz_path) = opts.out_xyz {
+                save_xyz(xyz_path, &snap0, cfg, None, None, false)?;
+                last_xyz_step = Some(0);
+            }
+        }
+    }
+
+    let t0 = Instant::now();
+    let mut done_steps = 0u64;
+    while done_steps < opts.steps {
+        let target_step = next_scheduled_step(done_steps, opts.steps, thermo_stride, xyz_stride);
+        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
+        sim.step(chunk);
+        done_steps += chunk as u64;
+
+        let take_thermo =
+            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
+        let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
+        if take_thermo || take_xyz {
+            let snap = sim.snapshot()?;
+            if take_thermo {
+                history.push(compute_thermo(&snap, cfg, sim.virial()?));
+                msd.sample(&snap);
+                if opts.record_order_history {
+                    record_order_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
+                }
+            }
+            if take_xyz {
+                if let Some(xyz_path) = opts.out_xyz {
+                    save_xyz(xyz_path, &snap, cfg, None, None, last_xyz_step.is_some())?;
+                    last_xyz_step = Some(done_steps);
+                }
+            }
+        }
+    }
+
+    let final_snap = sim.snapshot()?;
+    let final_virial = sim.virial()?;
+    let wall_secs = t0.elapsed().as_secs_f64();
+
+    Ok(HeadlessDriverOutput {
+        final_snap,
+        final_virial,
+        history,
+        msd,
+        order_history,
+        wall_secs,
+        last_xyz_step,
+    })
 }
 
 /// Executes the `run` headless simulation subcommand.
@@ -139,13 +253,9 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
 
-    let mut sim = match args.backend {
-        BackendChoice::Gpu => {
-            SimBackend::Gpu(Box::new(GpuSimulation::new_headless(&cfg, args.seed)?))
-        }
-        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::try_new(&cfg, args.seed)?)),
-    };
-    sim.update_overrides(&overrides);
+    let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
+
+    let mut sim = SimBackend::try_new(&cfg, args.backend, args.seed, &overrides)?;
 
     if let SimBackend::Gpu(ref gs) = sim {
         println!(
@@ -163,91 +273,51 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    export_cfg.params.stats_discard = args.equilibration_discard;
-    export_cfg.params.msd_fit_skip = args.msd_fit_skip;
+    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
+    export_cfg.params.materials = materials_opts;
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
-    let mut order_history: Vec<[f64; 2]> = Vec::new();
 
     let need_thermo_series = args.out_csv.is_some() || need_bundle || args.out_msd.is_some();
-    let thermo_stride = resolve_thermo_stride(args.steps, args.thermo_every, need_thermo_series);
     let xyz_stride = args
         .out_xyz
         .is_some()
         .then(|| args.xyz_every.filter(|&k| k > 0))
         .flatten();
-    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(args.steps, k));
-    let mut history = ThermoHistory::new(history_cap);
-    let mut msd = MsdTracker::new();
-    let mut last_xyz_step: Option<u64> = None;
 
-    if thermo_stride.is_some() || xyz_stride.is_some() {
-        let snap0 = sim.snapshot()?;
-        if thermo_stride.is_some() {
-            history.push(compute_thermo(&snap0, &cfg, sim.virial()?));
-            msd.sample(&snap0);
-            if need_bundle {
-                record_order_sample(
-                    &mut order_history,
-                    &snap0,
-                    export_cfg.params.max_heavy_particles,
-                );
-            }
-        }
-        if xyz_stride.is_some() {
-            if let Some(xyz_path) = &args.out_xyz {
-                save_xyz(xyz_path, &snap0, &cfg, None, None, false)?;
-                last_xyz_step = Some(0);
-            }
-        }
-    }
+    let run = drive_headless_simulation(
+        &mut sim,
+        &cfg,
+        &HeadlessDriverOptions {
+            steps: args.steps,
+            thermo_every: args.analysis.thermo_every,
+            need_thermo: need_thermo_series,
+            record_order_history: args.out_dir.is_some() || (need_bundle && args.include_curves),
+            max_heavy_particles: export_cfg.params.max_heavy_particles,
+            out_xyz: args.out_xyz.as_deref(),
+            xyz_stride,
+        },
+    )?;
 
-    let t0 = Instant::now();
-    let mut done_steps = 0u64;
-    while done_steps < args.steps {
-        let target_step = next_scheduled_step(done_steps, args.steps, thermo_stride, xyz_stride);
-        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
-        sim.step(chunk);
-        done_steps += chunk as u64;
-
-        let take_thermo =
-            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == args.steps);
-        let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if take_thermo || take_xyz {
-            let snap = sim.snapshot()?;
-            if take_thermo {
-                history.push(compute_thermo(&snap, &cfg, sim.virial()?));
-                msd.sample(&snap);
-                if need_bundle {
-                    record_order_sample(
-                        &mut order_history,
-                        &snap,
-                        export_cfg.params.max_heavy_particles,
-                    );
-                }
-            }
-            if take_xyz {
-                if let Some(xyz_path) = &args.out_xyz {
-                    save_xyz(xyz_path, &snap, &cfg, None, None, last_xyz_step.is_some())?;
-                    last_xyz_step = Some(done_steps);
-                }
-            }
-        }
-    }
-
-    let final_snap = sim.snapshot()?;
-    let final_virial = sim.virial()?;
-    let wall_secs = t0.elapsed().as_secs_f64();
+    let final_snap = run.final_snap;
+    let final_virial = run.final_virial;
+    let mut history = run.history;
+    let mut msd = run.msd;
+    let order_history = run.order_history;
+    let wall_secs = run.wall_secs;
+    let last_xyz_step = run.last_xyz_step;
 
     let need_order = args.out_xyz.is_some() && xyz_stride.is_none();
     let need_rdf = args.out_rdf.is_some() || args.out_sq.is_some();
     let computed_rdf = need_rdf.then(|| {
-        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-            .iter()
-            .cloned()
-            .fold(f32::INFINITY, f32::min);
-        compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
+        compute_rdf(
+            &final_snap,
+            &cfg,
+            export_cfg.params.rdf_r_max,
+            export_cfg.params.rdf_bins,
+        )
     });
     // Order parameters use the RDF first-shell minimum as their neighbour cutoff.
     let computed_order = need_order.then(|| {
@@ -288,7 +358,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(speeds_path) = &args.out_speeds {
-        let vh = compute_velocity_histogram(&final_snap, 32);
+        let vh = compute_velocity_histogram(&final_snap, export_cfg.params.velocity_bins);
         save_velocity_csv(speeds_path, &vh)?;
         println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
     }
@@ -320,7 +390,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         let sq = computed_rdf
             .as_ref()
             .and_then(|rdf| {
-                structure_factor(&rdf.r_bins, &rdf.total_gr, rho, final_snap.is_3d, 140)
+                structure_factor(
+                    &rdf.r_bins,
+                    &rdf.total_gr,
+                    rho,
+                    final_snap.is_3d,
+                    export_cfg.params.sq_q_points,
+                )
             })
             .unwrap_or(StructureFactor {
                 q: Vec::new(),
@@ -332,8 +408,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(density_path) = &args.out_density {
-        let prof = density_profile(&final_snap, 0, 48).unwrap_or(DensityProfile {
-            axis: 0,
+        let prof = density_profile(
+            &final_snap,
+            export_cfg.params.density_axis,
+            export_cfg.params.density_bins,
+        )
+        .unwrap_or(DensityProfile {
+            axis: export_cfg.params.density_axis,
             centers: Vec::new(),
             total: Vec::new(),
             per_species: Vec::new(),
@@ -343,6 +424,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         println!("Wrote Density Profile CSV: {}", density_path.display());
     }
 
+    let mut bundle_materials = None;
     if need_bundle {
         let provenance = RunProvenance::new(
             APP_VERSION,
@@ -364,7 +446,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             msd_origin_time: Some(msd.origin_time()),
             order_history: Some(&order_history),
             wall_secs: Some(wall_secs),
-            export_config: export_cfg,
+            export_config: export_cfg.clone(),
             provenance,
             cached: CachedObservables::default(),
             force_recompute: false,
@@ -381,6 +463,21 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 out_dir.display()
             );
         }
+        bundle_materials = bundle.materials;
+    }
+
+    if let Some(materials_path) = &args.out_materials {
+        let morphology = match bundle_materials {
+            Some(m) => m,
+            None => {
+                let opts = materials_opts.ok_or_else(|| {
+                    anyhow::anyhow!("No particle species available for material morphology")
+                })?;
+                materials_morphology(&final_snap, opts)?
+            }
+        };
+        save_materials_csv(materials_path, &morphology)?;
+        println!("Wrote Materials CSV: {}", materials_path.display());
     }
 
     if let Some(png_path) = &args.render_png {
@@ -689,16 +786,17 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
+
             include_curves: false,
             render_png: None,
             width: 640,
             height: 480,
             xyz_every: None,
             set: Vec::new(),
-            thermo_every: None,
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         }
     }
 
@@ -782,16 +880,17 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
             xyz_every: Some(500),
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         })
         .expect("cmd_run with --xyz-every 500");
 
@@ -845,16 +944,20 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: Some(1),
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs {
+                thermo_every: Some(1),
+                ..Default::default()
+            },
+            materials: Default::default(),
         })
         .expect("cmd_run with 4500 steps and --thermo-every 1");
 
@@ -893,16 +996,20 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: Some(0),
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs {
+                thermo_every: Some(0),
+                ..Default::default()
+            },
+            materials: Default::default(),
         })
         .expect("cmd_run with --thermo-every 0 should not stall");
 
@@ -928,16 +1035,17 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         })
         .expect("cmd_run with 0 steps should succeed");
 
@@ -1013,8 +1121,8 @@ interactions:
         fs::write(&cfg_file.0, SMALL_TEST_CONFIG_YAML).expect("write test config");
 
         let mut args = cpu_run_args(cfg_file.0.clone(), 60, json_file.0.clone());
-        args.equilibration_discard = 0.25;
-        args.msd_fit_skip = 0.4;
+        args.analysis.equilibration_discard = 0.25;
+        args.analysis.msd_fit_skip = 0.4;
         cmd_run(args).expect("headless cpu run");
 
         let raw = fs::read_to_string(&json_file.0).expect("read summary json");
@@ -1048,16 +1156,17 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         });
         assert!(res.is_err());
     }
@@ -1093,16 +1202,17 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
             height: 240,
             xyz_every: Some(5),
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         })
         .expect("cmd_run cpu should succeed");
 
@@ -1126,6 +1236,53 @@ interactions:
     }
 
     #[test]
+    fn cmd_run_exports_materials_bundle_and_standalone_csv() {
+        let dir = TempTestDir::new("cmd_run_materials");
+        let bundle_dir = dir.path("bundle");
+        let standalone_csv = dir.path("standalone_materials.csv");
+        let cfg_path = dir.path("small.yml");
+        let mut cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        cfg.simulation.count = 32;
+        std::fs::write(
+            &cfg_path,
+            serialize_yaml_config(&cfg).expect("serialize config"),
+        )
+        .expect("write config");
+
+        let mut args = cpu_run_args(cfg_path, 15, dir.path("summary.json"));
+        args.out_json = None;
+        args.out_dir = Some(bundle_dir.clone());
+        args.out_materials = Some(standalone_csv.clone());
+        args.materials.materials_slabs = Some(12);
+        args.materials.materials_cutoff = Some(2.0);
+        cmd_run(args).expect("cmd_run with materials bundle and standalone csv");
+
+        let bundle_csv = std::fs::read_to_string(bundle_dir.join("materials.csv"))
+            .expect("bundle materials.csv");
+        let standalone =
+            std::fs::read_to_string(&standalone_csv).expect("standalone materials.csv");
+        assert_eq!(bundle_csv, standalone);
+        assert_eq!(bundle_csv.lines().count(), 13); // 1 header + 12 slabs
+
+        let summary: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("summary.json")).expect("read summary.json"),
+        )
+        .expect("parse summary.json");
+        assert_eq!(summary["materials"]["bins"], 12);
+        assert_eq!(summary["materials"]["cutoff"], 2.0);
+
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("manifest.json")).expect("read manifest.json"),
+        )
+        .expect("parse manifest.json");
+        assert!(manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["dataset"] == "materials" && f["path"] == "materials.csv"));
+    }
+
+    #[test]
     fn cmd_bench_cpu_runs_small_counts() {
         cmd_bench(BenchArgs {
             counts: vec![16, 32],
@@ -1135,6 +1292,61 @@ interactions:
             preset: Some("01_morse_liquids".to_string()),
         })
         .expect("cmd_bench cpu should succeed");
+    }
+
+    #[test]
+    fn cmd_run_oled_bundle_and_out_materials_exports_morphology() {
+        let dir = TempTestDir::new("oled_materials_bundle");
+        let bundle_dir = dir.path("bundle");
+        let standalone_csv = dir.path("standalone_materials.csv");
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            steps: 20,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: Some(standalone_csv.clone()),
+            out_dir: Some(bundle_dir.clone()),
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            set: vec!["simulation.count=64".to_string()],
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
+        })
+        .expect("cmd_run oled bundle should succeed");
+
+        assert!(bundle_dir.join("materials.csv").is_file());
+        assert!(standalone_csv.is_file());
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["dataset"] == "materials" && f["path"] == "materials.csv"));
+        let summary: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("summary.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(summary["materials"].is_object());
+        assert!(summary["materials"]["pair_count"].is_u64());
+        assert!(summary["materials"]["coordination_a"].is_number());
+        assert!(summary["materials"]["overlap"].is_number());
     }
 
     #[test]
@@ -1209,5 +1421,192 @@ annealing:
             a_count > 0,
             "expected conversionRate=0 to prevent A -> B conversion, xyz:\n{xyz}"
         );
+    }
+
+    #[test]
+    fn cmd_run_gates_order_history_to_curves_and_bundle_dir() {
+        let dir = TempTestDir::new("order_history_gating");
+        let cfg_path = dir.path("small.yml");
+        std::fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write test config");
+
+        // 1. Summary-only --out-json: skips in-loop order sampling and records only 1 final sample.
+        let summary_only_path = dir.path("summary_only.json");
+        cmd_run(cpu_run_args(
+            cfg_path.clone(),
+            20,
+            summary_only_path.clone(),
+        ))
+        .expect("summary-only cmd_run should succeed");
+
+        let summary_only: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&summary_only_path).expect("read summary_only.json"),
+        )
+        .expect("parse summary_only.json");
+        assert_eq!(summary_only["order_history"]["samples_recorded"], 1);
+        let latest_val = summary_only["order_history"]["latest"]["value"]
+            .as_f64()
+            .expect("summary_only order_history.latest.value");
+        let order_param_val = summary_only["order_parameters"]["psi6_global"]
+            .as_f64()
+            .expect("summary_only order_parameters.psi6_global");
+        assert!(latest_val.is_finite());
+        assert!(
+            (latest_val - order_param_val).abs() <= 1e-6,
+            "latest={latest_val} should match order_parameters.psi6_global={order_param_val}"
+        );
+
+        // 2. --out-json --include-curves: records full time series (initial + 20 steps = 21 samples).
+        let curves_path = dir.path("summary_curves.json");
+        let mut curves_args = cpu_run_args(cfg_path.clone(), 20, curves_path.clone());
+        curves_args.include_curves = true;
+        cmd_run(curves_args).expect("include-curves cmd_run should succeed");
+
+        let with_curves: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&curves_path).expect("read summary_curves.json"),
+        )
+        .expect("parse summary_curves.json");
+        assert_eq!(with_curves["order_history"]["samples_recorded"], 21);
+        let curve_rows = with_curves["curves"]["order_history"]
+            .as_array()
+            .expect("curves.order_history array");
+        assert_eq!(curve_rows.len(), 21);
+
+        // 3. --out-dir: records full time series in both summary.json and order_history.csv.
+        let bundle_dir = dir.path("bundle");
+        let mut dir_args = cpu_run_args(cfg_path, 20, dir.path("unused.json"));
+        dir_args.out_json = None;
+        dir_args.out_dir = Some(bundle_dir.clone());
+        cmd_run(dir_args).expect("out-dir cmd_run should succeed");
+
+        let bundle_summary: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("summary.json"))
+                .expect("read bundle summary.json"),
+        )
+        .expect("parse bundle summary.json");
+        assert_eq!(bundle_summary["order_history"]["samples_recorded"], 21);
+
+        let order_csv = std::fs::read_to_string(bundle_dir.join("order_history.csv"))
+            .expect("read bundle order_history.csv");
+        let data_rows = order_csv
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.starts_with("time,") && !line.is_empty())
+            .count();
+        assert_eq!(data_rows, 21);
+    }
+
+    #[test]
+    fn cmd_run_unifies_order_diagnostics_history_and_standalone_bundle_csvs() {
+        let dir = TempTestDir::new("cmd_run_unify_exports");
+        let mut cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        cfg.simulation.count = 64;
+        let cfg_path = dir.path("morse64.yml");
+        std::fs::write(
+            &cfg_path,
+            serialize_yaml_config(&cfg).expect("serialize config"),
+        )
+        .expect("write config");
+
+        let json_path = dir.path("summary.json");
+        let bundle_dir = dir.path("bundle");
+        let rdf_path = dir.path("standalone_rdf.csv");
+        let density_path = dir.path("standalone_density.csv");
+        let sq_path = dir.path("standalone_sq.csv");
+        let speeds_path = dir.path("standalone_speeds.csv");
+
+        cmd_run(RunArgs {
+            materials: Default::default(),
+            config: Some(cfg_path),
+            preset: None,
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(json_path.clone()),
+            out_speeds: Some(speeds_path.clone()),
+            out_rdf: Some(rdf_path.clone()),
+            out_msd: None,
+            out_clusters: None,
+            out_sq: Some(sq_path.clone()),
+            out_density: Some(density_path.clone()),
+            out_dir: Some(bundle_dir.clone()),
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            set: Vec::new(),
+            analysis: crate::cli::AnalysisWindowArgs {
+                thermo_every: Some(10),
+                equilibration_discard: EXPORT_DISCARD,
+                msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            },
+            out_materials: None,
+        })
+        .expect("cmd_run with bundle and standalone exports should succeed");
+
+        let summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary json"))
+                .expect("parse summary json");
+        let ord = summary["order_parameters"]
+            .as_object()
+            .expect("order_parameters object");
+        let expected_keys = [
+            "psi4_global",
+            "psi6_global",
+            "q4_global",
+            "q6_global",
+            "psi4_local_mean",
+            "psi6_local_mean",
+            "q4_local_mean",
+            "q6_local_mean",
+            "cutoff_used",
+            "qualified_fraction",
+            "mean_neighbors",
+        ];
+        assert_eq!(ord.len(), expected_keys.len());
+        for key in expected_keys {
+            assert!(
+                ord[key].as_f64().is_some_and(|v| v.is_finite()),
+                "expected finite numeric order_parameters.{key}"
+            );
+        }
+
+        let psi6 = summary["order_parameters"]["psi6_global"]
+            .as_f64()
+            .expect("psi6_global");
+        let latest_val = summary["order_history"]["latest"]["value"]
+            .as_f64()
+            .expect("order_history.latest.value");
+        assert!(
+            (psi6 - latest_val).abs() < 1e-6,
+            "order_parameters.psi6_global ({psi6}) != order_history.latest.value ({latest_val})"
+        );
+
+        let standalone_rdf = std::fs::read_to_string(&rdf_path).expect("read standalone rdf");
+        let bundle_rdf =
+            std::fs::read_to_string(bundle_dir.join("rdf.csv")).expect("read bundle rdf");
+        assert_eq!(standalone_rdf.lines().count(), 81);
+        assert_eq!(bundle_rdf.lines().count(), 81);
+        assert_eq!(standalone_rdf, bundle_rdf);
+
+        let standalone_density =
+            std::fs::read_to_string(&density_path).expect("read standalone density");
+        let bundle_density = std::fs::read_to_string(bundle_dir.join("density_profile.csv"))
+            .expect("read bundle density");
+        assert_eq!(standalone_density.lines().count(), 41);
+        assert_eq!(bundle_density.lines().count(), 41);
+        assert_eq!(standalone_density, bundle_density);
+
+        let standalone_sq = std::fs::read_to_string(&sq_path).expect("read standalone sq");
+        let bundle_sq = std::fs::read_to_string(bundle_dir.join("structure_factor.csv"))
+            .expect("read bundle sq");
+        assert_eq!(standalone_sq, bundle_sq);
+
+        let standalone_speeds =
+            std::fs::read_to_string(&speeds_path).expect("read standalone speeds");
+        let bundle_speeds = std::fs::read_to_string(bundle_dir.join("velocity_histogram.csv"))
+            .expect("read bundle speeds");
+        assert_eq!(standalone_speeds, bundle_speeds);
     }
 }

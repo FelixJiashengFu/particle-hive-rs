@@ -2,6 +2,7 @@ use egui::{Key, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui};
 use hive_core::{serialize_yaml_config, ValidationLevel};
 
 use crate::app_state::StudioState;
+use crate::ui::glass;
 use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose, rose_dim,
@@ -80,13 +81,44 @@ fn validation_status_summary(
 
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
 pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
-    let mut action = YamlAction::None;
-    let mut focus_editor = false;
     let lang = state.chrome.lang;
-
     section_header(ui, lang.tr(Msg::LiveYamlConfigurationEditor));
 
-    // Action toolbar
+    let (mut action, focus_editor) = yaml_toolbar(ui, state, lang);
+
+    if state.yaml_can_apply()
+        && ui.input(|i| i.modifiers.matches_logically(Modifiers::CTRL) && i.key_pressed(Key::Enter))
+    {
+        action = YamlAction::ApplyHotReload;
+    }
+
+    yaml_validation_banner(ui, state, lang);
+    ui.add_space(4.0);
+
+    ScrollArea::vertical()
+        .id_salt("yaml_editor_scroll")
+        .show(ui, |ui| {
+            let resp = ui.add(
+                TextEdit::multiline(&mut state.yaml.text)
+                    .font(egui::TextStyle::Monospace)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(26),
+            );
+            if focus_editor {
+                resp.request_focus();
+            }
+            if resp.changed() {
+                state.revalidate_yaml_buffer();
+            }
+        });
+
+    action
+}
+
+fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlAction, bool) {
+    let mut action = YamlAction::None;
+    let mut focus_editor = false;
     ui.horizontal_wrapped(|ui| {
         if ui.button(lang.tr(Msg::Open2)).clicked() {
             action = YamlAction::OpenFileDialog;
@@ -128,10 +160,9 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             action = YamlAction::RevertToActive;
         }
 
-        let can_apply = state.yaml_can_apply();
         if ui
             .add_enabled(
-                can_apply,
+                state.yaml_can_apply(),
                 egui::Button::new(RichText::new(lang.tr(Msg::ApplyCtrlPlusEnter)).color(accent())),
             )
             .clicked()
@@ -139,15 +170,10 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             action = YamlAction::ApplyHotReload;
         }
     });
+    (action, focus_editor)
+}
 
-    // Ctrl+Enter hot-reload shortcut when editor is open
-    if state.yaml_can_apply()
-        && ui.input(|i| i.modifiers.matches_logically(Modifiers::CTRL) && i.key_pressed(Key::Enter))
-    {
-        action = YamlAction::ApplyHotReload;
-    }
-
-    // Real-time Validation Banner
+fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
     let has_parse_err = state.yaml.parse_error.is_some();
     let err_count = state
         .yaml
@@ -222,52 +248,10 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             }
         }
 
-        // Stable AccessKit live region summarizing validation state without moving focus.
         let status_id = ui.make_persistent_id("yaml_validation_status");
-        let cache_id = status_id.with("last_summary");
-        let cached_label = ui.ctx().data_mut(|d| {
-            let entry = d.get_temp_mut_or_default::<String>(cache_id);
-            if *entry != status_summary {
-                *entry = status_summary;
-            }
-            entry.clone()
-        });
         let status_resp = ui.interact(ui.min_rect(), status_id, Sense::hover());
-        ui.ctx().accesskit_node_builder(status_resp.id, |node| {
-            if is_alert {
-                node.set_role(egui::accesskit::Role::Alert);
-                node.set_live(egui::accesskit::Live::Assertive);
-            } else {
-                node.set_role(egui::accesskit::Role::Status);
-                node.set_live(egui::accesskit::Live::Polite);
-            }
-            node.set_live_atomic();
-            node.set_label(cached_label);
-        });
+        glass::a11y_live_region(&status_resp, is_alert, &status_summary);
     });
-
-    ui.add_space(4.0);
-
-    // Monospace YAML Editor
-    ScrollArea::vertical()
-        .id_salt("yaml_editor_scroll")
-        .show(ui, |ui| {
-            let resp = ui.add(
-                TextEdit::multiline(&mut state.yaml.text)
-                    .font(egui::TextStyle::Monospace)
-                    .code_editor()
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(26),
-            );
-            if focus_editor {
-                resp.request_focus();
-            }
-            if resp.changed() {
-                state.revalidate_yaml_buffer();
-            }
-        });
-
-    action
 }
 
 #[cfg(test)]

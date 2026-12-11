@@ -1,0 +1,202 @@
+use crate::ui::i18n::Msg;
+use egui::{Color32, Ui};
+use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
+
+use crate::app_state::StudioState;
+use crate::ui::math::{formula, formula_styled};
+use crate::ui::theme::{accent, amber, compact_button, emerald, rose};
+
+use super::cache::{AnalyticsCache, PlotBufferCache, ThermoField};
+use super::{section_header_with_csv, AnalyticsAction};
+
+/// Series colours that stay apart whatever the accent (KE must not take the accent: on an
+/// amber-accented theme it would match PE).
+fn series_blue() -> Color32 {
+    if crate::ui::themes::pal().dark {
+        Color32::from_rgb(110, 200, 255)
+    } else {
+        Color32::from_rgb(0, 110, 220)
+    }
+}
+
+fn series_violet() -> Color32 {
+    if crate::ui::themes::pal().dark {
+        Color32::from_rgb(186, 140, 255)
+    } else {
+        Color32::from_rgb(124, 58, 220)
+    }
+}
+
+fn series_orange() -> Color32 {
+    if crate::ui::themes::pal().dark {
+        Color32::from_rgb(251, 146, 60)
+    } else {
+        Color32::from_rgb(214, 96, 10)
+    }
+}
+
+fn thermo_series_mask(state: &StudioState) -> u8 {
+    let a = &state.analytics;
+    (u8::from(a.show_ke))
+        | (u8::from(a.show_pe) << 1)
+        | (u8::from(a.show_tot) << 2)
+        | (u8::from(a.show_temp) << 3)
+        | (u8::from(a.show_msqv) << 4)
+        | (u8::from(a.show_pressure) << 5)
+}
+
+pub(super) fn thermo_section(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &mut AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.chrome.lang;
+    if section_header_with_csv(
+        ui,
+        lang.tr(Msg::N1ThermodynamicsTimeSeries),
+        None,
+        !cache.thermo_history.is_empty(),
+        lang,
+    ) {
+        *action = AnalyticsAction::SaveThermoCsv;
+    }
+    if let Some(step) = cache.kinetic_only_pressure_through_step {
+        ui.label(format!(
+            "{} {step}.",
+            state.chrome.lang.tr(Msg::ImportedXyzKineticPressureNote)
+        ));
+    }
+    thermo_toggles_row(ui, state, action);
+    if let Some(latest) = cache.thermo_history.latest() {
+        ui.horizontal_wrapped(|ui| {
+            for expression in [
+                format!("T = {:.3}", latest.temperature),
+                format!("⟨v^2⟩ = {:.3}", latest.msqv),
+                format!("P = {:.3}", latest.pressure),
+                format!(r"E_{{\mathrm{{tot}}}} = {:.1}", latest.total_energy),
+            ] {
+                formula_styled(ui, &expression, 14.0, accent());
+            }
+        });
+    }
+    ui.checkbox(
+        &mut state.analytics.robust_y,
+        lang.tr(Msg::IgnoreStartUpSpikesRobustYAxis),
+    )
+    .on_hover_text(lang.tr(Msg::OverlappingParticlesInARandomStartCanPut));
+    thermo_plot(ui, state, cache);
+}
+
+fn thermo_toggles_row(ui: &mut Ui, state: &mut StudioState, action: &mut AnalyticsAction) {
+    let lang = state.chrome.lang;
+    ui.horizontal_wrapped(|ui| {
+        for (enabled, caption, symbol) in [
+            (
+                &mut state.analytics.show_ke,
+                lang.tr(Msg::KineticEnergy),
+                "K",
+            ),
+            (
+                &mut state.analytics.show_pe,
+                lang.tr(Msg::ColorModePotentialEnergy),
+                "U",
+            ),
+            (
+                &mut state.analytics.show_tot,
+                lang.tr(Msg::TotalEnergy),
+                r"E_{\mathrm{tot}}",
+            ),
+            (
+                &mut state.analytics.show_temp,
+                lang.tr(Msg::Temperature),
+                "T",
+            ),
+            (
+                &mut state.analytics.show_msqv,
+                lang.tr(Msg::MeanSquaredSpeed),
+                "⟨v^2⟩",
+            ),
+            (
+                &mut state.analytics.show_pressure,
+                lang.tr(Msg::Pressure),
+                "P",
+            ),
+        ] {
+            ui.checkbox(enabled, caption).on_hover_ui(|ui| {
+                formula(ui, symbol);
+            });
+        }
+        if compact_button(ui, lang.tr(Msg::Clear)).clicked() {
+            *action = AnalyticsAction::ClearThermo;
+        }
+    });
+}
+
+fn thermo_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
+    let lang = state.chrome.lang;
+    let robust = state
+        .analytics
+        .robust_y
+        .then(|| cache.robust_range(thermo_series_mask(state)))
+        .flatten();
+    let pts = cache.thermo_history.points();
+    let a = &state.analytics;
+    let lines: [(bool, &str, Color32, ThermoField); 6] = [
+        (a.show_ke, lang.tr(Msg::KineticEnergy), series_blue(), |p| {
+            p.kinetic_energy
+        }),
+        (
+            a.show_pe,
+            lang.tr(Msg::ColorModePotentialEnergy),
+            amber(),
+            |p| p.potential_energy,
+        ),
+        (a.show_tot, lang.tr(Msg::TotalEnergy), emerald(), |p| {
+            p.total_energy
+        }),
+        (a.show_temp, lang.tr(Msg::Temperature), rose(), |p| {
+            p.temperature
+        }),
+        (
+            a.show_msqv,
+            lang.tr(Msg::MeanSquaredSpeed),
+            series_violet(),
+            |p| p.msqv,
+        ),
+        (
+            a.show_pressure,
+            lang.tr(Msg::Pressure),
+            series_orange(),
+            |p| p.pressure,
+        ),
+    ];
+    let thermo_key = PlotBufferCache::key(cache.thermo_gen);
+    for (idx, (enabled, _, _, extract)) in lines.iter().enumerate() {
+        if *enabled {
+            cache
+                .plot_buffers
+                .ensure(("thermo", idx), thermo_key, |buf| {
+                    buf.extend(
+                        pts.iter()
+                            .map(|p| PlotPoint::new(p.time, extract(p) as f64)),
+                    );
+                });
+        }
+    }
+    let buffers = &cache.plot_buffers;
+    Plot::new("thermo_plot")
+        .height(150.0)
+        .legend(Legend::default())
+        .show(ui, |plot_ui| {
+            if let Some((lo, hi)) = robust {
+                plot_ui.set_plot_bounds_y(lo..=hi);
+            }
+            for (idx, (enabled, label, color, _)) in lines.into_iter().enumerate() {
+                if enabled {
+                    let series = PlotPoints::Borrowed(buffers.get(("thermo", idx)));
+                    plot_ui.line(Line::new(label, series).color(color));
+                }
+            }
+        });
+}

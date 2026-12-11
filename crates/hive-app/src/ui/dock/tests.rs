@@ -1,0 +1,212 @@
+use egui::{Pos2, Rect, Vec2};
+use hive_core::builtin_presets;
+
+use crate::actions::{CameraAction, StudioAction};
+use crate::app_state::{InteractiveTool, StudioState};
+use crate::history::PlaybackMode;
+use crate::ui::i18n::UiLang;
+use crate::ui::panels::DockLayout;
+
+use super::{
+    show_camera_pill, show_status_bar, show_tool_rail, show_top_bar, Telemetry, TimelineInfo,
+};
+
+fn test_state(lang: UiLang) -> StudioState {
+    let preset = &builtin_presets()[0];
+    StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap()
+}
+
+fn test_screen() -> Rect {
+    Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))
+}
+
+fn test_layout(state: &StudioState, screen: Rect) -> DockLayout {
+    DockLayout::compute(screen, &state.chrome.panels, [1.0, 1.0], None)
+}
+
+fn run_frame(
+    ctx: &egui::Context,
+    screen: Rect,
+    events: Vec<egui::Event>,
+    mut f: impl FnMut(&egui::Context),
+) -> egui::FullOutput {
+    let input = egui::RawInput {
+        screen_rect: Some(screen),
+        events,
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| f(ui.ctx()));
+    out.textures_delta.clear();
+    out
+}
+
+fn click_events(pos: Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+fn button_center(out: &egui::FullOutput, label_contains: &str) -> Option<Pos2> {
+    let update = out.platform_output.accesskit_update.as_ref()?;
+    update.nodes.iter().find_map(|(_, node)| {
+        let label = node.label()?;
+        if label.contains(label_contains) {
+            let b = node.bounds()?;
+            Some(Pos2::new(
+                ((b.x0 + b.x1) * 0.5) as f32,
+                ((b.y0 + b.y1) * 0.5) as f32,
+            ))
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn top_bar_dispatches_play_and_palette_actions() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let mut state = test_state(UiLang::En);
+    state.sim.paused = true;
+    let layout = test_layout(&state, screen);
+
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_top_bar(c, &mut state, &layout);
+    });
+    let out = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_top_bar(c, &mut state, &layout);
+    });
+
+    let play_pos = button_center(&out, "Play").expect("Play button bounds");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(play_pos), |c| {
+        action = show_top_bar(c, &mut state, &layout);
+    });
+    assert!(matches!(action, StudioAction::TogglePlay));
+
+    let search_pos = button_center(&out, "Search").expect("Search button bounds");
+    let _ = run_frame(&ctx, screen, click_events(search_pos), |c| {
+        action = show_top_bar(c, &mut state, &layout);
+    });
+    assert!(matches!(action, StudioAction::OpenPalette));
+}
+
+#[test]
+fn tool_rail_dispatches_tool_change_and_shows_brush_popover() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let mut state = test_state(UiLang::En);
+    state.tool.active_tool = InteractiveTool::Spawn;
+    let layout = test_layout(&state, screen);
+
+    let mut rail_rect = Rect::NOTHING;
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let (_, r) = show_tool_rail(c, &mut state, &layout);
+        rail_rect = r;
+    });
+    let out = run_frame(&ctx, screen, vec![], |c| {
+        let (_, r) = show_tool_rail(c, &mut state, &layout);
+        rail_rect = r;
+    });
+    assert!(rail_rect.width() > 0.0 && rail_rect.height() > 0.0);
+
+    // Click a different tool (e.g. Attract) via its accessible button center.
+    let attract_pos = button_center(&out, "Attract").expect("Attract tool bounds");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(attract_pos), |c| {
+        let (a, _) = show_tool_rail(c, &mut state, &layout);
+        action = a;
+    });
+    assert!(matches!(
+        action,
+        StudioAction::SetTool(InteractiveTool::Attract)
+    ));
+}
+
+#[test]
+fn camera_pill_dispatches_view_and_ortho_actions() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let state = test_state(UiLang::En);
+    let layout = test_layout(&state, screen);
+
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_camera_pill(c, &state, &layout, true);
+    });
+    let out = run_frame(&ctx, screen, vec![], |c| {
+        let _ = show_camera_pill(c, &state, &layout, true);
+    });
+
+    let xy_pos = button_center(&out, "XY").expect("XY camera button bounds");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(xy_pos), |c| {
+        action = show_camera_pill(c, &state, &layout, true);
+    });
+    assert!(matches!(action, StudioAction::Camera(CameraAction::Xy)));
+
+    let ortho_pos = button_center(&out, "Ortho").expect("Ortho button bounds");
+    let _ = run_frame(&ctx, screen, click_events(ortho_pos), |c| {
+        action = show_camera_pill(c, &state, &layout, true);
+    });
+    assert!(matches!(
+        action,
+        StudioAction::Camera(CameraAction::ToggleOrthographic)
+    ));
+}
+
+#[test]
+fn status_bar_renders_replay_timeline_and_dispatches_resume_live() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let screen = test_screen();
+    let state = test_state(UiLang::En);
+    let layout = test_layout(&state, screen);
+    let telemetry = Telemetry {
+        step: 120,
+        time: 1.25,
+        count: 512,
+        temperature: Some(0.85),
+        energy_drift: Some(0.002),
+        timeline: TimelineInfo {
+            mode: PlaybackMode::Replay,
+            frame_index: 2,
+            frame_count: 10,
+            bytes_used: 2 * 1024 * 1024,
+            max_bytes: 64 * 1024 * 1024,
+        },
+    };
+
+    let mut bar_rect = Rect::NOTHING;
+    let _ = run_frame(&ctx, screen, vec![], |c| {
+        let (_, r) = show_status_bar(c, &state, &layout, telemetry);
+        bar_rect = r;
+    });
+    let out = run_frame(&ctx, screen, vec![], |c| {
+        let (_, r) = show_status_bar(c, &state, &layout, telemetry);
+        bar_rect = r;
+    });
+    assert!(bar_rect.width() > 0.0 && bar_rect.height() > 0.0);
+
+    let resume_pos = button_center(&out, "Resume Live").expect("Resume Live button bounds");
+    let mut action = StudioAction::None;
+    let _ = run_frame(&ctx, screen, click_events(resume_pos), |c| {
+        let (a, _) = show_status_bar(c, &state, &layout, telemetry);
+        action = a;
+    });
+    assert!(matches!(action, StudioAction::ReturnToLive));
+}
