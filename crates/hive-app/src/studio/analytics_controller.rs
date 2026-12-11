@@ -413,12 +413,17 @@ impl AnalyticsController {
             ColorModeChoice::Cluster => self.dispatch_targeted(
                 state,
                 sim,
-                TargetedFlags {
-                    clusters: true,
-                    ..Default::default()
-                },
+                Self::cluster_color_targets(self.cached_snapshot.as_ref().map_or(0, |s| s.len())),
             ),
             _ => {}
+        }
+    }
+
+    /// Color refreshes are automatic; explicit Calculate remains unrestricted.
+    pub fn cluster_color_targets(n_particles: usize) -> TargetedFlags {
+        TargetedFlags {
+            clusters: !heavy_analytics_paused(n_particles),
+            ..Default::default()
         }
     }
 
@@ -1120,6 +1125,13 @@ mod tests {
             ctrl.cache.materials_pending.is_none(),
             "a replaced buffer cannot leave a pending request stuck"
         );
+    }
+
+    #[test]
+    fn cluster_color_refresh_respects_automatic_particle_guard() {
+        use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+        assert!(AnalyticsController::cluster_color_targets(HEAVY_ANALYTICS_LIMIT).clusters);
+        assert!(!AnalyticsController::cluster_color_targets(HEAVY_ANALYTICS_LIMIT + 1).clusters);
     }
 
     #[test]

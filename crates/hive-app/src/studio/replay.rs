@@ -68,7 +68,7 @@ fn apply_historical_frame(
 
     let mut targets = AnalyticsController::step_refresh_targets(state, n_particles);
     if state.visuals.color_mode == ColorModeChoice::Cluster {
-        targets.clusters = true;
+        targets = targets.merge(AnalyticsController::cluster_color_targets(n_particles));
     }
     analytics.dispatch_targeted(state, sim, targets);
     true

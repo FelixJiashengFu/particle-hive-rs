@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use hive_core::ParticleSnapshot;
@@ -102,40 +103,47 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
     };
     let grid = SpatialGrid::build(snapshot, Some(&selected), cell_size);
 
-    let core_neighbors: Vec<Vec<u32>> = (0..m)
+    // Bound cached edges independently of density and the caller's particle guard.
+    // Dense neighborhoods use one temporary query during sequential expansion.
+    let per_point_limit = cached_neighbor_limit(m);
+    let core_neighbors: Vec<Option<Vec<u32>>> = (0..m)
         .into_par_iter()
         .map(|sel_idx| {
-            let snap_idx = selected[sel_idx];
-            let pos_i = snapshot.positions[snap_idx];
-            let mut neighbors = Vec::new();
-            grid.for_each_candidate_within(pos_i, options.radius, |j| {
-                let sel_j = snap_to_sel[j];
-                if sel_j == usize::MAX {
-                    return;
+            collect_neighbors(
+                snapshot,
+                &grid,
+                &snap_to_sel,
+                selected[sel_idx],
+                options.radius,
+                radius_sq,
+                per_point_limit,
+            )
+            .map(|neighbors| {
+                if neighbors.len() < min_pts {
+                    Vec::new()
+                } else {
+                    neighbors
                 }
-                if j == snap_idx {
-                    neighbors.push(sel_j as u32);
-                    return;
-                }
-                let d = snapshot.min_image_delta(snapshot.positions[j], pos_i);
-                let d2 = (d[0] as f64) * (d[0] as f64)
-                    + (d[1] as f64) * (d[1] as f64)
-                    + if snapshot.is_3d {
-                        (d[2] as f64) * (d[2] as f64)
-                    } else {
-                        0.0
-                    };
-                if d2 <= radius_sq && d2.is_finite() {
-                    neighbors.push(sel_j as u32);
-                }
-            });
-            if neighbors.len() < min_pts {
-                Vec::new()
-            } else {
-                neighbors
-            }
+            })
         })
         .collect();
+    let neighbors_for = |sel_idx: usize| -> Cow<'_, [u32]> {
+        match &core_neighbors[sel_idx] {
+            Some(neighbors) => Cow::Borrowed(neighbors),
+            None => Cow::Owned(
+                collect_neighbors(
+                    snapshot,
+                    &grid,
+                    &snap_to_sel,
+                    selected[sel_idx],
+                    options.radius,
+                    radius_sq,
+                    usize::MAX,
+                )
+                .unwrap_or_default(),
+            ),
+        }
+    };
 
     const UNVISITED: i32 = -2;
     const NOISE: i32 = -1;
@@ -148,7 +156,8 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         if labels[start] != UNVISITED {
             continue;
         }
-        if core_neighbors[start].is_empty() {
+        let neighbors = neighbors_for(start);
+        if neighbors.len() < min_pts {
             labels[start] = NOISE;
             continue;
         }
@@ -163,7 +172,7 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
             .unwrap_or(selected[start] as u32);
 
         queue.clear();
-        for &nb_u32 in &core_neighbors[start] {
+        for &nb_u32 in neighbors.iter() {
             let nb = nb_u32 as usize;
             if nb != start && !queued[nb] && (labels[nb] == UNVISITED || labels[nb] == NOISE) {
                 queued[nb] = true;
@@ -195,7 +204,11 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
                 .unwrap_or(selected[q] as u32);
             min_oid = min_oid.min(oid);
 
-            for &nb_u32 in &core_neighbors[q] {
+            let neighbors = neighbors_for(q);
+            if neighbors.len() < min_pts {
+                continue;
+            }
+            for &nb_u32 in neighbors.iter() {
                 let nb = nb_u32 as usize;
                 if !queued[nb] && (labels[nb] == UNVISITED || labels[nb] == NOISE) {
                     queued[nb] = true;
@@ -260,5 +273,62 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         size_histogram,
         mean_size,
         largest_cluster,
+    }
+}
+
+fn cached_neighbor_limit(selected_count: usize) -> usize {
+    const MAX_CACHED_EDGES: usize = 4 * 1024 * 1024;
+    (MAX_CACHED_EDGES / selected_count.max(1)).min(256)
+}
+
+fn collect_neighbors(
+    snapshot: &ParticleSnapshot,
+    grid: &SpatialGrid,
+    snap_to_sel: &[usize],
+    center: usize,
+    radius: f32,
+    radius_sq: f64,
+    limit: usize,
+) -> Option<Vec<u32>> {
+    let mut neighbors = Vec::new();
+    let mut overflow = false;
+    let pos_i = snapshot.positions[center];
+    grid.for_each_candidate_within(pos_i, radius, |j| {
+        if overflow {
+            return;
+        }
+        let sel_j = snap_to_sel[j];
+        if sel_j == usize::MAX {
+            return;
+        }
+        let d = snapshot.min_image_delta(snapshot.positions[j], pos_i);
+        let d2 = (d[0] as f64).powi(2)
+            + (d[1] as f64).powi(2)
+            + if snapshot.is_3d {
+                (d[2] as f64).powi(2)
+            } else {
+                0.0
+            };
+        if j == center || (d2 <= radius_sq && d2.is_finite()) {
+            if neighbors.len() == limit {
+                overflow = true;
+            } else {
+                neighbors.push(sel_j as u32);
+            }
+        }
+    });
+    (!overflow).then_some(neighbors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallel_cache_has_density_independent_edge_budget() {
+        for n in [1usize, 256, 20_000, 1_000_000, usize::MAX] {
+            assert!(cached_neighbor_limit(n) <= 256);
+            assert!(n.saturating_mul(cached_neighbor_limit(n)) <= 4 * 1024 * 1024);
+        }
     }
 }

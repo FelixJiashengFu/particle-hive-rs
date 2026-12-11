@@ -3210,6 +3210,31 @@ fn reference_dbscan_clusters(
 }
 
 #[test]
+fn test_dbscan_dense_streaming_fallback_matches_reference() {
+    // More than 256 neighbors per core forces the bounded cache's streaming path.
+    let mut snap = make_snapshot_from_positions(
+        (0..384)
+            .map(|i| [(i % 24) as f32 * 0.01, (i / 24) as f32 * 0.01, 0.0])
+            .collect(),
+        false,
+        BoundaryMode::Periodic,
+        [10.0, 10.0, 0.0],
+    );
+    snap.orig_ids.reverse();
+    for min_points in [1, 384, 385] {
+        let opts = ClusterOptions {
+            species_filter: None,
+            radius: 1.0,
+            min_points,
+        };
+        assert_eq!(
+            dbscan_clusters(&snap, &opts),
+            reference_dbscan_clusters(&snap, &opts)
+        );
+    }
+}
+
+#[test]
 fn test_dbscan_parallel_equivalence_reference() {
     let mut rng = TestRng::new(0xDB5C_A110);
 
