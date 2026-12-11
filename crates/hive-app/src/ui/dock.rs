@@ -13,8 +13,8 @@ use crate::ui::i18n::{preset_text, tool_label, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockLayout, DockSide, LayoutPreset, PanelId, RailSide};
 use crate::ui::theme::{
-    self, accent, accent_dim, amber, emerald, rose, strong, text_muted, text_primary,
-    text_secondary,
+    self, accent, accent_dim, amber, emerald, labeled_combo_box, rose, strong, text_muted,
+    text_primary, text_secondary,
 };
 
 pub const MARGIN: f32 = 12.0;
@@ -511,7 +511,7 @@ pub fn show_top_bar(
                 .map(|p| preset_text(lang, p.id, p.name, p.summary).0)
                 .unwrap_or_else(|| lang.tr("自定义 YAML", "Custom YAML"));
             ui.add_space(4.0);
-            ComboBox::from_id_salt("dock_preset_combo")
+            let preset_combo_resp = ComboBox::from_id_salt("dock_preset_combo")
                 .selected_text(RichText::new(current).strong().size(13.0))
                 .width(250.0)
                 .height(420.0)
@@ -527,7 +527,12 @@ pub fn show_top_bar(
                             action = StudioAction::SelectPreset(p);
                         }
                     }
-                });
+                })
+                .response;
+            glass::a11y_name(
+                &preset_combo_resp,
+                format!("{}: {current}", lang.tr("预设", "Preset")),
+            );
             glass::hairline_v(ui, 30.0);
             if text_button(
                 ui,
@@ -771,11 +776,6 @@ pub fn show_tool_rail(
                 });
                 if state.tool.active_tool == InteractiveTool::Spawn {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(lang.tr("物种", "Species"))
-                                .size(12.0)
-                                .color(text_secondary()),
-                        );
                         let name = state
                             .sim
                             .effective_config
@@ -783,10 +783,15 @@ pub fn show_tool_rail(
                             .get(state.tool.spawn_species_idx)
                             .map(|s| s.name.clone())
                             .unwrap_or_else(|| "default".into());
-                        ComboBox::from_id_salt("spawn_species_combo")
-                            .selected_text(name)
-                            .width(110.0)
-                            .show_ui(ui, |ui| {
+                        labeled_combo_box(
+                            ui,
+                            RichText::new(lang.tr("物种", "Species"))
+                                .size(12.0)
+                                .color(text_secondary()),
+                            "spawn_species_combo",
+                            name,
+                            Some(110.0),
+                            |ui| {
                                 for (idx, sp) in
                                     state.sim.effective_config.particles.iter().enumerate()
                                 {
@@ -796,7 +801,8 @@ pub fn show_tool_rail(
                                         &sp.name,
                                     );
                                 }
-                            });
+                            },
+                        );
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -1130,13 +1136,13 @@ pub struct TimelineInfo {
 }
 
 /// Reserve the same leading column for both lines of the status capsule.
-fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) {
+fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) -> egui::Response {
     let spacing = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 6.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 3.5, dot);
     ui.spacing_mut().item_spacing.x = spacing;
-    ui.label(label);
+    ui.label(label)
 }
 
 /// The status capsule at the bottom of the viewport, with the history timeline above it.
@@ -1166,74 +1172,89 @@ pub fn show_status_bar(
                 if tl.frame_count > 0 {
                     timeline_row(ui, state, &tl, wide, &mut action);
                 }
-                ui.horizontal(|ui| {
-                    ui.set_height(22.0);
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (dot, label) = if state.chrome.gpu_fault {
-                        (
-                            rose(),
-                            lang.tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
-                                .to_string(),
-                        )
-                    } else if let Some(rec) = &state.chrome.recording {
-                        (rose(), format!("REC {}", rec.frames_written))
-                    } else if state.sim.paused {
-                        (amber(), lang.tr("已暂停", "Paused").to_string())
-                    } else if tl.mode == PlaybackMode::Replay {
-                        (accent(), lang.tr("回放中", "Replaying").to_string())
-                    } else {
-                        (emerald(), lang.tr("运行中", "Running").to_string())
-                    };
-                    status_indicator(
-                        ui,
-                        dot,
-                        RichText::new(label)
-                            .size(12.0)
-                            .strong()
-                            .color(text_primary()),
-                    );
-                    let mono = |s: String| {
-                        RichText::new(s)
-                            .size(12.0)
-                            .monospace()
-                            .color(text_secondary())
-                    };
-                    ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
-                    if wide && tl.mode == PlaybackMode::Live {
-                        ui.label(mono(format!(
-                            "{:.0} {}",
-                            state.timing.sims_per_sec,
-                            lang.tr("步/秒", "steps/s")
-                        )));
-                    }
-                    crate::ui::math::formula_styled(
-                        ui,
-                        &format!("N={}", t.count),
-                        12.0,
-                        text_secondary(),
-                    );
-                    ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
-                    crate::ui::math::formula_styled(
-                        ui,
-                        &format!("t={:.3}", t.time),
-                        12.0,
-                        text_secondary(),
-                    );
-                    if let Some(temp) = t.temperature {
+                let status_row_id = ui.make_persistent_id("status_bar_row");
+                ui.scope_builder(egui::UiBuilder::new().scope_id(status_row_id), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(22.0);
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (dot, label, live_summary, is_alert) = if state.chrome.gpu_fault {
+                            let text = lang
+                                .tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
+                                .to_string();
+                            (rose(), text.clone(), text, true)
+                        } else if let Some(rec) = &state.chrome.recording {
+                            (
+                                rose(),
+                                format!("REC {}", rec.frames_written),
+                                lang.tr("正在录制", "Recording").to_string(),
+                                false,
+                            )
+                        } else if state.sim.paused {
+                            let text = lang.tr("已暂停", "Paused");
+                            let summary = if tl.mode == PlaybackMode::Replay {
+                                lang.tr("回放已暂停", "Replay paused")
+                            } else {
+                                text
+                            };
+                            (amber(), text.to_string(), summary.to_string(), false)
+                        } else if tl.mode == PlaybackMode::Replay {
+                            let text = lang.tr("回放中", "Replaying").to_string();
+                            (accent(), text.clone(), text, false)
+                        } else {
+                            let text = lang.tr("运行中", "Running").to_string();
+                            (emerald(), text.clone(), text, false)
+                        };
+                        let indicator_resp = status_indicator(
+                            ui,
+                            dot,
+                            RichText::new(label)
+                                .size(12.0)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        glass::a11y_live_region(&indicator_resp, is_alert, &live_summary);
+                        let mono = |s: String| {
+                            RichText::new(s)
+                                .size(12.0)
+                                .monospace()
+                                .color(text_secondary())
+                        };
+                        ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
+                        if wide && tl.mode == PlaybackMode::Live {
+                            ui.label(mono(format!(
+                                "{:.0} {}",
+                                state.timing.sims_per_sec,
+                                lang.tr("步/秒", "steps/s")
+                            )));
+                        }
                         crate::ui::math::formula_styled(
                             ui,
-                            &format!("T={temp:.3}"),
+                            &format!("N={}", t.count),
                             12.0,
                             text_secondary(),
                         );
-                    }
-                    if let Some(drift) = t.energy_drift {
-                        let col = if drift.abs() < 0.01 {
-                            emerald()
-                        } else {
-                            amber()
-                        };
+                        ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
                         crate::ui::math::formula_styled(
+                            ui,
+                            &format!("t={:.3}", t.time),
+                            12.0,
+                            text_secondary(),
+                        );
+                        if let Some(temp) = t.temperature {
+                            crate::ui::math::formula_styled(
+                                ui,
+                                &format!("T={temp:.3}"),
+                                12.0,
+                                text_secondary(),
+                            );
+                        }
+                        if let Some(drift) = t.energy_drift {
+                            let col = if drift.abs() < 0.01 {
+                                emerald()
+                            } else {
+                                amber()
+                            };
+                            crate::ui::math::formula_styled(
                             ui,
                             &format!(r"\frac{{\Delta E}}{{E_0}}={:+.3}\%", drift * 100.0),
                             12.0,
@@ -1243,33 +1264,34 @@ pub fn show_status_bar(
                             "微正则 (NVE) 运行自上次重置以来的总能量相对漂移",
                             "Relative drift of the total energy since the last reset (NVE runs)",
                         ));
-                    }
-                    if wide && tl.bytes_used > 0 {
-                        let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
-                        let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
+                        }
+                        if wide && tl.bytes_used > 0 {
+                            let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
+                            let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
+                            ui.label(
+                                RichText::new(format!("{mb:.1}/{cap_mb:.0} MB"))
+                                    .size(11.0)
+                                    .monospace()
+                                    .color(text_muted()),
+                            )
+                            .on_hover_text(lang.tr(
+                                "快照环形缓冲区已用内存 / 上限",
+                                "Snapshot ring buffer memory used / cap",
+                            ));
+                        }
+                        let dim = if state.sim.effective_config.simulation.three_dimensions {
+                            "3D"
+                        } else {
+                            "2D"
+                        };
                         ui.label(
-                            RichText::new(format!("{mb:.1}/{cap_mb:.0} MB"))
-                                .size(11.0)
+                            RichText::new(dim)
+                                .size(11.5)
+                                .strong()
                                 .monospace()
-                                .color(text_muted()),
-                        )
-                        .on_hover_text(lang.tr(
-                            "快照环形缓冲区已用内存 / 上限",
-                            "Snapshot ring buffer memory used / cap",
-                        ));
-                    }
-                    let dim = if state.sim.effective_config.simulation.three_dimensions {
-                        "3D"
-                    } else {
-                        "2D"
-                    };
-                    ui.label(
-                        RichText::new(dim)
-                            .size(11.5)
-                            .strong()
-                            .monospace()
-                            .color(accent()),
-                    );
+                                .color(accent()),
+                        );
+                    });
                 });
             });
         },
@@ -1356,6 +1378,7 @@ fn timeline_row(
                 "拖动时间轴查看历史帧",
                 "Scrub timeline across buffered frames",
             ));
+        glass::a11y_name(&slider_resp, lang.tr("时间轴进度", "Timeline frame"));
         if slider_resp.changed() {
             *action = StudioAction::SeekFrame(frame_1based.saturating_sub(1));
         }
@@ -1392,6 +1415,9 @@ fn timeline_row(
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    use crate::app_state::RecordingState;
 
     use super::*;
 
@@ -1701,5 +1727,216 @@ mod tests {
             };
             assert_buttons_present_unique_and_sized(&update, &expected, 34.0, 26.0, &forbidden);
         }
+    }
+
+    fn test_layout() -> StudioLayout {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        DockLayout::compute(
+            screen,
+            &crate::ui::panels::PanelPrefs::default(),
+            [0.0, 0.0],
+            None,
+        )
+    }
+
+    #[test]
+    fn dock_controls_and_timeline_scrubber_emit_accesskit_names() {
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            1,
+            UiLang::En,
+        )
+        .expect("preset");
+        state.tool.active_tool = InteractiveTool::Spawn;
+        let layout = test_layout();
+        let telemetry = Telemetry {
+            timeline: TimelineInfo {
+                mode: PlaybackMode::Replay,
+                frame_index: 2,
+                frame_count: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut run = || {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_top_bar(ui.ctx(), &mut state, &layout);
+                let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
+                let _ = show_status_bar(ui.ctx(), &state, &layout, telemetry);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        // Frame 1 sizes floating Areas; frame 2 emits visible AccessKit nodes.
+        let _ = run();
+        let out = run();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        // 1. dock_preset_combo has non-empty accessible name via glass::a11y_name
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::Role::ComboBox
+                    && n.label().is_some_and(|l| l.starts_with("Preset:"))
+            }),
+            "dock_preset_combo should expose a non-empty Preset AccessKit name"
+        );
+
+        // 2. spawn_species_combo links to its visible "Species" label via labelled_by
+        let has_spawn_species = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .any(|(_, n)| {
+                n.labelled_by().iter().any(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        == Some("Species")
+                })
+            });
+        assert!(
+            has_spawn_species,
+            "spawn_species_combo should be labelled_by Species"
+        );
+
+        // 3. timeline_row scrubber Slider preserves Role::Slider, numeric value (1-based frame 3),
+        //    and exposes localized accessible name
+        let (_, scrubber) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Slider && n.label() == Some("Timeline frame"))
+            .expect("timeline scrubber Slider node");
+        assert_eq!(scrubber.numeric_value(), Some(3.0));
+    }
+
+    #[test]
+    fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let layout = test_layout();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let run_status = |state: &StudioState, mode: PlaybackMode| {
+            let telemetry = Telemetry {
+                timeline: TimelineInfo {
+                    mode,
+                    frame_count: if mode == PlaybackMode::Replay { 5 } else { 0 },
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_status_bar(ui.ctx(), state, &layout, telemetry);
+            });
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accesskit update")
+        };
+
+        // Warm up floating Area on frame 1, inspect on frame 2 (Running).
+        let _ = run_status(&state, PlaybackMode::Live);
+        let running = run_status(&state, PlaybackMode::Live);
+        let (status_id, run_node) = running
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Running status live region");
+        assert_eq!(run_node.live(), Some(egui::accesskit::Live::Polite));
+        assert!(run_node.is_live_atomic());
+        assert_eq!(run_node.label(), Some("Running"));
+
+        // Paused -> Role::Status, Live::Polite
+        state.sim.paused = true;
+        let paused = run_status(&state, PlaybackMode::Live);
+        let (paused_id, paused_node) = paused
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Paused status live region");
+        assert_eq!(paused_id, status_id);
+        assert_eq!(paused_node.live(), Some(egui::accesskit::Live::Polite));
+        assert_eq!(paused_node.label(), Some("Paused"));
+
+        // Seeking or opening a trajectory switches from paused live to paused replay.
+        let replay_paused = run_status(&state, PlaybackMode::Replay);
+        let (replay_paused_id, replay_paused_node) = replay_paused
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Replay paused status live region");
+        assert_eq!(replay_paused_id, status_id);
+        assert_eq!(replay_paused_node.label(), Some("Replay paused"));
+
+        // Replaying -> Role::Status, Live::Polite
+        state.sim.paused = false;
+        let replaying = run_status(&state, PlaybackMode::Replay);
+        let (replay_id, replay_node) = replaying
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Replaying status live region");
+        assert_eq!(replay_id, status_id);
+        assert_eq!(replay_node.label(), Some("Replaying"));
+
+        // Recording frame 1 -> announces "Recording" once; frame 2 keeps identical label
+        state.chrome.recording = Some(RecordingState {
+            dir: PathBuf::from("/tmp"),
+            every: 1,
+            frames_written: 1,
+            frame_counter: 1,
+            max_frames: 0,
+        });
+        let rec1 = run_status(&state, PlaybackMode::Live);
+        let (rec1_id, rec1_node) = rec1
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Recording status live region");
+        assert_eq!(rec1_id, status_id);
+        assert_eq!(rec1_node.live(), Some(egui::accesskit::Live::Polite));
+        assert_eq!(rec1_node.label(), Some("Recording"));
+
+        state.chrome.recording.as_mut().unwrap().frames_written = 2;
+        let rec2 = run_status(&state, PlaybackMode::Live);
+        let (rec2_id, rec2_node) = rec2
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Recording frame 2 status live region");
+        assert_eq!(rec2_id, status_id);
+        assert_eq!(
+            rec2_node.label(),
+            Some("Recording"),
+            "recording frame ticks must not change the live region summary"
+        );
+
+        // GPU fault -> Role::Alert, Live::Assertive on the same stable node ID
+        state.chrome.recording = None;
+        state.chrome.gpu_fault = true;
+        let fault = run_status(&state, PlaybackMode::Live);
+        let (fault_id, fault_node) = fault
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Alert)
+            .expect("GPU fault alert live region");
+        assert_eq!(fault_id, status_id);
+        assert_eq!(fault_node.live(), Some(egui::accesskit::Live::Assertive));
+        assert!(fault_node.is_live_atomic());
+        assert_eq!(fault_node.label(), Some("GPU fault · Reset to recover"));
     }
 }

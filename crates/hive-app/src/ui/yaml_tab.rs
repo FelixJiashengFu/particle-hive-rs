@@ -2,6 +2,7 @@ use egui::{Key, Modifiers, RichText, ScrollArea, Sense, TextEdit, Ui};
 use hive_core::{serialize_yaml_config, ValidationLevel};
 
 use crate::app_state::StudioState;
+use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
     accent, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose, rose_dim,
@@ -244,26 +245,8 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
 
         // Stable AccessKit live region summarizing validation state without moving focus.
         let status_id = ui.make_persistent_id("yaml_validation_status");
-        let cache_id = status_id.with("last_summary");
-        let cached_label = ui.ctx().data_mut(|d| {
-            let entry = d.get_temp_mut_or_default::<String>(cache_id);
-            if *entry != status_summary {
-                *entry = status_summary;
-            }
-            entry.clone()
-        });
         let status_resp = ui.interact(ui.min_rect(), status_id, Sense::hover());
-        ui.ctx().accesskit_node_builder(status_resp.id, |node| {
-            if is_alert {
-                node.set_role(egui::accesskit::Role::Alert);
-                node.set_live(egui::accesskit::Live::Assertive);
-            } else {
-                node.set_role(egui::accesskit::Role::Status);
-                node.set_live(egui::accesskit::Live::Polite);
-            }
-            node.set_live_atomic();
-            node.set_label(cached_label);
-        });
+        glass::a11y_live_region(&status_resp, is_alert, &status_summary);
     });
 
     ui.add_space(4.0);

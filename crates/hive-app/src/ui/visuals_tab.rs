@@ -8,8 +8,8 @@ use crate::cli::{ColorModeChoice, ColormapChoice};
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
-    accent, accent_dim, colormap_legend_bar, compact_button, format_legend_value, section_header,
-    text_muted, text_primary, text_secondary, wash,
+    accent, accent_dim, colormap_legend_bar, compact_button, format_legend_value, labeled_row,
+    section_header, text_muted, text_primary, text_secondary, wash,
 };
 
 /// What the colour legend can say about the current colour mode.
@@ -25,23 +25,6 @@ pub enum LegendRange {
     Locked(f32, f32),
     /// No data yet.
     Unknown,
-}
-
-pub(crate) fn row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(
-            Vec2::new(108.0, 20.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.set_min_width(108.0);
-                ui.add(
-                    egui::Label::new(RichText::new(label).size(12.5).color(text_secondary()))
-                        .truncate(),
-                );
-            },
-        );
-        add(ui);
-    });
 }
 
 pub(crate) fn srgb_edit(ui: &mut Ui, rgb: &mut [f32; 3]) -> bool {
@@ -63,7 +46,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
         .auto_shrink([false, false])
         .show(ui, |ui| {
             section_header(ui, lang.tr("着色与科学色图", "Coloring & colormap"));
-            row(ui, lang.tr("着色模式", "Color mode"), |ui| {
+            labeled_row(ui, lang.tr("着色模式", "Color mode"), |ui, label_id| {
                 ComboBox::from_id_salt("vis_color_mode")
                     .selected_text(color_mode_label(lang, state.visuals.color_mode))
                     .width(160.0)
@@ -75,7 +58,9 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                                 color_mode_label(lang, mode),
                             );
                         }
-                    });
+                    })
+                    .response
+                    .labelled_by(label_id);
             });
 
             match legend {
@@ -112,7 +97,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     });
                 }
                 LegendRange::Auto(_, _) | LegendRange::Locked(_, _) | LegendRange::Unknown => {
-                    row(ui, lang.tr("色图", "Colormap"), |ui| {
+                    labeled_row(ui, lang.tr("色图", "Colormap"), |ui, label_id| {
                         ComboBox::from_id_salt("vis_colormap")
                             .selected_text(colormap_label(lang, state.visuals.colormap))
                             .width(160.0)
@@ -124,7 +109,9 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                                         colormap_label(lang, map),
                                     );
                                 }
-                            });
+                            })
+                            .response
+                            .labelled_by(label_id);
                     });
                     let range = match legend {
                         LegendRange::Auto(lo, hi) | LegendRange::Locked(lo, hi) => Some((lo, hi)),
@@ -203,14 +190,17 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
             }
 
             section_header(ui, lang.tr("球体、光照与雾化", "Spheres, lighting & fog"));
-            row(ui, lang.tr("球体缩放", "Sphere scale"), |ui| {
-                ui.add(Slider::new(&mut state.visuals.sphere_scale, 0.2..=3.0));
+            labeled_row(ui, lang.tr("球体缩放", "Sphere scale"), |ui, label_id| {
+                ui.add(Slider::new(&mut state.visuals.sphere_scale, 0.2..=3.0))
+                    .labelled_by(label_id);
             });
-            row(ui, lang.tr("环境光", "Ambient light"), |ui| {
-                ui.add(Slider::new(&mut state.visuals.ambient, 0.0..=1.0));
+            labeled_row(ui, lang.tr("环境光", "Ambient light"), |ui, label_id| {
+                ui.add(Slider::new(&mut state.visuals.ambient, 0.0..=1.0))
+                    .labelled_by(label_id);
             });
-            row(ui, lang.tr("距离雾化", "Distance fog"), |ui| {
-                ui.add(Slider::new(&mut state.visuals.fog_strength, 0.0..=1.0));
+            labeled_row(ui, lang.tr("距离雾化", "Distance fog"), |ui, label_id| {
+                ui.add(Slider::new(&mut state.visuals.fog_strength, 0.0..=1.0))
+                    .labelled_by(label_id);
             });
 
             section_header(
@@ -222,11 +212,12 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                 lang.tr("动态成键", "Dynamic bonds"),
             );
             if state.visuals.show_bonds {
-                row(ui, lang.tr("键半径", "Bond radius"), |ui| {
+                labeled_row(ui, lang.tr("键半径", "Bond radius"), |ui, label_id| {
                     ui.add(Slider::new(
                         &mut state.visuals.bond_radius_scale,
                         0.25..=2.5,
-                    ));
+                    ))
+                    .labelled_by(label_id);
                 });
                 let rules = state.sim.effective_config.resolve_bond_rules();
                 if rules.is_empty() {
@@ -263,8 +254,9 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                 lang.tr("运动轨迹", "Motion trails"),
             );
             if state.visuals.show_trails {
-                row(ui, lang.tr("轨迹长度", "Trail length"), |ui| {
-                    ui.add(Slider::new(&mut state.visuals.trail_length, 4..=64));
+                labeled_row(ui, lang.tr("轨迹长度", "Trail length"), |ui, label_id| {
+                    ui.add(Slider::new(&mut state.visuals.trail_length, 4..=64))
+                        .labelled_by(label_id);
                 });
             }
 
@@ -290,11 +282,12 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                 lang.tr("自动旋转（转台）  A", "Auto-rotate (turntable)  A"),
             );
             if state.chrome.auto_rotate {
-                row(ui, lang.tr("转速 °/s", "Speed °/s"), |ui| {
+                labeled_row(ui, lang.tr("转速 °/s", "Speed °/s"), |ui, label_id| {
                     ui.add(Slider::new(
                         &mut state.chrome.auto_rotate_speed,
                         -60.0..=60.0,
-                    ));
+                    ))
+                    .labelled_by(label_id);
                 });
             }
 
@@ -308,11 +301,12 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     "Auto-calibrate passes/frame to target FPS",
                 ),
             );
-            row(ui, lang.tr("目标帧率", "Target FPS"), |ui| {
+            labeled_row(ui, lang.tr("目标帧率", "Target FPS"), |ui, label_id| {
                 ui.add_enabled(
                     state.timing.fps_calibration,
                     Slider::new(&mut state.timing.target_fps, 24.0..=144.0).step_by(1.0),
-                );
+                )
+                .labelled_by(label_id);
             });
             let perf_txt = match lang {
                 UiLang::Zh => format!(
@@ -397,16 +391,34 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
             let hi = &mut state.visuals.slab_max[axis];
             *lo = lo.clamp(0.0, max_ext);
             *hi = hi.clamp(0.0, max_ext);
-            row(ui, &format!("{name} {}", lang.tr("下界", "min")), |ui| {
-                if ui.add(Slider::new(lo, 0.0..=max_ext)).changed() && *lo > *hi {
-                    *hi = *lo;
-                }
-            });
-            row(ui, &format!("{name} {}", lang.tr("上界", "max")), |ui| {
-                if ui.add(Slider::new(hi, 0.0..=max_ext)).changed() && *hi < *lo {
-                    *lo = *hi;
-                }
-            });
+            labeled_row(
+                ui,
+                &format!("{name} {}", lang.tr("下界", "min")),
+                |ui, label_id| {
+                    if ui
+                        .add(Slider::new(lo, 0.0..=max_ext))
+                        .labelled_by(label_id)
+                        .changed()
+                        && *lo > *hi
+                    {
+                        *hi = *lo;
+                    }
+                },
+            );
+            labeled_row(
+                ui,
+                &format!("{name} {}", lang.tr("上界", "max")),
+                |ui, label_id| {
+                    if ui
+                        .add(Slider::new(hi, 0.0..=max_ext))
+                        .labelled_by(label_id)
+                        .changed()
+                        && *hi < *lo
+                    {
+                        *lo = *hi;
+                    }
+                },
+            );
         }
     }
 }
@@ -501,5 +513,71 @@ fn species_legend(ui: &mut Ui, state: &mut StudioState) {
         state.visuals.isolate_species(idx, num_species);
     } else if let Some(idx) = clicked_toggle {
         state.visuals.toggle_species(idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hive_core::builtin_presets;
+
+    #[test]
+    fn visuals_combo_boxes_and_sliders_link_accesskit_labels() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            show_visuals_tab(ui, &mut state, LegendRange::Auto(0.0, 1.0));
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let label_for = |node: &egui::accesskit::Node| -> Option<String> {
+            node.labelled_by().iter().find_map(|id| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(nid, _)| nid == id)
+                    .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                    .map(ToOwned::to_owned)
+            })
+        };
+
+        let combo_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .filter_map(|(_, n)| label_for(n))
+            .collect();
+        for expected in ["Color mode", "Colormap"] {
+            assert!(
+                combo_labels.iter().any(|l| l == expected),
+                "missing ComboBox label `{expected}` in {combo_labels:?}"
+            );
+        }
+
+        let slider_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::Slider)
+            .filter_map(|(_, n)| label_for(n))
+            .collect();
+        for expected in [
+            "Sphere scale",
+            "Ambient light",
+            "Distance fog",
+            "Target FPS",
+        ] {
+            assert!(
+                slider_labels.iter().any(|l| l == expected),
+                "missing Slider label `{expected}` in {slider_labels:?}"
+            );
+        }
     }
 }

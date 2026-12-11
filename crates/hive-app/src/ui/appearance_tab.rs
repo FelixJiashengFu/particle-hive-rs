@@ -12,14 +12,14 @@ use crate::app_state::{SingleKeyShortcutMode, StudioState};
 use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
-    accent, compact_button, section_header, strong, text_muted, text_secondary, wash,
+    accent, compact_button, labeled_row, section_header, strong, text_muted, text_secondary, wash,
 };
 use crate::ui::themes::{
     color32, find_theme, Accent, AppearanceState, CustomBackdrop, ThemeGroup, ThemePreset, UiTone,
     CUSTOM_THEME_ID, THEMES,
 };
 use crate::ui::toasts::{ToastPrefs, MAX_TIMEOUT_SCALE, MIN_TIMEOUT_SCALE};
-use crate::ui::visuals_tab::{row, srgb_edit};
+use crate::ui::visuals_tab::srgb_edit;
 
 /// The name of a pattern in the custom backdrop editor.
 pub fn pattern_label(p: BackdropPattern, lang: UiLang) -> &'static str {
@@ -131,7 +131,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
             section_header(ui, lang.tr("强调色与面板", "Accent & panels"));
             accent_row(ui, lang, &mut state.appearance);
             ui.add_space(4.0);
-            row(ui, lang.tr("面板明暗", "Panels"), |ui| {
+            labeled_row(ui, lang.tr("面板明暗", "Panels"), |ui, _label_id| {
                 for (tone, label) in [
                     (UiTone::Auto, lang.tr("跟随背景", "Match")),
                     (UiTone::Dark, lang.tr("深色", "Dark")),
@@ -140,18 +140,20 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                     ui.selectable_value(&mut state.appearance.tone, tone, label);
                 }
             });
-            row(ui, lang.tr("纹理强度", "Texture"), |ui| {
+            labeled_row(ui, lang.tr("纹理强度", "Texture"), |ui, label_id| {
                 ui.add(Slider::new(
                     &mut state.appearance.pattern_strength,
                     0.0..=2.0,
                 ))
+                .labelled_by(label_id)
                 .on_hover_text(lang.tr(
                     "纹理与氛围图案的浓淡（×）",
                     "How strongly textures and atmospheres show (×)",
                 ));
             });
-            row(ui, lang.tr("柔光强度", "Glow"), |ui| {
-                ui.add(Slider::new(&mut state.appearance.glow_strength, 0.0..=2.0));
+            labeled_row(ui, lang.tr("柔光强度", "Glow"), |ui, label_id| {
+                ui.add(Slider::new(&mut state.appearance.glow_strength, 0.0..=2.0))
+                    .labelled_by(label_id);
             });
 
             section_header(ui, lang.tr("自定义背景", "Custom backdrop"));
@@ -652,7 +654,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
     .into_iter()
     .enumerate()
     {
-        row(ui, label, |ui| {
+        labeled_row(ui, label, |ui, _label_id| {
             changed |= srgb_edit(ui, &mut b.stops[i]);
             if i == 0
                 && compact_button(ui, lang.tr("单色", "Flat"))
@@ -664,7 +666,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             }
         });
     }
-    row(ui, lang.tr("柔光", "Glow"), |ui| {
+    labeled_row(ui, lang.tr("柔光", "Glow"), |ui, label_id| {
         let mut rgb = [b.glow[0], b.glow[1], b.glow[2]];
         if srgb_edit(ui, &mut rgb) {
             b.glow[..3].copy_from_slice(&rgb);
@@ -672,9 +674,10 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
         }
         changed |= ui
             .add(Slider::new(&mut b.glow[3], 0.0..=0.6).show_value(false))
+            .labelled_by(label_id)
             .changed();
     });
-    row(ui, lang.tr("图案", "Pattern"), |ui| {
+    labeled_row(ui, lang.tr("图案", "Pattern"), |ui, label_id| {
         let mut kind = b.pattern_kind();
         egui::ComboBox::from_id_salt("custom_pattern")
             .selected_text(pattern_label(kind, lang))
@@ -685,7 +688,9 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
                         .selectable_value(&mut kind, k, pattern_label(k, lang))
                         .changed();
                 }
-            });
+            })
+            .response
+            .labelled_by(label_id);
         if changed {
             b.pattern = BackdropPattern::ALL
                 .iter()
@@ -694,16 +699,21 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
         }
     });
     if b.pattern_kind() != BackdropPattern::None {
-        row(ui, lang.tr("图案颜色", "Pattern colour"), |ui| {
-            let mut rgb = [b.pattern_color[0], b.pattern_color[1], b.pattern_color[2]];
-            if srgb_edit(ui, &mut rgb) {
-                b.pattern_color[..3].copy_from_slice(&rgb);
-                changed = true;
-            }
-            changed |= ui
-                .add(Slider::new(&mut b.pattern_color[3], 0.0..=1.0).show_value(false))
-                .changed();
-        });
+        labeled_row(
+            ui,
+            lang.tr("图案颜色", "Pattern colour"),
+            |ui, label_id| {
+                let mut rgb = [b.pattern_color[0], b.pattern_color[1], b.pattern_color[2]];
+                if srgb_edit(ui, &mut rgb) {
+                    b.pattern_color[..3].copy_from_slice(&rgb);
+                    changed = true;
+                }
+                changed |= ui
+                    .add(Slider::new(&mut b.pattern_color[3], 0.0..=1.0).show_value(false))
+                    .labelled_by(label_id)
+                    .changed();
+            },
+        );
     }
     if changed {
         a.begin_custom();
@@ -734,35 +744,44 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
     {
         state.chrome.glass.motion = !reduce_motion;
     }
-    row(ui, lang.tr("单键快捷键", "Single-key"), |ui| {
-        let tip = lang.tr(
+    labeled_row(
+        ui,
+        lang.tr("单键快捷键", "Single-key"),
+        |ui, _label_id| {
+            let tip = lang.tr(
             "控制单字符全局快捷键（避免语音输入或误触触发）；Ctrl/⌘+K、F1、Esc 始终可用",
             "Controls single-character global shortcuts (prevents accidental or speech-input triggers); Ctrl/⌘+K, F1 and Esc always stay active",
         );
-        for mode in SingleKeyShortcutMode::ALL {
-            ui.selectable_value(
-                &mut state.chrome.single_key_shortcuts,
-                mode,
-                mode.label(lang),
-            )
-            .on_hover_text(tip);
-        }
-    });
+            for mode in SingleKeyShortcutMode::ALL {
+                ui.selectable_value(
+                    &mut state.chrome.single_key_shortcuts,
+                    mode,
+                    mode.label(lang),
+                )
+                .on_hover_text(tip);
+            }
+        },
+    );
     ui.add_enabled_ui(state.chrome.glass.transparency, |ui| {
-        row(ui, lang.tr("磨砂", "Frost"), |ui| {
-            ui.add(Slider::new(&mut state.chrome.glass.frost, 0.0..=2.5));
+        labeled_row(ui, lang.tr("磨砂", "Frost"), |ui, label_id| {
+            ui.add(Slider::new(&mut state.chrome.glass.frost, 0.0..=2.5))
+                .labelled_by(label_id);
         });
-        row(ui, lang.tr("着色浓度", "Tint"), |ui| {
-            ui.add(Slider::new(&mut state.chrome.glass.tint, 0.2..=0.95));
+        labeled_row(ui, lang.tr("着色浓度", "Tint"), |ui, label_id| {
+            ui.add(Slider::new(&mut state.chrome.glass.tint, 0.2..=0.95))
+                .labelled_by(label_id);
         });
-        row(ui, lang.tr("边缘折射", "Refraction"), |ui| {
-            ui.add(Slider::new(&mut state.chrome.glass.refraction, 0.0..=2.5));
+        labeled_row(ui, lang.tr("边缘折射", "Refraction"), |ui, label_id| {
+            ui.add(Slider::new(&mut state.chrome.glass.refraction, 0.0..=2.5))
+                .labelled_by(label_id);
         });
-        row(ui, lang.tr("边缘映射", "Rim mirror"), |ui| {
-            ui.add(Slider::new(&mut state.chrome.glass.mirror, 0.0..=1.5));
+        labeled_row(ui, lang.tr("边缘映射", "Rim mirror"), |ui, label_id| {
+            ui.add(Slider::new(&mut state.chrome.glass.mirror, 0.0..=1.5))
+                .labelled_by(label_id);
         });
-        row(ui, lang.tr("磨砂采样", "Frost taps"), |ui| {
+        labeled_row(ui, lang.tr("磨砂采样", "Frost taps"), |ui, label_id| {
             ui.add(Slider::new(&mut state.chrome.glass.frost_taps, 8..=32))
+                .labelled_by(label_id)
                 .on_hover_text(lang.tr(
                     "每像素采样数：越少越快（弱 GPU 推荐 12）",
                     "Taps per pixel: fewer is faster (12 on weak GPUs)",
@@ -797,7 +816,7 @@ fn notifications_editor(ui: &mut Ui, lang: UiLang, prefs: &mut ToastPrefs) {
         "Error notifications stay on screen until closed or dismissed with Esc",
     ));
     ui.add_enabled_ui(prefs.auto_dismiss, |ui| {
-        row(ui, lang.tr("停留时长", "Duration"), |ui| {
+        labeled_row(ui, lang.tr("停留时长", "Duration"), |ui, label_id| {
             ui.add(
                 Slider::new(
                     &mut prefs.timeout_scale,
@@ -806,6 +825,7 @@ fn notifications_editor(ui: &mut Ui, lang: UiLang, prefs: &mut ToastPrefs) {
                 .suffix("×")
                 .fixed_decimals(1),
             )
+            .labelled_by(label_id)
             .on_hover_text(lang.tr(
                 "通知自动消失时间的倍率（1×–10×）",
                 "Multiplier for notification auto-dismiss duration (1×–10×)",
@@ -944,5 +964,58 @@ mod tests {
                 && n.label() == Some("翡翠")
                 && n.toggled() == Some(egui::accesskit::Toggled::True)
         }));
+    }
+
+    #[test]
+    fn custom_pattern_combo_and_sliders_link_accesskit_labels() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            show_appearance_tab(ui, &mut state);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let label_for = |node: &egui::accesskit::Node| -> Option<String> {
+            node.labelled_by().iter().find_map(|id| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(nid, _)| nid == id)
+                    .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                    .map(ToOwned::to_owned)
+            })
+        };
+
+        let combo_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .filter_map(|(_, n)| label_for(n))
+            .collect();
+        assert!(
+            combo_labels.iter().any(|l| l == "Pattern"),
+            "missing custom_pattern ComboBox label in {combo_labels:?}"
+        );
+
+        let slider_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::Slider)
+            .filter_map(|(_, n)| label_for(n))
+            .collect();
+        for expected in ["Texture", "Glow", "Frost", "Duration"] {
+            assert!(
+                slider_labels.iter().any(|l| l == expected),
+                "missing appearance Slider label `{expected}` in {slider_labels:?}"
+            );
+        }
     }
 }
