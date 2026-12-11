@@ -7,7 +7,7 @@ use hive_analytics::{
     AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker,
     RunProvenance, StructureFactor, ThermoHistory,
 };
-use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot};
+use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot, RuntimeOverrides};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
 use crate::app_state::VisualSettingsState;
@@ -41,6 +41,13 @@ enum SimBackend {
 }
 
 impl SimBackend {
+    fn update_overrides(&mut self, overrides: &RuntimeOverrides) {
+        match self {
+            Self::Gpu(s) => s.update_overrides(overrides),
+            Self::Cpu(s) => s.update_overrides(overrides),
+        }
+    }
+
     fn step(&mut self, passes: u32) {
         match self {
             Self::Gpu(s) => s.step(passes),
@@ -138,6 +145,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         }
         BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::try_new(&cfg, args.seed)?)),
     };
+    sim.update_overrides(&overrides);
 
     if let SimBackend::Gpu(ref gs) = sim {
         println!(
@@ -497,6 +505,7 @@ pub fn cmd_render(args: RenderArgs) -> Result<()> {
     let box_arr = cfg.simulation.size.as_array(is_3d);
 
     let mut sim = GpuSimulation::new_headless(&cfg, args.seed)?;
+    sim.update_overrides(&overrides);
     let t0 = Instant::now();
     step_chunked(args.steps, |c| sim.step(c));
 
@@ -1126,5 +1135,79 @@ interactions:
             preset: Some("01_morse_liquids".to_string()),
         })
         .expect("cmd_bench cpu should succeed");
+    }
+
+    #[test]
+    fn cmd_run_cli_set_override_persists_over_annealing_and_disables_reactions() {
+        let dir = TempTestDir::new("cmd_run_anneal_override");
+        let cfg_path = dir.path("anneal.yml");
+        let json_path = dir.path("summary.json");
+        let xyz_path = dir.path("final.xyz");
+        let yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  targetVelocity: 0.5
+  targetVelocityStrength: 0.0
+  initTemperature: 0.5
+  conversionRate: 1
+  size: { width: 32, height: 32 }
+particles:
+  A:
+    color: "ff0000"
+    radius: 1.0
+    distribution: 1
+    convertTo: { type: B, chance: 1.0 }
+  B:
+    color: "00ff00"
+    radius: 1.0
+    distribution: 1
+annealing:
+  - name: quench
+    durationSteps: 200
+    startTargetV2: 0.1
+    endTargetV2: 0.05
+    strength: 10.0
+    enabled: true
+"#;
+        fs::write(&cfg_path, yaml).expect("write annealing config");
+
+        let mut args = cpu_run_args(cfg_path, 80, json_path.clone());
+        args.out_xyz = Some(xyz_path.clone());
+        args.set = vec![
+            "simulation.target_velocity=6.0".to_string(),
+            "simulation.conversionRate=0".to_string(),
+        ];
+        cmd_run(args).expect("cmd_run with annealing overrides");
+
+        let val: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&json_path).expect("read summary"))
+                .expect("parse summary");
+        let temp = val["thermodynamics"]["temperature"]
+            .as_f64()
+            .expect("temperature");
+        // In 2D with m=1, T = <v^2> / 2, so target_velocity=6.0 gives T ~ 3.0 (vs ~0.05 if annealed).
+        assert!(
+            temp > 1.5,
+            "expected CLI target_velocity override to persist over annealing, got T={temp}"
+        );
+        // With conversionRate=0, species A particles must not convert to B.
+        let xyz = fs::read_to_string(&xyz_path).expect("read xyz");
+        let a_count = xyz
+            .lines()
+            .skip(2)
+            .filter(|line| line.starts_with("A "))
+            .count();
+        assert!(
+            a_count > 0,
+            "expected conversionRate=0 to prevent A -> B conversion, xyz:\n{xyz}"
+        );
     }
 }
