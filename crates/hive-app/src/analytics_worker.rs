@@ -220,6 +220,7 @@ struct MailboxState {
     pending_job: Option<AnalyticsJob>,
     pending_msd_reset: Option<(u64, Arc<ParticleSnapshot>)>,
     min_generation: u64,
+    pending_events: usize,
     shutdown: bool,
 }
 
@@ -250,6 +251,7 @@ impl AnalyticsWorker {
                 pending_job: None,
                 pending_msd_reset: None,
                 min_generation: 0,
+                pending_events: 0,
                 shutdown: false,
             }),
             Condvar::new(),
@@ -275,7 +277,8 @@ impl AnalyticsWorker {
         })
     }
 
-    pub fn new() -> Self {
+    #[cfg(test)]
+    fn new() -> Self {
         Self::try_new().expect("failed to spawn hive-analytics-worker thread")
     }
 
@@ -296,6 +299,7 @@ impl AnalyticsWorker {
                 pending_job: None,
                 pending_msd_reset: None,
                 min_generation: 0,
+                pending_events: 0,
                 shutdown: false,
             }),
             Condvar::new(),
@@ -364,31 +368,40 @@ impl AnalyticsWorker {
 
     /// Non-blocking poll for the next completed analytics result, job fault, or disconnect.
     pub fn try_recv(&self) -> AnalyticsWorkerPoll {
+        let (lock, _) = &*self.shared;
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
         match self.result_rx.try_recv() {
-            Ok(WorkerMessage::Result(res)) => AnalyticsWorkerPoll::Result(res),
-            Ok(WorkerMessage::JobPanicked(fault)) => AnalyticsWorkerPoll::JobPanicked(fault),
+            Ok(event) => {
+                mailbox.pending_events -= 1;
+                match event {
+                    WorkerMessage::Result(result) => AnalyticsWorkerPoll::Result(result),
+                    WorkerMessage::JobPanicked(fault) => AnalyticsWorkerPoll::JobPanicked(fault),
+                }
+            }
             Err(TryRecvError::Empty) => AnalyticsWorkerPoll::Empty,
             Err(TryRecvError::Disconnected) => AnalyticsWorkerPoll::Disconnected,
         }
     }
 
-    /// Returns true if the worker thread is alive and a job is currently queued or running.
-    pub fn is_busy(&self) -> bool {
-        if self.is_disconnected() {
-            return false;
-        }
-        if self.busy.load(Ordering::Acquire) {
-            return true;
-        }
+    /// Covers queued work, an in-flight job, and results published since the UI last drained them.
+    pub fn needs_poll(&self) -> bool {
         let (lock, _) = &*self.shared;
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        !guard.shutdown && guard.pending_job.is_some()
+        let mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.is_disconnected() || mailbox.pending_events != 0 || self.has_work(&mailbox)
     }
-}
 
-impl Default for AnalyticsWorker {
-    fn default() -> Self {
-        Self::new()
+    fn has_work(&self, mailbox: &MailboxState) -> bool {
+        !mailbox.shutdown
+            && (self.busy.load(Ordering::Acquire)
+                || mailbox.pending_job.is_some()
+                || mailbox.pending_msd_reset.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_busy(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        let mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        !self.is_disconnected() && self.has_work(&mailbox)
     }
 }
 
@@ -589,7 +602,7 @@ fn worker_loop<F>(
             let reset = guard.pending_msd_reset.take();
             let job = guard.pending_job.take();
             let min_gen = guard.min_generation;
-            let busy_guard = job.is_some().then(|| BusyGuard::acquire(&busy));
+            let busy_guard = BusyGuard::acquire(&busy);
             (job, busy_guard, reset, min_gen)
         };
 
@@ -613,28 +626,31 @@ fn worker_loop<F>(
             exec(job, &mut msd_tracker, &mut msd_generation)
         }));
 
+        if outcome.is_err() {
+            msd_tracker = MsdTracker::new();
+            msd_generation = None;
+        }
+
+        // Check validity under the same lock used to observe activity and queued messages.
+        let (lock, _) = &*shared;
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if mailbox.shutdown || job_generation < mailbox.min_generation {
+            continue;
+        }
         let msg = match outcome {
             Ok(res) => WorkerMessage::Result(Box::new(res)),
-            Err(payload) => {
-                // Discard any partially mutated MSD state so the next snapshot re-seeds cleanly.
-                msd_tracker = MsdTracker::new();
-                msd_generation = None;
-                WorkerMessage::JobPanicked(AnalyticsJobFault {
-                    buffer_generation: job_generation,
-                    panic_summary: panic_payload_summary(payload.as_ref()),
-                    materials_requested,
-                })
-            }
+            Err(ref payload) => WorkerMessage::JobPanicked(AnalyticsJobFault {
+                buffer_generation: job_generation,
+                panic_summary: panic_payload_summary(payload.as_ref()),
+                materials_requested,
+            }),
         };
+        let sent = tx.send(msg).is_ok();
+        if sent {
+            mailbox.pending_events += 1;
+        }
         drop(busy_guard);
-
-        // Discard before sending if generation moved forward while computing.
-        let still_valid = {
-            let (lock, _) = &*shared;
-            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            !guard.shutdown && job_generation >= guard.min_generation
-        };
-        if still_valid && tx.send(msg).is_err() {
+        if !sent {
             break;
         }
     }
@@ -705,7 +721,11 @@ pub(crate) fn execute_job(
                     .or(options.order_cutoff);
                 order = Some(compute_order_bundle(&snap, cutoff));
             }
-            if (options.dbscan_auto && options.analytics_visible) || extra_targets.clusters {
+            if (options.dbscan_auto
+                && options.analytics_visible
+                && snap.len() <= HEAVY_ANALYTICS_PARTICLE_GUARD)
+                || extra_targets.clusters
+            {
                 clusters = Some(compute_clusters_bundle(&snap, &options));
             }
 
@@ -1102,7 +1122,7 @@ interactions:
 
         let worker = AnalyticsWorker::new();
         let mut opts = default_options();
-        opts.dbscan_auto = false;
+        opts.dbscan_auto = true;
         worker.submit(AnalyticsJob::FullSnapshot {
             buffer_generation: 1,
             step: 5,
@@ -1136,15 +1156,19 @@ interactions:
             res.order.is_none(),
             "periodic poll above 12,000 particles must skip heavy order metrics"
         );
+        assert!(
+            res.clusters.is_none(),
+            "periodic poll above 12,000 particles must skip automatic DBSCAN clusters"
+        );
 
         // Now drag density_bins on that 12k+ cached snapshot: must only compute density,
         // never bypassing the 12,000-particle guard for order or DBSCAN.
         let snap = res.snapshot.expect("cached snapshot");
         worker.submit(AnalyticsJob::Targeted {
             buffer_generation: 1,
-            snapshot: snap,
-            config: cfg,
-            options: opts,
+            snapshot: Arc::clone(&snap),
+            config: cfg.clone(),
+            options: opts.clone(),
             targets: TargetedFlags::from_distribution(DistributionTarget::Density, None),
         });
         let res2 = loop {
@@ -1159,6 +1183,32 @@ interactions:
         assert!(res2.rdf.is_none());
         assert!(res2.order.is_none());
         assert!(res2.clusters.is_none());
+
+        // Explicit manual Calculate (Targeted with clusters: true) must still run above 12k.
+        worker.submit(AnalyticsJob::Targeted {
+            buffer_generation: 1,
+            snapshot: snap,
+            config: cfg,
+            options: opts,
+            targets: TargetedFlags {
+                clusters: true,
+                ..Default::default()
+            },
+        });
+        let res3 = loop {
+            if let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                break *r;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for targeted 12k+ DBSCAN job"
+            );
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert!(
+            res3.clusters.is_some(),
+            "explicit targeted clusters request must still run above 12,000 particles"
+        );
     }
 
     #[test]

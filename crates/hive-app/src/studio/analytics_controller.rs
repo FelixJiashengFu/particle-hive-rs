@@ -56,12 +56,18 @@ pub fn periodic_readback_plan(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerFaultNotice {
+    JobPanicked,
+    Unavailable,
+}
+
 /// Owns cached simulation snapshots, thermo/MSD/RDF/order/DBSCAN analytics, the background
 /// analytics worker, the slider debouncer, the live inspected particle, and poll timers.
 pub struct AnalyticsController {
     pub cache: AnalyticsCache,
     worker: Option<AnalyticsWorker>,
-    worker_fault_notified: bool,
+    worker_fault_notified: Option<WorkerFaultNotice>,
     worker_fault_detail: Option<String>,
     distribution_debouncer: DistributionDebouncer,
     pub cached_snapshot: Option<Arc<ParticleSnapshot>>,
@@ -98,7 +104,7 @@ impl AnalyticsController {
         Self {
             cache,
             worker,
-            worker_fault_notified: false,
+            worker_fault_notified: None,
             worker_fault_detail,
             distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
             cached_snapshot: Some(Arc::new(snap)),
@@ -133,10 +139,15 @@ impl AnalyticsController {
         detail: Option<&str>,
         unavailable: bool,
     ) {
-        if self.worker_fault_notified {
+        let notice = if unavailable {
+            WorkerFaultNotice::Unavailable
+        } else {
+            WorkerFaultNotice::JobPanicked
+        };
+        if self.worker_fault_notified == Some(notice) {
             return;
         }
-        self.worker_fault_notified = true;
+        self.worker_fault_notified = Some(notice);
         let msg = if unavailable {
             let prefix = state
                 .chrome
@@ -186,7 +197,7 @@ impl AnalyticsController {
             match AnalyticsWorker::try_new() {
                 Ok(worker) => {
                     self.worker = Some(worker);
-                    self.worker_fault_notified = false;
+                    self.worker_fault_notified = None;
                     self.worker_fault_detail = None;
                 }
                 Err(err) => {
@@ -194,11 +205,11 @@ impl AnalyticsController {
                     log::error!("Failed to respawn background analytics worker: {detail}");
                     self.worker = None;
                     self.worker_fault_detail = Some(detail);
-                    self.worker_fault_notified = false;
+                    self.worker_fault_notified = None;
                 }
             }
         } else {
-            self.worker_fault_notified = false;
+            self.worker_fault_notified = None;
             self.worker_fault_detail = None;
         }
         if let Some(worker) = &self.worker {
@@ -539,12 +550,17 @@ impl AnalyticsController {
             ColorModeChoice::Cluster => self.dispatch_targeted(
                 state,
                 sim,
-                TargetedFlags {
-                    clusters: true,
-                    ..Default::default()
-                },
+                Self::cluster_color_targets(self.cached_snapshot.as_ref().map_or(0, |s| s.len())),
             ),
             _ => {}
+        }
+    }
+
+    /// Color refreshes are automatic; explicit Calculate remains unrestricted.
+    pub fn cluster_color_targets(n_particles: usize) -> TargetedFlags {
+        TargetedFlags {
+            clusters: !heavy_analytics_paused(n_particles),
+            ..Default::default()
         }
     }
 
@@ -684,7 +700,7 @@ impl AnalyticsController {
     }
 
     /// What a single (paused) step refreshes: distributions, materials, and order / auto-DBSCAN
-    /// when shown, with RDF, order, and materials skipped above the heavy-analytics limit.
+    /// when shown, with RDF, order, auto-DBSCAN, and materials skipped above the heavy-analytics limit.
     pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
         let options = Self::build_analytics_options(state);
         let within_limit = !heavy_analytics_paused(n_particles);
@@ -693,24 +709,27 @@ impl AnalyticsController {
             rdf: options.analytics_visible && within_limit,
             density: options.analytics_visible,
             order: options.need_order && within_limit,
-            clusters: options.dbscan_auto && options.analytics_visible,
+            clusters: options.dbscan_auto && options.analytics_visible && within_limit,
             materials: (options.analytics_visible && within_limit)
                 .then_some(state.analytics.materials),
         }
     }
 
-    /// What picking a particle refreshes: order (within the limit) and auto-DBSCAN clusters,
+    /// What picking a particle refreshes: order and auto-DBSCAN clusters (within the limit),
     /// when missing or stale for the cached snapshot (always stale while paused).
     pub fn picked_targets(&self, state: &StudioState) -> TargetedFlags {
         let Some(snap) = &self.cached_snapshot else {
             return TargetedFlags::default();
         };
+        let within_limit = !heavy_analytics_paused(snap.len());
         let stale = state.sim.paused
             || self.cache.last_sample_step != snap.step
             || self.cache.order_orig_ids != snap.orig_ids;
         TargetedFlags {
-            order: !heavy_analytics_paused(snap.len()) && (self.cache.order.is_none() || stale),
-            clusters: state.analytics.dbscan_auto && (self.cache.clusters.is_none() || stale),
+            order: within_limit && (self.cache.order.is_none() || stale),
+            clusters: state.analytics.dbscan_auto
+                && within_limit
+                && (self.cache.clusters.is_none() || stale),
             ..Default::default()
         }
     }
@@ -762,6 +781,7 @@ impl AnalyticsController {
                 stats: false,
             }
         };
+        let worker_active = self.worker.as_ref().is_some_and(|w| !w.is_disconnected());
         let need_periodic_analytics = readback_plan.stats;
         let need_inspect_live = readback_plan.snapshot
             && (!need_periodic_analytics
@@ -780,9 +800,12 @@ impl AnalyticsController {
                 Err(err) => sim.report_lock_error(state, &err),
             }
         }
-        let worker_active = self.worker.as_ref().is_some_and(|w| !w.is_disconnected());
-        let async_pending = self.worker.as_ref().is_some_and(AnalyticsWorker::is_busy)
-            || (worker_active && self.distribution_debouncer.has_pending())
+        let worker_pending = self
+            .worker
+            .as_ref()
+            .is_some_and(AnalyticsWorker::needs_poll)
+            || (worker_active && self.distribution_debouncer.has_pending());
+        let async_pending = (!state.chrome.gpu_fault && worker_pending)
             || sim.has_inflight_readbacks().unwrap_or(false);
         if async_pending {
             ctx.request_repaint();
@@ -941,8 +964,8 @@ mod tests {
         let t = AnalyticsController::step_refresh_targets(&state, 25);
         assert!(t.velocity && t.rdf && t.density && t.order && t.clusters);
         let t = AnalyticsController::step_refresh_targets(&state, HEAVY_ANALYTICS_LIMIT + 1);
-        assert!(t.velocity && t.density && t.clusters);
-        assert!(!t.rdf && !t.order);
+        assert!(t.velocity && t.density);
+        assert!(!t.rdf && !t.order && !t.clusters);
 
         state.sim.paused = true;
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 5);
@@ -951,6 +974,18 @@ mod tests {
         assert!(
             t.order && t.clusters,
             "paused picking refreshes order and clusters"
+        );
+
+        let large_snap = MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            HEAVY_ANALYTICS_LIMIT + 1,
+            5,
+        );
+        let large_ctrl = AnalyticsController::new(&state, large_snap, GpuStatsOut::default());
+        let t = large_ctrl.picked_targets(&state);
+        assert!(
+            !t.order && !t.clusters,
+            "picking above heavy analytics limit must skip order and auto-DBSCAN clusters"
         );
     }
 
@@ -1247,6 +1282,13 @@ mod tests {
     }
 
     #[test]
+    fn cluster_color_refresh_respects_automatic_particle_guard() {
+        use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+        assert!(AnalyticsController::cluster_color_targets(HEAVY_ANALYTICS_LIMIT).clusters);
+        assert!(!AnalyticsController::cluster_color_targets(HEAVY_ANALYTICS_LIMIT + 1).clusters);
+    }
+
+    #[test]
     fn targeted_jobs_upload_order_and_clusters_for_current_generation() {
         let preset = &builtin_presets()[0];
         let mut state =
@@ -1441,6 +1483,47 @@ mod tests {
     }
 
     #[test]
+    fn paused_studio_repaints_to_deliver_an_already_completed_materials_job() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.sim.paused = true;
+        state.timing.frame_count = 10;
+
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 3);
+        let backend = MockSimBackend::new(snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        assert!(ctrl.cache.materials_pending.is_some());
+
+        // Complete the job after the frame's drain but before its repaint decision.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ctrl.worker.as_ref().unwrap().is_busy() {
+            assert!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+        }
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ctrl.poll_if_needed(ui.ctx(), &mut state, &backend, 16);
+        });
+        assert_eq!(
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            Duration::ZERO
+        );
+
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(ctrl.cache.materials.is_some());
+        assert!(!ctrl.worker.as_ref().unwrap().needs_poll());
+    }
+
+    #[test]
     fn disconnected_worker_breaks_repaint_loop_and_recovers_on_restart_analytics() {
         let preset = &builtin_presets()[0];
         let mut state =
@@ -1452,6 +1535,7 @@ mod tests {
         let backend = MockSimBackend::new(snap.clone());
         let mut ctrl = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
         ctrl.worker = Some(AnalyticsWorker::disconnected_for_test());
+        ctrl.worker_fault_notified = Some(WorkerFaultNotice::JobPanicked);
         ctrl.cache.materials_pending = Some(backend.buffer_generation().expect("generation"));
 
         assert!(
@@ -1476,8 +1560,8 @@ mod tests {
             .repaint_delay;
         assert_eq!(
             repaint_delay,
-            Duration::MAX,
-            "disconnected worker must not trigger a repaint spin loop"
+            Duration::ZERO,
+            "one frame must be scheduled to observe a disconnected worker"
         );
 
         // Polling detects disconnect, clears materials_pending, sets error and one-time toast.
@@ -1486,13 +1570,13 @@ mod tests {
         assert!(ctrl.cache.materials_pending.is_none());
         assert!(ctrl.cache.materials_error.is_some());
         assert_eq!(state.chrome.toasts.len(), 1);
-        assert!(ctrl.worker_fault_notified);
+        assert!(ctrl.worker_fault_notified == Some(WorkerFaultNotice::Unavailable));
 
         // Restarting analytics spawns a replacement worker and clears the one-time fault flag.
         let next_gen = backend.buffer_generation().expect("generation");
         ctrl.restart_analytics(&state, Arc::new(snap), GpuStatsOut::default(), next_gen);
         assert!(ctrl.worker.as_ref().is_some_and(|w| !w.is_disconnected()));
-        assert!(!ctrl.worker_fault_notified);
+        assert!(ctrl.worker_fault_notified.is_none());
 
         // Verify the recovered worker actually executes jobs.
         ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
@@ -1520,7 +1604,7 @@ mod tests {
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
         ctrl.worker = None;
         ctrl.worker_fault_detail = Some("simulated OS thread limit".to_string());
-        ctrl.worker_fault_notified = false;
+        ctrl.worker_fault_notified = None;
 
         // Submit targeted work safely does nothing.
         ctrl.dispatch_targeted(

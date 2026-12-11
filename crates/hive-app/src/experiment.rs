@@ -1755,4 +1755,81 @@ annealing:
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
+
+    #[test]
+    fn execute_sweep_job_skips_dbscan_above_20k_particles() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_20k_guard_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let yaml = r#"
+simulation:
+  count: 20001
+  minGridSize: 10.0
+  dT: 0.001
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  targetVelocity: 0.5
+  targetVelocityStrength: 0.0
+  initTemperature: 0.5
+  size: { width: 200, height: 200 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, distribution: 1 }
+"#;
+        let cfg = parse_yaml_config(yaml).expect("valid 20001-particle config");
+        let out_path = tmp_root.join("run_c000_s1.json");
+        let job = SweepJob {
+            condition_index: 0,
+            seed: 1,
+            applied_overrides: BTreeMap::new(),
+            out_path: out_path.clone(),
+            materials_csv_path: None,
+        };
+
+        let outcome = execute_sweep_job(
+            &SweepExecContext {
+                base_cfg: &cfg,
+                preset_id: None,
+                config_path: None,
+                backend: BackendChoice::Cpu,
+                steps: 0,
+                materials_opts: None,
+                analysis: &AnalysisWindowArgs::default(),
+            },
+            &job,
+        )
+        .expect("execute_sweep_job should succeed above 20,000 particles");
+
+        let summary: Value =
+            serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).expect("valid JSON");
+        assert_eq!(summary["particle_count"], 20_001);
+        assert!(
+            summary["clusters"].is_null(),
+            "clusters must be omitted/null above 20,000 particles, got: {}",
+            summary["clusters"]
+        );
+        let omitted = summary["caveats"]["omitted_observables"]
+            .as_array()
+            .expect("omitted_observables array");
+        assert!(
+            omitted.iter().any(|v| v.as_str() == Some("clusters")),
+            "expected 'clusters' in caveats.omitted_observables, got: {omitted:?}"
+        );
+        assert!(
+            !outcome
+                .observables
+                .keys()
+                .any(|k| k.starts_with("clusters.")),
+            "no clusters.* observables should be extracted when DBSCAN is skipped"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
 }

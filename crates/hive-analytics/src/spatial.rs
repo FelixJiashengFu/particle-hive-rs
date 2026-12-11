@@ -582,13 +582,10 @@ impl SpatialGrid {
                     }
                 } else {
                     for (&(bx, by, bz), list) in buckets {
-                        let lo_x = bx as f64 * cell;
-                        let dx = axis_aabb_dist(px, lo_x, lo_x + cell);
-                        let lo_y = by as f64 * cell;
-                        let dy = axis_aabb_dist(py, lo_y, lo_y + cell);
+                        let dx = hash_bucket_axis_dist(px, bx, cell);
+                        let dy = hash_bucket_axis_dist(py, by, cell);
                         let dz = if self.is_3d {
-                            let lo_z = bz as f64 * cell;
-                            axis_aabb_dist(pz, lo_z, lo_z + cell)
+                            hash_bucket_axis_dist(pz, bz, cell)
                         } else {
                             0.0
                         };
@@ -778,6 +775,21 @@ fn axis_aabb_dist(p: f64, lo: f64, hi: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+#[inline]
+fn hash_bucket_axis_dist(p: f64, b: i32, cell: f64) -> f64 {
+    let lo = if b == i32::MIN {
+        f64::NEG_INFINITY
+    } else {
+        b as f64 * cell
+    };
+    let hi = if b == i32::MAX {
+        f64::INFINITY
+    } else {
+        (b as f64 + 1.0) * cell
+    };
+    axis_aabb_dist(p, lo, hi)
 }
 
 #[cfg(test)]
