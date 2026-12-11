@@ -1,14 +1,14 @@
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use hive_analytics::{
     write_clusters_csv, write_density_profile_csv, write_extended_xyz,
     write_extended_xyz_trajectory, write_materials_csv, write_msd_csv, write_order_history_csv,
     write_rdf_csv, write_structure_factor_csv, write_summary_json, write_thermo_csv,
     write_velocity_csv, AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput,
     AnalyticsExportPipeline, AnalyticsParams, CachedObservables, ClusterResult, DensityProfile,
-    MaterialMorphology, MsdPoint, OrderMetrics, RdfResult, RunProvenance, StructureFactor,
-    ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
+    MaterialMorphology, MaterialsOptions, MsdPoint, OrderMetrics, RdfResult, RunProvenance,
+    StructureFactor, ThermoHistory, VelocityHistogram, DEFAULT_MAX_HEAVY_PARTICLES,
 };
 use hive_core::{ParticleSnapshot, SimulationConfig};
 
@@ -23,6 +23,92 @@ pub const EXPORT_DISCARD: f64 = 0.2;
 /// Share of the MSD time span skipped before fitting the diffusive slope.
 pub const EXPORT_MSD_FIT_SKIP: f64 = 0.3;
 
+/// Resolves CLI material morphology overrides against `cfg`, returning `None` only when the
+/// configuration defines no particle species.
+pub fn resolve_materials_options(
+    cfg: &SimulationConfig,
+    cli: &crate::cli::MaterialsCliArgs,
+) -> Result<Option<MaterialsOptions>> {
+    let Some(mut opts) = AnalyticsParams::for_config(cfg).materials else {
+        if cli.materials_species_a.is_some()
+            || cli.materials_species_b.is_some()
+            || cli.materials_cutoff.is_some()
+            || cli.materials_axis.is_some()
+            || cli.materials_slabs.is_some()
+        {
+            bail!("Cannot configure material morphology: simulation has no species.");
+        }
+        return Ok(None);
+    };
+
+    let parse_species = |raw: &str, flag: &str| -> Result<usize> {
+        let trimmed = raw.trim();
+        if let Some(idx) = cfg.particles.iter().position(|sp| sp.name == trimmed) {
+            return Ok(idx);
+        }
+        if let Some(idx) = cfg
+            .particles
+            .iter()
+            .position(|sp| sp.name.eq_ignore_ascii_case(trimmed))
+        {
+            return Ok(idx);
+        }
+        if let Ok(idx) = trimmed.parse::<usize>() {
+            if idx < cfg.particles.len() {
+                return Ok(idx);
+            }
+            bail!(
+                "{flag} index {idx} is out of range (simulation has {} species)",
+                cfg.particles.len()
+            );
+        }
+        let known: Vec<&str> = cfg.particles.iter().map(|s| s.name.as_str()).collect();
+        bail!(
+            "Unknown {flag} `{trimmed}` (available species: {})",
+            known.join(", ")
+        );
+    };
+
+    if let Some(ref a) = cli.materials_species_a {
+        opts.species_a = parse_species(a, "--materials-species-a")?;
+    }
+    if let Some(ref b) = cli.materials_species_b {
+        opts.species_b = parse_species(b, "--materials-species-b")?;
+    }
+    if let Some(cutoff) = cli.materials_cutoff {
+        if !cutoff.is_finite() || cutoff <= 0.0 {
+            bail!("--materials-cutoff must be positive and finite (got {cutoff})");
+        }
+        opts.cutoff = cutoff;
+    }
+    if let Some(ref axis_str) = cli.materials_axis {
+        let axis = match axis_str.trim().to_ascii_lowercase().as_str() {
+            "x" | "0" => 0,
+            "y" | "1" => 1,
+            "z" | "2" => 2,
+            other => bail!("Invalid --materials-axis `{other}` (expected x, y, z, 0, 1, or 2)"),
+        };
+        let dim = if cfg.simulation.three_dimensions {
+            3
+        } else {
+            2
+        };
+        if axis >= dim {
+            bail!(
+                "Invalid --materials-axis `{axis_str}` for {}D simulation",
+                dim
+            );
+        }
+        opts.axis = axis;
+    }
+    if let Some(slabs) = cli.materials_slabs {
+        if !(2..=400).contains(&slabs) {
+            bail!("--materials-slabs must be in 2..=400 (got {slabs})");
+        }
+        opts.bins = slabs;
+    }
+    Ok(Some(opts))
+}
 /// Builds an [`AnalyticsExportConfig`] matching the current GUI Analytics tab controls.
 pub fn export_config_from_ui(ui: &AnalyticsUiState, include_curves: bool) -> AnalyticsExportConfig {
     let round4 = |v: f32| ((v as f64) * 10_000.0).round() / 10_000.0;
@@ -99,7 +185,7 @@ pub fn build_studio_export_bundle(
         density_profile: cache.density.as_ref(),
         order: cache.order.as_ref(),
         clusters: cache.clusters.as_ref(),
-        materials: cache.materials.as_ref(),
+        materials: cache.materials.as_ref().filter(|m| m.step == snapshot.step),
     };
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &state.sim.effective_config,
@@ -173,8 +259,8 @@ pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result
     write_density_profile_csv(path, profile)
 }
 
-pub fn save_materials_csv(path: &Path, m: &MaterialMorphology) -> Result<()> {
-    write_materials_csv(path, m)
+pub fn save_materials_csv(path: &Path, morphology: &MaterialMorphology) -> Result<()> {
+    write_materials_csv(path, morphology)
 }
 
 pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
@@ -579,5 +665,40 @@ mod tests {
         );
         assert!(bundle_box.write_summary_json(&out_path).is_err());
         let _ = std::fs::remove_file(&out_path);
+    }
+
+    #[test]
+    fn studio_export_bundle_includes_materials_csv_and_summary() {
+        let preset = hive_core::find_preset("18_oled_host_guest").expect("oled preset");
+        let state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            crate::ui::i18n::UiLang::En,
+        )
+        .expect("studio state");
+        let mut cfg = state.sim.effective_config.clone();
+        cfg.simulation.count = 48;
+        let sim = hive_core::CpuSimulation::new(&cfg, 42);
+        let snap = sim.snapshot();
+        let cache = AnalyticsCache::new();
+
+        let bundle = build_studio_export_bundle(&state, &cache, &snap, 0.0, "cpu", false);
+        assert!(bundle.materials.is_some());
+        assert!(bundle.summary_json["materials"].is_object());
+
+        let dir = std::env::temp_dir().join(format!(
+            "hive_studio_bundle_materials_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let manifest = bundle.write_bundle_dir(&dir).expect("write bundle dir");
+        assert!(dir.join("materials.csv").is_file());
+        assert!(manifest
+            .files
+            .iter()
+            .any(|f| f.dataset == "materials" && f.path == "materials.csv"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

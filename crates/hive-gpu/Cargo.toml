@@ -19,5 +19,9 @@ log.workspace = true
 [dev-dependencies]
 naga.workspace = true
 
+[[bench]]
+name = "sw_three_body"
+harness = false
+
 [lints]
 workspace = true

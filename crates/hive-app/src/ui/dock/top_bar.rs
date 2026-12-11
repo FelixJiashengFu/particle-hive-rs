@@ -1,0 +1,254 @@
+use crate::ui::i18n::Msg;
+use egui::{Align2, ComboBox, Pos2, RichText, Slider, Ui};
+use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
+
+use crate::actions::StudioAction;
+use crate::app_state::{SingleKeyShortcutMode, StudioState};
+use crate::ui::glass;
+use crate::ui::i18n::preset_text;
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme::{accent, rose, text_secondary};
+
+use super::layout_menu::layout_menu;
+use super::{bar_pill, icon, text_button, StudioLayout, MARGIN};
+
+/// The top bar: playback on the left, the preset and files in the middle, search and
+/// language on the right.
+pub fn show_top_bar(
+    ctx: &egui::Context,
+    state: &mut StudioState,
+    layout: &StudioLayout,
+) -> StudioAction {
+    let mut action = StudioAction::None;
+    let s = layout.screen;
+    let y = s.top() + MARGIN;
+
+    bar_pill(
+        ctx,
+        "dock_left",
+        Align2::LEFT_TOP,
+        Pos2::new(s.left() + MARGIN, y),
+        |ui| top_bar_left(ui, state, &mut action),
+    );
+    bar_pill(
+        ctx,
+        "dock_center",
+        Align2::CENTER_TOP,
+        Pos2::new(s.center().x, y),
+        |ui| top_bar_center(ui, state, &mut action),
+    );
+    bar_pill(
+        ctx,
+        "dock_right",
+        Align2::RIGHT_TOP,
+        Pos2::new(s.right() - MARGIN, y),
+        |ui| top_bar_right(ui, state, &mut action),
+    );
+
+    action
+}
+
+fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
+    let lang = state.chrome.lang;
+    let shortcut_mode = state.chrome.single_key_shortcuts;
+    let workbench_tip = shortcut_mode.format_tooltip(lang.tr(Msg::WorkbenchPanel), "[");
+    if icon(
+        ui,
+        Icon::SidebarLeft,
+        state.chrome.panels.workbench.open,
+        &workbench_tip,
+    ) {
+        *action = StudioAction::ToggleLeft;
+    }
+    glass::hairline_v(ui, 30.0);
+    let back_tip = if shortcut_mode == SingleKeyShortcutMode::Enabled {
+        shortcut_mode.format_tooltip(lang.tr(Msg::StepBack), ",")
+    } else {
+        lang.tr(Msg::StepBack).to_string()
+    };
+    if icon(ui, Icon::StepBack, false, &back_tip) {
+        *action = StudioAction::StepBack;
+    }
+    let (which, tip) = if state.sim.paused {
+        (
+            Icon::Play,
+            shortcut_mode.format_tooltip(lang.tr(Msg::Play), "Space"),
+        )
+    } else {
+        (
+            Icon::Pause,
+            shortcut_mode.format_tooltip(lang.tr(Msg::Pause), "Space"),
+        )
+    };
+    if icon(ui, which, !state.sim.paused, &tip) {
+        *action = StudioAction::TogglePlay;
+    }
+    let step_tip = shortcut_mode.format_tooltip(lang.tr(Msg::StepForward), ".");
+    if icon(ui, Icon::Step, false, &step_tip) {
+        *action = StudioAction::StepOnce;
+    }
+    let reset_tip = shortcut_mode.format_tooltip(lang.tr(Msg::ResetSimulation), "R");
+    if icon(ui, Icon::Reset, false, &reset_tip) {
+        *action = StudioAction::ResetSim;
+    }
+    let recording = state.chrome.recording.is_some();
+    let rec_tip = if recording {
+        lang.tr(Msg::StopRecording)
+    } else {
+        lang.tr(Msg::RecordAPngFrameSequence)
+    };
+    let rec = glass::icon_button(ui, 32.0, recording, rec_tip, |p, r, c| {
+        if recording {
+            icons::paint(p, Icon::Stop, r, rose());
+        } else {
+            icons::paint(p, Icon::Record, r, c.gamma_multiply(0.9));
+        }
+    })
+    .on_hover_text(rec_tip);
+    if rec.clicked() {
+        *action = StudioAction::ToggleRecording;
+    }
+    glass::hairline_v(ui, 30.0);
+    ui.label(
+        RichText::new(lang.tr(Msg::Passes))
+            .size(11.5)
+            .color(text_secondary()),
+    );
+    let mut passes = state.sim.effective_config.simulation.passes_per_frame;
+    ui.spacing_mut().slider_width = 96.0;
+    if ui
+        .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
+        .on_hover_text(lang.tr(Msg::SimulationPassesPerRenderedFrame))
+        .changed()
+    {
+        state.sim.overrides.sim.passes_per_frame = Some(passes);
+        state.recompute_effective();
+        *action = StudioAction::PassesChanged;
+    }
+}
+
+fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
+    let lang = state.chrome.lang;
+    let current = state
+        .sim
+        .active_preset_id
+        .as_deref()
+        .and_then(|id| builtin_presets().iter().find(|p| p.id == id))
+        .map(|p| preset_text(lang, p.id, p.name, p.summary).0)
+        .unwrap_or_else(|| lang.tr(Msg::CustomYaml));
+    ui.add_space(4.0);
+    let preset_combo_resp = ComboBox::from_id_salt("dock_preset_combo")
+        .selected_text(RichText::new(current).strong().size(13.0))
+        .width(250.0)
+        .height(420.0)
+        .show_ui(ui, |ui| {
+            for p in builtin_presets() {
+                let selected = state.sim.active_preset_id.as_deref() == Some(p.id);
+                let (title, summary) = preset_text(lang, p.id, p.name, p.summary);
+                if ui
+                    .selectable_label(selected, title)
+                    .on_hover_text(summary)
+                    .clicked()
+                {
+                    *action = StudioAction::SelectPreset(p);
+                }
+            }
+        })
+        .response;
+    glass::a11y_name(
+        &preset_combo_resp,
+        format!("{}: {current}", lang.tr(Msg::Preset)),
+    );
+    glass::hairline_v(ui, 30.0);
+    if text_button(ui, lang.tr(Msg::Open), lang.tr(Msg::OpenYamlCtrlPlusO)) {
+        *action = StudioAction::OpenYaml;
+    }
+    if text_button(ui, lang.tr(Msg::Save), lang.tr(Msg::SaveYamlCtrlPlusS)) {
+        *action = StudioAction::SaveYaml;
+    }
+    ui.menu_button(RichText::new(lang.tr(Msg::Export)).size(12.5), |ui| {
+        for (act, label) in [
+            (StudioAction::SavePng, lang.tr(Msg::ScenePng19201080)),
+            (
+                StudioAction::SaveStudioScreenshot,
+                lang.tr(Msg::StudioScreenshotCtrlPlusShiftPlusS),
+            ),
+            (StudioAction::ExportXyz, "Extended XYZ (.xyz)"),
+            (StudioAction::ExportCsv, lang.tr(Msg::ThermodynamicsCsvCsv)),
+            (StudioAction::ExportJson, lang.tr(Msg::SummaryJsonJson)),
+            (
+                StudioAction::ExportBundle,
+                lang.tr(Msg::AnalyticsBundleFolder),
+            ),
+            (
+                StudioAction::ExportBundle,
+                lang.tr(Msg::AnalyticsBundleFolder),
+            ),
+        ] {
+            if ui.button(label).clicked() {
+                *action = act;
+                ui.close();
+            }
+        }
+    });
+}
+
+fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
+    let lang = state.chrome.lang;
+    let shortcut_mode = state.chrome.single_key_shortcuts;
+    let search = ui
+        .add(
+            egui::Button::new(
+                RichText::new(format!("⌕  {}   Ctrl K", lang.tr(Msg::Search)))
+                    .size(12.5)
+                    .color(text_secondary()),
+            )
+            .corner_radius(14),
+        )
+        .on_hover_text(lang.tr(Msg::CommandPalettePresetsToolsAndActions));
+    if search.clicked() {
+        *action = StudioAction::OpenPalette;
+    }
+    if icon(
+        ui,
+        Icon::Help,
+        state.chrome.help_open,
+        lang.tr(Msg::KeyboardShortcutsF1),
+    ) {
+        *action = StudioAction::ToggleHelp;
+    }
+    if ui
+        .add(
+            egui::Button::new(
+                RichText::new(lang.toggle_label())
+                    .strong()
+                    .size(12.0)
+                    .color(accent()),
+            )
+            .corner_radius(14),
+        )
+        .on_hover_text(lang.tr(Msg::SwitchUiLanguageEnglish))
+        .clicked()
+    {
+        *action = StudioAction::ToggleLanguage;
+    }
+    if icon(
+        ui,
+        Icon::Appearance,
+        false,
+        lang.tr(Msg::AppearanceThemesBackdropAndAccent),
+    ) {
+        *action = StudioAction::OpenAppearance;
+    }
+    layout_menu(ui, state, action);
+    glass::hairline_v(ui, 30.0);
+    let inspector_tip = shortcut_mode.format_tooltip(lang.tr(Msg::InspectorPanel), "]");
+    if icon(
+        ui,
+        Icon::SidebarRight,
+        state.chrome.panels.inspector.open,
+        &inspector_tip,
+    ) {
+        *action = StudioAction::ToggleRight;
+    }
+}

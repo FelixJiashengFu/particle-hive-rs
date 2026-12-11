@@ -7,7 +7,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
     ensemble_stats, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
-    CachedObservables, EnsembleStats, RunProvenance,
+    CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
 };
 use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use rayon::prelude::*;
@@ -15,7 +15,9 @@ use serde_json::{json, Value};
 
 use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
-use crate::export_helpers::{save_summary_json, APP_VERSION};
+use crate::export_helpers::{
+    resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION,
+};
 use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 
 /// Maximum number of discrete values allowed on a single sweep axis (`--param` or `--linspace`).
@@ -285,6 +287,13 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
                         | "n"
                         | "per_species_msqv"
                         | "size_histogram"
+                        | "species_a"
+                        | "species_b"
+                        | "axis_min"
+                        | "axis_length"
+                        | "species_a_id"
+                        | "species_b_id"
+                        | "cutoff"
                         | "axis"
                         | "bins"
                         | "species_count"
@@ -301,8 +310,8 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
 }
 
 /// Extracts flat numeric observables from `thermodynamics`, `order_parameters`, `statistics`,
-/// `clusters`, `density_profile`, `velocity_histogram`, and `order_history` sections of a
-/// summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
+/// `clusters`, `materials`, `density_profile`, `velocity_histogram`, and `order_history` sections
+/// of a summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
 pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for section in [
@@ -310,6 +319,7 @@ pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
         "order_parameters",
         "statistics",
         "clusters",
+        "materials",
         "density_profile",
         "velocity_histogram",
         "order_history",
@@ -326,6 +336,7 @@ struct SweepJob {
     seed: u64,
     applied_overrides: BTreeMap<String, f32>,
     out_path: PathBuf,
+    materials_csv_path: Option<PathBuf>,
 }
 
 struct SweepRunOutcome {
@@ -347,20 +358,22 @@ fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
         .join(", ")
 }
 
-fn execute_sweep_job(
-    base_cfg: &SimulationConfig,
-    preset_id: Option<&str>,
-    config_path: Option<&str>,
+struct SweepExecContext<'a> {
+    base_cfg: &'a SimulationConfig,
+    preset_id: Option<&'a str>,
+    config_path: Option<&'a str>,
     backend: BackendChoice,
     steps: u64,
-    analysis: &AnalysisWindowArgs,
-    job: &SweepJob,
-) -> Result<SweepRunOutcome> {
+    materials_opts: Option<MaterialsOptions>,
+    analysis: &'a AnalysisWindowArgs,
+}
+
+fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<SweepRunOutcome> {
     let overrides = RuntimeOverrides {
         params: job.applied_overrides.clone(),
         ..Default::default()
     };
-    let cfg = base_cfg.apply_overrides(&overrides);
+    let cfg = ctx.base_cfg.apply_overrides(&overrides);
     ensure_valid_config(&cfg).with_context(|| {
         let overrides_desc = format_overrides_for_error(&job.applied_overrides);
         format!(
@@ -370,19 +383,20 @@ fn execute_sweep_job(
     })?;
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    export_cfg.params.stats_discard = analysis.equilibration_discard;
-    export_cfg.params.msd_fit_skip = analysis.msd_fit_skip;
+    export_cfg.params.stats_discard = ctx.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = ctx.analysis.msd_fit_skip;
+    export_cfg.params.materials = ctx.materials_opts;
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = false;
 
-    let mut sim = SimBackend::try_new(&cfg, backend, job.seed, &overrides)?;
+    let mut sim = SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?;
     let backend_label = sim.backend_label();
     let run = drive_headless_simulation(
         &mut sim,
         &cfg,
         &HeadlessDriverOptions {
-            steps,
-            thermo_every: analysis.thermo_every,
+            steps: ctx.steps,
+            thermo_every: ctx.analysis.thermo_every,
             need_thermo: true,
             record_order_history: true,
             max_heavy_particles: export_cfg.params.max_heavy_particles,
@@ -394,8 +408,8 @@ fn execute_sweep_job(
     let provenance = RunProvenance::new(
         APP_VERSION,
         job.seed,
-        preset_id.map(str::to_string),
-        config_path.map(str::to_string),
+        ctx.preset_id.map(str::to_string),
+        ctx.config_path.map(str::to_string),
         cfg.simulation.dt,
         backend_label,
         !cfg.annealing.is_empty(),
@@ -419,6 +433,9 @@ fn execute_sweep_job(
 
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
     bundle.write_summary_json(&job.out_path)?;
+    if let (Some(mat_path), Some(ref mat)) = (&job.materials_csv_path, &bundle.materials) {
+        save_materials_csv(mat_path, mat)?;
+    }
     let observables = extract_numeric_observables(&bundle.summary_json);
     let file_name = job
         .out_path
@@ -528,6 +545,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         axes.push(axis);
     }
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
+    let materials_opts = resolve_materials_options(&base_cfg, &args.materials)?;
 
     let condition_count = checked_grid_len(&axes)?;
     let total_jobs = checked_total_jobs(condition_count, seeds.len())?;
@@ -561,11 +579,16 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             let out_path = args
                 .out_dir
                 .join(format!("run_c{cond_idx:03}_s{seed}.json"));
+            let materials_csv_path = args.out_materials.then(|| {
+                args.out_dir
+                    .join(format!("run_c{cond_idx:03}_s{seed}_materials.csv"))
+            });
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
                 applied_overrides: applied.clone(),
                 out_path,
+                materials_csv_path,
             });
         }
     }
@@ -582,36 +605,25 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
 
     let preset_id = loaded.preset_id.as_deref();
     let config_path = loaded.file_path.as_deref().and_then(|p| p.to_str());
+    let exec_ctx = SweepExecContext {
+        base_cfg: &base_cfg,
+        preset_id,
+        config_path,
+        backend: args.backend,
+        steps: args.steps,
+        materials_opts,
+        analysis: &args.analysis,
+    };
     let t_all = Instant::now();
 
     let outcomes: Vec<SweepRunOutcome> = match args.backend {
         BackendChoice::Cpu => jobs
             .par_iter()
-            .map(|job| {
-                execute_sweep_job(
-                    &base_cfg,
-                    preset_id,
-                    config_path,
-                    args.backend,
-                    args.steps,
-                    &args.analysis,
-                    job,
-                )
-            })
+            .map(|job| execute_sweep_job(&exec_ctx, job))
             .collect::<Result<Vec<_>>>()?,
         BackendChoice::Gpu => jobs
             .iter()
-            .map(|job| {
-                execute_sweep_job(
-                    &base_cfg,
-                    preset_id,
-                    config_path,
-                    args.backend,
-                    args.steps,
-                    &args.analysis,
-                    job,
-                )
-            })
+            .map(|job| execute_sweep_job(&exec_ctx, job))
             .collect::<Result<Vec<_>>>()?,
     };
 
@@ -1031,6 +1043,8 @@ mod tests {
             steps: 20,
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
             analysis: AnalysisWindowArgs::default(),
         })
         .expect("cmd_sweep");
@@ -1149,6 +1163,7 @@ mod tests {
             "order_parameters.cutoff_used",
             "order_parameters.qualified_fraction",
             "order_parameters.mean_neighbors",
+            "materials.pair_count",
         ] {
             assert!(
                 obs_names.contains(required),
@@ -1163,6 +1178,14 @@ mod tests {
             "order_history.latest.time",
             "statistics.msd_fit_skip",
             "statistics.equilibration_discard",
+            "materials.species_a",
+            "materials.species_b",
+            "materials.axis_min",
+            "materials.axis_length",
+            "materials.species_a_id",
+            "materials.species_b_id",
+            "materials.cutoff",
+            "materials.bins",
         ] {
             assert!(
                 !obs_names.contains(forbidden),
@@ -1170,6 +1193,63 @@ mod tests {
             );
         }
         assert!(diff_csv.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_oled_populates_materials_columns_and_per_run_csv() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_oled_materials_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=64".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 20,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: true,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("oled sweep");
+
+        assert!(sweep_dir.join("run_c000_s1_materials.csv").is_file());
+        assert!(sweep_dir.join("run_c000_s2_materials.csv").is_file());
+
+        let csv_text = fs::read_to_string(sweep_dir.join("sweep_table.csv")).unwrap();
+        let header = csv_text.lines().next().unwrap();
+        assert!(
+            header.contains("materials.pair_count_mean"),
+            "expected materials.pair_count_mean in sweep_table.csv header: {header}"
+        );
+        assert!(
+            header.contains("materials.coordination_a_mean"),
+            "expected materials.coordination_a_mean in sweep_table.csv header: {header}"
+        );
+        assert!(
+            header.contains("materials.overlap_mean"),
+            "expected materials.overlap_mean in sweep_table.csv header: {header}"
+        );
+
+        let summary_val: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+        )
+        .unwrap();
+        let obs = &summary_val["conditions"][0]["observables"];
+        assert!(obs["materials.pair_count"]["mean"].is_number());
+        assert!(obs["materials.coordination_a"]["mean"].is_number());
+        assert!(obs["materials.overlap"]["mean"].is_number());
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
@@ -1211,11 +1291,6 @@ mod tests {
             out_sq: None,
             out_density: None,
             out_materials: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
             out_dir: Some(run_dir.clone()),
             include_curves: false,
             render_png: None,
@@ -1224,6 +1299,7 @@ mod tests {
             xyz_every: None,
             set: vec!["simulation.count=48".to_string()],
             analysis: analysis.clone(),
+            materials: Default::default(),
         })
         .expect("cmd_run");
 
@@ -1239,6 +1315,8 @@ mod tests {
             steps: 40,
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
             analysis,
         })
         .expect("cmd_sweep");
@@ -1367,6 +1445,9 @@ mod tests {
         // 1. --set simulation.count above MAX_PARTICLE_COUNT
         let count_dir = tmp_root.join("invalid_count");
         let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
             config: None,
             preset: Some("01_morse_liquids".to_string()),
             params: vec![],
@@ -1394,6 +1475,9 @@ mod tests {
         // 2. --set simulation.dT=-1
         let dt_dir = tmp_root.join("invalid_dt");
         let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
             config: None,
             preset: Some("01_morse_liquids".to_string()),
             params: vec![],
@@ -1421,6 +1505,9 @@ mod tests {
         // 3. --param simulation.dT=0.01,-1 (valid first value, invalid second value)
         let param_dir = tmp_root.join("invalid_param_dt");
         let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
             config: None,
             preset: Some("01_morse_liquids".to_string()),
             params: vec!["simulation.dT=0.01,-1".to_string()],
@@ -1450,18 +1537,23 @@ mod tests {
         let mut bad_overrides = BTreeMap::new();
         bad_overrides.insert("simulation.count".to_string(), 1_000_001.0);
         let job = SweepJob {
+            materials_csv_path: None,
+
             condition_index: 0,
             seed: 1,
             applied_overrides: bad_overrides,
             out_path: tmp_root.join("direct_job.json"),
         };
         let job_err = execute_sweep_job(
-            &base_cfg,
-            Some("01_morse_liquids"),
-            None,
-            BackendChoice::Cpu,
-            1,
-            &AnalysisWindowArgs::default(),
+            &SweepExecContext {
+                base_cfg: &base_cfg,
+                preset_id: Some("01_morse_liquids"),
+                config_path: None,
+                backend: BackendChoice::Cpu,
+                steps: 1,
+                materials_opts: None,
+                analysis: &AnalysisWindowArgs::default(),
+            },
             &job,
         )
         .err()
@@ -1568,6 +1660,9 @@ mod tests {
 
         // 1_000 conditions x 101 seeds = 101_000 > MAX_SWEEP_JOBS (100_000)
         let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
             config: None,
             preset: Some("01_morse_liquids".to_string()),
             params: vec![],
@@ -1638,6 +1733,8 @@ annealing:
             steps: 80,
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
         })
         .expect("cmd_sweep with annealing overrides");
 

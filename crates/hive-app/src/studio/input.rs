@@ -19,7 +19,7 @@ use crate::studio::replay;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
 use crate::ui::dock::StudioLayout;
-use crate::ui::i18n::{preset_text, studio_window_title};
+use crate::ui::i18n::{preset_text, studio_window_title, Msg};
 use crate::ui::palette::{ModalFocusState, PaletteState};
 use crate::ui::panels::PanelId;
 use crate::ui::themes::UiTone;
@@ -81,7 +81,7 @@ pub fn reload_simulation_from_yaml(
                 state.set_status(
                     format!(
                         "{}: {}",
-                        lang.tr("YAML 加载失败", "Failed to load YAML"),
+                        lang.tr(Msg::FailedToLoadYaml),
                         invalid_config_message(&new_state)
                     ),
                     true,
@@ -97,13 +97,7 @@ pub fn reload_simulation_from_yaml(
             ) {
                 Ok(Ok(snap_stats)) => snap_stats,
                 Ok(Err(err)) => {
-                    state.set_status(
-                        format!(
-                            "{}: {err:#}",
-                            lang.tr("YAML 加载失败", "Failed to load YAML")
-                        ),
-                        true,
-                    );
+                    state.set_status(format!("{}: {err:#}", lang.tr(Msg::FailedToLoadYaml)), true);
                     return false;
                 }
                 Err(err) => {
@@ -121,10 +115,7 @@ pub fn reload_simulation_from_yaml(
             true
         }
         Err(err) => {
-            state.set_status(
-                format!("{}: {err}", lang.tr("YAML 加载失败", "Failed to load YAML")),
-                true,
-            );
+            state.set_status(format!("{}: {err}", lang.tr(Msg::FailedToLoadYaml)), true);
             false
         }
     }
@@ -141,11 +132,8 @@ pub fn invalid_config_message(state: &StudioState) -> String {
         .collect();
     format!(
         "{} ({}: {}): {}",
-        state
-            .chrome
-            .lang
-            .tr("模拟配置无效", "Invalid simulation config"),
-        state.chrome.lang.tr("错误数", "Errors"),
+        state.chrome.lang.tr(Msg::InvalidSimulationConfig),
+        state.chrome.lang.tr(Msg::Errors),
         errors.len(),
         errors.join("; ")
     )
@@ -196,7 +184,7 @@ pub fn load_preset(
     let lang = state.chrome.lang;
     let title = preset_text(lang, preset.id, preset.name, preset.summary).0;
     state.notify(
-        format!("{}: {title}", lang.tr("已载入", "Loaded")),
+        format!("{}: {title}", lang.tr(Msg::Loaded)),
         ToastKind::Success,
     );
 }
@@ -213,10 +201,7 @@ pub fn reset_simulation(
     match sim.reload_config(&cfg, &ov, state.sim.seed) {
         Ok(Err(err)) => {
             let lang = state.chrome.lang;
-            state.set_status(
-                format!("{}: {err:#}", lang.tr("重置失败", "Reset failed")),
-                true,
-            );
+            state.set_status(format!("{}: {err:#}", lang.tr(Msg::ResetFailed)), true);
             return;
         }
         Ok(Ok((snap, stats))) => {
@@ -243,11 +228,7 @@ pub fn reset_simulation(
     state.sim.annealing_stages_dirty = false;
     state.tool.selected_orig_id = None;
     state.chrome.follow_selected = false;
-    let msg = state
-        .chrome
-        .lang
-        .tr("模拟已重置", "Simulation reset")
-        .to_string();
+    let msg = state.chrome.lang.tr(Msg::SimulationReset).to_string();
     state.set_status(msg, false);
 }
 
@@ -384,19 +365,12 @@ pub fn process_global_inputs(
                         true,
                     ) {
                         state.notify(
-                            format!(
-                                "{}: {}",
-                                lang.tr("已拖入加载", "Loaded dropped"),
-                                path.display()
-                            ),
+                            format!("{}: {}", lang.tr(Msg::LoadedDropped), path.display()),
                             ToastKind::Success,
                         );
                     }
                 }
-                Err(e) => state.set_status(
-                    format!("{}: {e}", lang.tr("拖入读取失败", "Drop read failed")),
-                    true,
-                ),
+                Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::DropReadFailed)), true),
             }
         }
     }
@@ -675,13 +649,7 @@ pub fn apply_action(
         StudioAction::ToggleAutoRotate => {
             state.chrome.auto_rotate = !state.chrome.auto_rotate;
             if state.chrome.auto_rotate && !state.sim.effective_config.simulation.three_dimensions {
-                state.notify(
-                    lang.tr(
-                        "自动旋转仅适用于 3D 场景",
-                        "Auto-rotate turns 3D scenes only",
-                    ),
-                    ToastKind::Info,
-                );
+                state.notify(lang.tr(Msg::AutoRotateTurns3dScenesOnly), ToastKind::Info);
             }
         }
         StudioAction::ToggleFollow => {
@@ -689,10 +657,7 @@ pub fn apply_action(
                 state.chrome.follow_selected = !state.chrome.follow_selected;
             } else {
                 state.chrome.follow_selected = false;
-                state.notify(
-                    lang.tr("先点击选中一个粒子", "Click a particle first"),
-                    ToastKind::Info,
-                );
+                state.notify(lang.tr(Msg::ClickAParticleFirst), ToastKind::Info);
             }
         }
         StudioAction::ToggleRecording => io.toggle_recording(state, ctx),
@@ -740,11 +705,7 @@ pub fn apply_action(
         StudioAction::SetTheme(t) => {
             state.appearance.theme_id = t.id.to_string();
             state.notify(
-                format!(
-                    "{}: {}",
-                    lang.tr("主题", "Theme"),
-                    lang.tr(t.name_zh, t.name_en)
-                ),
+                format!("{}: {}", lang.tr(Msg::Theme), t.name(lang)),
                 ToastKind::Info,
             );
         }
@@ -779,11 +740,7 @@ pub fn apply_action(
         StudioAction::SetSingleKeyShortcutMode(mode) => {
             state.chrome.single_key_shortcuts = mode;
             state.notify(
-                format!(
-                    "{}: {}",
-                    lang.tr("单键快捷键", "Single-key shortcuts"),
-                    mode.label(lang)
-                ),
+                format!("{}: {}", lang.tr(Msg::SingleKeyShortcuts), mode.label(lang)),
                 ToastKind::Info,
             );
         }
@@ -791,11 +748,7 @@ pub fn apply_action(
             let next = state.chrome.single_key_shortcuts.cycle();
             state.chrome.single_key_shortcuts = next;
             state.notify(
-                format!(
-                    "{}: {}",
-                    lang.tr("单键快捷键", "Single-key shortcuts"),
-                    next.label(lang)
-                ),
+                format!("{}: {}", lang.tr(Msg::SingleKeyShortcuts), next.label(lang)),
                 ToastKind::Info,
             );
         }
@@ -841,7 +794,7 @@ pub fn apply_panel_events(
             let msg = state
                 .chrome
                 .lang
-                .tr("YAML 配置已热重载", "Hot-reloaded YAML configuration")
+                .tr(Msg::HotReloadedYamlConfiguration)
                 .to_string();
             state.notify(msg, ToastKind::Success);
         }

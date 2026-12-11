@@ -22,8 +22,9 @@ use crate::cli::{
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
-    save_clusters_csv, save_density_profile_csv, save_materials_csv, save_msd_csv, save_rdf_csv,
-    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
+    resolve_materials_options, save_clusters_csv, save_density_profile_csv, save_materials_csv,
+    save_msd_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
+    save_xyz, APP_VERSION,
 };
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
@@ -252,6 +253,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
 
+    let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
+
     let mut sim = SimBackend::try_new(&cfg, args.backend, args.seed, &overrides)?;
 
     if let SimBackend::Gpu(ref gs) = sim {
@@ -272,23 +275,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
     export_cfg.params.stats_discard = args.analysis.equilibration_discard;
     export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
-    if let Some(ref mut mat) = export_cfg.params.materials {
-        if let Some(a) = args.materials_species_a {
-            mat.species_a = a;
-        }
-        if let Some(b) = args.materials_species_b {
-            mat.species_b = b;
-        }
-        if let Some(cutoff) = args.materials_cutoff {
-            mat.cutoff = cutoff;
-        }
-        if let Some(axis) = args.materials_axis {
-            mat.axis = axis;
-        }
-        if let Some(bins) = args.materials_bins {
-            mat.bins = bins;
-        }
-    }
+    export_cfg.params.materials = materials_opts;
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
@@ -480,14 +467,16 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(materials_path) = &args.out_materials {
-        let mat = match bundle_materials {
+        let morphology = match bundle_materials {
             Some(m) => m,
             None => {
-                let opts = export_cfg.params.materials.unwrap_or_default();
+                let opts = materials_opts.ok_or_else(|| {
+                    anyhow::anyhow!("No particle species available for material morphology")
+                })?;
                 materials_morphology(&final_snap, opts)?
             }
         };
-        save_materials_csv(materials_path, &mat)?;
+        save_materials_csv(materials_path, &morphology)?;
         println!("Wrote Materials CSV: {}", materials_path.display());
     }
 
@@ -799,11 +788,7 @@ interactions:
             out_density: None,
             out_materials: None,
             out_dir: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
+
             include_curves: false,
             render_png: None,
             width: 640,
@@ -811,6 +796,7 @@ interactions:
             xyz_every: None,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         }
     }
 
@@ -896,11 +882,7 @@ interactions:
             out_density: None,
             out_materials: None,
             out_dir: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
@@ -908,6 +890,7 @@ interactions:
             xyz_every: Some(500),
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         })
         .expect("cmd_run with --xyz-every 500");
 
@@ -963,11 +946,7 @@ interactions:
             out_density: None,
             out_materials: None,
             out_dir: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
@@ -978,6 +957,7 @@ interactions:
                 thermo_every: Some(1),
                 ..Default::default()
             },
+            materials: Default::default(),
         })
         .expect("cmd_run with 4500 steps and --thermo-every 1");
 
@@ -1018,11 +998,7 @@ interactions:
             out_density: None,
             out_materials: None,
             out_dir: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
@@ -1033,6 +1009,7 @@ interactions:
                 thermo_every: Some(0),
                 ..Default::default()
             },
+            materials: Default::default(),
         })
         .expect("cmd_run with --thermo-every 0 should not stall");
 
@@ -1060,11 +1037,7 @@ interactions:
             out_density: None,
             out_materials: None,
             out_dir: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
@@ -1072,6 +1045,7 @@ interactions:
             xyz_every: None,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         })
         .expect("cmd_run with 0 steps should succeed");
 
@@ -1184,11 +1158,7 @@ interactions:
             out_density: None,
             out_materials: None,
             out_dir: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
@@ -1196,6 +1166,7 @@ interactions:
             xyz_every: None,
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         });
         assert!(res.is_err());
     }
@@ -1233,11 +1204,7 @@ interactions:
             out_density: None,
             out_materials: None,
             out_dir: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
+
             include_curves: false,
             render_png: None,
             width: 320,
@@ -1245,6 +1212,7 @@ interactions:
             xyz_every: Some(5),
             set: Vec::new(),
             analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
         })
         .expect("cmd_run cpu should succeed");
 
@@ -1285,8 +1253,8 @@ interactions:
         args.out_json = None;
         args.out_dir = Some(bundle_dir.clone());
         args.out_materials = Some(standalone_csv.clone());
-        args.materials_bins = Some(12);
-        args.materials_cutoff = Some(2.0);
+        args.materials.materials_slabs = Some(12);
+        args.materials.materials_cutoff = Some(2.0);
         cmd_run(args).expect("cmd_run with materials bundle and standalone csv");
 
         let bundle_csv = std::fs::read_to_string(bundle_dir.join("materials.csv"))
@@ -1324,6 +1292,61 @@ interactions:
             preset: Some("01_morse_liquids".to_string()),
         })
         .expect("cmd_bench cpu should succeed");
+    }
+
+    #[test]
+    fn cmd_run_oled_bundle_and_out_materials_exports_morphology() {
+        let dir = TempTestDir::new("oled_materials_bundle");
+        let bundle_dir = dir.path("bundle");
+        let standalone_csv = dir.path("standalone_materials.csv");
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            steps: 20,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: Some(standalone_csv.clone()),
+            out_dir: Some(bundle_dir.clone()),
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            set: vec!["simulation.count=64".to_string()],
+            analysis: crate::cli::AnalysisWindowArgs::default(),
+            materials: Default::default(),
+        })
+        .expect("cmd_run oled bundle should succeed");
+
+        assert!(bundle_dir.join("materials.csv").is_file());
+        assert!(standalone_csv.is_file());
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["dataset"] == "materials" && f["path"] == "materials.csv"));
+        let summary: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("summary.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(summary["materials"].is_object());
+        assert!(summary["materials"]["pair_count"].is_u64());
+        assert!(summary["materials"]["coordination_a"].is_number());
+        assert!(summary["materials"]["overlap"].is_number());
     }
 
     #[test]
@@ -1491,6 +1514,7 @@ annealing:
         let speeds_path = dir.path("standalone_speeds.csv");
 
         cmd_run(RunArgs {
+            materials: Default::default(),
             config: Some(cfg_path),
             preset: None,
             steps: 40,
@@ -1518,11 +1542,6 @@ annealing:
                 msd_fit_skip: EXPORT_MSD_FIT_SKIP,
             },
             out_materials: None,
-            materials_species_a: None,
-            materials_species_b: None,
-            materials_cutoff: None,
-            materials_axis: None,
-            materials_bins: None,
         })
         .expect("cmd_run with bundle and standalone exports should succeed");
 

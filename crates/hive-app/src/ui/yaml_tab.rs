@@ -3,7 +3,7 @@ use hive_core::{serialize_yaml_config, ValidationLevel};
 
 use crate::app_state::StudioState;
 use crate::ui::glass;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge, rose, rose_dim,
     section_header, text_secondary,
@@ -61,7 +61,7 @@ fn validation_status_summary(
         return (summary, true);
     }
 
-    let mut summary = lang.tr("配置有效", "VALID YAML").to_string();
+    let mut summary = lang.tr(Msg::ValidYaml).to_string();
     if warn_count > 0 {
         match lang {
             UiLang::Zh => summary.push_str(&format!("，{warn_count} 个警告")),
@@ -81,29 +81,54 @@ fn validation_status_summary(
 
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
 pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
+    let lang = state.chrome.lang;
+    section_header(ui, lang.tr(Msg::LiveYamlConfigurationEditor));
+
+    let (mut action, focus_editor) = yaml_toolbar(ui, state, lang);
+
+    if state.yaml_can_apply()
+        && ui.input(|i| i.modifiers.matches_logically(Modifiers::CTRL) && i.key_pressed(Key::Enter))
+    {
+        action = YamlAction::ApplyHotReload;
+    }
+
+    yaml_validation_banner(ui, state, lang);
+    ui.add_space(4.0);
+
+    ScrollArea::vertical()
+        .id_salt("yaml_editor_scroll")
+        .show(ui, |ui| {
+            let resp = ui.add(
+                TextEdit::multiline(&mut state.yaml.text)
+                    .font(egui::TextStyle::Monospace)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(26),
+            );
+            if focus_editor {
+                resp.request_focus();
+            }
+            if resp.changed() {
+                state.revalidate_yaml_buffer();
+            }
+        });
+
+    action
+}
+
+fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlAction, bool) {
     let mut action = YamlAction::None;
     let mut focus_editor = false;
-    let lang = state.chrome.lang;
-
-    section_header(
-        ui,
-        lang.tr("YAML 实时编辑器", "Live YAML Configuration Editor"),
-    );
-
-    // Action toolbar
     ui.horizontal_wrapped(|ui| {
-        if ui.button(lang.tr("打开...", "Open...")).clicked() {
+        if ui.button(lang.tr(Msg::Open2)).clicked() {
             action = YamlAction::OpenFileDialog;
         }
-        if ui.button(lang.tr("保存...", "Save...")).clicked() {
+        if ui.button(lang.tr(Msg::Save2)).clicked() {
             action = YamlAction::SaveFileDialog;
         }
         if ui
-            .button(lang.tr("同步 UI → YAML", "Sync UI -> YAML"))
-            .on_hover_text(lang.tr(
-                "将当前生效参数（含实时覆写）序列化写回编辑器",
-                "Serialize current effective configuration (including live overrides) into the editor",
-            ))
+            .button(lang.tr(Msg::SyncUiYaml))
+            .on_hover_text(lang.tr(Msg::SerializeCurrentEffectiveConfiguration))
             .clicked()
         {
             match serialize_yaml_config(&state.sim.effective_config) {
@@ -112,22 +137,16 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     state.revalidate_yaml_buffer();
                 }
                 Err(e) => {
-                    state.set_status(
-                        format!("{}: {e}", lang.tr("YAML 序列化失败", "YAML serialize failed")),
-                        true,
-                    );
+                    state.set_status(format!("{}: {e}", lang.tr(Msg::YamlSerializeFailed)), true);
                 }
             }
         }
         if ui
             .add_enabled(
                 !state.yaml.text.is_empty(),
-                egui::Button::new(lang.tr("清空", "Clear")),
+                egui::Button::new(lang.tr(Msg::Clear)),
             )
-            .on_hover_text(lang.tr(
-                "清空编辑框中的 YAML 草稿",
-                "Clear the YAML draft in the editor",
-            ))
+            .on_hover_text(lang.tr(Msg::ClearTheYamlDraftInTheEditor))
             .clicked()
         {
             state.yaml.text.clear();
@@ -135,35 +154,26 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             focus_editor = true;
         }
         if ui
-            .add_enabled(state.yaml.dirty, egui::Button::new(lang.tr("还原", "Revert")))
+            .add_enabled(state.yaml.dirty, egui::Button::new(lang.tr(Msg::Revert)))
             .clicked()
         {
             action = YamlAction::RevertToActive;
         }
 
-        let can_apply = state.yaml_can_apply();
         if ui
             .add_enabled(
-                can_apply,
-                egui::Button::new(
-                    RichText::new(lang.tr("热重载 (Ctrl+Enter)", "Apply (Ctrl+Enter)"))
-                        .color(accent()),
-                ),
+                state.yaml_can_apply(),
+                egui::Button::new(RichText::new(lang.tr(Msg::ApplyCtrlPlusEnter)).color(accent())),
             )
             .clicked()
         {
             action = YamlAction::ApplyHotReload;
         }
     });
+    (action, focus_editor)
+}
 
-    // Ctrl+Enter hot-reload shortcut when editor is open
-    if state.yaml_can_apply()
-        && ui.input(|i| i.modifiers.matches_logically(Modifiers::CTRL) && i.key_pressed(Key::Enter))
-    {
-        action = YamlAction::ApplyHotReload;
-    }
-
-    // Real-time Validation Banner
+fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
     let has_parse_err = state.yaml.parse_error.is_some();
     let err_count = state
         .yaml
@@ -183,9 +193,9 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
         ui.set_width(ui.available_width());
         if let Some(err) = &state.yaml.parse_error {
             ui.horizontal(|ui| {
-                pill_badge(ui, lang.tr("语法错误", "SYNTAX ERROR"), rose(), rose_dim());
+                pill_badge(ui, lang.tr(Msg::SyntaxError), rose(), rose_dim());
                 if state.yaml.dirty {
-                    pill_badge(ui, lang.tr("未应用", "UNAPPLIED"), amber(), amber_dim());
+                    pill_badge(ui, lang.tr(Msg::Unapplied), amber(), amber_dim());
                 }
             });
             ui.label(RichText::new(err).size(11.0).monospace().color(rose()));
@@ -208,12 +218,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             });
         } else {
             ui.horizontal(|ui| {
-                pill_badge(
-                    ui,
-                    lang.tr("配置有效", "VALID YAML"),
-                    emerald(),
-                    emerald_dim(),
-                );
+                pill_badge(ui, lang.tr(Msg::ValidYaml), emerald(), emerald_dim());
                 if warn_count > 0 {
                     let w_txt = match lang {
                         UiLang::Zh => format!("{warn_count} 个警告"),
@@ -223,7 +228,7 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
                     pill_badge(ui, &w_txt, amber(), amber_dim());
                 }
                 if state.yaml.dirty {
-                    pill_badge(ui, lang.tr("已修改", "MODIFIED"), amber(), amber_dim());
+                    pill_badge(ui, lang.tr(Msg::Modified), amber(), amber_dim());
                 }
             });
         }
@@ -243,34 +248,10 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             }
         }
 
-        // Stable AccessKit live region summarizing validation state without moving focus.
         let status_id = ui.make_persistent_id("yaml_validation_status");
         let status_resp = ui.interact(ui.min_rect(), status_id, Sense::hover());
         glass::a11y_live_region(&status_resp, is_alert, &status_summary);
     });
-
-    ui.add_space(4.0);
-
-    // Monospace YAML Editor
-    ScrollArea::vertical()
-        .id_salt("yaml_editor_scroll")
-        .show(ui, |ui| {
-            let resp = ui.add(
-                TextEdit::multiline(&mut state.yaml.text)
-                    .font(egui::TextStyle::Monospace)
-                    .code_editor()
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(26),
-            );
-            if focus_editor {
-                resp.request_focus();
-            }
-            if resp.changed() {
-                state.revalidate_yaml_buffer();
-            }
-        });
-
-    action
 }
 
 #[cfg(test)]

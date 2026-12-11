@@ -3,14 +3,21 @@ use egui_plot::{Legend, Line, Plot};
 use hive_analytics::MaterialMorphology;
 use hive_core::SpeciesSpec;
 
-use super::analytics_tab::{section_header_with_csv, AnalyticsAction, AnalyticsCache};
+use super::analytics_tab::{
+    apply_distribution_slider_response, brush_status_row, draw_brush_band, read_horizontal_brush,
+    section_header_with_csv, AnalyticsAction, AnalyticsCache, DistributionTarget,
+};
 use super::glass;
 use super::i18n::UiLang;
 use super::math::{formula, formula_styled};
-use super::theme::{accent, card_frame, labeled_combo_box, rose, text_muted};
-use crate::app_state::StudioState;
+use super::theme::{
+    accent, amber, amber_dim, card_frame, labeled_combo_box, pill_badge, rose, text_muted,
+};
+use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::ui::i18n::Msg;
 
 const AXES: [&str; 3] = ["x", "y", "z"];
+const MATERIALS_BRUSH_PLOT_ID: u8 = 3;
 
 pub(super) fn materials_section(
     ui: &mut Ui,
@@ -19,33 +26,80 @@ pub(super) fn materials_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    let config = &state.sim.effective_config;
-    let options = &mut state.analytics.materials;
-    let matching = cache.materials.as_ref().filter(|r| r.options == *options);
+    let current_options = state.analytics.materials;
+    let matching = cache
+        .materials
+        .as_ref()
+        .filter(|r| r.options == current_options);
     if section_header_with_csv(
         ui,
-        lang.tr("8. 材料形貌", "8. Material morphology"),
+        lang.tr(Msg::N8MaterialMorphology),
         None,
         matching.is_some(),
         lang,
     ) {
         *action = AnalyticsAction::SaveMaterialsCsv;
     }
+    materials_controls(ui, state, cache, action);
+    if let Some(err) = &cache.materials_error {
+        let err_resp = ui.colored_label(rose(), err);
+        glass::a11y_live_region(&err_resp, true, err);
+    }
+    let Some(result) = cache.materials.as_ref() else {
+        ui.weak(lang.tr(Msg::ChooseTwoSpeciesForContactsAndInterfaces));
+        return;
+    };
+    materials_summary_card(
+        ui,
+        lang,
+        result,
+        result.options != state.analytics.materials,
+    );
+    composition_profile(ui, lang, state, result);
+}
+
+fn materials_controls(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &AnalyticsCache,
+    action: &mut AnalyticsAction,
+) {
+    let lang = state.chrome.lang;
+    let config = &state.sim.effective_config;
     ui.horizontal_wrapped(|ui| {
-        species_picker(ui, "A", &mut options.species_a, &config.particles);
-        species_picker(ui, "B", &mut options.species_b, &config.particles);
+        let changed_a = species_picker(
+            ui,
+            "A",
+            &mut state.analytics.materials.species_a,
+            &config.particles,
+        );
+        let changed_b = species_picker(
+            ui,
+            "B",
+            &mut state.analytics.materials.species_b,
+            &config.particles,
+        );
+        if changed_a || changed_b {
+            *action = AnalyticsAction::RefreshDistribution {
+                target: DistributionTarget::Materials,
+                debounced: false,
+            };
+        }
     });
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label(lang.tr("近邻截断距离", "Contact cutoff"));
-        ui.add(
-            DragValue::new(&mut options.cutoff)
-                .speed(0.05)
-                .range(f32::MIN_POSITIVE..=f32::MAX),
-        )
-        .labelled_by(label.id);
+        let label = ui.label(lang.tr(Msg::ContactCutoff));
+        let resp = ui
+            .add(
+                DragValue::new(&mut state.analytics.materials.cutoff)
+                    .speed(0.05)
+                    .range(f32::MIN_POSITIVE..=f32::MAX),
+            )
+            .labelled_by(label.id);
+        apply_distribution_slider_response(&resp, DistributionTarget::Materials, action);
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr("剖面方向", "Profile axis"));
+        ui.label(lang.tr(Msg::ProfileAxis));
+        let old_axis = state.analytics.materials.axis;
         for (i, axis) in AXES
             .iter()
             .enumerate()
@@ -55,56 +109,70 @@ pub(super) fn materials_section(
                 2
             })
         {
-            ui.selectable_value(&mut options.axis, i, *axis);
+            if ui
+                .selectable_value(&mut state.analytics.materials.axis, i, *axis)
+                .changed()
+            {
+                if matches!(
+                    state.analytics.active_brush,
+                    Some(ActivePlotBrush::Density { axis, .. })
+                        if axis == old_axis && axis != state.analytics.density_axis
+                ) {
+                    state.analytics.active_brush = None;
+                }
+                *action = AnalyticsAction::RefreshDistribution {
+                    target: DistributionTarget::Materials,
+                    debounced: false,
+                };
+            }
         }
-        let label = ui.label(lang.tr("分层数", "Slabs"));
-        ui.add(DragValue::new(&mut options.bins).range(2..=400))
+        let label = ui.label(lang.tr(Msg::Slabs));
+        let resp = ui
+            .add(DragValue::new(&mut state.analytics.materials.bins).range(2..=400))
             .labelled_by(label.id);
+        apply_distribution_slider_response(&resp, DistributionTarget::Materials, action);
     });
     if ui
         .add_enabled(
             cache.materials_pending.is_none(),
             egui::Button::new(if cache.materials_pending.is_some() {
-                lang.tr("计算中…", "Computing…")
+                lang.tr(Msg::Computing)
             } else {
-                lang.tr("分析最近快照", "Analyze latest snapshot")
+                lang.tr(Msg::AnalyzeLatestSnapshot)
             }),
         )
         .clicked()
     {
         *action = AnalyticsAction::ComputeMaterials;
     }
-    if let Some(err) = &cache.materials_error {
-        let err_resp = ui.colored_label(rose(), err);
-        glass::a11y_live_region(&err_resp, true, err);
-    }
-    let Some(result) = cache.materials.as_ref().filter(|r| r.options == *options) else {
-        ui.weak(lang.tr(
-            "选两种组分比较近邻与界面，或选同一物种统计团簇。",
-            "Choose two species for contacts and interfaces, or the same species for aggregates.",
-        ));
-        return;
-    };
+}
+
+fn materials_summary_card(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology, is_stale: bool) {
     ui.add_space(3.0);
-    ui.label(
-        RichText::new(format!(
-            "{} {}   ·   A = {} ({})   ·   B = {} ({})",
-            lang.tr("采样步", "Sample step"),
-            result.step,
-            result.species_a_name,
-            result.count_a,
-            result.species_b_name,
-            result.count_b
-        ))
-        .small()
-        .color(text_muted()),
-    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} {}   ·   A = {} ({})   ·   B = {} ({})",
+                lang.tr(Msg::SampleStep),
+                result.step,
+                result.species_a_name,
+                result.count_a,
+                result.species_b_name,
+                result.count_b
+            ))
+            .small()
+            .color(text_muted()),
+        );
+        if is_stale {
+            pill_badge(ui, lang.tr(Msg::StaleUpdating), amber(), amber_dim());
+        }
+    });
     card_frame(false).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr("近邻对数", "Contact pairs"));
+            ui.label(lang.tr(Msg::ContactPairs));
             formula(ui, &format!("n={}", result.pair_count));
         });
-        ui.label(lang.tr("平均配位数", "Mean coordination"));
+        ui.label(lang.tr(Msg::MeanCoordination));
         ui.horizontal_wrapped(|ui| {
             let value = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |z| format!("{z:.3}"));
             formula_styled(
@@ -113,31 +181,28 @@ pub(super) fn materials_section(
                 15.0,
                 accent(),
             )
-            .on_hover_text(lang.tr("每个 A 的 B 近邻数", "B neighbors per A particle"));
-            if options.species_a != options.species_b {
+            .on_hover_text(lang.tr(Msg::BNeighborsPerAParticle));
+            if result.options.species_a != result.options.species_b {
                 formula_styled(
                     ui,
                     &format!("Z_{{BA}}={}", value(result.coordination_b)),
                     15.0,
                     accent(),
                 )
-                .on_hover_text(lang.tr("每个 B 的 A 近邻数", "A neighbors per B particle"));
+                .on_hover_text(lang.tr(Msg::ANeighborsPerBParticle));
             }
         });
         if let (Some(n), Some(largest)) = (result.aggregate_count, result.largest_aggregate) {
             ui.label(format!(
                 "{}  {n}     {}  {largest}",
-                lang.tr("团簇数", "Aggregates"),
-                lang.tr("最大团簇粒子数", "Largest aggregate size")
+                lang.tr(Msg::Aggregates),
+                lang.tr(Msg::LargestAggregateSize)
             ));
-            ui.weak(lang.tr(
-                "单个孤立粒子计为一个团簇。",
-                "Each isolated particle counts as one aggregate.",
-            ));
+            ui.weak(lang.tr(Msg::EachIsolatedParticleCountsAsOneAggregate));
         }
-        if options.species_a != options.species_b {
+        if result.options.species_a != result.options.species_b {
             ui.horizontal_wrapped(|ui| {
-                ui.label(lang.tr("剖面重叠度", "Profile overlap"));
+                ui.label(lang.tr(Msg::ProfileOverlap));
                 if let Some(value) = result.overlap {
                     formula_styled(ui, &format!("O={value:.3}"), 15.0, accent()).on_hover_ui(
                         |ui| {
@@ -148,16 +213,18 @@ pub(super) fn materials_section(
                     ui.label("—");
                 }
             });
-            ui.weak(lang.tr(
-                "0 表示两条分布无共同分层，1 表示两条归一化分布相同。",
-                "0 means no shared slabs. 1 means identical normalized profiles.",
-            ));
+            ui.weak(lang.tr(Msg::N0MeansNoSharedSlabs1MeansIdentical));
         }
     });
-    composition_profile(ui, lang, result);
 }
 
-fn species_picker(ui: &mut Ui, label: &'static str, choice: &mut usize, species: &[SpeciesSpec]) {
+fn species_picker(
+    ui: &mut Ui,
+    label: &'static str,
+    choice: &mut usize,
+    species: &[SpeciesSpec],
+) -> bool {
+    let before = *choice;
     let selected = species.get(*choice).map_or("—", |sp| sp.name.as_str());
     labeled_combo_box(
         ui,
@@ -171,15 +238,45 @@ fn species_picker(ui: &mut Ui, label: &'static str, choice: &mut usize, species:
             }
         },
     );
+    *choice != before
 }
 
-fn composition_profile(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology) {
-    let axis = AXES[result.options.axis];
-    Plot::new("materials_composition")
+fn composition_profile(
+    ui: &mut Ui,
+    lang: UiLang,
+    state: &mut StudioState,
+    result: &MaterialMorphology,
+) {
+    let cur_axis = result.options.axis;
+    let axis = AXES[cur_axis];
+    let axis_name = match cur_axis {
+        0 => "X",
+        1 => "Y",
+        _ => "Z",
+    };
+    let active_mat_brush = match state.analytics.active_brush {
+        Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
+            Some((min as f64, max as f64))
+        }
+        _ => None,
+    };
+    brush_status_row(
+        ui,
+        lang,
+        active_mat_brush.map(|(lo, hi)| format!("{axis_name} {lo:.1}–{hi:.1}")),
+        &mut state.analytics.active_brush,
+    );
+    let bin_half_w = if !result.bins_a.is_empty() {
+        (result.axis_length / result.bins_a.len() as f64) * 0.5
+    } else {
+        0.5
+    };
+    let resp = Plot::new("materials_composition")
         .height(145.0)
+        .allow_drag(false)
         .legend(Legend::default())
-        .x_axis_label(format!("{} ({axis})", lang.tr("位置", "Position")))
-        .y_axis_label(lang.tr("粒子占比", "Particle fraction"))
+        .x_axis_label(format!("{} ({axis})", lang.tr(Msg::Position)))
+        .y_axis_label(lang.tr(Msg::ParticleFraction))
         .include_y(0.0)
         .show(ui, |plot| {
             let series = [
@@ -221,17 +318,120 @@ fn composition_profile(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology) {
                         .color(color),
                 );
             }
+            if let Some((lo, hi)) = active_mat_brush {
+                draw_brush_band(plot, lo, hi);
+            }
         });
+    if let Some((lo, hi)) = read_horizontal_brush(
+        &resp,
+        MATERIALS_BRUSH_PLOT_ID,
+        &mut state.analytics.brush_drag_anchor,
+        bin_half_w,
+    ) {
+        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+            axis: cur_axis,
+            min: lo as f32,
+            max: hi as f32,
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hive_core::builtin_presets;
+    use crate::ui::analytics_tab::{show_analytics_tab, AnalyticsCache};
+    use crate::ui::i18n::UiLang;
+    use hive_analytics::materials_morphology;
+    use hive_core::{find_preset, CpuSimulation};
+
+    #[test]
+    fn materials_section_keeps_stale_plot_visible_and_inline_with_other_sections() {
+        let preset = find_preset("18_oled_host_guest").expect("oled preset");
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::En,
+        )
+        .expect("studio state");
+        let mut cfg = state.sim.effective_config.clone();
+        cfg.simulation.count = 32;
+        let sim = CpuSimulation::new(&cfg, 42);
+        let snap = sim.snapshot();
+
+        let mut cache = AnalyticsCache::new();
+        let initial_opts = state.analytics.materials;
+        cache.materials = Some(materials_morphology(&snap, initial_opts).expect("materials"));
+
+        // Edit cutoff so cached result becomes stale; section 8 must keep the previous result visible.
+        state.analytics.materials.cutoff += 0.5;
+        state.analytics.jump_to = Some(8);
+
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            });
+        });
+        out.textures_delta.clear();
+
+        // Jump anchor was consumed inside the unified analytics ScrollArea.
+        assert_eq!(state.analytics.jump_to, None);
+        assert!(cache.materials.is_some());
+    }
+
+    #[test]
+    fn materials_brush_is_preserved_across_analytics_tab_render() {
+        let preset = find_preset("18_oled_host_guest").expect("oled preset");
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            42,
+            UiLang::En,
+        )
+        .expect("studio state");
+        let mut cfg = state.sim.effective_config.clone();
+        cfg.simulation.count = 32;
+        let sim = CpuSimulation::new(&cfg, 42);
+        let snap = sim.snapshot();
+
+        let mut cache = AnalyticsCache::new();
+        cache.set_density(&snap, 0, 20);
+        cache.materials =
+            Some(materials_morphology(&snap, state.analytics.materials).expect("materials"));
+
+        // Materials uses axis 1 (Y) while density_section uses axis 0 (X); brushing on Y must survive.
+        state.analytics.density_axis = 0;
+        state.analytics.materials.axis = 1;
+        state.analytics.active_brush = Some(ActivePlotBrush::Density {
+            axis: 1,
+            min: 2.0,
+            max: 6.0,
+        });
+
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = show_analytics_tab(ui, &mut state, &mut cache);
+            });
+        });
+        out.textures_delta.clear();
+
+        assert_eq!(
+            state.analytics.active_brush,
+            Some(ActivePlotBrush::Density {
+                axis: 1,
+                min: 2.0,
+                max: 6.0,
+            })
+        );
+    }
 
     #[test]
     fn species_pickers_and_materials_error_emit_accesskit_metadata() {
-        let preset = &builtin_presets()[0];
+        let preset = &hive_core::builtin_presets()[0];
         let mut state =
             StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
         let mut cache = AnalyticsCache::default();
@@ -279,5 +479,179 @@ mod tests {
         assert_eq!(alert_node.live(), Some(egui::accesskit::Live::Assertive));
         assert!(alert_node.is_live_atomic());
         assert_eq!(alert_node.label(), Some("No snapshot available"));
+    }
+}
+
+#[cfg(test)]
+mod interaction_tests {
+    use super::*;
+
+    fn test_state() -> StudioState {
+        let yaml = r#"
+simulation:
+  size: { width: 20, height: 20, depth: 20 }
+  threeDimensions: true
+particles:
+  Host:
+    count: 10
+    mass: 1.0
+    radius: 0.5
+  Guest:
+    count: 10
+    mass: 1.0
+    radius: 0.5
+  Solvent:
+    count: 10
+    mass: 1.0
+    radius: 0.5
+"#;
+        StudioState::from_yaml(yaml, None, None, 42, UiLang::En).unwrap()
+    }
+
+    fn run_materials_frame(
+        ctx: &egui::Context,
+        state: &mut StudioState,
+        cache: &AnalyticsCache,
+        events: Vec<egui::Event>,
+    ) -> (AnalyticsAction, egui::FullOutput) {
+        let mut action = AnalyticsAction::None;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(420.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                materials_section(ui, state, cache, &mut action);
+            });
+        });
+        out.textures_delta.clear();
+        (action, out)
+    }
+
+    fn find_node_center(out: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+        let update = out.platform_output.accesskit_update.as_ref()?;
+        let ppp = out.pixels_per_point;
+        for (_, node) in &update.nodes {
+            let matches = node.label().is_some_and(|l| l == label)
+                || node.value().is_some_and(|v| v == label);
+            if matches {
+                if let Some(b) = node.bounds() {
+                    return Some(egui::pos2(
+                        ((b.x0 + b.x1) * 0.5) as f32 / ppp,
+                        ((b.y0 + b.y1) * 0.5) as f32 / ppp,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn headless_species_selection_and_analyze_action() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut state = test_state();
+        let cache = AnalyticsCache::new();
+        assert_eq!(state.analytics.materials.species_a, 0);
+        assert_eq!(state.analytics.materials.species_b, 1);
+
+        // Open species B combobox ("Guest") and select "Solvent" (index 2).
+        let _ = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        let (_, out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        let guest_combo = find_node_center(&out, "Guest").expect("Species B combobox");
+        let _ = run_materials_frame(&ctx, &mut state, &cache, click_events(guest_combo));
+        let (_, popup_out) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        let solvent_opt = find_node_center(&popup_out, "Solvent").expect("Solvent option");
+        let _ = run_materials_frame(&ctx, &mut state, &cache, click_events(solvent_opt));
+        assert_eq!(state.analytics.materials.species_b, 2);
+
+        // Click "Analyze latest snapshot" and verify AnalyticsAction::ComputeMaterials.
+        let (_, out2) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        let analyze_btn =
+            find_node_center(&out2, "Analyze latest snapshot").expect("Analyze button");
+        let (action, _) = run_materials_frame(&ctx, &mut state, &cache, click_events(analyze_btn));
+        assert_eq!(action, AnalyticsAction::ComputeMaterials);
+    }
+
+    #[test]
+    fn headless_materials_summary_and_profile_render_for_distinct_and_same_species() {
+        let ctx = egui::Context::default();
+        let mut state = test_state();
+        let mut cache = AnalyticsCache::new();
+
+        // Distinct species (A != B)
+        state.analytics.materials.species_a = 0;
+        state.analytics.materials.species_b = 1;
+        cache.materials = Some(MaterialMorphology {
+            options: state.analytics.materials,
+            step: 500,
+            sim_time: 2.5,
+            dimensions: 3,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_a_name: "Host".into(),
+            species_b_name: "Guest".into(),
+            count_a: 60,
+            count_b: 40,
+            pair_count: 180,
+            coordination_a: Some(3.0),
+            coordination_b: Some(4.5),
+            aggregate_count: None,
+            largest_aggregate: None,
+            overlap: Some(0.75),
+            axis_min: 0.0,
+            axis_length: 20.0,
+            bins_a: vec![15, 20, 15, 10],
+            bins_b: vec![5, 15, 15, 5],
+        });
+        let (_, out_distinct) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        assert!(!out_distinct.shapes.is_empty());
+
+        // Same species (A == B) with aggregates
+        state.analytics.materials.species_b = 0;
+        cache.materials = Some(MaterialMorphology {
+            options: state.analytics.materials,
+            step: 600,
+            sim_time: 3.0,
+            dimensions: 3,
+            boundary: hive_core::BoundaryMode::Periodic,
+            species_a_name: "Host".into(),
+            species_b_name: "Host".into(),
+            count_a: 60,
+            count_b: 60,
+            pair_count: 120,
+            coordination_a: Some(4.0),
+            coordination_b: Some(4.0),
+            aggregate_count: Some(3),
+            largest_aggregate: Some(42),
+            overlap: None,
+            axis_min: 0.0,
+            axis_length: 20.0,
+            bins_a: vec![15, 20, 15, 10],
+            bins_b: vec![15, 20, 15, 10],
+        });
+        let (_, out_same) = run_materials_frame(&ctx, &mut state, &cache, vec![]);
+        assert!(!out_same.shapes.is_empty());
     }
 }
