@@ -622,26 +622,34 @@ fn resolve_summary_json_files(inputs: &[PathBuf], label: &str) -> Result<Vec<Pat
     Ok(files)
 }
 
-fn load_ensemble_observables(files: &[PathBuf], label: &str) -> Result<BTreeMap<String, Vec<f64>>> {
+struct EnsembleInput {
+    files: Vec<PathBuf>,
+    observables: BTreeMap<String, Vec<f64>>,
+}
+
+fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<EnsembleInput> {
     let mut acc: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    let mut valid_count = 0usize;
+    let mut valid_files = Vec::new();
     for path in files {
-        let text = fs::read_to_string(path)
+        let text = fs::read_to_string(&path)
             .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
         if val.get("thermodynamics").is_none() {
             continue;
         }
-        valid_count += 1;
+        valid_files.push(path);
         for (k, v) in extract_numeric_observables(&val) {
             acc.entry(k).or_default().push(v);
         }
     }
-    if valid_count == 0 {
+    if valid_files.is_empty() {
         bail!("No valid run summary JSON files (containing `thermodynamics`) found for {label}.");
     }
-    Ok(acc)
+    Ok(EnsembleInput {
+        files: valid_files,
+        observables: acc,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -694,8 +702,14 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     let base_files = resolve_summary_json_files(&args.baseline, "baseline")?;
     let cand_files = resolve_summary_json_files(&args.against, "candidate")?;
 
-    let base_obs = load_ensemble_observables(&base_files, "baseline")?;
-    let cand_obs = load_ensemble_observables(&cand_files, "candidate")?;
+    let EnsembleInput {
+        files: base_files,
+        observables: base_obs,
+    } = load_ensemble_observables(base_files, "baseline")?;
+    let EnsembleInput {
+        files: cand_files,
+        observables: cand_obs,
+    } = load_ensemble_observables(cand_files, "candidate")?;
 
     let mut rows = Vec::new();
     for (key, b_vals) in &base_obs {
@@ -1137,6 +1151,7 @@ mod tests {
         sweep_val["wall_seconds"] = Value::Null;
         assert_eq!(run_val, sweep_val);
 
+        fs::write(run_dir.join("metadata.json"), "{}").unwrap();
         // Comparing a `run --out-dir` bundle directory (which contains manifest.json) against
         // a `sweep` directory (which contains sweep_summary.json) must count 1 run each.
         cmd_compare(CompareArgs {
@@ -1148,6 +1163,7 @@ mod tests {
         .expect("cmd_compare bundle vs sweep");
         let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&cmp_json).unwrap()).unwrap();
         assert_eq!(cmp_val["baseline_count"], 1);
+        assert_eq!(cmp_val["baseline_files"].as_array().unwrap().len(), 1);
         assert_eq!(cmp_val["candidate_count"], 1);
 
         let _ = fs::remove_dir_all(&tmp_root);
