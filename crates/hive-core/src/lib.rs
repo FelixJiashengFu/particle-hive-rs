@@ -9,8 +9,8 @@ pub mod state;
 pub mod yaml_compat;
 
 pub use config::{
-    AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, ConversionDef, ForceKind,
-    IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
+    should_run_reactions, AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, ConversionDef,
+    ForceKind, IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
     ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings, SimSettingsOverrides,
     SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule, MAX_GRID_CELLS,
     MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
