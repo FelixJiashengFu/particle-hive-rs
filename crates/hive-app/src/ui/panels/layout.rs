@@ -1,6 +1,6 @@
 use egui::{Pos2, Rect, Vec2};
 
-use crate::ui::dock::{BAR_HEIGHT, GAP, MARGIN};
+use crate::ui::dock::{top_bar_height, GAP, MARGIN};
 
 use super::state::{DockSide, PanelId, PanelPlacement, PanelPrefs, RailSide, MIN_FLOAT};
 use super::MIN_TARGET_SIZE;
@@ -53,14 +53,12 @@ impl DockLayout {
         shown: [f32; 2],
         dragging: Option<(PanelId, Rect)>,
     ) -> Self {
+        let area_top = screen.top() + MARGIN + top_bar_height(screen.width()) + GAP;
         let area = Rect::from_min_max(
-            Pos2::new(
-                screen.left() + MARGIN,
-                screen.top() + MARGIN + BAR_HEIGHT + GAP,
-            ),
+            Pos2::new(screen.left() + MARGIN, area_top),
             Pos2::new(
                 (screen.right() - MARGIN).max(screen.left() + MARGIN + 80.0),
-                (screen.bottom() - MARGIN).max(screen.top() + MARGIN + BAR_HEIGHT + GAP + 80.0),
+                (screen.bottom() - MARGIN).max(area_top + 80.0),
             ),
         );
         let side_of = |id: PanelId| match dragging {
@@ -383,7 +381,7 @@ fn layout_floating_panels(
 pub fn float_rect(screen: Rect, p: &PanelPlacement, id: PanelId) -> Rect {
     let max = Vec2::new(
         (screen.width() - 2.0 * MARGIN).max(MIN_FLOAT.x),
-        (screen.height() - 2.0 * MARGIN - BAR_HEIGHT - GAP).max(MIN_FLOAT.y),
+        (screen.height() - 2.0 * MARGIN - top_bar_height(screen.width()) - GAP).max(MIN_FLOAT.y),
     );
     let size = Vec2::new(p.float_size[0], p.float_size[1]).min(max);
     let pos = if p.float_pos[0] < 0.0 || p.float_pos[1] < 0.0 {
@@ -391,7 +389,10 @@ pub fn float_rect(screen: Rect, p: &PanelPlacement, id: PanelId) -> Rect {
             PanelId::Workbench => screen.left() + 70.0,
             PanelId::Inspector => screen.right() - size.x - 70.0,
         };
-        Pos2::new(x, screen.top() + MARGIN + BAR_HEIGHT + GAP + 24.0)
+        Pos2::new(
+            x,
+            screen.top() + MARGIN + top_bar_height(screen.width()) + GAP + 24.0,
+        )
     } else {
         screen.min + Vec2::new(p.float_pos[0], p.float_pos[1])
     };
@@ -402,7 +403,7 @@ pub fn float_rect(screen: Rect, p: &PanelPlacement, id: PanelId) -> Rect {
 pub fn clamp_onto(screen: Rect, r: Rect) -> Rect {
     let lo = Pos2::new(
         screen.left() + 4.0,
-        screen.top() + MARGIN + BAR_HEIGHT + 4.0,
+        screen.top() + MARGIN + top_bar_height(screen.width()) + 4.0,
     );
     let hi = Pos2::new(screen.right() - 4.0, screen.bottom() - 4.0);
     let x = r.left().clamp(lo.x, (hi.x - r.width()).max(lo.x));

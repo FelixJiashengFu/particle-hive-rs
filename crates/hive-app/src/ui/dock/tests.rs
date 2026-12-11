@@ -105,6 +105,90 @@ fn top_bar_dispatches_play_and_palette_actions() {
 }
 
 #[test]
+fn top_bar_capsules_stay_separate_at_each_supported_layout_width() {
+    use crate::ui::i18n::{preset_text, Msg};
+    use crate::ui::theme::{apply_palette, install_fonts};
+    use crate::ui::themes::{InterfaceFont, Palette};
+
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let reported_preset = builtin_presets()
+            .iter()
+            .find(|preset| preset.id == "18_oled_host_guest")
+            .expect("reported preset");
+        let longest_preset = builtin_presets()
+            .iter()
+            .max_by_key(|preset| {
+                preset_text(lang, preset.id, preset.name, preset.summary)
+                    .0
+                    .chars()
+                    .count()
+            })
+            .expect("long preset");
+
+        for font in InterfaceFont::ALL {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            install_fonts(&ctx, font);
+            apply_palette(&ctx, &Palette::default());
+            let mut state = test_state(lang);
+            state.sim.effective_config.simulation.passes_per_frame =
+                hive_core::MAX_PASSES_PER_FRAME;
+
+            for preset in [Some(reported_preset), Some(longest_preset), None] {
+                state.sim.active_preset_id = preset.map(|preset| preset.id.to_owned());
+                let title = preset
+                    .map(|preset| preset_text(lang, preset.id, preset.name, preset.summary).0)
+                    .unwrap_or_else(|| lang.tr(Msg::CustomYaml));
+                for width in [1470.0, 960.0, 1379.0, 1380.0] {
+                    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 620.0));
+                    let layout = test_layout(&state, screen);
+                    let render = |c: &egui::Context| {
+                        let _ = show_top_bar(c, &mut state, &layout);
+                    };
+                    let _ = run_frame(&ctx, screen, vec![], render);
+                    let out = run_frame(&ctx, screen, vec![], |c| {
+                        let _ = show_top_bar(c, &mut state, &layout);
+                    });
+                    let area = |id| {
+                        egui::AreaState::load(&ctx, egui::Id::unique(id))
+                            .expect("top bar capsule")
+                            .rect()
+                    };
+                    let capsules = [area("dock_left"), area("dock_center"), area("dock_right")];
+                    for (i, capsule) in capsules.iter().enumerate() {
+                        assert!(
+                            screen.contains_rect(*capsule) && capsule.bottom() < layout.area.top(),
+                            "{lang:?}/{font:?}/{width}: capsule {i} {capsule:?} outside header"
+                        );
+                        assert!(
+                            capsules[i + 1..]
+                                .iter()
+                                .all(|other| !capsule.expand(3.0).intersects(*other)),
+                            "{lang:?}/{font:?}/{width}: capsules must have at least 3 points of clearance: {capsules:?}"
+                        );
+                    }
+                    let expected_name = format!("{}: {title}", lang.tr(Msg::Preset));
+                    let nodes = out
+                        .platform_output
+                        .accesskit_update
+                        .expect("AccessKit tree")
+                        .nodes;
+                    assert!(
+                        nodes.iter().any(|(_, node)| {
+                            node.role() == egui::Role::ComboBox
+                                && node.label() == Some(&expected_name)
+                                && node.value() == Some(title)
+                                && node.description() == Some(title)
+                        }),
+                        "{lang:?}/{font:?}/{width}: full preset name must remain accessible"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn tool_rail_dispatches_tool_change_and_shows_brush_popover() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
