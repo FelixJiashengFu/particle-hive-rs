@@ -646,12 +646,16 @@ impl AnalyticsExportPipeline {
             } else {
                 ord.psi6_global as f64
             };
-            if primary.is_finite()
-                && order_history
-                    .last()
-                    .is_none_or(|p| snap.sim_time > p[0] + 1e-12)
-            {
-                order_history.push([snap.sim_time, primary]);
+            if primary.is_finite() {
+                match order_history.last_mut() {
+                    Some(last) if (snap.sim_time - last[0]).abs() <= 1e-12 => {
+                        *last = [snap.sim_time, primary];
+                    }
+                    Some(last) if snap.sim_time <= last[0] + 1e-12 => {}
+                    _ => {
+                        order_history.push([snap.sim_time, primary]);
+                    }
+                }
             }
         }
 
@@ -773,6 +777,13 @@ impl AnalyticsExportPipeline {
                 "psi6_global": o.psi6_global,
                 "q4_global": o.q4_global,
                 "q6_global": o.q6_global,
+                "psi4_local_mean": o.psi4_local_mean,
+                "psi6_local_mean": o.psi6_local_mean,
+                "q4_local_mean": o.q4_local_mean,
+                "q6_local_mean": o.q6_local_mean,
+                "cutoff_used": o.cutoff_used,
+                "qualified_fraction": o.qualified_fraction,
+                "mean_neighbors": o.mean_neighbors,
             })),
             "order_history": {
                 "metric": order_metric_name,
