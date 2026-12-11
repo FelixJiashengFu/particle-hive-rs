@@ -125,8 +125,8 @@ pub fn export_config_from_ui(ui: &AnalyticsUiState, include_curves: bool) -> Ana
             dbscan_radius: ui.dbscan_radius,
             dbscan_min_points: ui.dbscan_min_points,
             dbscan_species_filter: ui.dbscan_species.map(|idx| vec![idx as u32]),
-            materials: Some(ui.materials),
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
+            materials: Some(ui.materials),
         }
         .sanitized(),
         include_curves,
@@ -139,8 +139,9 @@ pub fn provenance_from_studio(
     state: &StudioState,
     export_config: &AnalyticsExportConfig,
     backend: &str,
+    kinetic_only_pressure_through_step: Option<u64>,
 ) -> RunProvenance {
-    RunProvenance::new(
+    let mut provenance = RunProvenance::new(
         APP_VERSION,
         state.sim.seed,
         state.sim.active_preset_id.clone(),
@@ -154,7 +155,9 @@ pub fn provenance_from_studio(
         state.sim.annealing_enabled,
         state.sim.overrides.clone(),
         export_config.params.clone(),
-    )
+    );
+    provenance.kinetic_only_pressure_through_step = kinetic_only_pressure_through_step;
+    provenance
 }
 
 /// Builds a complete [`AnalyticsExportBundle`] from GUI state and cache, refreshing any
@@ -168,7 +171,12 @@ pub fn build_studio_export_bundle(
     include_curves: bool,
 ) -> AnalyticsExportBundle {
     let export_config = export_config_from_ui(&state.analytics, include_curves);
-    let provenance = provenance_from_studio(state, &export_config, backend);
+    let provenance = provenance_from_studio(
+        state,
+        &export_config,
+        backend,
+        cache.kinetic_only_pressure_through_step,
+    );
     let cached = CachedObservables {
         step: cache.last_heavy_step,
         velocity_hist: cache.velocity_hist.as_ref(),
@@ -177,7 +185,7 @@ pub fn build_studio_export_bundle(
         density_profile: cache.density.as_ref(),
         order: cache.order.as_ref(),
         clusters: cache.clusters.as_ref(),
-        materials: cache.materials.as_ref(),
+        materials: cache.materials.as_ref().filter(|m| m.step == snapshot.step),
     };
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &state.sim.effective_config,
@@ -450,10 +458,29 @@ mod tests {
         assert!(gui_bundle.structure_factor.is_some());
         assert!(gui_bundle.density_profile.is_some());
         assert!(gui_bundle.clusters.is_some());
+        assert!(gui_bundle.materials.is_some());
         assert!(gui_bundle.diffusion.is_some());
 
         // Exact schema and value parity between GUI and headless
         assert_eq!(gui_bundle.summary_json, headless_bundle.summary_json);
+        assert!(gui_bundle.summary_json["materials"]["count_a"].is_number());
+
+        let base =
+            std::env::temp_dir().join(format!("hive_gui_headless_parity_{}", std::process::id()));
+        let gui_dir = base.join("gui");
+        let cli_dir = base.join("cli");
+        let _ = std::fs::remove_dir_all(&base);
+        gui_bundle
+            .write_bundle_dir(&gui_dir)
+            .expect("write gui bundle");
+        headless_bundle
+            .write_bundle_dir(&cli_dir)
+            .expect("write cli bundle");
+        assert_eq!(
+            std::fs::read_to_string(gui_dir.join("materials.csv")).expect("gui materials.csv"),
+            std::fs::read_to_string(cli_dir.join("materials.csv")).expect("cli materials.csv"),
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

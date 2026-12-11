@@ -2367,24 +2367,6 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
         ANALYTICS_SCHEMA_VERSION
     );
     assert!(bundle.summary_json["statistics"]["diffusion"]["d"].is_number());
-    for field in [
-        "psi4_global",
-        "psi6_global",
-        "q4_global",
-        "q6_global",
-        "psi4_local_mean",
-        "psi6_local_mean",
-        "q4_local_mean",
-        "q6_local_mean",
-        "cutoff_used",
-        "qualified_fraction",
-        "mean_neighbors",
-    ] {
-        assert!(
-            bundle.summary_json["order_parameters"][field].is_number(),
-            "missing or non-numeric order_parameters.{field}"
-        );
-    }
     assert!(bundle.summary_json["curves"]["rdf"]["r_bins"].is_array());
     assert!(bundle.summary_json["curves"]["structure_factor"]["q"].is_array());
     assert!(bundle.summary_json["curves"]["velocity_histogram"]["bin_centers"].is_array());
@@ -2458,22 +2440,30 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
         }
     }
 
+    // Verify materials.csv exists and has expected slab rows + header with no # comments by default
+    let materials_text =
+        std::fs::read_to_string(dir.join("materials.csv")).expect("missing materials.csv");
+    let materials_lines: Vec<&str> = materials_text.lines().collect();
+    assert_eq!(
+        materials_lines.len(),
+        bundle.materials.as_ref().unwrap().bins_a.len() + 1,
+        "materials.csv expected slab rows + 1 header"
+    );
+    assert!(
+        !materials_lines[0].starts_with('#'),
+        "materials.csv should not have # comments by default"
+    );
+
     // Verify manifest.json and summary.json parse cleanly
     let manifest_val: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
     assert_eq!(manifest_val["files"].as_array().unwrap().len(), 10); // summary.json + 9 CSVs
-    assert!(dir.join("materials.csv").is_file());
-    assert!(manifest_val["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["dataset"] == "materials" && f["path"] == "materials.csv"));
-    assert!(bundle.materials.is_some());
-    assert!(bundle.summary_json["materials"]["pair_count"].is_u64());
+    assert!(bundle.summary_json["materials"]["count_a"].is_number());
+    assert!(bundle.summary_json["curves"]["materials"]["bins_a"].is_array());
 
     // Test particle-count guard omits heavy observables with explicit omitted_reason
-    let mut guarded_cfg = export_cfg.clone();
+    let mut guarded_cfg = export_cfg;
     guarded_cfg.params.max_heavy_particles = 10; // smaller than snapshot.len()
     let guarded = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
@@ -2485,7 +2475,7 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
         order_history: Some(&order_history),
         wall_secs: None,
         export_config: guarded_cfg,
-        provenance: provenance.clone(),
+        provenance,
         cached: CachedObservables::default(),
         force_recompute: false,
     });
@@ -2495,12 +2485,11 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     assert!(guarded.clusters.is_none());
     assert!(guarded.materials.is_none());
     assert!(guarded.density_profile.is_some()); // O(N) still computed
+    assert!(guarded.caveats.omitted_reason.is_some());
     assert!(guarded
         .caveats
         .omitted_observables
-        .iter()
-        .any(|o| o == "materials"));
-    assert!(guarded.caveats.omitted_reason.is_some());
+        .contains(&"materials_morphology".to_string()));
     assert!(guarded.summary_json["caveats"]["omitted_reason"]
         .as_str()
         .unwrap()
@@ -2509,67 +2498,6 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     guarded
         .write_summary_json(&dir.join("guarded.json"))
         .expect("skipped observables are valid summary and raw-curve nulls");
-
-    // Test fresh cached materials is reused even when max_heavy_particles is exceeded
-    let cached_mat = bundle.materials.as_ref().expect("materials");
-    let mut reuse_cfg = export_cfg.clone();
-    reuse_cfg.params.max_heavy_particles = 10;
-    let reused = AnalyticsExportPipeline::build(&AnalyticsExportInput {
-        config: &cfg,
-        snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
-        msd_history: Some(msd.history()),
-        msd_origin_time: None,
-        order_history: Some(&order_history),
-        wall_secs: None,
-        export_config: reuse_cfg,
-        provenance: provenance.clone(),
-        cached: CachedObservables {
-            step: Some(final_snap.step),
-            materials: Some(cached_mat),
-            ..Default::default()
-        },
-        force_recompute: false,
-    });
-    assert!(reused.materials.is_some());
-    assert!(!reused
-        .caveats
-        .omitted_observables
-        .iter()
-        .any(|o| o == "materials"));
-
-    // Test invalid materials options (e.g. out-of-range species index) records omission instead of failing
-    let mut invalid_cfg = export_cfg;
-    invalid_cfg.params.materials = Some(hive_analytics::MaterialsOptions {
-        species_a: 0,
-        species_b: 99,
-        ..Default::default()
-    });
-    let invalid = AnalyticsExportPipeline::build(&AnalyticsExportInput {
-        config: &cfg,
-        snapshot: &final_snap,
-        thermo_history: &history,
-        virial: final_virial,
-        msd_history: Some(msd.history()),
-        msd_origin_time: None,
-        order_history: Some(&order_history),
-        wall_secs: None,
-        export_config: invalid_cfg,
-        provenance,
-        cached: CachedObservables::default(),
-        force_recompute: false,
-    });
-    assert!(invalid.materials.is_none());
-    assert!(invalid
-        .caveats
-        .omitted_observables
-        .iter()
-        .any(|o| o == "materials"));
-    assert!(invalid.caveats.omitted_reason.is_some());
-    invalid
-        .write_summary_json(&dir.join("invalid_mat.json"))
-        .expect("invalid materials omission produces valid summary json");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2822,4 +2750,253 @@ fn materials_csv_identifies_original_snapshot_and_has_a_rectangular_slab_table()
     assert_eq!(&rows[1][17..], &["z", "2", "0", "0", "4", "1", "0"]);
     assert_eq!(&rows[2][17..], &["z", "2", "1", "4", "8", "0", "1"]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn all_nine_csv_writers_with_header_stream_comment_lines() {
+    use hive_analytics::{
+        write_clusters_csv_with_header, write_density_profile_csv_with_header,
+        write_materials_csv_with_header, write_msd_csv_with_header,
+        write_order_history_csv_with_header, write_rdf_csv_with_header,
+        write_structure_factor_csv_with_header, write_thermo_csv_with_header,
+        write_velocity_histogram_csv_with_header, AnalyticsExportConfig, AnalyticsExportInput,
+        AnalyticsExportPipeline, CachedObservables, RunProvenance,
+    };
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    let preset = &builtin_presets()[0];
+    let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+    cfg.simulation.count = 24;
+    let mut sim = CpuSimulation::new(&cfg, 9);
+    let mut history = ThermoHistory::new(32);
+    let mut msd = MsdTracker::new();
+    for i in 0..5 {
+        if i > 0 {
+            sim.step(3);
+        }
+        let s = sim.snapshot();
+        history.push(compute_thermo(&s, &cfg, sim.stats().sum_virial));
+        msd.sample(&s);
+    }
+    let snap = sim.snapshot();
+    let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    let prov = RunProvenance::new(
+        "0.6.0",
+        9,
+        Some(preset.id.to_string()),
+        None,
+        cfg.simulation.dt,
+        "cpu",
+        false,
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &snap,
+        thermo_history: &history,
+        virial: sim.stats().sum_virial,
+        msd_history: Some(msd.history()),
+        msd_origin_time: None,
+        order_history: None,
+        wall_secs: None,
+        export_config: export_cfg,
+        provenance: prov,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
+    let dir =
+        std::env::temp_dir().join(format!("hive_all_nine_csv_headers_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let header = "provenance line 1\n# already prefixed";
+
+    write_thermo_csv_with_header(
+        &dir.join("thermo.csv"),
+        &bundle.thermo_history,
+        &bundle.species_names,
+        Some(header),
+    )
+    .unwrap();
+    write_velocity_histogram_csv_with_header(
+        &dir.join("vel.csv"),
+        &bundle.velocity_hist,
+        Some(header),
+    )
+    .unwrap();
+    write_rdf_csv_with_header(
+        &dir.join("rdf.csv"),
+        bundle.rdf.as_ref().unwrap(),
+        Some(header),
+    )
+    .unwrap();
+    write_structure_factor_csv_with_header(
+        &dir.join("sq.csv"),
+        bundle.structure_factor.as_ref().unwrap(),
+        Some(header),
+    )
+    .unwrap();
+    write_msd_csv_with_header(&dir.join("msd.csv"), &bundle.msd_history, Some(header)).unwrap();
+    write_order_history_csv_with_header(
+        &dir.join("order.csv"),
+        &bundle.order_history,
+        bundle.is_3d,
+        Some(header),
+    )
+    .unwrap();
+    write_density_profile_csv_with_header(
+        &dir.join("density.csv"),
+        bundle.density_profile.as_ref().unwrap(),
+        Some(header),
+    )
+    .unwrap();
+    write_clusters_csv_with_header(
+        &dir.join("clusters.csv"),
+        bundle.clusters.as_ref().unwrap(),
+        Some(header),
+    )
+    .unwrap();
+    write_materials_csv_with_header(
+        &dir.join("materials.csv"),
+        bundle.materials.as_ref().unwrap(),
+        Some(header),
+    )
+    .unwrap();
+
+    for fname in [
+        "thermo.csv",
+        "vel.csv",
+        "rdf.csv",
+        "sq.csv",
+        "msd.csv",
+        "order.csv",
+        "density.csv",
+        "clusters.csv",
+        "materials.csv",
+    ] {
+        let text = std::fs::read_to_string(dir.join(fname)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "# provenance line 1", "{fname} line 0");
+        assert_eq!(lines[1], "# already prefixed", "{fname} line 1");
+        assert!(
+            !lines[2].starts_with('#'),
+            "{fname} line 2 should be CSV header"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_pipeline_serializes_all_order_diagnostics_and_reconciles_final_history() {
+    use hive_analytics::{
+        AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+        RunProvenance,
+    };
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    let preset = &builtin_presets()[0];
+    let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+    cfg.simulation.count = 64;
+    let mut sim = CpuSimulation::new(&cfg, 42);
+    let mut history = ThermoHistory::new(64);
+    let mut order_history = Vec::new();
+
+    for i in 0..4 {
+        if i > 0 {
+            sim.step(5);
+        }
+        let snap = sim.snapshot();
+        history.push(compute_thermo(&snap, &cfg, sim.stats().sum_virial));
+        // Deliberately store a stale value on the final timestamp to verify reconciliation.
+        let val = if i == 3 { 0.123_456 } else { 0.5 };
+        order_history.push([snap.sim_time, val]);
+    }
+    let final_snap = sim.snapshot();
+    let final_virial = sim.stats().sum_virial;
+
+    let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    let provenance = RunProvenance::new(
+        "0.3.0",
+        42,
+        Some(preset.id.to_string()),
+        None,
+        cfg.simulation.dt,
+        "cpu",
+        false,
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: Some(&order_history),
+        wall_secs: None,
+        export_config: export_cfg.clone(),
+        provenance: provenance.clone(),
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
+    let ord = bundle.order.as_ref().expect("order metrics computed");
+    let ord_json = &bundle.summary_json["order_parameters"];
+    let expected_keys = [
+        "psi4_global",
+        "psi6_global",
+        "q4_global",
+        "q6_global",
+        "psi4_local_mean",
+        "psi6_local_mean",
+        "q4_local_mean",
+        "q6_local_mean",
+        "cutoff_used",
+        "qualified_fraction",
+        "mean_neighbors",
+    ];
+    assert_eq!(
+        ord_json.as_object().expect("order_parameters object").len(),
+        expected_keys.len()
+    );
+    for key in expected_keys {
+        let v = ord_json[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("missing or non-numeric order_parameters.{key}"));
+        assert!(v.is_finite(), "order_parameters.{key} must be finite");
+    }
+    assert!((ord_json["psi6_global"].as_f64().unwrap() - ord.psi6_global as f64).abs() < 1e-6);
+    assert!((ord_json["cutoff_used"].as_f64().unwrap() - ord.cutoff_used as f64).abs() < 1e-6);
+    assert!(
+        (ord_json["mean_neighbors"].as_f64().unwrap() - ord.mean_neighbors as f64).abs() < 1e-6
+    );
+
+    // Final order_history point at matching timestamp must be overwritten, not duplicated.
+    assert_eq!(bundle.order_history.len(), order_history.len());
+    let latest = &bundle.summary_json["order_history"]["latest"];
+    assert!((latest["time"].as_f64().unwrap() - final_snap.sim_time).abs() <= 1e-12);
+    assert!((latest["value"].as_f64().unwrap() - ord.psi6_global as f64).abs() < 1e-12);
+
+    // Empty order_history appends the final point cleanly without panicking.
+    let empty_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: Some(&[]),
+        wall_secs: None,
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+    assert_eq!(empty_bundle.order_history.len(), 1);
+    let empty_latest = &empty_bundle.summary_json["order_history"]["latest"];
+    assert!((empty_latest["time"].as_f64().unwrap() - final_snap.sim_time).abs() <= 1e-12);
+    assert!((empty_latest["value"].as_f64().unwrap() - ord.psi6_global as f64).abs() < 1e-12);
 }

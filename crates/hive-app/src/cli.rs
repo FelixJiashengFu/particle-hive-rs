@@ -1001,6 +1001,40 @@ mod tests {
     }
 
     #[test]
+    fn parse_run_materials_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "18_oled_host_guest",
+            "--out-materials",
+            "materials.csv",
+            "--materials-species-a",
+            "0",
+            "--materials-species-b",
+            "1",
+            "--materials-cutoff",
+            "2.25",
+            "--materials-axis",
+            "2",
+            "--materials-bins",
+            "32",
+        ])
+        .expect("parse run materials flags");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.out_materials, Some(PathBuf::from("materials.csv")));
+                assert_eq!(r.materials.materials_species_a.as_deref(), Some("0"));
+                assert_eq!(r.materials.materials_species_b.as_deref(), Some("1"));
+                assert_eq!(r.materials.materials_cutoff, Some(2.25));
+                assert_eq!(r.materials.materials_axis.as_deref(), Some("2"));
+                assert_eq!(r.materials.materials_slabs, Some(32));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
     fn parse_sweep_and_compare_subcommands() {
         let cli = Cli::try_parse_from([
             "particle-hive-rs",
