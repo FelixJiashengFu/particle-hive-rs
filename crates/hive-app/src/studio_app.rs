@@ -84,10 +84,18 @@ impl StudioApp {
             viewport = viewport.with_icon(Arc::new(icon));
         }
 
+        let persist = !gui_args.fresh && gui_args.exit_after_frames.is_none();
+        // eframe loads saved window geometry even when persist_window disables writes.
+        // Keep fresh and automated runs on an empty settings file until the window closes.
+        let isolated = (!persist)
+            .then(tempfile::tempdir)
+            .transpose()
+            .context("creating temporary Studio settings directory")?;
         let mut native_options = eframe::NativeOptions {
             viewport,
             renderer: eframe::Renderer::Wgpu,
-            persist_window: !gui_args.fresh && gui_args.exit_after_frames.is_none(),
+            persist_window: persist,
+            persistence_path: isolated.as_ref().map(|dir| dir.path().join("app.ron")),
             ..Default::default()
         };
         if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) =
