@@ -721,33 +721,216 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     Ok(())
 }
 
+fn format_available_conditions(conditions: &[Value]) -> String {
+    conditions
+        .iter()
+        .enumerate()
+        .map(|(idx, cond)| {
+            let cond_idx = cond
+                .get("condition_index")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize)
+                .unwrap_or(idx);
+            let params_str = cond
+                .get("params")
+                .and_then(Value::as_object)
+                .filter(|m| !m.is_empty())
+                .map(|m| {
+                    let items: Vec<String> = m.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    format!(" ({})", items.join(", "))
+                })
+                .unwrap_or_default();
+            format!("{cond_idx}{params_str}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn collect_condition_run_files(
+    dir: &Path,
+    cond: &Value,
+    cond_idx: usize,
+    label: &str,
+) -> Result<Vec<PathBuf>> {
+    let run_files = cond
+        .get("run_files")
+        .and_then(Value::as_array)
+        .with_context(|| {
+            format!(
+                "{label} sweep_summary.json in `{}` is missing `run_files` for condition {cond_idx}",
+                dir.display()
+            )
+        })?;
+    let mut resolved = Vec::with_capacity(run_files.len());
+    for entry in run_files {
+        let file_name = entry.as_str().with_context(|| {
+            format!(
+                "{label} sweep_summary.json in `{}` has non-string `run_files` entry for condition {cond_idx}",
+                dir.display()
+            )
+        })?;
+        let run_path = dir.join(file_name);
+        if !run_path.is_file() {
+            bail!(
+                "{label} condition {cond_idx} references missing run file `{}`.",
+                run_path.display()
+            );
+        }
+        resolved.push(run_path);
+    }
+    if resolved.is_empty() {
+        bail!(
+            "{label} condition {cond_idx} in `{}` has no run files.",
+            dir.display()
+        );
+    }
+    resolved.sort();
+    Ok(resolved)
+}
+
+fn scan_directory_json_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut dir_files = Vec::new();
+    for entry in fs::read_dir(dir)
+        .with_context(|| format!("failed to read directory `{}`", dir.display()))?
+    {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_file()
+            && p.extension().and_then(|e| e.to_str()) == Some("json")
+            && !matches!(
+                p.file_name().and_then(|n| n.to_str()),
+                Some("sweep_summary.json" | "manifest.json")
+            )
+        {
+            dir_files.push(p);
+        }
+    }
+    dir_files.sort();
+    Ok(dir_files)
+}
+
+fn resolve_directory_summary_files(
+    dir: &Path,
+    label: &str,
+    condition: Option<usize>,
+    pool_conditions: bool,
+) -> Result<Vec<PathBuf>> {
+    let summary_path = dir.join("sweep_summary.json");
+    if !summary_path.is_file() {
+        if let Some(target_idx) = condition {
+            bail!(
+                "{label} condition {target_idx} was requested, but `{}` does not contain `sweep_summary.json`.",
+                dir.display()
+            );
+        }
+        return scan_directory_json_files(dir);
+    }
+
+    let text = fs::read_to_string(&summary_path).with_context(|| {
+        format!(
+            "failed to read {label} sweep summary `{}`",
+            summary_path.display()
+        )
+    })?;
+    let summary_val: Value = serde_json::from_str(&text).with_context(|| {
+        format!(
+            "failed to parse {label} sweep summary `{}`",
+            summary_path.display()
+        )
+    })?;
+
+    let Some(conditions) = summary_val.get("conditions").and_then(Value::as_array) else {
+        if let Some(target_idx) = condition {
+            bail!(
+                "{label} condition {target_idx} was requested, but `{}` has no `conditions` array.",
+                summary_path.display()
+            );
+        }
+        return scan_directory_json_files(dir);
+    };
+
+    if conditions.is_empty() {
+        bail!(
+            "{label} sweep summary `{}` contains no conditions.",
+            summary_path.display()
+        );
+    }
+
+    if let Some(target_idx) = condition {
+        let matched = conditions.iter().enumerate().find(|(idx, cond)| {
+            let cond_idx = cond
+                .get("condition_index")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize)
+                .unwrap_or(*idx);
+            cond_idx == target_idx
+        });
+        let Some((_, cond)) = matched else {
+            let available = format_available_conditions(conditions);
+            bail!(
+                "{label} condition {target_idx} not found in `{}`. Available conditions: [{available}].",
+                dir.display()
+            );
+        };
+        return collect_condition_run_files(dir, cond, target_idx, label);
+    }
+
+    if conditions.len() > 1 && !pool_conditions {
+        let available = format_available_conditions(conditions);
+        bail!(
+            "{label} directory `{}` contains a multi-condition sweep ({} conditions: [{available}]). \
+             Specify `--baseline-condition <INDEX>` / `--against-condition <INDEX>` to compare specific conditions, \
+             or pass `--pool-conditions` to pool all conditions into one ensemble.",
+            dir.display(),
+            conditions.len()
+        );
+    }
+
+    let mut all_files = Vec::new();
+    for (idx, cond) in conditions.iter().enumerate() {
+        let cond_idx = cond
+            .get("condition_index")
+            .and_then(Value::as_u64)
+            .map(|v| v as usize)
+            .unwrap_or(idx);
+        if cond.get("run_files").and_then(Value::as_array).is_some() {
+            all_files.extend(collect_condition_run_files(dir, cond, cond_idx, label)?);
+        }
+    }
+    if all_files.is_empty() {
+        return scan_directory_json_files(dir);
+    }
+    all_files.sort();
+    Ok(all_files)
+}
+
 /// Resolves a list of file/directory arguments into sorted run summary JSON file paths.
-fn resolve_summary_json_files(inputs: &[PathBuf], label: &str) -> Result<Vec<PathBuf>> {
+fn resolve_summary_json_files(
+    inputs: &[PathBuf],
+    label: &str,
+    condition: Option<usize>,
+    pool_conditions: bool,
+) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for path in inputs {
         if !path.exists() {
             bail!("{label} path `{}` does not exist.", path.display());
         }
         if path.is_dir() {
-            let mut dir_files = Vec::new();
-            for entry in fs::read_dir(path)
-                .with_context(|| format!("failed to read directory `{}`", path.display()))?
-            {
-                let entry = entry?;
-                let p = entry.path();
-                if p.is_file()
-                    && p.extension().and_then(|e| e.to_str()) == Some("json")
-                    && !matches!(
-                        p.file_name().and_then(|n| n.to_str()),
-                        Some("sweep_summary.json" | "manifest.json")
-                    )
-                {
-                    dir_files.push(p);
-                }
-            }
-            dir_files.sort();
-            files.extend(dir_files);
+            files.extend(resolve_directory_summary_files(
+                path,
+                label,
+                condition,
+                pool_conditions,
+            )?);
         } else {
+            if let Some(target_idx) = condition {
+                bail!(
+                    "{label} condition {target_idx} requires a sweep directory containing `sweep_summary.json`, \
+                     but `{}` is a file.",
+                    path.display()
+                );
+            }
             files.push(path.clone());
         }
     }
@@ -757,13 +940,46 @@ fn resolve_summary_json_files(inputs: &[PathBuf], label: &str) -> Result<Vec<Pat
     Ok(files)
 }
 
+/// Extracts finite, non-negative blocked SEMs from `statistics.thermo.<metric>.sem`
+/// keyed by the corresponding thermodynamic mean observable `statistics.thermo.<metric>.mean`.
+fn extract_blocked_thermo_sems(summary: &Value) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    let Some(thermo) = summary
+        .get("statistics")
+        .and_then(|s| s.get("thermo"))
+        .and_then(Value::as_object)
+    else {
+        return out;
+    };
+    for (metric, stats) in thermo {
+        let Some(obj) = stats.as_object() else {
+            continue;
+        };
+        let has_finite_mean = obj
+            .get("mean")
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite);
+        if !has_finite_mean {
+            continue;
+        }
+        if let Some(sem) = obj.get("sem").and_then(Value::as_f64) {
+            if sem.is_finite() && sem >= 0.0 {
+                out.insert(format!("statistics.thermo.{metric}.mean"), sem);
+            }
+        }
+    }
+    out
+}
+
 struct EnsembleInput {
     files: Vec<PathBuf>,
     observables: BTreeMap<String, Vec<f64>>,
+    blocked_sems: BTreeMap<String, Vec<f64>>,
 }
 
 fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<EnsembleInput> {
     let mut acc: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut blocked_sems: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut valid_files = Vec::new();
     for path in files {
         let text = fs::read_to_string(&path)
@@ -777,6 +993,9 @@ fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<Ensembl
         for (k, v) in extract_numeric_observables(&val) {
             acc.entry(k).or_default().push(v);
         }
+        for (k, sem) in extract_blocked_thermo_sems(&val) {
+            blocked_sems.entry(k).or_default().push(sem);
+        }
     }
     if valid_files.is_empty() {
         bail!("No valid run summary JSON files (containing `thermodynamics`) found for {label}.");
@@ -784,7 +1003,23 @@ fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<Ensembl
     Ok(EnsembleInput {
         files: valid_files,
         observables: acc,
+        blocked_sems,
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SemSource {
+    Ensemble,
+    BlockedSingleRun,
+}
+
+impl SemSource {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ensemble => "ensemble",
+            Self::BlockedSingleRun => "blocked_single_run",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -796,6 +1031,7 @@ struct ObservableComparison {
     rel_delta: Option<f64>,
     combined_sem: f64,
     z_score: Option<f64>,
+    sem_source: SemSource,
 }
 
 fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
@@ -805,14 +1041,14 @@ fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
     let mut w = BufWriter::new(file);
     writeln!(
         w,
-        "observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score"
+        "observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source"
     )?;
     for r in rows {
         let rel = r.rel_delta.map(|v| format!("{v:.8}")).unwrap_or_default();
         let z = r.z_score.map(|v| format!("{v:.6}")).unwrap_or_default();
         writeln!(
             w,
-            "{},{},{:.8},{:.8},{:.8},{},{:.8},{:.8},{:.8},{:.8},{},{:.8},{}",
+            "{},{},{:.8},{:.8},{:.8},{},{:.8},{:.8},{:.8},{:.8},{},{:.8},{},{}",
             r.observable,
             r.baseline.n,
             r.baseline.mean,
@@ -825,25 +1061,59 @@ fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
             r.delta,
             rel,
             r.combined_sem,
-            z
+            z,
+            r.sem_source.as_str()
         )?;
     }
     w.flush()?;
     Ok(())
 }
 
+/// Applies the recorded blocked SEM fallback for a single-run (`n == 1`) thermodynamic observable.
+/// Returns `true` if a validated finite, non-negative blocked SEM was substituted.
+fn apply_single_run_blocked_sem(
+    stats: &mut EnsembleStats,
+    blocked_sems: Option<&Vec<f64>>,
+) -> bool {
+    if stats.n != 1 {
+        return false;
+    }
+    if let Some(sems) = blocked_sems {
+        if sems.len() == 1 {
+            let sem = sems[0];
+            if sem.is_finite() && sem >= 0.0 {
+                stats.sem = sem;
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Executes the `compare` subcommand.
 pub fn cmd_compare(args: CompareArgs) -> Result<()> {
-    let base_files = resolve_summary_json_files(&args.baseline, "baseline")?;
-    let cand_files = resolve_summary_json_files(&args.against, "candidate")?;
+    let base_files = resolve_summary_json_files(
+        &args.baseline,
+        "baseline",
+        args.baseline_condition,
+        args.pool_conditions,
+    )?;
+    let cand_files = resolve_summary_json_files(
+        &args.against,
+        "candidate",
+        args.against_condition,
+        args.pool_conditions,
+    )?;
 
     let EnsembleInput {
         files: base_files,
         observables: base_obs,
+        blocked_sems: base_blocked_sems,
     } = load_ensemble_observables(base_files, "baseline")?;
     let EnsembleInput {
         files: cand_files,
         observables: cand_obs,
+        blocked_sems: cand_blocked_sems,
     } = load_ensemble_observables(cand_files, "candidate")?;
 
     let mut rows = Vec::new();
@@ -851,8 +1121,16 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         let Some(c_vals) = cand_obs.get(key) else {
             continue;
         };
-        let (Some(b_st), Some(c_st)) = (ensemble_stats(b_vals), ensemble_stats(c_vals)) else {
+        let (Some(mut b_st), Some(mut c_st)) = (ensemble_stats(b_vals), ensemble_stats(c_vals))
+        else {
             continue;
+        };
+        let base_used_blocked = apply_single_run_blocked_sem(&mut b_st, base_blocked_sems.get(key));
+        let cand_used_blocked = apply_single_run_blocked_sem(&mut c_st, cand_blocked_sems.get(key));
+        let sem_source = if base_used_blocked || cand_used_blocked {
+            SemSource::BlockedSingleRun
+        } else {
+            SemSource::Ensemble
         };
         let delta = c_st.mean - b_st.mean;
         let rel_delta = if b_st.mean.abs() > 1e-12 {
@@ -874,6 +1152,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             rel_delta,
             combined_sem,
             z_score,
+            sem_source,
         });
     }
 
@@ -888,10 +1167,17 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         rows.len()
     );
     println!(
-        "{:<42} {:>22} {:>22} {:>13} {:>10} {:>12}",
-        "OBSERVABLE", "BASELINE (mean±sem)", "CANDIDATE (mean±sem)", "DELTA", "REL %", "COMB SEM"
+        "{:<42} {:>22} {:>22} {:>13} {:>10} {:>12} {:>10} {:<18}",
+        "OBSERVABLE",
+        "BASELINE (mean±sem)",
+        "CANDIDATE (mean±sem)",
+        "DELTA",
+        "REL %",
+        "COMB SEM",
+        "Z-SCORE",
+        "SEM SRC"
     );
-    println!("{}", "-".repeat(126));
+    println!("{}", "-".repeat(156));
     for r in &rows {
         let base_str = format!("{:.4} ± {:.4}", r.baseline.mean, r.baseline.sem);
         let cand_str = format!("{:.4} ± {:.4}", r.candidate.mean, r.candidate.sem);
@@ -899,9 +1185,20 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             Some(v) => format!("{:+.2}%", v * 100.0),
             None => "n/a".to_string(),
         };
+        let z_str = match r.z_score {
+            Some(v) => format!("{v:+.2}"),
+            None => "n/a".to_string(),
+        };
         println!(
-            "{:<42} {:>22} {:>22} {:>+13.4} {:>10} {:>12.4}",
-            r.observable, base_str, cand_str, r.delta, rel_str, r.combined_sem
+            "{:<42} {:>22} {:>22} {:>+13.4} {:>10} {:>12.4} {:>10} {:<18}",
+            r.observable,
+            base_str,
+            cand_str,
+            r.delta,
+            rel_str,
+            r.combined_sem,
+            z_str,
+            r.sem_source.as_str()
         );
     }
 
@@ -917,6 +1214,7 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
                     "rel_delta": r.rel_delta,
                     "combined_sem": r.combined_sem,
                     "z_score": r.z_score,
+                    "sem_source": r.sem_source.as_str(),
                 })
             })
             .collect();
@@ -1131,6 +1429,9 @@ mod tests {
         cmd_compare(CompareArgs {
             baseline: vec![base_dir],
             against: vec![cand_dir],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
             out_json: Some(diff_json.clone()),
             out_csv: Some(diff_csv.clone()),
         })
@@ -1193,6 +1494,97 @@ mod tests {
             );
         }
         assert!(diff_csv.is_file());
+
+        // Multi-condition sweep directory without condition flags must fail fast with condition list.
+        let unpooled_err = cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir.clone()],
+            against: vec![sweep_dir.clone()],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: None,
+            out_csv: None,
+        })
+        .unwrap_err();
+        let unpooled_msg = unpooled_err.to_string();
+        assert!(
+            unpooled_msg.contains("0")
+                && unpooled_msg.contains("1")
+                && unpooled_msg.contains("--baseline-condition")
+                && unpooled_msg.contains("--against-condition")
+                && unpooled_msg.contains("--pool-conditions"),
+            "unexpected multi-condition rejection message: {unpooled_msg}"
+        );
+
+        // Selecting condition 0 vs condition 1 directly on sweep_dir must match manually separated dirs.
+        let cond_diff_json = tmp_root.join("cond_diff.json");
+        let cond_diff_csv = tmp_root.join("cond_diff.csv");
+        cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir.clone()],
+            against: vec![sweep_dir.clone()],
+            baseline_condition: Some(0),
+            against_condition: Some(1),
+            pool_conditions: false,
+            out_json: Some(cond_diff_json.clone()),
+            out_csv: Some(cond_diff_csv.clone()),
+        })
+        .expect("cmd_compare with --baseline-condition 0 --against-condition 1");
+        let cond_cmp_val: Value =
+            serde_json::from_str(&fs::read_to_string(&cond_diff_json).unwrap()).unwrap();
+        assert_eq!(cond_cmp_val["baseline_count"], 2);
+        assert_eq!(cond_cmp_val["candidate_count"], 2);
+        assert_eq!(cond_cmp_val["observables"], cmp_val["observables"]);
+        for row in cond_cmp_val["observables"].as_array().unwrap() {
+            assert_eq!(row["sem_source"], "ensemble");
+        }
+        assert!(cond_diff_csv.is_file());
+        let cond_csv_text = fs::read_to_string(&cond_diff_csv).unwrap();
+        assert!(
+            cond_csv_text
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with(",sem_source"),
+            "CSV header should include sem_source"
+        );
+        assert!(cond_csv_text.contains("density_profile.segregation,"));
+        assert!(cond_csv_text.contains("velocity_histogram.mean_speed,"));
+        assert!(cond_csv_text.contains("velocity_histogram.rms_speed,"));
+        assert!(cond_csv_text.contains("order_history.latest.value,"));
+
+        // Invalid condition index must fail with available condition indices.
+        let bad_cond_err = cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir.clone()],
+            against: vec![sweep_dir.clone()],
+            baseline_condition: Some(9),
+            against_condition: Some(1),
+            pool_conditions: false,
+            out_json: None,
+            out_csv: None,
+        })
+        .unwrap_err();
+        let bad_cond_msg = bad_cond_err.to_string();
+        assert!(
+            bad_cond_msg.contains("9") && bad_cond_msg.contains("0") && bad_cond_msg.contains("1"),
+            "unexpected invalid condition error: {bad_cond_msg}"
+        );
+
+        // Explicit --pool-conditions allows pooling all runs in a multi-condition sweep directory.
+        let pooled_json = tmp_root.join("pooled_diff.json");
+        cmd_compare(CompareArgs {
+            baseline: vec![sweep_dir.clone()],
+            against: vec![sweep_dir],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: true,
+            out_json: Some(pooled_json.clone()),
+            out_csv: None,
+        })
+        .expect("cmd_compare with --pool-conditions");
+        let pooled_val: Value =
+            serde_json::from_str(&fs::read_to_string(&pooled_json).unwrap()).unwrap();
+        assert_eq!(pooled_val["baseline_count"], 4);
+        assert_eq!(pooled_val["candidate_count"], 4);
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
@@ -1364,6 +1756,9 @@ mod tests {
         cmd_compare(CompareArgs {
             baseline: vec![run_dir],
             against: vec![sweep_dir],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
             out_json: Some(cmp_json.clone()),
             out_csv: None,
         })
@@ -1414,6 +1809,9 @@ mod tests {
         cmd_compare(CompareArgs {
             baseline: vec![legacy_path],
             against: vec![v2_path],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
             out_json: Some(out_json.clone()),
             out_csv: None,
         })
@@ -1752,6 +2150,131 @@ annealing:
             t_hot > t_cold + 1.5,
             "expected sweep target_velocity override to persist over annealing: t_cold={t_cold}, t_hot={t_hot}"
         );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn compare_single_run_uses_blocked_sem_fallback_and_validates_sems() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_compare_blocked_sem_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let run_a_path = tmp_root.join("run_a.json");
+        let run_b_path = tmp_root.join("run_b.json");
+        let out_json = tmp_root.join("single_diff.json");
+        let out_csv = tmp_root.join("single_diff.csv");
+
+        let run_a = json!({
+            "schema_version": "2.0.0",
+            "name": "run_a",
+            "thermodynamics": { "temperature": 1.0, "pressure": 0.5 },
+            "density_profile": { "axis": 0, "bins": 32, "segregation": 0.15, "species_count": 2 },
+            "velocity_histogram": { "mean_speed": 1.1, "rms_speed": 1.3, "bins": 24 },
+            "order_history": { "metric": "psi6", "samples_recorded": 10, "latest": { "time": 2.0, "value": 0.42 } },
+            "statistics": {
+                "number_density": 0.5,
+                "thermo": {
+                    "temperature": { "n": 20, "mean": 1.0, "std": 0.2, "sem": 0.03 },
+                    "pressure": { "n": 20, "mean": 0.5, "std": 0.1, "sem": -0.05 }
+                }
+            }
+        });
+        let run_b = json!({
+            "schema_version": "2.0.0",
+            "name": "run_b",
+            "thermodynamics": { "temperature": 1.6, "pressure": 0.9 },
+            "density_profile": { "axis": 0, "bins": 32, "segregation": 0.35, "species_count": 2 },
+            "velocity_histogram": { "mean_speed": 1.5, "rms_speed": 1.8, "bins": 24 },
+            "order_history": { "metric": "psi6", "samples_recorded": 10, "latest": { "time": 2.0, "value": 0.61 } },
+            "statistics": {
+                "number_density": 0.5,
+                "thermo": {
+                    "temperature": { "n": 20, "mean": 1.6, "std": 0.25, "sem": 0.04 },
+                    "pressure": { "n": 20, "mean": 0.9, "std": 0.12, "sem": -0.02 }
+                }
+            }
+        });
+
+        fs::write(&run_a_path, serde_json::to_string_pretty(&run_a).unwrap()).unwrap();
+        fs::write(&run_b_path, serde_json::to_string_pretty(&run_b).unwrap()).unwrap();
+
+        cmd_compare(CompareArgs {
+            baseline: vec![run_a_path.clone()],
+            against: vec![run_b_path.clone()],
+            baseline_condition: None,
+            against_condition: None,
+            pool_conditions: false,
+            out_json: Some(out_json.clone()),
+            out_csv: Some(out_csv.clone()),
+        })
+        .expect("compare two single v2.0.0 runs");
+
+        let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        let obs = cmp_val["observables"].as_array().unwrap();
+
+        let temp_row = obs
+            .iter()
+            .find(|o| o["observable"] == "statistics.thermo.temperature.mean")
+            .expect("temperature mean row");
+        assert_eq!(temp_row["sem_source"], "blocked_single_run");
+        assert!((temp_row["baseline"]["sem"].as_f64().unwrap() - 0.03).abs() < 1e-12);
+        assert!((temp_row["candidate"]["sem"].as_f64().unwrap() - 0.04).abs() < 1e-12);
+        // combined_sem = sqrt(0.03^2 + 0.04^2) = 0.05; delta = 0.6; z_score = 12.0
+        assert!((temp_row["combined_sem"].as_f64().unwrap() - 0.05).abs() < 1e-12);
+        assert!((temp_row["z_score"].as_f64().unwrap() - 12.0).abs() < 1e-9);
+
+        // Negative blocked SEMs must not be substituted.
+        let pressure_row = obs
+            .iter()
+            .find(|o| o["observable"] == "statistics.thermo.pressure.mean")
+            .expect("pressure mean row");
+        assert_eq!(pressure_row["sem_source"], "ensemble");
+        assert_eq!(pressure_row["combined_sem"].as_f64().unwrap(), 0.0);
+        assert!(pressure_row["z_score"].is_null());
+
+        // Non-thermo v2.0.0 observables are extracted and remain ensemble-sourced.
+        for key in [
+            "density_profile.segregation",
+            "velocity_histogram.mean_speed",
+            "velocity_histogram.rms_speed",
+            "order_history.latest.value",
+        ] {
+            let row = obs
+                .iter()
+                .find(|o| o["observable"] == key)
+                .unwrap_or_else(|| panic!("missing observable `{key}`"));
+            assert_eq!(row["sem_source"], "ensemble");
+        }
+
+        // CSV output must carry sem_source and computed z_score for temperature mean.
+        let csv_text = fs::read_to_string(&out_csv).unwrap();
+        let temp_csv_line = csv_text
+            .lines()
+            .find(|l| l.starts_with("statistics.thermo.temperature.mean,"))
+            .expect("temperature mean CSV line");
+        assert!(
+            temp_csv_line.ends_with(",0.05000000,12.000000,blocked_single_run"),
+            "unexpected temperature mean CSV row: {temp_csv_line}"
+        );
+
+        // Requesting a condition index on an explicit file must error clearly.
+        let file_cond_err = cmd_compare(CompareArgs {
+            baseline: vec![run_a_path],
+            against: vec![run_b_path],
+            baseline_condition: Some(0),
+            against_condition: None,
+            pool_conditions: false,
+            out_json: None,
+            out_csv: None,
+        })
+        .unwrap_err();
+        assert!(file_cond_err
+            .to_string()
+            .contains("requires a sweep directory"));
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
