@@ -145,11 +145,17 @@ fn next_scheduled_step(
 }
 
 /// Appends the primary order parameter at the snapshot's time, skipping oversized systems.
-fn record_order_sample(history: &mut Vec<[f64; 2]>, snap: &ParticleSnapshot, max_heavy: usize) {
+fn record_order_sample(
+    history: &mut Vec<[f64; 2]>,
+    snap: &ParticleSnapshot,
+    cfg: &SimulationConfig,
+    max_heavy: usize,
+) {
     if snap.len() > max_heavy {
         return;
     }
-    let primary = compute_primary_global_order(snap, None) as f64;
+    let cutoff = rdf_first_shell_cutoff(snap, cfg, None);
+    let primary = compute_primary_global_order(snap, cutoff) as f64;
     if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
         history.push([snap.sim_time, primary]);
     }
@@ -176,7 +182,7 @@ pub(crate) fn drive_headless_simulation(
             history.push(compute_thermo(&snap0, cfg, sim.virial()?));
             msd.sample(&snap0);
             if opts.record_order_history {
-                record_order_sample(&mut order_history, &snap0, opts.max_heavy_particles);
+                record_order_sample(&mut order_history, &snap0, cfg, opts.max_heavy_particles);
             }
         }
         if xyz_stride.is_some() {
@@ -204,7 +210,7 @@ pub(crate) fn drive_headless_simulation(
                 history.push(compute_thermo(&snap, cfg, sim.virial()?));
                 msd.sample(&snap);
                 if opts.record_order_history {
-                    record_order_sample(&mut order_history, &snap, opts.max_heavy_particles);
+                    record_order_sample(&mut order_history, &snap, cfg, opts.max_heavy_particles);
                 }
             }
             if take_xyz {
@@ -301,11 +307,12 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let need_order = args.out_xyz.is_some() && xyz_stride.is_none();
     let need_rdf = args.out_rdf.is_some() || args.out_sq.is_some();
     let computed_rdf = need_rdf.then(|| {
-        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-            .iter()
-            .cloned()
-            .fold(f32::INFINITY, f32::min);
-        compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
+        compute_rdf(
+            &final_snap,
+            &cfg,
+            export_cfg.params.rdf_r_max,
+            export_cfg.params.rdf_bins,
+        )
     });
     // Order parameters use the RDF first-shell minimum as their neighbour cutoff.
     let computed_order = need_order.then(|| {
@@ -346,7 +353,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(speeds_path) = &args.out_speeds {
-        let vh = compute_velocity_histogram(&final_snap, 32);
+        let vh = compute_velocity_histogram(&final_snap, export_cfg.params.velocity_bins);
         save_velocity_csv(speeds_path, &vh)?;
         println!("Wrote Speed Distribution CSV: {}", speeds_path.display());
     }
@@ -378,7 +385,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         let sq = computed_rdf
             .as_ref()
             .and_then(|rdf| {
-                structure_factor(&rdf.r_bins, &rdf.total_gr, rho, final_snap.is_3d, 140)
+                structure_factor(
+                    &rdf.r_bins,
+                    &rdf.total_gr,
+                    rho,
+                    final_snap.is_3d,
+                    export_cfg.params.sq_q_points,
+                )
             })
             .unwrap_or(StructureFactor {
                 q: Vec::new(),
@@ -390,8 +403,13 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     if let Some(density_path) = &args.out_density {
-        let prof = density_profile(&final_snap, 0, 48).unwrap_or(DensityProfile {
-            axis: 0,
+        let prof = density_profile(
+            &final_snap,
+            export_cfg.params.density_axis,
+            export_cfg.params.density_bins,
+        )
+        .unwrap_or(DensityProfile {
+            axis: export_cfg.params.density_axis,
             centers: Vec::new(),
             total: Vec::new(),
             per_species: Vec::new(),
@@ -1330,5 +1348,118 @@ annealing:
             .filter(|line| !line.starts_with('#') && !line.starts_with("time,") && !line.is_empty())
             .count();
         assert_eq!(data_rows, 21);
+    }
+
+    #[test]
+    fn cmd_run_unifies_order_diagnostics_history_and_standalone_bundle_csvs() {
+        let dir = TempTestDir::new("cmd_run_unify_exports");
+        let mut cfg = parse_yaml_config(builtin_presets()[0].yaml).expect("parse preset");
+        cfg.simulation.count = 64;
+        let cfg_path = dir.path("morse64.yml");
+        std::fs::write(
+            &cfg_path,
+            serialize_yaml_config(&cfg).expect("serialize config"),
+        )
+        .expect("write config");
+
+        let json_path = dir.path("summary.json");
+        let bundle_dir = dir.path("bundle");
+        let rdf_path = dir.path("standalone_rdf.csv");
+        let density_path = dir.path("standalone_density.csv");
+        let sq_path = dir.path("standalone_sq.csv");
+        let speeds_path = dir.path("standalone_speeds.csv");
+
+        cmd_run(RunArgs {
+            config: Some(cfg_path),
+            preset: None,
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: Some(json_path.clone()),
+            out_speeds: Some(speeds_path.clone()),
+            out_rdf: Some(rdf_path.clone()),
+            out_msd: None,
+            out_clusters: None,
+            out_sq: Some(sq_path.clone()),
+            out_density: Some(density_path.clone()),
+            out_dir: Some(bundle_dir.clone()),
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            set: Vec::new(),
+            analysis: crate::cli::AnalysisWindowArgs {
+                thermo_every: Some(10),
+                ..Default::default()
+            },
+        })
+        .expect("cmd_run with bundle and standalone exports should succeed");
+
+        let summary: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&json_path).expect("read summary json"))
+                .expect("parse summary json");
+        let ord = summary["order_parameters"]
+            .as_object()
+            .expect("order_parameters object");
+        let expected_keys = [
+            "psi4_global",
+            "psi6_global",
+            "q4_global",
+            "q6_global",
+            "psi4_local_mean",
+            "psi6_local_mean",
+            "q4_local_mean",
+            "q6_local_mean",
+            "cutoff_used",
+            "qualified_fraction",
+            "mean_neighbors",
+        ];
+        assert_eq!(ord.len(), expected_keys.len());
+        for key in expected_keys {
+            assert!(
+                ord[key].as_f64().is_some_and(|v| v.is_finite()),
+                "expected finite numeric order_parameters.{key}"
+            );
+        }
+
+        let psi6 = summary["order_parameters"]["psi6_global"]
+            .as_f64()
+            .expect("psi6_global");
+        let latest_val = summary["order_history"]["latest"]["value"]
+            .as_f64()
+            .expect("order_history.latest.value");
+        assert!(
+            (psi6 - latest_val).abs() < 1e-6,
+            "order_parameters.psi6_global ({psi6}) != order_history.latest.value ({latest_val})"
+        );
+
+        let standalone_rdf = std::fs::read_to_string(&rdf_path).expect("read standalone rdf");
+        let bundle_rdf =
+            std::fs::read_to_string(bundle_dir.join("rdf.csv")).expect("read bundle rdf");
+        assert_eq!(standalone_rdf.lines().count(), 81);
+        assert_eq!(bundle_rdf.lines().count(), 81);
+        assert_eq!(standalone_rdf, bundle_rdf);
+
+        let standalone_density =
+            std::fs::read_to_string(&density_path).expect("read standalone density");
+        let bundle_density = std::fs::read_to_string(bundle_dir.join("density_profile.csv"))
+            .expect("read bundle density");
+        assert_eq!(standalone_density.lines().count(), 41);
+        assert_eq!(bundle_density.lines().count(), 41);
+        assert_eq!(standalone_density, bundle_density);
+
+        let standalone_sq = std::fs::read_to_string(&sq_path).expect("read standalone sq");
+        let bundle_sq = std::fs::read_to_string(bundle_dir.join("structure_factor.csv"))
+            .expect("read bundle sq");
+        assert_eq!(standalone_sq, bundle_sq);
+
+        let standalone_speeds =
+            std::fs::read_to_string(&speeds_path).expect("read standalone speeds");
+        let bundle_speeds = std::fs::read_to_string(bundle_dir.join("velocity_histogram.csv"))
+            .expect("read bundle speeds");
+        assert_eq!(standalone_speeds, bundle_speeds);
     }
 }
