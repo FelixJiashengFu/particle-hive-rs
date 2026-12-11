@@ -16,6 +16,8 @@ pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
 pub struct ExtendedXyzFrame {
     pub snapshot: ParticleSnapshot,
     pub order: Option<OrderMetrics>,
+    /// All scalar metadata and dimension-appropriate local vectors came from this frame.
+    pub order_complete: bool,
 }
 
 use crate::clustering::ClusterResult;
@@ -367,6 +369,13 @@ pub fn write_extended_xyz(
             ("Psi6Global", ord.psi6_global),
             ("Q4Global", ord.q4_global),
             ("Q6Global", ord.q6_global),
+            ("Psi4LocalMean", ord.psi4_local_mean),
+            ("Psi6LocalMean", ord.psi6_local_mean),
+            ("Q4LocalMean", ord.q4_local_mean),
+            ("Q6LocalMean", ord.q6_local_mean),
+            ("OrderCutoff", ord.cutoff_used),
+            ("OrderQualifiedFraction", ord.qualified_fraction),
+            ("OrderMeanNeighbors", ord.mean_neighbors),
         ] {
             ensure_finite_f32(value, key)?;
             write!(w, " {key}={value}")?;
@@ -639,22 +648,6 @@ fn parse_species_metadata(
     }
     if positional.is_empty() && !parsed_positional.is_empty() {
         *positional = parsed_positional;
-    }
-}
-
-fn mean_finite_f32(values: &[f32]) -> f32 {
-    let mut sum = 0.0f64;
-    let mut count = 0usize;
-    for &v in values {
-        if v.is_finite() {
-            sum += v as f64;
-            count += 1;
-        }
-    }
-    if count > 0 {
-        (sum / count as f64) as f32
-    } else {
-        0.0
     }
 }
 
@@ -1047,35 +1040,7 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
         let sim_time = time_val.unwrap_or(0.0);
 
         let order = if has_psi4_col || has_psi6_col || has_q4_col || has_q6_col {
-            let psi4_mean = if has_psi4_col {
-                mean_finite_f32(&psi4_vals)
-            } else {
-                0.0
-            };
-            let psi6_mean = if has_psi6_col {
-                mean_finite_f32(&psi6_vals)
-            } else {
-                0.0
-            };
-            let q4_mean = if has_q4_col {
-                mean_finite_f32(&q4_vals)
-            } else {
-                0.0
-            };
-            let q6_mean = if has_q6_col {
-                mean_finite_f32(&q6_vals)
-            } else {
-                0.0
-            };
             Some(OrderMetrics {
-                psi4_global: psi4_mean,
-                psi6_global: psi6_mean,
-                q4_global: q4_mean,
-                q6_global: q6_mean,
-                psi4_local_mean: psi4_mean,
-                psi6_local_mean: psi6_mean,
-                q4_local_mean: q4_mean,
-                q6_local_mean: q6_mean,
                 per_particle_psi4: psi4_vals,
                 per_particle_psi6: psi6_vals,
                 per_particle_q4: q4_vals,
@@ -1107,38 +1072,71 @@ pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
                 species_radii: Vec::new(),
             },
             order,
+            order_complete: false,
         };
         if let Some(ref mut ord) = frame.order {
-            // Per-particle magnitudes do not contain the phase/orientation needed to
-            // reconstruct global order. Prefer explicit globals; legacy files are
-            // recomputed from geometry rather than relabelling local means.
-            let mut globals = [None; 4];
+            // Local magnitudes cannot reconstruct global phases. Read complete
+            // metadata when present, otherwise recompute bounded legacy geometry.
+            let mut scalars = [None; 11];
             for (key, value) in &kvs {
-                if let Some(i) = ["psi4global", "psi6global", "q4global", "q6global"]
-                    .iter()
-                    .position(|name| key.eq_ignore_ascii_case(name))
+                if let Some(i) = [
+                    "Psi4Global",
+                    "Psi6Global",
+                    "Q4Global",
+                    "Q6Global",
+                    "Psi4LocalMean",
+                    "Psi6LocalMean",
+                    "Q4LocalMean",
+                    "Q6LocalMean",
+                    "OrderCutoff",
+                    "OrderQualifiedFraction",
+                    "OrderMeanNeighbors",
+                ]
+                .iter()
+                .position(|name| key.eq_ignore_ascii_case(name))
                 {
-                    globals[i] = Some(parse_f32_finite(value, key, line_no)?);
+                    scalars[i] = Some(parse_f32_finite(value, key, line_no)?);
                 }
             }
-            let fallback = globals.iter().any(Option::is_none).then(|| {
-                if frame.snapshot.len() <= crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES {
-                    crate::order::compute_order_metrics(&frame.snapshot, None)
+            let all_scalars = scalars.iter().all(Option::is_some);
+            frame.order_complete = all_scalars
+                && if frame.snapshot.is_3d {
+                    has_q4_col && has_q6_col
                 } else {
-                    // Unknown globals stay non-finite, so replay skips their history.
-                    OrderMetrics {
-                        psi4_global: f32::NAN,
-                        psi6_global: f32::NAN,
-                        q4_global: f32::NAN,
-                        q6_global: f32::NAN,
-                        ..Default::default()
-                    }
+                    has_psi4_col && has_psi6_col
+                };
+            let fallback = if all_scalars {
+                OrderMetrics::default()
+            } else if frame.snapshot.len() <= crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES {
+                crate::order::compute_order_metrics(&frame.snapshot, None)
+            } else {
+                // Unknown values are excluded from replay histories and trusted caches.
+                OrderMetrics {
+                    psi4_global: f32::NAN,
+                    psi6_global: f32::NAN,
+                    q4_global: f32::NAN,
+                    q6_global: f32::NAN,
+                    psi4_local_mean: f32::NAN,
+                    psi6_local_mean: f32::NAN,
+                    q4_local_mean: f32::NAN,
+                    q6_local_mean: f32::NAN,
+                    cutoff_used: f32::NAN,
+                    qualified_fraction: f32::NAN,
+                    mean_neighbors: f32::NAN,
+                    ..Default::default()
                 }
-            });
-            ord.psi4_global = globals[0].unwrap_or_else(|| fallback.as_ref().unwrap().psi4_global);
-            ord.psi6_global = globals[1].unwrap_or_else(|| fallback.as_ref().unwrap().psi6_global);
-            ord.q4_global = globals[2].unwrap_or_else(|| fallback.as_ref().unwrap().q4_global);
-            ord.q6_global = globals[3].unwrap_or_else(|| fallback.as_ref().unwrap().q6_global);
+            };
+            ord.psi4_global = scalars[0].unwrap_or(fallback.psi4_global);
+            ord.psi6_global = scalars[1].unwrap_or(fallback.psi6_global);
+            ord.q4_global = scalars[2].unwrap_or(fallback.q4_global);
+            ord.q6_global = scalars[3].unwrap_or(fallback.q6_global);
+            ord.psi4_local_mean = scalars[4].unwrap_or(fallback.psi4_local_mean);
+            ord.psi6_local_mean = scalars[5].unwrap_or(fallback.psi6_local_mean);
+            ord.q4_local_mean = scalars[6].unwrap_or(fallback.q4_local_mean);
+            ord.q6_local_mean = scalars[7].unwrap_or(fallback.q6_local_mean);
+            ord.cutoff_used = scalars[8].unwrap_or(fallback.cutoff_used);
+            ord.qualified_fraction = scalars[9].unwrap_or(fallback.qualified_fraction);
+            ord.mean_neighbors = scalars[10].unwrap_or(fallback.mean_neighbors);
         }
         frames.push(frame);
     }
@@ -1902,6 +1900,11 @@ A 1.0 NaN 3.0
         let cfg = SimulationConfig::default();
         snap.orig_ids = vec![20, 10];
         let ord = OrderMetrics {
+            cutoff_used: 1.7,
+            qualified_fraction: 0.8,
+            mean_neighbors: 5.5,
+            q4_local_mean: 0.75,
+            q6_local_mean: 0.95,
             q4_global: 0.12,
             q6_global: 0.23,
             per_particle_q4: vec![0.7, 0.8],
@@ -1916,6 +1919,11 @@ A 1.0 NaN 3.0
         let got = parsed[0].order.as_ref().unwrap();
         assert_eq!(parsed[0].snapshot.orig_ids, vec![10, 20]);
         assert_eq!(got.per_particle_q6, vec![1.0, 0.9]);
+        assert!(parsed[0].order_complete);
+        assert_eq!(got.cutoff_used, ord.cutoff_used);
+        assert_eq!(got.qualified_fraction, ord.qualified_fraction);
+        assert_eq!(got.mean_neighbors, ord.mean_neighbors);
+        assert_eq!(got.q6_local_mean, ord.q6_local_mean);
         assert_eq!(got.q4_global, ord.q4_global);
         assert_eq!(got.q6_global, ord.q6_global);
     }
@@ -1940,9 +1948,9 @@ B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
         let ord = f.order.as_ref().expect("parsed order metrics");
         assert_eq!(ord.per_particle_psi4, vec![0.40, 0.60]);
         assert_eq!(ord.per_particle_psi6, vec![0.80, 0.90]);
-        assert!((ord.psi4_local_mean - 0.50).abs() < 1e-5);
+        assert!(!f.order_complete);
         assert_eq!(ord.psi4_global, 0.0);
-        assert!((ord.psi6_local_mean - 0.85).abs() < 1e-5);
+
         assert_eq!(ord.psi6_global, 0.0);
     }
 

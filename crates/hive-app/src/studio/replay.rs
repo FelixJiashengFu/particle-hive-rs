@@ -317,6 +317,7 @@ pub fn load_trajectory_from_path(
 
     let mut frames = Vec::with_capacity(frame_count);
     let mut frame_orders = Vec::with_capacity(frame_count);
+    let first_order_complete = parsed_frames[0].order_complete;
     for parsed in parsed_frames {
         frames.push(parsed.snapshot);
         frame_orders.push(parsed.order);
@@ -369,9 +370,17 @@ pub fn load_trajectory_from_path(
                 }
             }
         }
-        // Embedded local vectors do not carry complete neighborhood diagnostics.
-        // Leave the full-metrics cache empty until the normal worker recomputes it;
-        // report exports must not reuse default-zero diagnostics from the parser.
+        if first_order_complete {
+            if let Some(ord) = frame_orders[0].clone() {
+                analytics.cache.set_order_precomputed(
+                    ord,
+                    frames[0].orig_ids.clone(),
+                    frames[0].sim_time,
+                    frames[0].is_3d,
+                    false,
+                );
+            }
+        }
     }
 
     analytics.history.load_trajectory(frames);
