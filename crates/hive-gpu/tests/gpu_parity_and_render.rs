@@ -3553,3 +3553,133 @@ interactions:
         "angular virial: {actual_virial} vs {expected_virial}"
     );
 }
+
+#[test]
+fn gpu_update_overrides_syncs_cached_mass_and_radius_without_reset() {
+    let yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.5
+  size: { width: 30, height: 30, depth: 30 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.5, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+A-A: { sigma: 2.0, epsilon: 0.5 }
+A-B: { sigma: 2.0, epsilon: 0.5 }
+B-B: { sigma: 2.0, epsilon: 0.5 }
+"#;
+    let cfg = hive_core::ValidatedConfig::try_from(
+        hive_core::parse_yaml_config(yaml).expect("valid yaml"),
+    )
+    .expect("validated yaml");
+    let mut sim = GpuSimulation::new_headless(&cfg, 42).expect("GPU headless init");
+    let raw_particles = |sim: &mut GpuSimulation| {
+        assert!(sim.request_snapshot_readback());
+        sim.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll GPU");
+        sim.poll_snapshot_readback()
+            .expect("mapped particle buffers")
+            .particles
+    };
+
+    sim.step(3);
+    let before_step = sim.step_count();
+    let before_time = sim.sim_time();
+    let before_raw = raw_particles(&mut sim);
+    let mut before_by_orig = vec![([0.0f32; 3], [0.0f32; 3]); before_raw.len()];
+    for p in &before_raw {
+        let oid = p.meta[1] as usize;
+        before_by_orig[oid] = (
+            [p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]],
+            [p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]],
+        );
+    }
+
+    let mut overrides = hive_core::RuntimeOverrides::default();
+    overrides.params.insert("particles.A.mass".into(), 4.0);
+    overrides.params.insert("particles.B.radius".into(), 2.75);
+    sim.update_overrides(&overrides);
+
+    assert_eq!(sim.step_count(), before_step);
+    assert_eq!(sim.sim_time(), before_time);
+
+    let after_raw = raw_particles(&mut sim);
+    assert_eq!(after_raw.len(), before_raw.len());
+    for p in &after_raw {
+        let oid = p.meta[1] as usize;
+        let (prev_pos, prev_vel) = before_by_orig[oid];
+        assert_eq!(
+            [p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]],
+            prev_pos
+        );
+        assert_eq!(
+            [p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]],
+            prev_vel
+        );
+        match p.meta[0] {
+            0 => {
+                assert!((p.pos_radius[3] - 1.0).abs() < 1e-6);
+                assert!((p.vel_inv_mass[3] - 0.25).abs() < 1e-6);
+            }
+            1 => {
+                assert!((p.pos_radius[3] - 2.75).abs() < 1e-6);
+                assert!((p.vel_inv_mass[3] - 0.5).abs() < 1e-6);
+            }
+            other => panic!("unexpected species id {other}"),
+        }
+    }
+
+    // Verify mass floor clamping at 1e-4 -> inv_mass = 1e4.
+    overrides.params.insert("particles.A.mass".into(), 0.0);
+    sim.update_overrides(&overrides);
+    let clamped_raw = raw_particles(&mut sim);
+    for p in &clamped_raw {
+        if p.meta[0] == 0 {
+            assert!(p.vel_inv_mass[3].is_finite());
+            assert!((p.vel_inv_mass[3] - 1e4).abs() < 1e-1);
+        }
+    }
+    // Imported values survive unrelated force refreshes. Changing one field
+    // must also preserve the other field and the untouched species.
+    sim.update_overrides(&hive_core::RuntimeOverrides::default());
+    let mut imported = sim.readback_snapshot().unwrap();
+    imported.species_masses = vec![8.0, 10.0];
+    imported.species_radii = vec![1.75, 2.25];
+    sim.upload_snapshot(&imported).unwrap();
+    let mut edit = hive_core::RuntimeOverrides::default();
+    edit.params.insert("simulation.maxForce".into(), 4200.0);
+    sim.update_overrides(&edit);
+    let check = |sim: &mut GpuSimulation, masses: [f32; 2], radii: [f32; 2]| {
+        let particles = raw_particles(sim);
+        let mut expected_ke = 0.0;
+        for p in &particles {
+            let species = p.meta[0] as usize;
+            assert_eq!(p.pos_radius[3], radii[species]);
+            assert_eq!(p.vel_inv_mass[3], 1.0 / masses[species]);
+            let v2: f32 = p.vel_inv_mass[..3].iter().map(|v| v * v).sum();
+            expected_ke += 0.5 * masses[species] * v2;
+        }
+        let stats = sim.readback_stats().unwrap();
+        assert!((stats.sum_ke - expected_ke).abs() <= 1e-5 * expected_ke.max(1.0));
+    };
+    check(&mut sim, [8.0, 10.0], [1.75, 2.25]);
+    edit.params.insert("particles.A.mass".into(), 2_000_000.0);
+    sim.update_overrides(&edit);
+    check(&mut sim, [2_000_000.0, 10.0], [1.75, 2.25]);
+    edit.params.insert("particles.B.radius".into(), 3.0);
+    sim.update_overrides(&edit);
+    check(&mut sim, [2_000_000.0, 10.0], [1.75, 3.0]);
+    sim.update_overrides(&hive_core::RuntimeOverrides::default());
+    check(&mut sim, [1.0, 10.0], [1.75, 1.5]);
+}
