@@ -9,7 +9,9 @@ use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, dbscan_clusters, ensemble_stats,
     EnsembleStats, ThermoHistory,
 };
-use hive_core::{canonicalize_param_path, CpuSimulation, RuntimeOverrides, SimulationConfig};
+use hive_core::{
+    canonicalize_param_path, ensure_valid_config, CpuSimulation, RuntimeOverrides, SimulationConfig,
+};
 use hive_gpu::GpuSimulation;
 use rayon::prelude::*;
 use serde_json::{json, Value};
@@ -242,6 +244,17 @@ struct SweepRunOutcome {
     observables: BTreeMap<String, f64>,
 }
 
+fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
+    if overrides.is_empty() {
+        return "no overrides".to_string();
+    }
+    overrides
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn execute_sweep_job(
     base_cfg: &SimulationConfig,
     preset_id: Option<&str>,
@@ -255,6 +268,13 @@ fn execute_sweep_job(
         ..Default::default()
     };
     let cfg = base_cfg.apply_overrides(&overrides);
+    ensure_valid_config(&cfg).with_context(|| {
+        let overrides_desc = format_overrides_for_error(&job.applied_overrides);
+        format!(
+            "Invalid configuration for sweep condition {} ({overrides_desc})",
+            job.condition_index
+        )
+    })?;
 
     let mut history = ThermoHistory::new(4096);
     let sample_stride = (steps / 50).clamp(1, 100);
@@ -262,7 +282,7 @@ fn execute_sweep_job(
 
     let (final_snap, final_virial, backend_label) = match backend {
         BackendChoice::Cpu => {
-            let mut sim = CpuSimulation::new(&cfg, job.seed);
+            let mut sim = CpuSimulation::try_new(&cfg, job.seed)?;
             let snap0 = sim.snapshot();
             history.push(compute_thermo(&snap0, &cfg, sim.stats().sum_virial));
 
@@ -453,23 +473,39 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
 
     let conditions = expand_cartesian_grid(&axes);
+
+    // Validate every condition's overridden configuration upfront before creating --out-dir or launching jobs.
+    let mut condition_overrides = Vec::with_capacity(conditions.len());
+    for (cond_idx, cond_params) in conditions.iter().enumerate() {
+        let mut applied = fixed_overrides.params.clone();
+        for (k, &v) in cond_params {
+            applied.insert(k.clone(), v);
+        }
+        let overrides = RuntimeOverrides {
+            params: applied.clone(),
+            ..Default::default()
+        };
+        let cfg = base_cfg.apply_overrides(&overrides);
+        ensure_valid_config(&cfg).with_context(|| {
+            let overrides_desc = format_overrides_for_error(&applied);
+            format!("Invalid configuration for sweep condition {cond_idx} ({overrides_desc})")
+        })?;
+        condition_overrides.push(applied);
+    }
+
     fs::create_dir_all(&args.out_dir)
         .with_context(|| format!("failed to create output dir {}", args.out_dir.display()))?;
 
     let mut jobs = Vec::with_capacity(conditions.len() * seeds.len());
-    for (cond_idx, cond_params) in conditions.iter().enumerate() {
+    for (cond_idx, applied) in condition_overrides.into_iter().enumerate() {
         for &seed in &seeds {
-            let mut applied = fixed_overrides.params.clone();
-            for (k, &v) in cond_params {
-                applied.insert(k.clone(), v);
-            }
             let out_path = args
                 .out_dir
                 .join(format!("run_c{cond_idx:03}_s{seed}.json"));
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
-                applied_overrides: applied,
+                applied_overrides: applied.clone(),
                 out_path,
             });
         }
@@ -981,6 +1017,122 @@ mod tests {
             .iter()
             .any(|o| o["observable"] == "order_parameters.psi6_global"));
         assert!(diff_csv.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_invalid_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+
+        // 1. --set simulation.count above MAX_PARTICLE_COUNT
+        let count_dir = tmp_root.join("invalid_count");
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=1000001".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: count_dir.clone(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 0") && err_chain.contains("simulation.count=1000001"),
+            "unexpected error for invalid count: {err_chain}"
+        );
+        assert!(
+            !count_dir.exists(),
+            "output directory should not be created when upfront validation fails"
+        );
+
+        // 2. --set simulation.dT=-1
+        let dt_dir = tmp_root.join("invalid_dt");
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.dT=-1".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: dt_dir.clone(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 0") && err_chain.contains("simulation.dT=-1"),
+            "unexpected error for invalid dT: {err_chain}"
+        );
+        assert!(
+            !dt_dir.exists(),
+            "output directory should not be created when upfront validation fails"
+        );
+
+        // 3. --param simulation.dT=0.01,-1 (valid first value, invalid second value)
+        let param_dir = tmp_root.join("invalid_param_dt");
+        let err = cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec!["simulation.dT=0.01,-1".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: param_dir.clone(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 1") && err_chain.contains("simulation.dT=-1"),
+            "unexpected error for invalid param sweep: {err_chain}"
+        );
+        assert!(
+            !param_dir.exists(),
+            "output directory should not be created or partially populated when a later condition fails"
+        );
+
+        // 4. Defense in depth: execute_sweep_job directly rejects invalid config without panicking
+        let base_cfg = parse_yaml_config(find_preset("01_morse_liquids").unwrap().yaml).unwrap();
+        let mut bad_overrides = BTreeMap::new();
+        bad_overrides.insert("simulation.count".to_string(), 1_000_001.0);
+        let job = SweepJob {
+            condition_index: 0,
+            seed: 1,
+            applied_overrides: bad_overrides,
+            out_path: tmp_root.join("direct_job.json"),
+        };
+        let job_err = execute_sweep_job(
+            &base_cfg,
+            Some("01_morse_liquids"),
+            None,
+            BackendChoice::Cpu,
+            1,
+            &job,
+        )
+        .err()
+        .expect("execute_sweep_job should reject invalid config");
+        let job_err_chain = format!("{job_err:#}");
+        assert!(
+            job_err_chain.contains("condition 0")
+                && job_err_chain.contains("simulation.count=1000001"),
+            "unexpected execute_sweep_job error: {job_err_chain}"
+        );
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
