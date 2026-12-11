@@ -79,6 +79,16 @@ const OPTIONAL_OBSERVABLE_PATHS: &[&str] = &[
     "curves.materials",
 ];
 
+/// Only comparison rows use null for an unavailable uncertainty estimate.
+fn is_optional_comparison_sem(path: &str) -> bool {
+    path.strip_prefix("observables[")
+        .and_then(|s| s.split_once("]."))
+        .is_some_and(|(index, field)| {
+            index.parse::<usize>().is_ok()
+                && matches!(field, "baseline.sem" | "candidate.sem" | "combined_sem")
+        })
+}
+
 fn ensure_finite_f32(val: f32, context: &str) -> Result<()> {
     if !val.is_finite() {
         bail!("non-finite value ({val}) in {context}");
@@ -100,6 +110,7 @@ fn validate_json_value(val: &serde_json::Value, path: &str, key: Option<&str>) -
                 // Runtime overrides are sparse by design: unset fields serialise as null.
                 if OPTIONAL_SUMMARY_NULL_KEYS.contains(&k)
                     || OPTIONAL_OBSERVABLE_PATHS.contains(&path)
+                    || is_optional_comparison_sem(path)
                     || path.contains(".overrides.")
                 {
                     return Ok(());

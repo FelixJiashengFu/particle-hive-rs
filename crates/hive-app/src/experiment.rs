@@ -721,221 +721,175 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
     Ok(())
 }
 
-fn format_available_conditions(conditions: &[Value]) -> String {
-    conditions
-        .iter()
-        .enumerate()
-        .map(|(idx, cond)| {
-            let cond_idx = cond
-                .get("condition_index")
-                .and_then(Value::as_u64)
-                .map(|v| v as usize)
-                .unwrap_or(idx);
-            let params_str = cond
-                .get("params")
-                .and_then(Value::as_object)
-                .filter(|m| !m.is_empty())
-                .map(|m| {
-                    let items: Vec<String> = m.iter().map(|(k, v)| format!("{k}={v}")).collect();
-                    format!(" ({})", items.join(", "))
-                })
-                .unwrap_or_default();
-            format!("{cond_idx}{params_str}")
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+#[derive(serde::Deserialize)]
+struct SweepManifest {
+    conditions: Vec<ManifestCondition>,
 }
 
-fn collect_condition_run_files(
-    dir: &Path,
-    cond: &Value,
-    cond_idx: usize,
-    label: &str,
-) -> Result<Vec<PathBuf>> {
-    let run_files = cond
-        .get("run_files")
-        .and_then(Value::as_array)
-        .with_context(|| {
-            format!(
-                "{label} sweep_summary.json in `{}` is missing `run_files` for condition {cond_idx}",
-                dir.display()
-            )
-        })?;
-    let mut resolved = Vec::with_capacity(run_files.len());
-    for entry in run_files {
-        let file_name = entry.as_str().with_context(|| {
-            format!(
-                "{label} sweep_summary.json in `{}` has non-string `run_files` entry for condition {cond_idx}",
-                dir.display()
-            )
-        })?;
-        let run_path = dir.join(file_name);
-        if !run_path.is_file() {
-            bail!(
-                "{label} condition {cond_idx} references missing run file `{}`.",
-                run_path.display()
-            );
-        }
-        resolved.push(run_path);
-    }
-    if resolved.is_empty() {
-        bail!(
-            "{label} condition {cond_idx} in `{}` has no run files.",
-            dir.display()
-        );
-    }
-    resolved.sort();
-    Ok(resolved)
+#[derive(serde::Deserialize)]
+struct ManifestCondition {
+    condition_index: usize,
+    #[serde(default)]
+    params: BTreeMap<String, Value>,
+    run_files: Vec<PathBuf>,
 }
 
-fn scan_directory_json_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut dir_files = Vec::new();
-    for entry in fs::read_dir(dir)
-        .with_context(|| format!("failed to read directory `{}`", dir.display()))?
-    {
-        let entry = entry?;
-        let p = entry.path();
-        if p.is_file()
-            && p.extension().and_then(|e| e.to_str()) == Some("json")
-            && !matches!(
-                p.file_name().and_then(|n| n.to_str()),
-                Some("sweep_summary.json" | "manifest.json")
-            )
-        {
-            dir_files.push(p);
-        }
-    }
-    dir_files.sort();
-    Ok(dir_files)
+struct CompareInputFile {
+    path: PathBuf,
+    required: bool,
 }
 
 fn resolve_directory_summary_files(
     dir: &Path,
     label: &str,
     condition: Option<usize>,
-    pool_conditions: bool,
-) -> Result<Vec<PathBuf>> {
-    let summary_path = dir.join("sweep_summary.json");
-    if !summary_path.is_file() {
-        if let Some(target_idx) = condition {
-            bail!(
-                "{label} condition {target_idx} was requested, but `{}` does not contain `sweep_summary.json`.",
-                dir.display()
-            );
+    pool: bool,
+) -> Result<Vec<CompareInputFile>> {
+    let manifest_path = dir.join("sweep_summary.json");
+    if !manifest_path.try_exists()? {
+        if let Some(idx) = condition {
+            bail!("{label} condition {idx} requires a sweep directory containing `sweep_summary.json`, but `{}` does not contain one.", dir.display());
         }
-        return scan_directory_json_files(dir);
+        let mut files = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_file()
+                && path.extension().is_some_and(|ext| ext == "json")
+                && path.file_name().is_some_and(|name| name != "manifest.json")
+            {
+                files.push(CompareInputFile {
+                    path,
+                    required: false,
+                });
+            }
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        return Ok(files);
     }
 
-    let text = fs::read_to_string(&summary_path).with_context(|| {
-        format!(
-            "failed to read {label} sweep summary `{}`",
-            summary_path.display()
-        )
-    })?;
-    let summary_val: Value = serde_json::from_str(&text).with_context(|| {
-        format!(
-            "failed to parse {label} sweep summary `{}`",
-            summary_path.display()
-        )
-    })?;
-
-    let Some(conditions) = summary_val.get("conditions").and_then(Value::as_array) else {
-        if let Some(target_idx) = condition {
+    let manifest: SweepManifest = serde_json::from_reader(File::open(&manifest_path)?)
+        .with_context(|| {
+            format!(
+                "Invalid {label} sweep manifest `{}`",
+                manifest_path.display()
+            )
+        })?;
+    let mut ids = BTreeSet::new();
+    for cond in &manifest.conditions {
+        if !ids.insert(cond.condition_index) {
             bail!(
-                "{label} condition {target_idx} was requested, but `{}` has no `conditions` array.",
-                summary_path.display()
+                "Duplicate {label} condition {} in `{}`.",
+                cond.condition_index,
+                manifest_path.display()
             );
         }
-        return scan_directory_json_files(dir);
+    }
+    let available = || {
+        manifest
+            .conditions
+            .iter()
+            .map(|c| {
+                let params = c
+                    .params
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if params.is_empty() {
+                    c.condition_index.to_string()
+                } else {
+                    format!("{} ({params})", c.condition_index)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
     };
-
-    if conditions.is_empty() {
+    if ids.is_empty() {
         bail!(
-            "{label} sweep summary `{}` contains no conditions.",
-            summary_path.display()
+            "{label} sweep manifest `{}` contains no conditions.",
+            manifest_path.display()
         );
     }
-
-    if let Some(target_idx) = condition {
-        let matched = conditions.iter().enumerate().find(|(idx, cond)| {
-            let cond_idx = cond
-                .get("condition_index")
-                .and_then(Value::as_u64)
-                .map(|v| v as usize)
-                .unwrap_or(*idx);
-            cond_idx == target_idx
-        });
-        let Some((_, cond)) = matched else {
-            let available = format_available_conditions(conditions);
+    if let Some(id) = condition {
+        if !ids.contains(&id) {
             bail!(
-                "{label} condition {target_idx} not found in `{}`. Available conditions: [{available}].",
+                "{label} condition {id} not found in `{}`. Available conditions: [{}].",
+                manifest_path.display(),
+                available()
+            );
+        }
+    } else if ids.len() > 1 && !pool {
+        bail!("{label} directory `{}` contains a multi-condition sweep. Available conditions: [{}]. Specify `--baseline-condition <INDEX>` / `--against-condition <INDEX>` or pass `--pool-conditions`.", dir.display(), available());
+    }
+    let canonical_dir = dir.canonicalize()?;
+    let mut files = Vec::new();
+    for cond in manifest
+        .conditions
+        .iter()
+        .filter(|c| condition.is_none_or(|id| id == c.condition_index))
+    {
+        if cond.run_files.is_empty() {
+            bail!(
+                "{label} condition {} in `{}` has no run files.",
+                cond.condition_index,
                 dir.display()
             );
-        };
-        return collect_condition_run_files(dir, cond, target_idx, label);
-    }
-
-    if conditions.len() > 1 && !pool_conditions {
-        let available = format_available_conditions(conditions);
-        bail!(
-            "{label} directory `{}` contains a multi-condition sweep ({} conditions: [{available}]). \
-             Specify `--baseline-condition <INDEX>` / `--against-condition <INDEX>` to compare specific conditions, \
-             or pass `--pool-conditions` to pool all conditions into one ensemble.",
-            dir.display(),
-            conditions.len()
-        );
-    }
-
-    let mut all_files = Vec::new();
-    for (idx, cond) in conditions.iter().enumerate() {
-        let cond_idx = cond
-            .get("condition_index")
-            .and_then(Value::as_u64)
-            .map(|v| v as usize)
-            .unwrap_or(idx);
-        if cond.get("run_files").and_then(Value::as_array).is_some() {
-            all_files.extend(collect_condition_run_files(dir, cond, cond_idx, label)?);
+        }
+        for name in &cond.run_files {
+            if name.components().any(|c| {
+                !matches!(
+                    c,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            }) {
+                bail!(
+                    "{label} condition {} references a path outside its sweep directory: `{}`.",
+                    cond.condition_index,
+                    name.display()
+                );
+            }
+            let path = dir.join(name);
+            let canonical = path.canonicalize().with_context(|| {
+                format!(
+                    "{label} condition {} references missing run file `{}`.",
+                    cond.condition_index,
+                    path.display()
+                )
+            })?;
+            if !canonical.starts_with(&canonical_dir) || !canonical.is_file() {
+                bail!("{label} condition {} must reference a run file inside its sweep directory: `{}`.", cond.condition_index, path.display());
+            }
+            files.push(CompareInputFile {
+                path,
+                required: true,
+            });
         }
     }
-    if all_files.is_empty() {
-        return scan_directory_json_files(dir);
-    }
-    all_files.sort();
-    Ok(all_files)
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
 }
 
-/// Resolves a list of file/directory arguments into sorted run summary JSON file paths.
 fn resolve_summary_json_files(
     inputs: &[PathBuf],
     label: &str,
     condition: Option<usize>,
-    pool_conditions: bool,
-) -> Result<Vec<PathBuf>> {
+    pool: bool,
+) -> Result<Vec<CompareInputFile>> {
     let mut files = Vec::new();
     for path in inputs {
-        if !path.exists() {
-            bail!("{label} path `{}` does not exist.", path.display());
-        }
         if path.is_dir() {
             files.extend(resolve_directory_summary_files(
-                path,
-                label,
-                condition,
-                pool_conditions,
+                path, label, condition, pool,
             )?);
         } else {
-            if let Some(target_idx) = condition {
-                bail!(
-                    "{label} condition {target_idx} requires a sweep directory containing `sweep_summary.json`, \
-                     but `{}` is a file.",
-                    path.display()
-                );
+            if let Some(idx) = condition {
+                bail!("{label} condition {idx} requires a sweep directory containing `sweep_summary.json`, but `{}` is a file.", path.display());
             }
-            files.push(path.clone());
+            files.push(CompareInputFile {
+                path: path.clone(),
+                required: true,
+            });
         }
-    }
-    if files.is_empty() {
-        bail!("No summary JSON files found for {label}.");
     }
     Ok(files)
 }
@@ -977,20 +931,37 @@ struct EnsembleInput {
     blocked_sems: BTreeMap<String, Vec<f64>>,
 }
 
-fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<EnsembleInput> {
+fn load_ensemble_observables(files: Vec<CompareInputFile>, label: &str) -> Result<EnsembleInput> {
     let mut acc: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut blocked_sems: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut valid_files = Vec::new();
-    for path in files {
+    let mut seen = BTreeSet::new();
+    for CompareInputFile { path, required } in files {
         let text = fs::read_to_string(&path)
             .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
-        if val.get("thermodynamics").is_none() {
+        if !val.get("thermodynamics").is_some_and(Value::is_object) {
+            if required || val.get("thermodynamics").is_some() {
+                bail!(
+                    "Invalid {label} run summary `{}`: expected a thermodynamics object.",
+                    path.display()
+                );
+            }
             continue;
         }
+        if !seen.insert(path.canonicalize()?) {
+            bail!("Duplicate {label} run file `{}`.", path.display());
+        }
+        let observables = extract_numeric_observables(&val);
+        if observables.is_empty() {
+            bail!(
+                "Invalid {label} run summary `{}`: no numeric observables.",
+                path.display()
+            );
+        }
         valid_files.push(path);
-        for (k, v) in extract_numeric_observables(&val) {
+        for (k, v) in observables {
             acc.entry(k).or_default().push(v);
         }
         for (k, sem) in extract_blocked_thermo_sems(&val) {
@@ -1007,10 +978,12 @@ fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<Ensembl
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 enum SemSource {
     Ensemble,
     BlockedSingleRun,
+    Unavailable,
 }
 
 impl SemSource {
@@ -1018,20 +991,77 @@ impl SemSource {
         match self {
             Self::Ensemble => "ensemble",
             Self::BlockedSingleRun => "blocked_single_run",
+            Self::Unavailable => "unavailable",
         }
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct ComparisonStats {
+    n: usize,
+    mean: f64,
+    std: f64,
+    sem: Option<f64>,
+    min: f64,
+    max: f64,
+}
+
+impl ComparisonStats {
+    fn from_runs(stats: EnsembleStats, blocked: Option<&[f64]>) -> (Self, SemSource) {
+        let (sem, source) = if stats.n > 1 {
+            (Some(stats.sem), SemSource::Ensemble)
+        } else if let Some([sem]) = blocked {
+            (Some(*sem), SemSource::BlockedSingleRun)
+        } else {
+            (None, SemSource::Unavailable)
+        };
+        (
+            Self {
+                n: stats.n,
+                mean: stats.mean,
+                std: stats.std,
+                min: stats.min,
+                max: stats.max,
+                sem,
+            },
+            source,
+        )
     }
 }
 
 #[derive(Debug, Clone)]
 struct ObservableComparison {
     observable: String,
-    baseline: EnsembleStats,
-    candidate: EnsembleStats,
+    baseline: ComparisonStats,
+    candidate: ComparisonStats,
     delta: f64,
     rel_delta: Option<f64>,
-    combined_sem: f64,
+    combined_sem: Option<f64>,
     z_score: Option<f64>,
-    sem_source: SemSource,
+    baseline_sem_source: SemSource,
+    candidate_sem_source: SemSource,
+}
+
+impl ObservableComparison {
+    fn sem_source(&self) -> &'static str {
+        if self.baseline_sem_source == self.candidate_sem_source {
+            self.baseline_sem_source.as_str()
+        } else {
+            "mixed"
+        }
+    }
+}
+
+fn format_optional(value: Option<f64>, decimals: usize) -> String {
+    value
+        .map(|v| {
+            if v != 0.0 && v.abs() < 10f64.powi(-(decimals as i32)) {
+                format!("{v:.decimals$e}")
+            } else {
+                format!("{v:.decimals$}")
+            }
+        })
+        .unwrap_or_default()
 }
 
 fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
@@ -1041,53 +1071,34 @@ fn write_compare_csv(path: &Path, rows: &[ObservableComparison]) -> Result<()> {
     let mut w = BufWriter::new(file);
     writeln!(
         w,
-        "observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source"
+        "observable,baseline_n,baseline_mean,baseline_std,baseline_sem,candidate_n,candidate_mean,candidate_std,candidate_sem,delta,rel_delta,combined_sem,z_score,sem_source,baseline_sem_source,candidate_sem_source"
     )?;
     for r in rows {
         let rel = r.rel_delta.map(|v| format!("{v:.8}")).unwrap_or_default();
         let z = r.z_score.map(|v| format!("{v:.6}")).unwrap_or_default();
         writeln!(
             w,
-            "{},{},{:.8},{:.8},{:.8},{},{:.8},{:.8},{:.8},{:.8},{},{:.8},{},{}",
+            "{},{},{:.8},{:.8},{},{},{:.8},{:.8},{},{:.8},{},{},{},{},{},{}",
             r.observable,
             r.baseline.n,
             r.baseline.mean,
             r.baseline.std,
-            r.baseline.sem,
+            format_optional(r.baseline.sem, 8),
             r.candidate.n,
             r.candidate.mean,
             r.candidate.std,
-            r.candidate.sem,
+            format_optional(r.candidate.sem, 8),
             r.delta,
             rel,
-            r.combined_sem,
+            format_optional(r.combined_sem, 8),
             z,
-            r.sem_source.as_str()
+            r.sem_source(),
+            r.baseline_sem_source.as_str(),
+            r.candidate_sem_source.as_str()
         )?;
     }
     w.flush()?;
     Ok(())
-}
-
-/// Applies the recorded blocked SEM fallback for a single-run (`n == 1`) thermodynamic observable.
-/// Returns `true` if a validated finite, non-negative blocked SEM was substituted.
-fn apply_single_run_blocked_sem(
-    stats: &mut EnsembleStats,
-    blocked_sems: Option<&Vec<f64>>,
-) -> bool {
-    if stats.n != 1 {
-        return false;
-    }
-    if let Some(sems) = blocked_sems {
-        if sems.len() == 1 {
-            let sem = sems[0];
-            if sem.is_finite() && sem >= 0.0 {
-                stats.sem = sem;
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// Executes the `compare` subcommand.
@@ -1121,29 +1132,35 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         let Some(c_vals) = cand_obs.get(key) else {
             continue;
         };
-        let (Some(mut b_st), Some(mut c_st)) = (ensemble_stats(b_vals), ensemble_stats(c_vals))
-        else {
+        let (Some(b_st), Some(c_st)) = (ensemble_stats(b_vals), ensemble_stats(c_vals)) else {
             continue;
         };
-        let base_used_blocked = apply_single_run_blocked_sem(&mut b_st, base_blocked_sems.get(key));
-        let cand_used_blocked = apply_single_run_blocked_sem(&mut c_st, cand_blocked_sems.get(key));
-        let sem_source = if base_used_blocked || cand_used_blocked {
-            SemSource::BlockedSingleRun
-        } else {
-            SemSource::Ensemble
-        };
+        if ![b_st.mean, b_st.std, c_st.mean, c_st.std]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            bail!("Comparison statistics overflow for observable `{key}`.");
+        }
+        let (b_st, baseline_sem_source) =
+            ComparisonStats::from_runs(b_st, base_blocked_sems.get(key).map(Vec::as_slice));
+        let (c_st, candidate_sem_source) =
+            ComparisonStats::from_runs(c_st, cand_blocked_sems.get(key).map(Vec::as_slice));
         let delta = c_st.mean - b_st.mean;
         let rel_delta = if b_st.mean.abs() > 1e-12 {
             Some(delta / b_st.mean.abs())
         } else {
             None
         };
-        let combined_sem = (b_st.sem.powi(2) + c_st.sem.powi(2)).sqrt();
-        let z_score = if combined_sem > 1e-12 {
-            Some(delta / combined_sem)
-        } else {
-            None
-        };
+        let combined_sem = b_st.sem.zip(c_st.sem).map(|(a, b)| a.hypot(b));
+        let z_score = combined_sem.filter(|&v| v > 0.0).map(|v| delta / v);
+        if !delta.is_finite()
+            || [rel_delta, combined_sem, z_score]
+                .into_iter()
+                .flatten()
+                .any(|v| !v.is_finite())
+        {
+            bail!("Comparison statistics overflow for observable `{key}`.");
+        }
         rows.push(ObservableComparison {
             observable: key.clone(),
             baseline: b_st,
@@ -1152,7 +1169,8 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             rel_delta,
             combined_sem,
             z_score,
-            sem_source,
+            baseline_sem_source,
+            candidate_sem_source,
         });
     }
 
@@ -1175,12 +1193,26 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
         "REL %",
         "COMB SEM",
         "Z-SCORE",
-        "SEM SRC"
+        "SEM SRC (base/cand)"
     );
     println!("{}", "-".repeat(156));
     for r in &rows {
-        let base_str = format!("{:.4} ± {:.4}", r.baseline.mean, r.baseline.sem);
-        let cand_str = format!("{:.4} ± {:.4}", r.candidate.mean, r.candidate.sem);
+        let base_str = format!(
+            "{:.4} ± {}",
+            r.baseline.mean,
+            r.baseline
+                .sem
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "n/a".into())
+        );
+        let cand_str = format!(
+            "{:.4} ± {}",
+            r.candidate.mean,
+            r.candidate
+                .sem
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "n/a".into())
+        );
         let rel_str = match r.rel_delta {
             Some(v) => format!("{:+.2}%", v * 100.0),
             None => "n/a".to_string(),
@@ -1190,15 +1222,21 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
             None => "n/a".to_string(),
         };
         println!(
-            "{:<42} {:>22} {:>22} {:>+13.4} {:>10} {:>12.4} {:>10} {:<18}",
+            "{:<42} {:>22} {:>22} {:>+13.4} {:>10} {:>12} {:>10} {}",
             r.observable,
             base_str,
             cand_str,
             r.delta,
             rel_str,
-            r.combined_sem,
+            r.combined_sem
+                .map(|v| format!("{v:.4}"))
+                .unwrap_or_else(|| "n/a".into()),
             z_str,
-            r.sem_source.as_str()
+            format_args!(
+                "{}/{}",
+                r.baseline_sem_source.as_str(),
+                r.candidate_sem_source.as_str()
+            )
         );
     }
 
@@ -1214,7 +1252,9 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
                     "rel_delta": r.rel_delta,
                     "combined_sem": r.combined_sem,
                     "z_score": r.z_score,
-                    "sem_source": r.sem_source.as_str(),
+                    "sem_source": r.sem_source(),
+                    "baseline_sem_source": r.baseline_sem_source,
+                    "candidate_sem_source": r.candidate_sem_source,
                 })
             })
             .collect();
@@ -1544,7 +1584,7 @@ mod tests {
                 .lines()
                 .next()
                 .unwrap()
-                .ends_with(",sem_source"),
+                .ends_with(",sem_source,baseline_sem_source,candidate_sem_source"),
             "CSV header should include sem_source"
         );
         assert!(cond_csv_text.contains("density_profile.segregation,"));
@@ -2155,6 +2195,83 @@ annealing:
     }
 
     #[test]
+    fn execute_sweep_job_skips_dbscan_above_20k_particles() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_20k_guard_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let yaml = r#"
+simulation:
+  count: 20001
+  minGridSize: 10.0
+  dT: 0.001
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  targetVelocity: 0.5
+  targetVelocityStrength: 0.0
+  initTemperature: 0.5
+  size: { width: 200, height: 200 }
+particles:
+  A: { color: "38bdf8", radius: 0.5, distribution: 1 }
+"#;
+        let cfg = parse_yaml_config(yaml).expect("valid 20001-particle config");
+        let out_path = tmp_root.join("run_c000_s1.json");
+        let job = SweepJob {
+            condition_index: 0,
+            seed: 1,
+            applied_overrides: BTreeMap::new(),
+            out_path: out_path.clone(),
+            materials_csv_path: None,
+        };
+
+        let outcome = execute_sweep_job(
+            &SweepExecContext {
+                base_cfg: &cfg,
+                preset_id: None,
+                config_path: None,
+                backend: BackendChoice::Cpu,
+                steps: 0,
+                materials_opts: None,
+                analysis: &AnalysisWindowArgs::default(),
+            },
+            &job,
+        )
+        .expect("execute_sweep_job should succeed above 20,000 particles");
+
+        let summary: Value =
+            serde_json::from_str(&fs::read_to_string(&out_path).unwrap()).expect("valid JSON");
+        assert_eq!(summary["particle_count"], 20_001);
+        assert!(
+            summary["clusters"].is_null(),
+            "clusters must be omitted/null above 20,000 particles, got: {}",
+            summary["clusters"]
+        );
+        let omitted = summary["caveats"]["omitted_observables"]
+            .as_array()
+            .expect("omitted_observables array");
+        assert!(
+            omitted.iter().any(|v| v.as_str() == Some("clusters")),
+            "expected 'clusters' in caveats.omitted_observables, got: {omitted:?}"
+        );
+        assert!(
+            !outcome
+                .observables
+                .keys()
+                .any(|k| k.starts_with("clusters.")),
+            "no clusters.* observables should be extracted when DBSCAN is skipped"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
     fn compare_single_run_uses_blocked_sem_fallback_and_validates_sems() {
         let tmp_root = std::env::temp_dir().join(format!(
             "hive_app_compare_blocked_sem_test_{}",
@@ -2232,11 +2349,11 @@ annealing:
             .iter()
             .find(|o| o["observable"] == "statistics.thermo.pressure.mean")
             .expect("pressure mean row");
-        assert_eq!(pressure_row["sem_source"], "ensemble");
-        assert_eq!(pressure_row["combined_sem"].as_f64().unwrap(), 0.0);
+        assert_eq!(pressure_row["sem_source"], "unavailable");
+        assert!(pressure_row["combined_sem"].is_null());
         assert!(pressure_row["z_score"].is_null());
 
-        // Non-thermo v2.0.0 observables are extracted and remain ensemble-sourced.
+        // Single-run observables without a blocked SEM have unavailable uncertainty.
         for key in [
             "density_profile.segregation",
             "velocity_histogram.mean_speed",
@@ -2247,7 +2364,7 @@ annealing:
                 .iter()
                 .find(|o| o["observable"] == key)
                 .unwrap_or_else(|| panic!("missing observable `{key}`"));
-            assert_eq!(row["sem_source"], "ensemble");
+            assert_eq!(row["sem_source"], "unavailable");
         }
 
         // CSV output must carry sem_source and computed z_score for temperature mean.
@@ -2257,9 +2374,61 @@ annealing:
             .find(|l| l.starts_with("statistics.thermo.temperature.mean,"))
             .expect("temperature mean CSV line");
         assert!(
-            temp_csv_line.ends_with(",0.05000000,12.000000,blocked_single_run"),
+            temp_csv_line.ends_with(
+                ",0.05000000,12.000000,blocked_single_run,blocked_single_run,blocked_single_run"
+            ),
             "unexpected temperature mean CSV row: {temp_csv_line}"
         );
+
+        // The sides can use different uncertainty estimators. Missing uncertainty on
+        // one side must never turn the other side's SEM into a comparison z-score.
+        let compare = |against: Vec<PathBuf>| {
+            cmd_compare(CompareArgs {
+                baseline: vec![run_a_path.clone()],
+                against,
+                baseline_condition: None,
+                against_condition: None,
+                pool_conditions: false,
+                out_json: Some(out_json.clone()),
+                out_csv: None,
+            })
+            .unwrap();
+            let report: Value = serde_json::from_slice(&fs::read(&out_json).unwrap()).unwrap();
+            report["observables"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["observable"] == "statistics.thermo.temperature.mean")
+                .unwrap()
+                .clone()
+        };
+        let change_sem = |sem: Value| {
+            let mut run = run_b.clone();
+            run["statistics"]["thermo"]["temperature"]["sem"] = sem;
+            fs::write(&run_b_path, serde_json::to_vec(&run).unwrap()).unwrap();
+        };
+        change_sem(Value::Null);
+        let missing = compare(vec![run_b_path.clone()]);
+        assert_eq!(missing["baseline_sem_source"], "blocked_single_run");
+        assert_eq!(missing["candidate_sem_source"], "unavailable");
+        assert_eq!(missing["sem_source"], "mixed");
+        assert!(missing["candidate"]["sem"].is_null());
+        assert!(missing["combined_sem"].is_null());
+        assert!(missing["z_score"].is_null());
+        change_sem(json!(0.0));
+        let zero = compare(vec![run_b_path.clone()]);
+        assert_eq!(zero["candidate"]["sem"], 0.0);
+        assert_eq!(zero["combined_sem"], 0.03);
+        assert_eq!(zero["candidate_sem_source"], "blocked_single_run");
+        let other = tmp_root.join("replicate.json");
+        let mut replicate = run_b.clone();
+        replicate["statistics"]["thermo"]["temperature"]["mean"] = json!(2.0);
+        fs::write(&other, serde_json::to_vec(&replicate).unwrap()).unwrap();
+        let mixed = compare(vec![run_b_path.clone(), other]);
+        assert_eq!(mixed["candidate_sem_source"], "ensemble");
+        assert_eq!(mixed["baseline_sem_source"], "blocked_single_run");
+        assert_eq!(mixed["sem_source"], "mixed");
+        assert!((mixed["candidate"]["sem"].as_f64().unwrap() - 0.2).abs() < 1e-10);
 
         // Requesting a condition index on an explicit file must error clearly.
         let file_cond_err = cmd_compare(CompareArgs {
@@ -2277,5 +2446,64 @@ annealing:
             .contains("requires a sweep directory"));
 
         let _ = fs::remove_dir_all(&tmp_root);
+    }
+    #[test]
+    fn sweep_manifest_is_authoritative_and_confined_to_its_directory() {
+        let root =
+            std::env::temp_dir().join(format!("hive_compare_manifest_{}", std::process::id()));
+        let dir = root.join("sweep");
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("sweep_summary.json");
+        let run = br#"{"thermodynamics":{"temperature":1.2}}"#;
+        fs::write(dir.join("valid.json"), run).unwrap();
+        fs::write(dir.join("stale.json"), run).unwrap();
+        fs::write(dir.join("metadata.json"), b"{}").unwrap();
+        fs::write(root.join("external.json"), run).unwrap();
+        let load = |conditions: Value, selected: Option<usize>| {
+            fs::write(
+                &manifest,
+                serde_json::to_vec(&json!({"conditions":conditions})).unwrap(),
+            )
+            .unwrap();
+            let files =
+                resolve_summary_json_files(std::slice::from_ref(&dir), "baseline", selected, true)?;
+            load_ensemble_observables(files, "baseline")
+        };
+        let valid = json!({"condition_index":2,"run_files":["valid.json"]});
+        assert_eq!(
+            load(json!([valid]), None).unwrap().files,
+            vec![dir.join("valid.json")]
+        );
+        let second = json!({"condition_index":4,"run_files":["stale.json"]});
+        assert_eq!(
+            load(json!([valid, second]), Some(4)).unwrap().files,
+            vec![dir.join("stale.json")]
+        );
+        assert_eq!(load(json!([valid, second]), None).unwrap().files.len(), 2);
+        for malformed in [
+            Value::Null,
+            json!([]),
+            json!([valid, valid]),
+            json!([{"condition_index":2}]),
+            json!([{"condition_index":2,"run_files":[]}]),
+            json!([{"condition_index":2,"run_files":["missing.json"]}]),
+            json!([{"condition_index":2,"run_files":["metadata.json"]}]),
+            json!([{"condition_index":2,"run_files":["valid.json","./valid.json"]}]),
+            json!([{"condition_index":2,"run_files":["../external.json"]}]),
+            json!([{"condition_index":2,"run_files":[root.join("external.json")]}]),
+        ] {
+            assert!(load(malformed, None).is_err());
+        }
+        #[cfg(unix)]
+        {
+            let link = dir.join("external-link.json");
+            std::os::unix::fs::symlink(root.join("external.json"), &link).unwrap();
+            assert!(load(
+                json!([{"condition_index":2,"run_files":["external-link.json"]}]),
+                None
+            )
+            .is_err());
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }
