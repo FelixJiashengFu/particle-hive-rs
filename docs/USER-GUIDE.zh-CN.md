@@ -147,14 +147,15 @@ sudo apt-get install -y libxkbcommon-x11-0
 
 ### `compare BASELINE_PATH... --against CANDIDATE_PATH...`：比较集合
 
-比较两组运行摘要 JSON。每侧可以提供文件或目录；目录扫描不递归。汇总运行摘要中可用的数值指标，包括热力学、序参量、统计、聚类和材料形貌。物种 ID、截断距离和分层数等形貌设置不参与指标汇总。只有单次运行摘要计为独立运行。可用 `--out-json PATH`、`--out-csv PATH` 保存报告。
+每侧可指定运行摘要 JSON 文件或目录。扫描目录中的 `sweep_summary.json` 列出了各条件对应的运行文件。若目录含多个条件，用 `--baseline-condition INDEX` 或 `--against-condition INDEX` 分别选择基线组和候选组。只有需要合并多个条件时才使用 `--pool-conditions`。编号对应清单中的 `condition_index`。可用下列命令比较上例扫描的两组条件。
 
 ```sh
-./particle-hive-rs compare results/liquid/summary.json \
-  --against results/sweep --out-json results/comparison.json --out-csv results/comparison.csv
+./particle-hive-rs compare results/sweep --baseline-condition 0 \
+  --against results/sweep --against-condition 1 \
+  --out-json results/comparison.json --out-csv results/comparison.csv
 ```
 
-每侧输入应互不重复，避免同时指定一个目录和其中的文件。命令汇总可用数值指标，报告候选组相对基线的差异，不会自动验证平衡、匹配物理条件或建立因果关系。比较时应统一单位、时长、采样与分析参数。
+报告汇总热力学、有序度、聚类和材料形貌等观测量，并分别标明两组标准误的来源。有两次或更多运行提供该指标时，标准误反映运行间差异。只有一次运行时，热力学均值可采用该次运行记录的分块标准误。缺失的不确定度保留为不可用，只有合并标准误为正数时才计算 z 分数。两侧应使用不同的运行，并保持单位、采样和分析窗口可比。
 
 ### `bench`：吞吐性能测试
 
@@ -357,4 +358,5 @@ PNG 录制先选择目录，再开始播放，默认每两个绘制帧捕获一�
 - 能量爆炸、速度持续触顶或不稳定构型，应检查更小时间步、较温和作用力、初始化与恒温器设置。力／速度裁剪会改变动力学，也可能掩盖设置问题。
 - 历史过短或大系统指标被省略时，不能据此作误差或扩散结论。延长运行，检查平衡化、漂移与拟合诊断。
 - 相对输出路径以工作目录为基准。使用可写目录，每次实验单独保存。CLI 可能覆盖已有文件，失败可能留下部分结果；请核对状态、清单与文件内容。
+- 后台分析失败时，工作室会清除对应的等待状态并报告错误。若分析线程已断开，可以重置模拟后重试。
 - macOS/Linux 可用 `RUST_LOG=info ./particle-hive-rs ...` 开启日志；PowerShell 先设置 `$env:RUST_LOG='info'`。报告问题时附命令、YAML、后端、适配器、种子和完整错误信息。

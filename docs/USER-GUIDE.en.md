@@ -146,14 +146,15 @@ This produces six runs. CPU jobs use Rayon in parallel and GPU jobs run sequenti
 
 ### `compare BASELINE_PATH... --against CANDIDATE_PATH...`
 
-Compare ensembles of run-summary JSON files. Each side accepts explicit files or directories; directory scans are nonrecursive. Run summaries contribute available numeric measurements, including thermodynamics, order, statistics, clusters and morphology. Material settings such as species IDs, cutoff and bin count are excluded from the aggregated measurements. Only individual run summaries count as runs. Supply optional `--out-json PATH` and `--out-csv PATH` to save reports.
+Each side accepts run-summary JSON files or a directory. For a sweep directory, `compare` reads the run files listed in `sweep_summary.json`. If the sweep has several conditions, select one with `--baseline-condition INDEX` or `--against-condition INDEX`. Use `--pool-conditions` when you intend to combine runs across conditions. Indices are the `condition_index` values in the manifest. For example, compare the two conditions produced by the preceding sweep with:
 
 ```sh
-./particle-hive-rs compare results/liquid/summary.json \
-  --against results/sweep --out-json results/comparison.json --out-csv results/comparison.csv
+./particle-hive-rs compare results/sweep --baseline-condition 0 \
+  --against results/sweep --against-condition 1 \
+  --out-json results/comparison.json --out-csv results/comparison.csv
 ```
 
-Use disjoint files on each side and avoid overlapping directory/file arguments. The command aggregates available numeric observables and reports candidate/baseline differences; it does not establish causality, verify equilibrium, or automatically match physical conditions. Compare ensembles with the same units, duration, sampling and analysis settings.
+The report summarizes thermodynamics, order, clustering and materials measurements. Each side reports the source of its standard error. With two or more contributing runs, the estimate comes from the variation between runs. For one run, a thermodynamic mean can use its recorded blocked standard error. A missing uncertainty stays unavailable, and a z-score requires a positive combined standard error. Use distinct runs on the two sides, with comparable units, sampling and analysis windows.
 
 ### `bench`
 
@@ -356,4 +357,5 @@ CLI `--set` is numeric; change string/enum settings such as boundary or thermost
 - Exploding energies, capped velocities or unstable patterns call for a smaller timestep, less extreme forces, sensible initialization and thermostat review. Force/velocity caps change the modeled dynamics and can obscure a bad setup.
 - Empty/short histories and omitted large-system measurements cannot support uncertainty or diffusion claims. Increase run duration and inspect equilibration, drift and fit diagnostics.
 - Output paths are relative to the working directory. Use writable destinations and separate directories per run. Existing CLI outputs may be overwritten. A failed export can leave partial files; check the status, manifest and actual file contents.
+- If a background analysis fails, Studio clears the pending request and reports the error. Reset the simulation to retry a disconnected analysis worker.
 - Enable diagnostic logging with `RUST_LOG=info ./particle-hive-rs ...` on macOS/Linux, or `$env:RUST_LOG='info'` before launching from PowerShell. Include the command, YAML, backend, adapter, seed and full error text when reporting a bug.
