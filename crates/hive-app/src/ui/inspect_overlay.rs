@@ -8,7 +8,7 @@ use hive_gpu::InspectedParticle;
 
 use crate::app_state::StudioState;
 use crate::ui::glass::{self, GlassKind};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{accent, emerald, strong, text_muted, text_primary};
@@ -105,7 +105,7 @@ pub fn show_inspector(
     let cluster_str = if let Some(cl) = clusters {
         match cl.assignments_by_orig_id.get(sel_oid as usize).copied() {
             Some(c) if c >= 0 => format!("#{c}"),
-            _ => lang.tr("噪声", "noise").to_string(),
+            _ => lang.tr(Msg::Noise).to_string(),
         }
     } else {
         "–".to_string()
@@ -148,7 +148,7 @@ pub fn show_inspector(
                 };
                 ui.label(RichText::new(title).strong().size(13.5).color(strong()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close_tip = lang.tr("取消选中 (Esc)", "Deselect (Esc)");
+                    let close_tip = lang.tr(Msg::DeselectEsc);
                     if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
                         icons::paint(p, Icon::Close, r, c)
                     })
@@ -157,7 +157,7 @@ pub fn show_inspector(
                     {
                         action = InspectAction::Close;
                     }
-                    let follow_tip = lang.tr("相机跟随 (G)", "Camera follows (G)");
+                    let follow_tip = lang.tr(Msg::CameraFollowsG);
                     if glass::icon_button(
                         ui,
                         24.0,
@@ -170,7 +170,7 @@ pub fn show_inspector(
                     {
                         action = InspectAction::ToggleFollow;
                     }
-                    let next_tip = lang.tr("下一个粒子 (N)", "Next particle (N)");
+                    let next_tip = lang.tr(Msg::NextParticleShort);
                     if glass::icon_button(ui, 24.0, false, next_tip, |p, r, c| {
                         icons::paint(p, Icon::ChevronRight, r, c)
                     })
@@ -179,7 +179,7 @@ pub fn show_inspector(
                     {
                         action = InspectAction::NextParticle;
                     }
-                    let prev_tip = lang.tr("上一个粒子 (Shift+N)", "Previous particle (Shift+N)");
+                    let prev_tip = lang.tr(Msg::PreviousParticleShort);
                     if glass::icon_button(ui, 24.0, false, prev_tip, |p, r, c| {
                         icons::paint(p, Icon::ChevronLeft, r, c)
                     })
@@ -202,31 +202,31 @@ pub fn show_inspector(
                 .num_columns(2)
                 .spacing([12.0, 3.0])
                 .show(ui, |ui| {
-                    ui.label(key(lang.tr("坐标", "Position")));
+                    ui.label(key(lang.tr(Msg::ParticlePosition)));
                     ui.label(val(format!("{:.2}, {:.2}, {:.2}", pos[0], pos[1], pos[2])));
                     ui.end_row();
-                    ui.label(key(lang.tr("速度", "Velocity")));
+                    ui.label(key(lang.tr(Msg::Velocity)));
                     formula_styled(ui, &format!("|v| = {speed:.3}"), 13.0, text_primary());
                     ui.end_row();
-                    ui.label(key(lang.tr("受力", "Force")));
+                    ui.label(key(lang.tr(Msg::Force)));
                     formula_styled(ui, &format!("|F| = {fmag:.2}"), 13.0, text_primary());
                     ui.end_row();
-                    ui.label(key(lang.tr("势能", "Potential")));
+                    ui.label(key(lang.tr(Msg::Potential)));
                     ui.label(val(format!("{pe:.4}")));
                     ui.end_row();
-                    ui.label(key(lang.tr("局部配位数", "Neighbours")));
+                    ui.label(key(lang.tr(Msg::Neighbours)));
                     ui.label(val(format!("{local_n:.2}")));
                     ui.end_row();
-                    ui.label(key(lang.tr("簇编号", "Cluster")));
+                    ui.label(key(lang.tr(Msg::Cluster)));
                     ui.label(val(cluster_str.clone()));
                     ui.end_row();
-                    ui.label(key(lang.tr("序参量", "Order")));
+                    ui.label(key(lang.tr(Msg::Order)));
                     formula_styled(ui, &order_str, 13.0, emerald());
                     ui.end_row();
                 });
             if state.chrome.follow_selected {
                 ui.label(
-                    RichText::new(lang.tr("● 相机正在跟随", "● Camera is following"))
+                    RichText::new(lang.tr(Msg::CameraIsFollowing))
                         .size(11.0)
                         .color(accent()),
                 );

@@ -7,7 +7,7 @@ use egui::{
 
 use crate::app_state::sample_colormap_rgb;
 use crate::cli::ColormapChoice;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::themes::{pal, set_pal, Palette};
 
 // Colours come from the active theme's palette (`ui::themes`): dark or light glass, text that
@@ -367,10 +367,10 @@ pub fn colormap_legend_bar(
         None => ("0".to_string(), "1".to_string()),
     };
     ui.horizontal(|ui| {
-        ui.small(lang.tr("最小", "min"));
+        ui.small(lang.tr(Msg::StatMin));
         super::math::formula_styled(ui, &lo, 12.0, text_muted());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.small(lang.tr("最大", "max"));
+            ui.small(lang.tr(Msg::StatMax));
             super::math::formula_styled(ui, &hi, 12.0, text_muted());
         });
     });

@@ -4,7 +4,7 @@ use egui::{RichText, ScrollArea, Ui};
 use hive_core::{builtin_presets, parse_yaml_config, PresetInfo};
 
 use crate::ui::glass;
-use crate::ui::i18n::{preset_text, UiLang};
+use crate::ui::i18n::{preset_text, Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge,
     section_header, strong, text_muted, text_primary, text_secondary, wash,
@@ -124,17 +124,14 @@ pub fn show_presets_tab(
         ui,
         &format!(
             "{} ({})",
-            lang.tr("精选科学仿真预设", "Curated Scientific Presets"),
+            lang.tr(Msg::CuratedScientificPresets),
             builtin_presets().len()
         ),
     );
     ui.label(
-        RichText::new(lang.tr(
-            "点击任意预设卡片即可在 GPU 上初始化模拟并重置相机视角。",
-            "Click any preset card to initialize the GPU simulation and reset camera.",
-        ))
-        .size(11.5)
-        .color(text_secondary()),
+        RichText::new(lang.tr(Msg::ClickAnyPresetCardToInitializeTheGpu))
+            .size(11.5)
+            .color(text_secondary()),
     );
     ui.add_space(4.0);
 
@@ -145,10 +142,7 @@ pub fn show_presets_tab(
     let width = ui.available_width();
     let search = ui.add(
         egui::TextEdit::singleline(&mut query)
-            .hint_text(lang.tr(
-                "搜索预设（ID、名称或力场）",
-                "Search presets (ID, name or force)",
-            ))
+            .hint_text(lang.tr(Msg::SearchPresetsIdNameOrForce))
             .desired_width(width),
     );
     if search.changed() {
@@ -189,7 +183,7 @@ pub fn show_presets_tab(
                                     if meta.has_anneal {
                                         pill_badge(
                                             ui,
-                                            lang.tr("退火", "ANNEAL"),
+                                            lang.tr(Msg::AnnealBadge),
                                             amber(),
                                             amber_dim(),
                                         );
@@ -217,9 +211,9 @@ pub fn show_presets_tab(
                         });
 
                         ui.horizontal_wrapped(|ui| {
-                            let sp_unit = lang.tr("物种", "sp");
+                            let sp_unit = lang.tr(Msg::Sp);
                             let bonds_tag = if meta.has_bonds {
-                                lang.tr("  |  成键", "  |  bonds")
+                                lang.tr(Msg::Bonds)
                             } else {
                                 ""
                             };
@@ -247,9 +241,9 @@ pub fn show_presets_tab(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let btn_label = if is_active {
-                                        lang.tr("当前预设 · 重载", "Active / Reload")
+                                        lang.tr(Msg::ActiveReload)
                                     } else {
-                                        lang.tr("载入预设", "Load Preset")
+                                        lang.tr(Msg::LoadPreset)
                                     };
                                     // Render as a non-focusable badge inside the clickable card
                                     // so each preset card has a single keyboard focus stop.
@@ -280,9 +274,9 @@ pub fn show_presets_tab(
                     .interact(egui::Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let action_suffix = if is_active {
-                    lang.tr("当前预设 · 重载", "Active / Reload")
+                    lang.tr(Msg::ActiveReload)
                 } else {
-                    lang.tr("载入预设", "Load Preset")
+                    lang.tr(Msg::LoadPreset)
                 };
                 glass::a11y_selected(
                     &card_resp,
@@ -297,7 +291,7 @@ pub fn show_presets_tab(
                 ui.add_space(4.0);
             }
             if !any_visible {
-                ui.label(lang.tr("没有匹配的预设", "No matching presets"));
+                ui.label(lang.tr(Msg::NoMatchingPresets));
             }
         });
 

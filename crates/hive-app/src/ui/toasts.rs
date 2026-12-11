@@ -7,7 +7,7 @@ use egui::{Align2, Id, Pos2, Rect, RichText, Sense, Vec2};
 use serde::{Deserialize, Serialize};
 
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{accent, emerald, rose, text_primary};
 
@@ -147,7 +147,7 @@ pub fn show_toasts(
 
     toasts.retain(|t| !t.expired(prefs));
     let mut y = bottom_center.y;
-    let close_label = lang.tr("关闭通知", "Dismiss notification");
+    let close_label = lang.tr(Msg::DismissNotification);
 
     for toast in toasts.iter_mut().rev() {
         let effective_life = toast.effective_lifetime(prefs);

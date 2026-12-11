@@ -4,7 +4,7 @@ use hive_analytics::MaterialMorphology;
 use hive_core::SpeciesSpec;
 
 use super::analytics_tab::{section_header_with_csv, AnalyticsAction, AnalyticsCache};
-use super::i18n::UiLang;
+use super::i18n::{Msg, UiLang};
 use super::math::{formula, formula_styled};
 use super::theme::{accent, card_frame, rose, text_muted};
 use crate::app_state::StudioState;
@@ -23,7 +23,7 @@ pub(super) fn materials_section(
     let matching = cache.materials.as_ref().filter(|r| r.options == *options);
     if section_header_with_csv(
         ui,
-        lang.tr("8. 材料形貌", "8. Material morphology"),
+        lang.tr(Msg::N8MaterialMorphology),
         None,
         matching.is_some(),
         lang,
@@ -35,7 +35,7 @@ pub(super) fn materials_section(
         species_picker(ui, "B", &mut options.species_b, &config.particles);
     });
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label(lang.tr("近邻截断距离", "Contact cutoff"));
+        let label = ui.label(lang.tr(Msg::ContactCutoff));
         ui.add(
             DragValue::new(&mut options.cutoff)
                 .speed(0.05)
@@ -44,7 +44,7 @@ pub(super) fn materials_section(
         .labelled_by(label.id);
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr("剖面方向", "Profile axis"));
+        ui.label(lang.tr(Msg::ProfileAxis));
         for (i, axis) in AXES
             .iter()
             .enumerate()
@@ -56,7 +56,7 @@ pub(super) fn materials_section(
         {
             ui.selectable_value(&mut options.axis, i, *axis);
         }
-        let label = ui.label(lang.tr("分层数", "Slabs"));
+        let label = ui.label(lang.tr(Msg::Slabs));
         ui.add(DragValue::new(&mut options.bins).range(2..=400))
             .labelled_by(label.id);
     });
@@ -64,9 +64,9 @@ pub(super) fn materials_section(
         .add_enabled(
             cache.materials_pending.is_none(),
             egui::Button::new(if cache.materials_pending.is_some() {
-                lang.tr("计算中…", "Computing…")
+                lang.tr(Msg::Computing)
             } else {
-                lang.tr("分析最近快照", "Analyze latest snapshot")
+                lang.tr(Msg::AnalyzeLatestSnapshot)
             }),
         )
         .clicked()
@@ -77,17 +77,14 @@ pub(super) fn materials_section(
         ui.colored_label(rose(), err);
     }
     let Some(result) = cache.materials.as_ref().filter(|r| r.options == *options) else {
-        ui.weak(lang.tr(
-            "选两种组分比较近邻与界面，或选同一物种统计团簇。",
-            "Choose two species for contacts and interfaces, or the same species for aggregates.",
-        ));
+        ui.weak(lang.tr(Msg::ChooseTwoSpeciesForContactsAndInterfaces));
         return;
     };
     ui.add_space(3.0);
     ui.label(
         RichText::new(format!(
             "{} {}   ·   A = {} ({})   ·   B = {} ({})",
-            lang.tr("采样步", "Sample step"),
+            lang.tr(Msg::SampleStep),
             result.step,
             result.species_a_name,
             result.count_a,
@@ -99,10 +96,10 @@ pub(super) fn materials_section(
     );
     card_frame(false).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr("近邻对数", "Contact pairs"));
+            ui.label(lang.tr(Msg::ContactPairs));
             formula(ui, &format!("n={}", result.pair_count));
         });
-        ui.label(lang.tr("平均配位数", "Mean coordination"));
+        ui.label(lang.tr(Msg::MeanCoordination));
         ui.horizontal_wrapped(|ui| {
             let value = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |z| format!("{z:.3}"));
             formula_styled(
@@ -111,7 +108,7 @@ pub(super) fn materials_section(
                 15.0,
                 accent(),
             )
-            .on_hover_text(lang.tr("每个 A 的 B 近邻数", "B neighbors per A particle"));
+            .on_hover_text(lang.tr(Msg::BNeighborsPerAParticle));
             if options.species_a != options.species_b {
                 formula_styled(
                     ui,
@@ -119,23 +116,20 @@ pub(super) fn materials_section(
                     15.0,
                     accent(),
                 )
-                .on_hover_text(lang.tr("每个 B 的 A 近邻数", "A neighbors per B particle"));
+                .on_hover_text(lang.tr(Msg::ANeighborsPerBParticle));
             }
         });
         if let (Some(n), Some(largest)) = (result.aggregate_count, result.largest_aggregate) {
             ui.label(format!(
                 "{}  {n}     {}  {largest}",
-                lang.tr("团簇数", "Aggregates"),
-                lang.tr("最大团簇粒子数", "Largest aggregate size")
+                lang.tr(Msg::Aggregates),
+                lang.tr(Msg::LargestAggregateSize)
             ));
-            ui.weak(lang.tr(
-                "单个孤立粒子计为一个团簇。",
-                "Each isolated particle counts as one aggregate.",
-            ));
+            ui.weak(lang.tr(Msg::EachIsolatedParticleCountsAsOneAggregate));
         }
         if options.species_a != options.species_b {
             ui.horizontal_wrapped(|ui| {
-                ui.label(lang.tr("剖面重叠度", "Profile overlap"));
+                ui.label(lang.tr(Msg::ProfileOverlap));
                 if let Some(value) = result.overlap {
                     formula_styled(ui, &format!("O={value:.3}"), 15.0, accent()).on_hover_ui(
                         |ui| {
@@ -146,10 +140,7 @@ pub(super) fn materials_section(
                     ui.label("—");
                 }
             });
-            ui.weak(lang.tr(
-                "0 表示两条分布无共同分层，1 表示两条归一化分布相同。",
-                "0 means no shared slabs. 1 means identical normalized profiles.",
-            ));
+            ui.weak(lang.tr(Msg::N0MeansNoSharedSlabs1MeansIdentical));
         }
     });
     composition_profile(ui, lang, result);
@@ -173,8 +164,8 @@ fn composition_profile(ui: &mut Ui, lang: UiLang, result: &MaterialMorphology) {
     Plot::new("materials_composition")
         .height(145.0)
         .legend(Legend::default())
-        .x_axis_label(format!("{} ({axis})", lang.tr("位置", "Position")))
-        .y_axis_label(lang.tr("粒子占比", "Particle fraction"))
+        .x_axis_label(format!("{} ({axis})", lang.tr(Msg::Position)))
+        .y_axis_label(lang.tr(Msg::ParticleFraction))
         .include_y(0.0)
         .show(ui, |plot| {
             let series = [

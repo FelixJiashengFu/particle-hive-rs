@@ -5,7 +5,7 @@ use hive_gpu::ScalarFilterMode;
 
 use crate::app_state::StudioState;
 use crate::cli::{ColorModeChoice, ColormapChoice};
-use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
+use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, Msg, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
     accent, accent_dim, colormap_legend_bar, format_legend_value, section_header, text_muted,
@@ -62,8 +62,8 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
         .id_salt("visuals_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            section_header(ui, lang.tr("着色与科学色图", "Coloring & colormap"));
-            row(ui, lang.tr("着色模式", "Color mode"), |ui| {
+            section_header(ui, lang.tr(Msg::ColoringColormap));
+            row(ui, lang.tr(Msg::ColorMode), |ui| {
                 ComboBox::from_id_salt("vis_color_mode")
                     .selected_text(color_mode_label(lang, state.visuals.color_mode))
                     .width(160.0)
@@ -82,25 +82,19 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                 LegendRange::Species => species_legend(ui, state),
                 LegendRange::Discrete => {
                     ui.label(
-                        RichText::new(lang.tr(
-                            "簇编号按黄金比散列为离散颜色（灰色 = 噪声）",
-                            "Cluster ids hash to distinct colours (grey = noise)",
-                        ))
-                        .size(11.5)
-                        .color(text_muted()),
+                        RichText::new(lang.tr(Msg::ClusterIdsHashToDistinctColoursGreyNoise))
+                            .size(11.5)
+                            .color(text_muted()),
                     );
                     ui.checkbox(
                         &mut state.visuals.hide_cluster_noise,
-                        lang.tr("隐藏噪声粒子", "Hide noise"),
+                        lang.tr(Msg::HideNoise),
                     )
-                    .on_hover_text(lang.tr(
-                        "隐藏未被 DBSCAN 归入任何簇的噪声粒子及其化学键",
-                        "Hide unclustered DBSCAN noise particles and their bonds",
-                    ));
+                    .on_hover_text(lang.tr(Msg::HideUnclusteredDbscanNoiseParticlesAnd));
                     let mut iso_on = state.visuals.isolate_cluster_id.is_some();
                     ui.horizontal(|ui| {
                         if ui
-                            .checkbox(&mut iso_on, lang.tr("仅显示单簇", "Isolate cluster"))
+                            .checkbox(&mut iso_on, lang.tr(Msg::IsolateCluster))
                             .changed()
                         {
                             state.visuals.isolate_cluster_id = iso_on.then_some(0);
@@ -112,7 +106,7 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     });
                 }
                 LegendRange::Auto(_, _) | LegendRange::Locked(_, _) | LegendRange::Unknown => {
-                    row(ui, lang.tr("色图", "Colormap"), |ui| {
+                    row(ui, lang.tr(Msg::Colormap), |ui| {
                         ComboBox::from_id_salt("vis_colormap")
                             .selected_text(colormap_label(lang, state.visuals.colormap))
                             .width(160.0)
@@ -134,12 +128,9 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                     let was_locked = state.visuals.range_lock;
                     ui.checkbox(
                         &mut state.visuals.range_lock,
-                        lang.tr("锁定色标范围", "Lock the color range"),
+                        lang.tr(Msg::LockTheColorRange),
                     )
-                    .on_hover_text(lang.tr(
-                        "固定最小/最大值，便于在不同时刻或不同模拟之间比较颜色",
-                        "Fix min/max so colours compare across time and runs",
-                    ));
+                    .on_hover_text(lang.tr(Msg::FixMinMaxSoColoursCompareAcrossTimeAnd));
                     if state.visuals.range_lock && !was_locked {
                         // Start the lock from the range on screen.
                         if let LegendRange::Auto(lo, hi) = legend {
@@ -152,25 +143,22 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                             let speed = ((state.visuals.range_max - state.visuals.range_min).abs()
                                 * 0.005)
                                 .max(1e-4) as f64;
-                            ui.label(RichText::new(lang.tr("最小", "min")).size(12.0));
+                            ui.label(RichText::new(lang.tr(Msg::StatMin)).size(12.0));
                             ui.add(DragValue::new(&mut state.visuals.range_min).speed(speed));
-                            ui.label(RichText::new(lang.tr("最大", "max")).size(12.0));
+                            ui.label(RichText::new(lang.tr(Msg::StatMax)).size(12.0));
                             ui.add(DragValue::new(&mut state.visuals.range_max).speed(speed));
                         });
                         if state.visuals.range_max <= state.visuals.range_min {
                             state.visuals.range_max = state.visuals.range_min + 1e-3;
                         }
-                        let mut filter_on = state.visuals.scalar_filter_mode != ScalarFilterMode::Off;
+                        let mut filter_on =
+                            state.visuals.scalar_filter_mode != ScalarFilterMode::Off;
                         ui.horizontal(|ui| {
                             if ui
-                                .checkbox(
-                                    &mut filter_on,
-                                    lang.tr("过滤范围外粒子", "Filter outside range"),
+                                .checkbox(&mut filter_on, lang.tr(Msg::FilterOutsideRange))
+                                .on_hover_text(
+                                    lang.tr(Msg::HideOrDimParticlesWhoseScalarValueFalls),
                                 )
-                                .on_hover_text(lang.tr(
-                                    "隐藏或变暗标量值落在锁定区间 [min, max] 之外的粒子",
-                                    "Hide or dim particles whose scalar value falls outside [min, max]",
-                                ))
                                 .changed()
                             {
                                 state.visuals.scalar_filter_mode = if filter_on {
@@ -183,46 +171,44 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                                 ui.selectable_value(
                                     &mut state.visuals.scalar_filter_mode,
                                     ScalarFilterMode::Hide,
-                                    lang.tr("隐藏", "Hide"),
+                                    lang.tr(Msg::Hide),
                                 );
                                 ui.selectable_value(
                                     &mut state.visuals.scalar_filter_mode,
                                     ScalarFilterMode::Dim,
-                                    lang.tr("变暗", "Dim"),
+                                    lang.tr(Msg::Dim),
                                 );
                             }
                         });
                     } else if let LegendRange::Auto(lo, hi) = legend {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(lang.tr("实时数据范围", "Live data range"));
-                            let bounds = format!("{} … {}", format_legend_value(lo), format_legend_value(hi));
+                            ui.label(lang.tr(Msg::LiveDataRange));
+                            let bounds = format!(
+                                "{} … {}",
+                                format_legend_value(lo),
+                                format_legend_value(hi)
+                            );
                             formula_styled(ui, &bounds, 13.0, text_muted());
                         });
                     }
                 }
             }
 
-            section_header(ui, lang.tr("球体、光照与雾化", "Spheres, lighting & fog"));
-            row(ui, lang.tr("球体缩放", "Sphere scale"), |ui| {
+            section_header(ui, lang.tr(Msg::SpheresLightingFog));
+            row(ui, lang.tr(Msg::SphereScale), |ui| {
                 ui.add(Slider::new(&mut state.visuals.sphere_scale, 0.2..=3.0));
             });
-            row(ui, lang.tr("环境光", "Ambient light"), |ui| {
+            row(ui, lang.tr(Msg::AmbientLight), |ui| {
                 ui.add(Slider::new(&mut state.visuals.ambient, 0.0..=1.0));
             });
-            row(ui, lang.tr("距离雾化", "Distance fog"), |ui| {
+            row(ui, lang.tr(Msg::DistanceFog), |ui| {
                 ui.add(Slider::new(&mut state.visuals.fog_strength, 0.0..=1.0));
             });
 
-            section_header(
-                ui,
-                lang.tr("成键、隐藏位点与轨迹", "Bonds, hidden sites & trails"),
-            );
-            ui.checkbox(
-                &mut state.visuals.show_bonds,
-                lang.tr("动态成键", "Dynamic bonds"),
-            );
+            section_header(ui, lang.tr(Msg::BondsHiddenSitesTrails));
+            ui.checkbox(&mut state.visuals.show_bonds, lang.tr(Msg::DynamicBonds));
             if state.visuals.show_bonds {
-                row(ui, lang.tr("键半径", "Bond radius"), |ui| {
+                row(ui, lang.tr(Msg::BondRadius), |ui| {
                     ui.add(Slider::new(
                         &mut state.visuals.bond_radius_scale,
                         0.25..=2.5,
@@ -231,12 +217,9 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                 let rules = state.sim.effective_config.resolve_bond_rules();
                 if rules.is_empty() {
                     ui.label(
-                        RichText::new(lang.tr(
-                            "当前 YAML 未定义 `bond_rules` 成键规则",
-                            "No `bond_rules` defined in YAML",
-                        ))
-                        .size(11.0)
-                        .color(text_muted()),
+                        RichText::new(lang.tr(Msg::NoBondRulesDefinedInYaml))
+                            .size(11.0)
+                            .color(text_muted()),
                     );
                 } else {
                     for br in &rules {
@@ -244,7 +227,12 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
                         let b = &state.sim.effective_config.particles[br.species_b].name;
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!("{a}–{b}"));
-                            formula_styled(ui, &format!("r ≤ {:.2}", br.cutoff), 13.0, text_secondary());
+                            formula_styled(
+                                ui,
+                                &format!("r ≤ {:.2}", br.cutoff),
+                                13.0,
+                                text_secondary(),
+                            );
                             ui.small(bond_style_label(lang, br.style));
                         });
                     }
@@ -252,45 +240,30 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
             }
             ui.checkbox(
                 &mut state.visuals.show_hidden_sites,
-                lang.tr("显示零半径位点", "Show zero-radius sites"),
+                lang.tr(Msg::ShowZeroRadiusSites),
             )
-            .on_hover_text(lang.tr(
-                "显示半径为 0 的虚设位点（例如 TIP5P 水分子的孤对电子位点 L1/L2）",
-                "Renders zero-radius virtual sites such as water TIP5P lone pairs L1/L2",
-            ));
-            ui.checkbox(
-                &mut state.visuals.show_trails,
-                lang.tr("运动轨迹", "Motion trails"),
-            );
+            .on_hover_text(lang.tr(Msg::RendersZeroRadiusVirtualSitesSuchAsWater));
+            ui.checkbox(&mut state.visuals.show_trails, lang.tr(Msg::MotionTrails));
             if state.visuals.show_trails {
-                row(ui, lang.tr("轨迹长度", "Trail length"), |ui| {
+                row(ui, lang.tr(Msg::TrailLength), |ui| {
                     ui.add(Slider::new(&mut state.visuals.trail_length, 4..=64));
                 });
             }
 
-            section_header(ui, lang.tr("视口与相机", "Viewport & camera"));
+            section_header(ui, lang.tr(Msg::ViewportCamera));
             ui.checkbox(
                 &mut state.visuals.orthographic,
-                lang.tr("正交投影  O", "Orthographic projection  O"),
+                lang.tr(Msg::OrthographicProjectionO),
             )
-            .on_hover_text(lang.tr(
-                "移除透视畸变，便于对齐晶面和量测几何结构",
-                "Remove perspective distortion to inspect crystal planes and geometry",
-            ));
-            ui.checkbox(
-                &mut state.visuals.show_box,
-                lang.tr("模拟盒线框", "Simulation box"),
-            );
-            ui.checkbox(
-                &mut state.visuals.show_grid,
-                lang.tr("空间哈希网格", "Spatial hash grid"),
-            );
+            .on_hover_text(lang.tr(Msg::RemovePerspectiveDistortionToInspectCrystal));
+            ui.checkbox(&mut state.visuals.show_box, lang.tr(Msg::SimulationBox));
+            ui.checkbox(&mut state.visuals.show_grid, lang.tr(Msg::SpatialHashGrid));
             ui.checkbox(
                 &mut state.chrome.auto_rotate,
-                lang.tr("自动旋转（转台）  A", "Auto-rotate (turntable)  A"),
+                lang.tr(Msg::AutoRotateTurntableA),
             );
             if state.chrome.auto_rotate {
-                row(ui, lang.tr("转速 °/s", "Speed °/s"), |ui| {
+                row(ui, lang.tr(Msg::SpeedS), |ui| {
                     ui.add(Slider::new(
                         &mut state.chrome.auto_rotate_speed,
                         -60.0..=60.0,
@@ -300,15 +273,12 @@ pub fn show_visuals_tab(ui: &mut Ui, state: &mut StudioState, legend: LegendRang
 
             slab_slice_section(ui, state);
 
-            section_header(ui, lang.tr("帧率自适应校准", "FPS calibration"));
+            section_header(ui, lang.tr(Msg::FpsCalibration));
             ui.checkbox(
                 &mut state.timing.fps_calibration,
-                lang.tr(
-                    "自动调节每帧步数以维持目标帧率",
-                    "Auto-calibrate passes/frame to target FPS",
-                ),
+                lang.tr(Msg::AutoCalibratePassesFrameToTargetFps),
             );
-            row(ui, lang.tr("目标帧率", "Target FPS"), |ui| {
+            row(ui, lang.tr(Msg::TargetFps), |ui| {
                 ui.add_enabled(
                     state.timing.fps_calibration,
                     Slider::new(&mut state.timing.target_fps, 24.0..=144.0).step_by(1.0),
@@ -355,13 +325,13 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("切片剖面 (SLICE SLAB)", "SLICE SLAB"))
+            RichText::new(lang.tr(Msg::SliceSlab))
                 .size(11.0)
                 .strong()
                 .color(text_secondary()),
         );
         if state.visuals.slab_axis_mask(is_3d) != 0
-            && ui.small_button(lang.tr("重置切片", "Reset slab")).clicked()
+            && ui.small_button(lang.tr(Msg::ResetSlab)).clicked()
         {
             state.visuals.reset_slab(extents);
         }
@@ -376,10 +346,7 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
         let max_ext = extents[axis];
         let mut enabled = state.visuals.slab_enabled[axis];
         if ui
-            .checkbox(
-                &mut enabled,
-                format!("{} {}", name, lang.tr("轴切片", "slab")),
-            )
+            .checkbox(&mut enabled, format!("{} {}", name, lang.tr(Msg::Slab)))
             .changed()
         {
             state.visuals.slab_enabled[axis] = enabled;
@@ -397,12 +364,12 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
             let hi = &mut state.visuals.slab_max[axis];
             *lo = lo.clamp(0.0, max_ext);
             *hi = hi.clamp(0.0, max_ext);
-            row(ui, &format!("{name} {}", lang.tr("下界", "min")), |ui| {
+            row(ui, &format!("{name} {}", lang.tr(Msg::RangeMin)), |ui| {
                 if ui.add(Slider::new(lo, 0.0..=max_ext)).changed() && *lo > *hi {
                     *hi = *lo;
                 }
             });
-            row(ui, &format!("{name} {}", lang.tr("上界", "max")), |ui| {
+            row(ui, &format!("{name} {}", lang.tr(Msg::RangeMax)), |ui| {
                 if ui.add(Slider::new(hi, 0.0..=max_ext)).changed() && *hi < *lo {
                     *lo = *hi;
                 }
@@ -437,7 +404,7 @@ fn species_legend(ui: &mut Ui, state: &mut StudioState) {
             let label = if sp.def.radius > 0.0 {
                 sp.name.clone()
             } else {
-                format!("{} ({})", sp.name, lang.tr("隐藏", "hidden"))
+                format!("{} ({})", sp.name, lang.tr(Msg::Hidden))
             };
             let text = if visible {
                 RichText::new(label).size(12.0).color(text_primary())
@@ -478,10 +445,7 @@ fn species_legend(ui: &mut Ui, state: &mut StudioState) {
                     ui.scope_id().with(("species_chip", idx)),
                     egui::Sense::click(),
                 )
-                .on_hover_text(lang.tr(
-                    "点击显示/隐藏物种 · Alt+点击仅显示该物种",
-                    "Click to hide/show species · Alt-click to isolate",
-                ));
+                .on_hover_text(lang.tr(Msg::ClickToHideShowSpeciesAltClickToIsolate));
             if resp.clicked() {
                 if alt_held {
                     clicked_isolate = Some(idx);
@@ -491,7 +455,7 @@ fn species_legend(ui: &mut Ui, state: &mut StudioState) {
             }
         }
         if state.visuals.any_species_hidden(num_species)
-            && ui.small_button(lang.tr("显示全部", "Show all")).clicked()
+            && ui.small_button(lang.tr(Msg::ShowAll)).clicked()
         {
             state.visuals.reset_species_visibility();
         }

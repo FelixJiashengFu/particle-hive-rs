@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use egui::Color32;
 use hive_gpu::{BackdropPattern, BackdropStyle};
 use serde::{Deserialize, Serialize};
@@ -34,11 +34,11 @@ impl ThemeGroup {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Studio => lang.tr("工作室", "Studio"),
-            Self::Solid => lang.tr("素色", "Solid"),
-            Self::Gradient => lang.tr("渐变", "Gradient"),
-            Self::Texture => lang.tr("纹理", "Texture"),
-            Self::Atmosphere => lang.tr("氛围", "Ambient"),
+            Self::Studio => lang.tr(Msg::Studio),
+            Self::Solid => lang.tr(Msg::ThemeGroupSolid),
+            Self::Gradient => lang.tr(Msg::Gradient),
+            Self::Texture => lang.tr(Msg::ThemeGroupTexture),
+            Self::Atmosphere => lang.tr(Msg::Ambient),
         }
     }
 }
@@ -73,14 +73,14 @@ impl Accent {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Auto => lang.tr("跟随主题", "Theme"),
-            Self::Blue => lang.tr("冰蓝", "Glass blue"),
-            Self::Vermilion => lang.tr("朱砂", "Vermilion"),
-            Self::Jade => lang.tr("翡翠", "Jade"),
-            Self::Amber => lang.tr("琥珀", "Amber"),
-            Self::Violet => lang.tr("紫晶", "Violet"),
-            Self::Rose => lang.tr("海棠", "Rose"),
-            Self::Graphite => lang.tr("石墨", "Graphite"),
+            Self::Auto => lang.tr(Msg::AccentThemeAuto),
+            Self::Blue => lang.tr(Msg::GlassBlue),
+            Self::Vermilion => lang.tr(Msg::Vermilion),
+            Self::Jade => lang.tr(Msg::Jade),
+            Self::Amber => lang.tr(Msg::Amber),
+            Self::Violet => lang.tr(Msg::Violet),
+            Self::Rose => lang.tr(Msg::Rose),
+            Self::Graphite => lang.tr(Msg::ThemeGraphiteName),
         }
     }
 
@@ -126,10 +126,10 @@ impl InterfaceFont {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::WenKai => lang.tr("霞鹜文楷", "LXGW WenKai"),
-            Self::NotoSans => lang.tr("Noto 黑体", "Noto Sans CJK SC"),
-            Self::NotoSerif => lang.tr("Noto 宋体", "Noto Serif CJK SC"),
-            Self::XiaoWei => lang.tr("站酷小薇", "ZCOOL XiaoWei"),
+            Self::WenKai => lang.tr(Msg::InterfaceFontWenkai),
+            Self::NotoSans => lang.tr(Msg::InterfaceFontNotoSans),
+            Self::NotoSerif => lang.tr(Msg::InterfaceFontNotoSerif),
+            Self::XiaoWei => lang.tr(Msg::InterfaceFontXiaowei),
         }
     }
 }
@@ -138,10 +138,8 @@ impl InterfaceFont {
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePreset {
     pub id: &'static str,
-    pub name_zh: &'static str,
-    pub name_en: &'static str,
-    pub desc_zh: &'static str,
-    pub desc_en: &'static str,
+    pub name: Msg,
+    pub desc: Msg,
     pub group: ThemeGroup,
     pub dark: bool,
     /// Top, middle, bottom (0xRRGGBB).
@@ -152,23 +150,28 @@ pub struct ThemePreset {
     pub accent: Accent,
 }
 
-#[allow(clippy::too_many_arguments)]
+impl ThemePreset {
+    pub const fn name(&self, lang: UiLang) -> &'static str {
+        lang.tr(self.name)
+    }
+
+    pub const fn desc(&self, lang: UiLang) -> &'static str {
+        lang.tr(self.desc)
+    }
+}
+
 const fn t(
     id: &'static str,
-    name_zh: &'static str,
-    name_en: &'static str,
-    desc_zh: &'static str,
-    desc_en: &'static str,
+    name: Msg,
+    desc: Msg,
     group: ThemeGroup,
     dark: bool,
     stops: [u32; 3],
 ) -> ThemePreset {
     ThemePreset {
         id,
-        name_zh,
-        name_en,
-        desc_zh,
-        desc_en,
+        name,
+        desc,
         group,
         dark,
         stops,
@@ -210,10 +213,8 @@ pub const THEMES: &[ThemePreset] = &[
         glow(
             t(
                 "studio_navy",
-                "深空",
-                "Deep Space",
-                "深海军蓝渐变与青色柔光（默认）",
-                "Deep navy gradient with a teal glow (default)",
+                Msg::ThemeStudioNavyName,
+                Msg::ThemeStudioNavyDesc,
                 G::Studio,
                 true,
                 [0x131B2B, 0x0D1320, 0x080B10],
@@ -225,10 +226,8 @@ pub const THEMES: &[ThemePreset] = &[
     ),
     t(
         "graphite",
-        "石墨",
-        "Graphite",
-        "中性炭灰，颜色最不干扰数据",
-        "Neutral charcoal: the least colour around your data",
+        Msg::ThemeGraphiteName,
+        Msg::ThemeGraphiteDesc,
         G::Studio,
         true,
         [0x222327, 0x18191C, 0x0F1012],
@@ -237,10 +236,8 @@ pub const THEMES: &[ThemePreset] = &[
         glow(
             t(
                 "abyss",
-                "深渊",
-                "Abyss",
-                "深海青蓝，冷静通透",
-                "Deep-sea teal, cool and clear",
+                Msg::ThemeAbyssName,
+                Msg::ThemeAbyssDesc,
                 G::Studio,
                 true,
                 [0x0B2C3A, 0x06192A, 0x020A10],
@@ -255,10 +252,8 @@ pub const THEMES: &[ThemePreset] = &[
             glow(
                 t(
                     "nebula",
-                    "星云",
-                    "Nebula",
-                    "紫红星云与点点星光",
-                    "A violet nebula scattered with stars",
+                    Msg::ThemeNebulaName,
+                    Msg::ThemeNebulaDesc,
                     G::Studio,
                     true,
                     [0x26133D, 0x140A24, 0x07040F],
@@ -276,10 +271,8 @@ pub const THEMES: &[ThemePreset] = &[
         pattern(
             t(
                 "blueprint",
-                "蓝图",
-                "Blueprint",
-                "工程蓝图底色与网格",
-                "Engineering blueprint with a grid",
+                Msg::ThemeBlueprintName,
+                Msg::ThemeBlueprintDesc,
                 G::Studio,
                 true,
                 [0x14507F, 0x0E3A66, 0x0A2A4D],
@@ -292,10 +285,8 @@ pub const THEMES: &[ThemePreset] = &[
     ),
     t(
         "lab_white",
-        "实验室白",
-        "Lab White",
-        "明亮洁净的浅色工作台",
-        "A bright, clean light bench",
+        Msg::ThemeLabWhiteName,
+        Msg::ThemeLabWhiteDesc,
         G::Studio,
         false,
         [0xF7F9FC, 0xEEF2F7, 0xE2E8EF],
@@ -304,10 +295,8 @@ pub const THEMES: &[ThemePreset] = &[
     accent(
         t(
             "rice_paper",
-            "宣纸",
-            "Rice Paper",
-            "温润柔和的浅米白底色",
-            "Warm, gentle off-white rice paper",
+            Msg::ThemeRicePaperName,
+            Msg::ThemeRicePaperDesc,
             G::Solid,
             false,
             [0xF3EFE6, 0xF3EFE6, 0xF3EFE6],
@@ -316,10 +305,8 @@ pub const THEMES: &[ThemePreset] = &[
     ),
     t(
         "snow_white",
-        "雪白",
-        "Snow White",
-        "干净通透的纯净亮白",
-        "Clean, crisp bright white",
+        Msg::ThemeSnowWhiteName,
+        Msg::ThemeSnowWhiteDesc,
         G::Solid,
         false,
         [0xF6F7F9, 0xF6F7F9, 0xF6F7F9],
@@ -327,10 +314,8 @@ pub const THEMES: &[ThemePreset] = &[
     accent(
         t(
             "cyan_mist",
-            "青雾",
-            "Cyan Mist",
-            "清淡微凉的青灰浅色",
-            "Subtle cool cyan-tinted mist",
+            Msg::ThemeCyanMistName,
+            Msg::ThemeCyanMistDesc,
             G::Solid,
             false,
             [0xE5ECEA, 0xE5ECEA, 0xE5ECEA],
@@ -340,10 +325,8 @@ pub const THEMES: &[ThemePreset] = &[
     accent(
         t(
             "sand_beige",
-            "米沙",
-            "Sand Beige",
-            "柔和自然的暖沙色",
-            "Soft, natural warm sand",
+            Msg::ThemeSandBeigeName,
+            Msg::ThemeSandBeigeDesc,
             G::Solid,
             false,
             [0xEAE1D0, 0xEAE1D0, 0xEAE1D0],
@@ -353,10 +336,8 @@ pub const THEMES: &[ThemePreset] = &[
     accent(
         t(
             "ink_night",
-            "墨夜",
-            "Ink Night",
-            "沉静深邃的墨黑夜色",
-            "Deep, calm ink-black night",
+            Msg::ThemeInkNightName,
+            Msg::ThemeInkNightDesc,
             G::Solid,
             true,
             [0x12151B, 0x12151B, 0x12151B],
@@ -365,10 +346,8 @@ pub const THEMES: &[ThemePreset] = &[
     ),
     t(
         "pine_soot",
-        "松烟",
-        "Pine Soot",
-        "温润不刺眼的深炭灰",
-        "Soft charcoal pine soot",
+        Msg::ThemePineSootName,
+        Msg::ThemePineSootDesc,
         G::Solid,
         true,
         [0x1E2126, 0x1E2126, 0x1E2126],
@@ -377,10 +356,8 @@ pub const THEMES: &[ThemePreset] = &[
     accent(
         t(
             "dawn",
-            "晨曦",
-            "Dawn",
-            "晨光微暖的米粉渐变",
-            "Warm early-morning blush",
+            Msg::ThemeDawnName,
+            Msg::ThemeDawnDesc,
             G::Gradient,
             false,
             [0xFBF7F0, 0xF5E4D3, 0xE7D8DE],
@@ -390,10 +367,8 @@ pub const THEMES: &[ThemePreset] = &[
     accent(
         t(
             "dusk_cloud",
-            "暮云",
-            "Dusk Cloud",
-            "暮色紫云的深色渐变",
-            "Dusky violet clouds",
+            Msg::ThemeDuskCloudName,
+            Msg::ThemeDuskCloudDesc,
             G::Gradient,
             true,
             [0x1A1D2C, 0x2E2A42, 0x473644],
@@ -403,10 +378,8 @@ pub const THEMES: &[ThemePreset] = &[
     accent(
         t(
             "distant_mountain",
-            "远山",
-            "Distant Mountain",
-            "远山青黛的层叠渐变",
-            "Layered blue-green hills",
+            Msg::ThemeDistantMountainName,
+            Msg::ThemeDistantMountainDesc,
             G::Gradient,
             false,
             [0xEEF3F1, 0xD3DFDC, 0xB4C6C5],
@@ -415,10 +388,8 @@ pub const THEMES: &[ThemePreset] = &[
     ),
     t(
         "sea_salt",
-        "海盐",
-        "Sea Salt",
-        "清透海盐蓝的浅色渐变",
-        "Clear sea-salt blue",
+        Msg::ThemeSeaSaltName,
+        Msg::ThemeSeaSaltDesc,
         G::Gradient,
         false,
         [0xF4FAFC, 0xDDECF2, 0xC9E0EA],
@@ -426,10 +397,8 @@ pub const THEMES: &[ThemePreset] = &[
     glow(
         t(
             "night_voyage",
-            "夜航",
-            "Night Voyage",
-            "深夜航行的蓝黑渐变",
-            "Blue-black night at sea",
+            Msg::ThemeNightVoyageName,
+            Msg::ThemeNightVoyageDesc,
             G::Gradient,
             true,
             [0x08101C, 0x102238, 0x17304A],
@@ -441,10 +410,8 @@ pub const THEMES: &[ThemePreset] = &[
         glow(
             t(
                 "aurora",
-                "极光",
-                "Aurora",
-                "幽绿极光掠过夜空",
-                "Green aurora over the night sky",
+                Msg::ThemeAuroraName,
+                Msg::ThemeAuroraDesc,
                 G::Gradient,
                 true,
                 [0x0A121D, 0x12313A, 0x1B243A],
@@ -459,10 +426,8 @@ pub const THEMES: &[ThemePreset] = &[
         pattern(
             t(
                 "linen",
-                "亚麻",
-                "Linen",
-                "细密亚麻织纹",
-                "Fine woven linen",
+                Msg::ThemeLinenName,
+                Msg::ThemeLinenDesc,
                 G::Texture,
                 false,
                 [0xEAE4D7, 0xE6DFD0, 0xDDD5C4],
@@ -476,10 +441,8 @@ pub const THEMES: &[ThemePreset] = &[
     pattern(
         t(
             "paper_grain",
-            "纸纹",
-            "Paper Grain",
-            "带纤维的手工纸",
-            "Handmade paper with fibres",
+            Msg::ThemePaperGrainName,
+            Msg::ThemePaperGrainDesc,
             G::Texture,
             false,
             [0xEFE9DC, 0xEBE4D5, 0xE3DBC9],
@@ -491,10 +454,8 @@ pub const THEMES: &[ThemePreset] = &[
     pattern(
         t(
             "marble",
-            "大理石",
-            "Marble",
-            "冷白大理石与灰色纹理",
-            "Cool white marble with grey veins",
+            Msg::ThemeMarbleName,
+            Msg::ThemeMarbleDesc,
             G::Texture,
             false,
             [0xE8EAEC, 0xDEE1E5, 0xCFD4D9],
@@ -507,10 +468,8 @@ pub const THEMES: &[ThemePreset] = &[
         pattern(
             t(
                 "wood_desk",
-                "木桌",
-                "Wood Desk",
-                "深色木纹书桌",
-                "A dark wooden desk",
+                Msg::ThemeWoodDeskName,
+                Msg::ThemeWoodDeskDesc,
                 G::Texture,
                 true,
                 [0x2B211A, 0x33271E, 0x3A2C22],
@@ -524,10 +483,8 @@ pub const THEMES: &[ThemePreset] = &[
     pattern(
         t(
             "terrazzo",
-            "水磨石",
-            "Terrazzo",
-            "温暖的水磨石碎石",
-            "Warm terrazzo chips",
+            Msg::ThemeTerrazzoName,
+            Msg::ThemeTerrazzoDesc,
             G::Texture,
             false,
             [0xE7E4DF, 0xDCD8D0, 0xC8C2B8],
@@ -539,10 +496,8 @@ pub const THEMES: &[ThemePreset] = &[
     pattern(
         t(
             "charcoal",
-            "炭黑",
-            "Charcoal",
-            "炭笔晕染的深灰",
-            "Smudged charcoal grey",
+            Msg::ThemeCharcoalName,
+            Msg::ThemeCharcoalDesc,
             G::Texture,
             true,
             [0x191A1D, 0x1E2024, 0x24262B],
@@ -556,10 +511,8 @@ pub const THEMES: &[ThemePreset] = &[
         pattern(
             t(
                 "starry_sky",
-                "星空",
-                "Starry Sky",
-                "深蓝夜空与繁星",
-                "A deep blue sky full of stars",
+                Msg::ThemeStarrySkyName,
+                Msg::ThemeStarrySkyDesc,
                 G::Atmosphere,
                 true,
                 [0x0C1220, 0x121C33, 0x1B2947],
@@ -574,10 +527,8 @@ pub const THEMES: &[ThemePreset] = &[
         pattern(
             t(
                 "candlelight",
-                "烛光",
-                "Candlelight",
-                "暖黄烛光照亮的夜",
-                "A night lit by a warm candle",
+                Msg::ThemeCandlelightName,
+                Msg::ThemeCandlelightDesc,
                 G::Atmosphere,
                 true,
                 [0x1E1612, 0x2E2118, 0x4A311E],
@@ -591,10 +542,8 @@ pub const THEMES: &[ThemePreset] = &[
     pattern(
         t(
             "rain_window",
-            "雨窗",
-            "Rain Window",
-            "雨夜玻璃窗上的水痕",
-            "Rain running down a window at night",
+            Msg::ThemeRainWindowName,
+            Msg::ThemeRainWindowDesc,
             G::Atmosphere,
             true,
             [0x17212B, 0x1F2E3B, 0x2B3E4F],
@@ -607,10 +556,8 @@ pub const THEMES: &[ThemePreset] = &[
         pattern(
             t(
                 "tundra",
-                "苔原",
-                "Tundra",
-                "苔原上低垂的薄雾",
-                "Low mist over the tundra",
+                Msg::ThemeTundraName,
+                Msg::ThemeTundraDesc,
                 G::Atmosphere,
                 true,
                 [0x182220, 0x20302C, 0x2B3D38],
@@ -625,10 +572,8 @@ pub const THEMES: &[ThemePreset] = &[
         pattern(
             t(
                 "sunset",
-                "落日",
-                "Sunset",
-                "地平线上的落日余晖",
-                "The last light on the horizon",
+                Msg::ThemeSunsetName,
+                Msg::ThemeSunsetDesc,
                 G::Atmosphere,
                 true,
                 [0x281D27, 0x4B2A33, 0x7A4236],
@@ -642,10 +587,8 @@ pub const THEMES: &[ThemePreset] = &[
     pattern(
         t(
             "blank_space",
-            "留白",
-            "Blank Space",
-            "近乎无物的安静留白",
-            "Quiet, almost empty space",
+            Msg::ThemeBlankSpaceName,
+            Msg::ThemeBlankSpaceDesc,
             G::Atmosphere,
             false,
             [0xF2F1EE, 0xEEEDE9, 0xE5E3DD],

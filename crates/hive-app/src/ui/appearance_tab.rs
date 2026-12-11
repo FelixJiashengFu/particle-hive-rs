@@ -10,7 +10,7 @@ use hive_gpu::BackdropPattern;
 
 use crate::app_state::{SingleKeyShortcutMode, StudioState};
 use crate::ui::glass;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, compact_button, section_header, strong, text_muted, text_secondary, wash,
 };
@@ -25,25 +25,25 @@ use crate::ui::visuals_tab::{row, srgb_edit};
 pub fn pattern_label(p: BackdropPattern, lang: UiLang) -> &'static str {
     use BackdropPattern as P;
     match p {
-        P::None => lang.tr("无", "None"),
-        P::Grid => lang.tr("网格", "Grid"),
-        P::Linen => lang.tr("亚麻织纹", "Linen"),
-        P::PaperGrain => lang.tr("纸纹", "Paper grain"),
-        P::Marble => lang.tr("大理石", "Marble"),
-        P::WoodDesk => lang.tr("木纹", "Wood"),
-        P::Terrazzo => lang.tr("水磨石", "Terrazzo"),
-        P::Charcoal => lang.tr("炭笔", "Charcoal"),
-        P::StarrySky => lang.tr("星空", "Stars"),
-        P::Candlelight => lang.tr("烛光", "Candlelight"),
-        P::RainWindow => lang.tr("雨痕", "Rain"),
-        P::Tundra => lang.tr("薄雾", "Mist"),
-        P::Sunset => lang.tr("落日", "Sunset"),
-        P::BlankSpace => lang.tr("留白", "Blank space"),
+        P::None => lang.tr(Msg::None),
+        P::Grid => lang.tr(Msg::Grid),
+        P::Linen => lang.tr(Msg::Linen),
+        P::PaperGrain => lang.tr(Msg::PatternPaperGrain),
+        P::Marble => lang.tr(Msg::ThemeMarbleName),
+        P::WoodDesk => lang.tr(Msg::Wood),
+        P::Terrazzo => lang.tr(Msg::ThemeTerrazzoName),
+        P::Charcoal => lang.tr(Msg::Charcoal),
+        P::StarrySky => lang.tr(Msg::Stars),
+        P::Candlelight => lang.tr(Msg::ThemeCandlelightName),
+        P::RainWindow => lang.tr(Msg::Rain),
+        P::Tundra => lang.tr(Msg::Mist),
+        P::Sunset => lang.tr(Msg::ThemeSunsetName),
+        P::BlankSpace => lang.tr(Msg::PatternBlankSpace),
     }
 }
 
 pub fn theme_name(t: &ThemePreset, lang: UiLang) -> &'static str {
-    lang.tr(t.name_zh, t.name_en)
+    t.name(lang)
 }
 
 /// Renders the Appearance tab.
@@ -53,7 +53,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
         .id_salt("appearance_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            section_header(ui, lang.tr("界面字体", "Interface font"));
+            section_header(ui, lang.tr(Msg::InterfaceFont));
             ui.horizontal_wrapped(|ui| {
                 for face in super::themes::InterfaceFont::ALL {
                     if ui
@@ -74,7 +74,7 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                     .color(strong()),
             );
             ui.add_space(4.0);
-            section_header(ui, lang.tr("主题与背景", "Theme & backdrop"));
+            section_header(ui, lang.tr(Msg::ThemeBackdrop));
             filter_chips(ui, lang, &mut state.chrome.theme_filter);
             ui.add_space(4.0);
             theme_grid(ui, lang, &mut state.appearance, state.chrome.theme_filter);
@@ -83,13 +83,9 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
             ui.horizontal(|ui| {
                 let current = match find_theme(&state.appearance.theme_id) {
                     Some(t) if state.appearance.theme_id != CUSTOM_THEME_ID => {
-                        format!(
-                            "{} · {}",
-                            theme_name(t, lang),
-                            lang.tr(t.desc_zh, t.desc_en)
-                        )
+                        format!("{} · {}", theme_name(t, lang), t.desc(lang))
                     }
-                    _ => lang.tr("自定义背景", "Custom backdrop").to_string(),
+                    _ => lang.tr(Msg::CustomBackdrop).to_string(),
                 };
                 ui.add(
                     egui::Label::new(RichText::new(current).size(11.5).color(text_secondary()))
@@ -97,8 +93,8 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                 );
             });
             ui.horizontal(|ui| {
-                if compact_button(ui, lang.tr("🎲 随机主题", "🎲 Surprise me"))
-                    .on_hover_text(lang.tr("随机换一个内置主题", "Pick a random built-in theme"))
+                if compact_button(ui, lang.tr(Msg::SurpriseMe))
+                    .on_hover_text(lang.tr(Msg::PickARandomBuiltInTheme))
                     .clicked()
                 {
                     let now = std::time::SystemTime::now()
@@ -113,11 +109,8 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                     let next = (cur + 1 + now % (THEMES.len() - 1)) % THEMES.len();
                     state.appearance.theme_id = THEMES[next].id.to_string();
                 }
-                if compact_button(ui, lang.tr("恢复默认", "Reset"))
-                    .on_hover_text(lang.tr(
-                        "回到深空主题、跟随主题的强调色",
-                        "Back to Deep Space with the theme's accent",
-                    ))
+                if compact_button(ui, lang.tr(Msg::ResetDefault))
+                    .on_hover_text(lang.tr(Msg::BackToDeepSpaceWithTheThemesAccent))
                     .clicked()
                 {
                     let custom = state.appearance.custom;
@@ -128,39 +121,36 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
                 }
             });
 
-            section_header(ui, lang.tr("强调色与面板", "Accent & panels"));
+            section_header(ui, lang.tr(Msg::AccentPanels));
             accent_row(ui, lang, &mut state.appearance);
             ui.add_space(4.0);
-            row(ui, lang.tr("面板明暗", "Panels"), |ui| {
+            row(ui, lang.tr(Msg::Panels), |ui| {
                 for (tone, label) in [
-                    (UiTone::Auto, lang.tr("跟随背景", "Match")),
-                    (UiTone::Dark, lang.tr("深色", "Dark")),
-                    (UiTone::Light, lang.tr("浅色", "Light")),
+                    (UiTone::Auto, lang.tr(Msg::Match)),
+                    (UiTone::Dark, lang.tr(Msg::Dark)),
+                    (UiTone::Light, lang.tr(Msg::Light)),
                 ] {
                     ui.selectable_value(&mut state.appearance.tone, tone, label);
                 }
             });
-            row(ui, lang.tr("纹理强度", "Texture"), |ui| {
+            row(ui, lang.tr(Msg::TextureStrength), |ui| {
                 ui.add(Slider::new(
                     &mut state.appearance.pattern_strength,
                     0.0..=2.0,
                 ))
-                .on_hover_text(lang.tr(
-                    "纹理与氛围图案的浓淡（×）",
-                    "How strongly textures and atmospheres show (×)",
-                ));
+                .on_hover_text(lang.tr(Msg::HowStronglyTexturesAndAtmospheresShow));
             });
-            row(ui, lang.tr("柔光强度", "Glow"), |ui| {
+            row(ui, lang.tr(Msg::GlowStrength), |ui| {
                 ui.add(Slider::new(&mut state.appearance.glow_strength, 0.0..=2.0));
             });
 
-            section_header(ui, lang.tr("自定义背景", "Custom backdrop"));
+            section_header(ui, lang.tr(Msg::CustomBackdrop));
             custom_editor(ui, lang, &mut state.appearance);
 
-            section_header(ui, lang.tr("液态玻璃", "Liquid glass"));
+            section_header(ui, lang.tr(Msg::LiquidGlass));
             glass_editor(ui, lang, state);
 
-            section_header(ui, lang.tr("通知", "Notifications"));
+            section_header(ui, lang.tr(Msg::Notifications));
             notifications_editor(ui, lang, &mut state.chrome.toast_prefs);
             ui.add_space(8.0);
         });
@@ -185,7 +175,7 @@ fn filter_chips(ui: &mut Ui, lang: UiLang, filter: &mut Option<ThemeGroup>) {
             )
             .clicked()
         };
-        if chip(ui, lang.tr("全部", "All"), filter.is_none()) {
+        if chip(ui, lang.tr(Msg::All), filter.is_none()) {
             *filter = None;
         }
         for g in ThemeGroup::ALL {
@@ -220,7 +210,7 @@ fn theme_grid(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState, filter: Option
                     selected,
                     t.group as usize * 31 + t.id.len(),
                 );
-                if resp.on_hover_text(lang.tr(t.desc_zh, t.desc_en)).clicked() {
+                if resp.on_hover_text(t.desc(lang)).clicked() {
                     a.theme_id = t.id.to_string();
                 }
             }
@@ -236,13 +226,13 @@ fn theme_grid(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState, filter: Option
                 ui,
                 Vec2::new(w, h),
                 &custom,
-                lang.tr("自定义", "Custom"),
+                lang.tr(Msg::Custom),
                 custom.is_dark(),
                 selected,
                 99,
             );
             if resp
-                .on_hover_text(lang.tr("下方可编辑的自定义背景", "The backdrop you edit below"))
+                .on_hover_text(lang.tr(Msg::TheBackdropYouEditBelow))
                 .clicked()
             {
                 a.theme_id = CUSTOM_THEME_ID.to_string();
@@ -637,17 +627,14 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
     let mut b = a.backdrop();
     let mut changed = false;
     ui.label(
-        RichText::new(lang.tr(
-            "改动任何一项即从当前主题派生出“自定义”背景",
-            "Changing anything here starts a custom backdrop from the current theme",
-        ))
-        .size(11.0)
-        .color(text_muted()),
+        RichText::new(lang.tr(Msg::ChangingAnythingHereStartsACustomBackdrop))
+            .size(11.0)
+            .color(text_muted()),
     );
     for (i, label) in [
-        lang.tr("顶部", "Top"),
-        lang.tr("中部", "Middle"),
-        lang.tr("底部", "Bottom"),
+        lang.tr(Msg::DockTop),
+        lang.tr(Msg::Middle),
+        lang.tr(Msg::DockBottom),
     ]
     .into_iter()
     .enumerate()
@@ -655,8 +642,8 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
         row(ui, label, |ui| {
             changed |= srgb_edit(ui, &mut b.stops[i]);
             if i == 0
-                && compact_button(ui, lang.tr("单色", "Flat"))
-                    .on_hover_text(lang.tr("三段都用中部颜色", "Use the middle colour everywhere"))
+                && compact_button(ui, lang.tr(Msg::Flat))
+                    .on_hover_text(lang.tr(Msg::UseTheMiddleColourEverywhere))
                     .clicked()
             {
                 b.stops = [b.stops[1]; 3];
@@ -664,7 +651,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             }
         });
     }
-    row(ui, lang.tr("柔光", "Glow"), |ui| {
+    row(ui, lang.tr(Msg::GlowLabel), |ui| {
         let mut rgb = [b.glow[0], b.glow[1], b.glow[2]];
         if srgb_edit(ui, &mut rgb) {
             b.glow[..3].copy_from_slice(&rgb);
@@ -674,7 +661,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
             .add(Slider::new(&mut b.glow[3], 0.0..=0.6).show_value(false))
             .changed();
     });
-    row(ui, lang.tr("图案", "Pattern"), |ui| {
+    row(ui, lang.tr(Msg::Pattern), |ui| {
         let mut kind = b.pattern_kind();
         egui::ComboBox::from_id_salt("custom_pattern")
             .selected_text(pattern_label(kind, lang))
@@ -694,7 +681,7 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
         }
     });
     if b.pattern_kind() != BackdropPattern::None {
-        row(ui, lang.tr("图案颜色", "Pattern colour"), |ui| {
+        row(ui, lang.tr(Msg::PatternColour), |ui| {
             let mut rgb = [b.pattern_color[0], b.pattern_color[1], b.pattern_color[2]];
             if srgb_edit(ui, &mut rgb) {
                 b.pattern_color[..3].copy_from_slice(&rgb);
@@ -714,31 +701,22 @@ fn custom_editor(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
 fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
     let mut reduce = !state.chrome.glass.transparency;
     if ui
-        .checkbox(&mut reduce, lang.tr("降低透明度", "Reduce transparency"))
-        .on_hover_text(lang.tr(
-            "面板几乎不透明，文字对比度最高",
-            "Nearly opaque panels for the highest text contrast",
-        ))
+        .checkbox(&mut reduce, lang.tr(Msg::ReduceTransparency))
+        .on_hover_text(lang.tr(Msg::NearlyOpaquePanelsForTheHighestText))
         .changed()
     {
         state.chrome.glass.transparency = !reduce;
     }
     let mut reduce_motion = !state.chrome.glass.motion;
     if ui
-        .checkbox(&mut reduce_motion, lang.tr("减弱动态效果", "Reduce motion"))
-        .on_hover_text(lang.tr(
-            "关闭弹簧动画与相机滑行",
-            "Turns off springs and camera glides",
-        ))
+        .checkbox(&mut reduce_motion, lang.tr(Msg::ReduceMotion))
+        .on_hover_text(lang.tr(Msg::TurnsOffSpringsAndCameraGlides))
         .changed()
     {
         state.chrome.glass.motion = !reduce_motion;
     }
-    row(ui, lang.tr("单键快捷键", "Single-key"), |ui| {
-        let tip = lang.tr(
-            "控制单字符全局快捷键（避免语音输入或误触触发）；Ctrl/⌘+K、F1、Esc 始终可用",
-            "Controls single-character global shortcuts (prevents accidental or speech-input triggers); Ctrl/⌘+K, F1 and Esc always stay active",
-        );
+    row(ui, lang.tr(Msg::SingleKey), |ui| {
+        let tip = lang.tr(Msg::ControlsSingleCharacterGlobalShortcuts);
         for mode in SingleKeyShortcutMode::ALL {
             ui.selectable_value(
                 &mut state.chrome.single_key_shortcuts,
@@ -749,55 +727,43 @@ fn glass_editor(ui: &mut Ui, lang: UiLang, state: &mut StudioState) {
         }
     });
     ui.add_enabled_ui(state.chrome.glass.transparency, |ui| {
-        row(ui, lang.tr("磨砂", "Frost"), |ui| {
+        row(ui, lang.tr(Msg::Frost), |ui| {
             ui.add(Slider::new(&mut state.chrome.glass.frost, 0.0..=2.5));
         });
-        row(ui, lang.tr("着色浓度", "Tint"), |ui| {
+        row(ui, lang.tr(Msg::Tint), |ui| {
             ui.add(Slider::new(&mut state.chrome.glass.tint, 0.2..=0.95));
         });
-        row(ui, lang.tr("边缘折射", "Refraction"), |ui| {
+        row(ui, lang.tr(Msg::Refraction), |ui| {
             ui.add(Slider::new(&mut state.chrome.glass.refraction, 0.0..=2.5));
         });
-        row(ui, lang.tr("边缘映射", "Rim mirror"), |ui| {
+        row(ui, lang.tr(Msg::RimMirror), |ui| {
             ui.add(Slider::new(&mut state.chrome.glass.mirror, 0.0..=1.5));
         });
-        row(ui, lang.tr("磨砂采样", "Frost taps"), |ui| {
+        row(ui, lang.tr(Msg::FrostTaps), |ui| {
             ui.add(Slider::new(&mut state.chrome.glass.frost_taps, 8..=32))
-                .on_hover_text(lang.tr(
-                    "每像素采样数：越少越快（弱 GPU 推荐 12）",
-                    "Taps per pixel: fewer is faster (12 on weak GPUs)",
-                ));
+                .on_hover_text(lang.tr(Msg::TapsPerPixelFewerIsFaster12OnWeakGpus));
         });
     });
     ui.label(
-        RichText::new(lang.tr(
-            "着色器移植自 Liquid Glass UI (MIT)；配色灵感来自 Yejian PDF",
-            "Shader ported from Liquid Glass UI (MIT); colours after Yejian PDF",
-        ))
-        .size(10.5)
-        .color(text_muted()),
+        RichText::new(lang.tr(Msg::ShaderPortedFromLiquidGlassUiMitColours))
+            .size(10.5)
+            .color(text_muted()),
     );
 }
 
 fn notifications_editor(ui: &mut Ui, lang: UiLang, prefs: &mut ToastPrefs) {
     ui.checkbox(
         &mut prefs.auto_dismiss,
-        lang.tr("自动关闭通知", "Auto-dismiss notifications"),
+        lang.tr(Msg::AutoDismissNotifications),
     )
-    .on_hover_text(lang.tr(
-        "关闭后，所有通知将保持显示直到手动关闭或按 Esc",
-        "When off, all notifications stay visible until dismissed or cleared with Esc",
-    ));
+    .on_hover_text(lang.tr(Msg::WhenOffAllNotificationsStayVisibleUntil));
     ui.checkbox(
         &mut prefs.persist_errors,
-        lang.tr("错误通知保持显示", "Keep error notices until dismissed"),
+        lang.tr(Msg::KeepErrorNoticesUntilDismissed),
     )
-    .on_hover_text(lang.tr(
-        "错误提示不会自动消失，需点击关闭按钮或按 Esc",
-        "Error notifications stay on screen until closed or dismissed with Esc",
-    ));
+    .on_hover_text(lang.tr(Msg::ErrorNotificationsStayOnScreenUntilClosed));
     ui.add_enabled_ui(prefs.auto_dismiss, |ui| {
-        row(ui, lang.tr("停留时长", "Duration"), |ui| {
+        row(ui, lang.tr(Msg::Duration), |ui| {
             ui.add(
                 Slider::new(
                     &mut prefs.timeout_scale,
@@ -806,10 +772,7 @@ fn notifications_editor(ui: &mut Ui, lang: UiLang, prefs: &mut ToastPrefs) {
                 .suffix("×")
                 .fixed_decimals(1),
             )
-            .on_hover_text(lang.tr(
-                "通知自动消失时间的倍率（1×–10×）",
-                "Multiplier for notification auto-dismiss duration (1×–10×)",
-            ));
+            .on_hover_text(lang.tr(Msg::MultiplierForNotificationAutoDismiss));
         });
     });
 }
@@ -828,7 +791,15 @@ mod tests {
         let mut out = ctx.run_ui(Default::default(), |ui| {
             for (i, t) in THEMES.iter().enumerate() {
                 let b = CustomBackdrop::from_preset(t);
-                let _ = swatch_card(ui, Vec2::new(100.0, 74.0), &b, t.name_en, t.dark, i == 0, i);
+                let _ = swatch_card(
+                    ui,
+                    Vec2::new(100.0, 74.0),
+                    &b,
+                    t.name(UiLang::En),
+                    t.dark,
+                    i == 0,
+                    i,
+                );
             }
         });
         assert!(!out.shapes.is_empty());
@@ -883,7 +854,7 @@ mod tests {
                 ui,
                 Vec2::new(100.0, 74.0),
                 &b0,
-                t0.name_en,
+                t0.name(UiLang::En),
                 t0.dark,
                 true,
                 0,
@@ -892,7 +863,7 @@ mod tests {
                 ui,
                 Vec2::new(100.0, 74.0),
                 &b1,
-                t1.name_en,
+                t1.name(UiLang::En),
                 t1.dark,
                 false,
                 1,
@@ -909,7 +880,7 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, n)| {
-                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[0].name_en)
+                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[0].name(UiLang::En))
             })
             .expect("missing first swatch_card node");
         assert_eq!(card0.toggled(), Some(egui::accesskit::Toggled::True));
@@ -918,7 +889,7 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, n)| {
-                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[1].name_en)
+                n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[1].name(UiLang::En))
             })
             .expect("missing second swatch_card node");
         assert_eq!(card1.toggled(), Some(egui::accesskit::Toggled::False));

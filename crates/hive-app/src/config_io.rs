@@ -163,8 +163,8 @@ pub fn cmd_themes() -> Result<()> {
             t.group.label(crate::ui::i18n::UiLang::En),
             if t.dark { "dark" } else { "light" },
             format!("{:?}", t.pattern),
-            t.name_en,
-            t.name_zh
+            t.name(crate::ui::i18n::UiLang::En),
+            t.name(crate::ui::i18n::UiLang::Zh)
         );
     }
     Ok(())

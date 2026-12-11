@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{ColorModeChoice, ColormapChoice};
 use crate::history::PlaybackMode;
 use crate::ui::glass::GlassPrefs;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::panels::PanelPrefs;
 use crate::ui::themes::{AppearanceState, ThemeGroup};
 use crate::ui::toasts::{push_toast, Toast, ToastKind, ToastPrefs};
@@ -34,9 +34,9 @@ impl SingleKeyShortcutMode {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Enabled => lang.tr("启用", "Enabled"),
-            Self::RequireAlt => lang.tr("需要 Alt", "Require Alt"),
-            Self::Disabled => lang.tr("禁用", "Disabled"),
+            Self::Enabled => lang.tr(Msg::Enabled),
+            Self::RequireAlt => lang.tr(Msg::RequireAlt),
+            Self::Disabled => lang.tr(Msg::Disabled),
         }
     }
 

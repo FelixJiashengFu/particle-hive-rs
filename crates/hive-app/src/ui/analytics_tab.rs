@@ -11,7 +11,7 @@ use hive_core::ParticleSnapshot;
 use hive_core::{IntegratorMode, ThermostatMode};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim,
@@ -29,33 +29,24 @@ pub fn heavy_analytics_paused(n_particles: usize) -> bool {
     n_particles > HEAVY_ANALYTICS_LIMIT
 }
 
-fn heavy_analytics_notice_text(
-    lang: UiLang,
-    metric_zh: &str,
-    metric_en: &str,
-    hint_zh: &str,
-    hint_en: &str,
-) -> String {
+fn heavy_analytics_notice_text(lang: UiLang, metric: Msg, hint: Msg) -> String {
+    let metric_text = lang.tr(metric);
+    let hint_text = lang.tr(hint);
     match lang {
-        UiLang::Zh => format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_zh}；{hint_zh}"),
-        UiLang::En => format!("Automatic {metric_en} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_en}"),
+        UiLang::Zh => {
+            format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_text}；{hint_text}")
+        }
+        UiLang::En => format!(
+            "Automatic {metric_text} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_text}"
+        ),
         UiLang::Uk => format!(
-            "Понад {HEAVY_ANALYTICS_LIMIT} частинок. Автооновлення ({}) призупинено. {}",
-            lang.tr(metric_zh, metric_en),
-            lang.tr(hint_zh, hint_en)
+            "Понад {HEAVY_ANALYTICS_LIMIT} частинок. Автооновлення ({metric_text}) призупинено. {hint_text}"
         ),
     }
 }
 
-fn show_heavy_analytics_notice(
-    ui: &mut Ui,
-    lang: UiLang,
-    metric_zh: &str,
-    metric_en: &str,
-    hint_zh: &str,
-    hint_en: &str,
-) {
-    let text = heavy_analytics_notice_text(lang, metric_zh, metric_en, hint_zh, hint_en);
+fn show_heavy_analytics_notice(ui: &mut Ui, lang: UiLang, metric: Msg, hint: Msg) {
+    let text = heavy_analytics_notice_text(lang, metric, hint);
     ui.label(RichText::new(text).size(10.5).color(amber()));
 }
 
@@ -609,8 +600,7 @@ pub(super) fn section_header_with_csv(
             if ui
                 .add_enabled(
                     enabled,
-                    egui::Button::new(RichText::new(lang.tr("导出 CSV", "Save CSV")).size(11.0))
-                        .small(),
+                    egui::Button::new(RichText::new(lang.tr(Msg::SaveCsv)).size(11.0)).small(),
                 )
                 .clicked()
             {
@@ -647,16 +637,16 @@ fn series_orange() -> Color32 {
 }
 
 /// The sections of the tab, for the quick-jump chips.
-const SECTIONS: [(&str, &str); 9] = [
-    ("热力学", "Thermo"),
-    ("统计", "Stats"),
-    ("速率", "Speeds"),
-    ("径向分布", "RDF"),
-    ("序参量·MSD", "Order·MSD"),
-    ("聚类", "Clusters"),
-    ("结构因子", "Structure factor"),
-    ("密度", "Density"),
-    ("材料形貌", "Materials"),
+const SECTIONS: [Msg; 9] = [
+    Msg::Thermo,
+    Msg::Stats,
+    Msg::Speeds,
+    Msg::Rdf,
+    Msg::OrderMsd,
+    Msg::Clusters,
+    Msg::StructureFactor,
+    Msg::Density,
+    Msg::Materials,
 ];
 const MATERIALS_SECTION: usize = SECTIONS.len() - 1;
 
@@ -689,8 +679,8 @@ pub fn show_analytics_tab(
     // Quick jumps: the tab is long.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        for (k, label) in SECTIONS.iter().enumerate() {
-            let text = lang.tr(label.0, label.1);
+        for (k, &label) in SECTIONS.iter().enumerate() {
+            let text = lang.tr(label);
             if ui
                 .add(
                     egui::Button::new(RichText::new(text).size(11.0).color(text_secondary()))
@@ -762,7 +752,7 @@ fn thermo_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr("1. 热力学曲线", "1. Thermodynamics Time-Series"),
+        lang.tr(Msg::N1ThermodynamicsTimeSeries),
         None,
         !cache.thermo_history.is_empty(),
         lang,
@@ -773,32 +763,32 @@ fn thermo_section(
         for (enabled, caption, symbol) in [
             (
                 &mut state.analytics.show_ke,
-                lang.tr("动能", "Kinetic energy"),
+                lang.tr(Msg::KineticEnergy),
                 "K",
             ),
             (
                 &mut state.analytics.show_pe,
-                lang.tr("势能", "Potential energy"),
+                lang.tr(Msg::ColorModePotentialEnergy),
                 "U",
             ),
             (
                 &mut state.analytics.show_tot,
-                lang.tr("总能", "Total energy"),
+                lang.tr(Msg::TotalEnergy),
                 r"E_{\mathrm{tot}}",
             ),
             (
                 &mut state.analytics.show_temp,
-                lang.tr("温度", "Temperature"),
+                lang.tr(Msg::Temperature),
                 "T",
             ),
             (
                 &mut state.analytics.show_msqv,
-                lang.tr("均方速度", "Mean squared speed"),
+                lang.tr(Msg::MeanSquaredSpeed),
                 "⟨v^2⟩",
             ),
             (
                 &mut state.analytics.show_pressure,
-                lang.tr("压强", "Pressure"),
+                lang.tr(Msg::Pressure),
                 "P",
             ),
         ] {
@@ -806,7 +796,7 @@ fn thermo_section(
                 formula(ui, symbol);
             });
         }
-        if compact_button(ui, lang.tr("清空", "Clear")).clicked() {
+        if compact_button(ui, lang.tr(Msg::Clear)).clicked() {
             *action = AnalyticsAction::ClearThermo;
         }
     });
@@ -826,12 +816,9 @@ fn thermo_section(
 
     ui.checkbox(
         &mut state.analytics.robust_y,
-        lang.tr("忽略初始尖峰（稳健纵轴）", "Ignore start-up spikes (robust y-axis)"),
+        lang.tr(Msg::IgnoreStartUpSpikesRobustYAxis),
     )
-    .on_hover_text(lang.tr(
-        "随机初始构型中重叠的粒子会让最初的样本高出许多个数量级；纵轴改按前 1/4 之后样本的 1%–99% 分位范围",
-        "Overlapping particles in a random start can put the first samples orders of magnitude off; the y-axis then spans the 1st–99th percentile of the samples after the first quarter",
-    ));
+    .on_hover_text(lang.tr(Msg::OverlappingParticlesInARandomStartCanPut));
     let robust = state
         .analytics
         .robust_y
@@ -840,36 +827,30 @@ fn thermo_section(
     let pts = cache.thermo_history.points();
     let a = &state.analytics;
     let lines: [(bool, &str, Color32, ThermoField); 6] = [
-        (
-            a.show_ke,
-            lang.tr("动能", "Kinetic energy"),
-            series_blue(),
-            |p| p.kinetic_energy,
-        ),
+        (a.show_ke, lang.tr(Msg::KineticEnergy), series_blue(), |p| {
+            p.kinetic_energy
+        }),
         (
             a.show_pe,
-            lang.tr("势能", "Potential energy"),
+            lang.tr(Msg::ColorModePotentialEnergy),
             amber(),
             |p| p.potential_energy,
         ),
-        (
-            a.show_tot,
-            lang.tr("总能", "Total energy"),
-            emerald(),
-            |p| p.total_energy,
-        ),
-        (a.show_temp, lang.tr("温度", "Temperature"), rose(), |p| {
+        (a.show_tot, lang.tr(Msg::TotalEnergy), emerald(), |p| {
+            p.total_energy
+        }),
+        (a.show_temp, lang.tr(Msg::Temperature), rose(), |p| {
             p.temperature
         }),
         (
             a.show_msqv,
-            lang.tr("均方速度", "Mean squared speed"),
+            lang.tr(Msg::MeanSquaredSpeed),
             series_violet(),
             |p| p.msqv,
         ),
         (
             a.show_pressure,
-            lang.tr("压强", "Pressure"),
+            lang.tr(Msg::Pressure),
             series_orange(),
             |p| p.pressure,
         ),
@@ -932,10 +913,7 @@ fn velocity_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr(
-            "2. 速率分布 & Maxwell-Boltzmann",
-            "2. Velocity & Maxwell-Boltzmann",
-        ),
+        lang.tr(Msg::N2VelocityMaxwellBoltzmann),
         Some("P(v)"),
         cache.velocity_hist.is_some(),
         lang,
@@ -944,13 +922,13 @@ fn velocity_section(
     }
     ui.horizontal(|ui| {
         let mut bins = state.analytics.velocity_bins as u32;
-        ui.label(lang.tr("分箱数", "Bins"));
+        ui.label(lang.tr(Msg::Bins));
         let resp = ui.add(Slider::new(&mut bins, 12..=64));
         if resp.changed() {
             state.analytics.velocity_bins = bins as usize;
         }
         apply_distribution_slider_response(&resp, DistributionTarget::Velocity, action);
-        if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
+        if compact_button(ui, lang.tr(Msg::Refresh)).clicked() {
             *action = AnalyticsAction::RefreshDistribution {
                 target: DistributionTarget::All,
                 debounced: false,
@@ -999,7 +977,7 @@ fn velocity_section(
             ui,
             lang,
             active_vel_brush
-                .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr("速率", "Speed"))),
+                .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
             &mut state.analytics.active_brush,
         );
         let resp = Plot::new("velocity_plot")
@@ -1008,16 +986,13 @@ fn velocity_section(
             .legend(Legend::default())
             .show(ui, |plot_ui| {
                 plot_ui.bar_chart(
-                    BarChart::new(lang.tr("速率分布", "Speed distribution"), bars)
+                    BarChart::new(lang.tr(Msg::SpeedDistribution), bars)
                         .color(accent().linear_multiply(0.7)),
                 );
                 plot_ui.line(
-                    Line::new(
-                        lang.tr("Maxwell-Boltzmann 理论曲线", "Maxwell-Boltzmann"),
-                        PlotPoints::new(mb_pts),
-                    )
-                    .color(amber())
-                    .width(2.0),
+                    Line::new(lang.tr(Msg::MaxwellBoltzmann), PlotPoints::new(mb_pts))
+                        .color(amber())
+                        .width(2.0),
                 );
                 if let Some((lo, hi)) = active_vel_brush {
                     draw_brush_band(plot_ui, lo, hi);
@@ -1036,7 +1011,7 @@ fn velocity_section(
         }
     } else {
         ui.label(
-            RichText::new(lang.tr("正在采集速率样本...", "Collecting velocity samples..."))
+            RichText::new(lang.tr(Msg::CollectingVelocitySamples))
                 .size(11.0)
                 .color(text_muted()),
         );
@@ -1052,7 +1027,7 @@ fn rdf_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr("3. 径向分布函数", "3. Radial distribution"),
+        lang.tr(Msg::N3RadialDistribution),
         Some("g(r)"),
         cache.rdf.is_some(),
         lang,
@@ -1060,30 +1035,24 @@ fn rdf_section(
         *action = AnalyticsAction::SaveRdfCsv;
     }
     ui.horizontal(|ui| {
-        ui.label(lang.tr("截断半径", "Cutoff radius"));
+        ui.label(lang.tr(Msg::CutoffRadius));
         formula(ui, r"r_{\mathrm{max}}");
         let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
     });
     ui.horizontal(|ui| {
         let mut bins = state.analytics.rdf_bins as u32;
-        ui.label(lang.tr("分箱数", "Bins"));
+        ui.label(lang.tr(Msg::Bins));
         let resp = ui.add(Slider::new(&mut bins, 24..=160));
         if resp.changed() {
             state.analytics.rdf_bins = bins as usize;
         }
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
-        ui.checkbox(
-            &mut state.analytics.rdf_show_pairs,
-            lang.tr("显示分对曲线", "Per-pair"),
-        );
+        ui.checkbox(&mut state.analytics.rdf_show_pairs, lang.tr(Msg::PerPair));
     });
     ui.horizontal(|ui| {
-        if compact_button(ui, lang.tr("计算径向分布", "Compute RDF"))
-            .on_hover_text(lang.tr(
-                "刷新径向分布函数与静态结构因子",
-                "Refresh the radial distribution and static structure factor",
-            ))
+        if compact_button(ui, lang.tr(Msg::ComputeRdf))
+            .on_hover_text(lang.tr(Msg::RefreshTheRadialDistributionAndStatic))
             .clicked()
         {
             *action = AnalyticsAction::RefreshDistribution {
@@ -1096,10 +1065,8 @@ fn rdf_section(
         show_heavy_analytics_notice(
             ui,
             lang,
-            "径向分布与结构因子",
-            "RDF and structure-factor",
-            "点击“计算径向分布”手动刷新。",
-            "click \"Compute RDF\" to refresh manually.",
+            Msg::RdfAndStructureFactor,
+            Msg::ClickComputeRdfToRefreshManually,
         );
     }
 
@@ -1107,7 +1074,7 @@ fn rdf_section(
         let minimum = sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}"));
         let coordination = sh.coordination.map_or("—".into(), |v| format!("{v:.2}"));
         ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr("第一配位壳", "First coordination shell"));
+            ui.label(lang.tr(Msg::FirstCoordinationShell));
             for expression in [
                 format!(r"r_{{\mathrm{{peak}}}} = {:.3}", sh.first_peak_r),
                 format!(r"g_{{\mathrm{{peak}}}} = {:.2}", sh.first_peak_g),
@@ -1119,10 +1086,7 @@ fn rdf_section(
         })
         .response
         .on_hover_ui(|ui| {
-            ui.label(lang.tr(
-                "第一谷以内的平均近邻数",
-                "Mean neighbour count inside the first minimum",
-            ));
+            ui.label(lang.tr(Msg::MeanNeighbourCountInsideTheFirstMinimum));
             let integral = if state.sim.effective_config.simulation.three_dimensions {
                 r"n = 4πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r^2\,\mathrm{d}r"
             } else {
@@ -1163,19 +1127,18 @@ fn rdf_section(
             .show(ui, |plot_ui| {
                 if let Some(sh) = shells {
                     plot_ui.vline(
-                        VLine::new(lang.tr("第一峰", "1st peak"), sh.first_peak_r)
+                        VLine::new(lang.tr(Msg::N1stPeak), sh.first_peak_r)
                             .color(accent().gamma_multiply(0.6)),
                     );
                     if let Some(m) = sh.first_min_r {
                         plot_ui.vline(
-                            VLine::new(lang.tr("第一谷", "1st min"), m)
-                                .color(amber().gamma_multiply(0.6)),
+                            VLine::new(lang.tr(Msg::N1stMin), m).color(amber().gamma_multiply(0.6)),
                         );
                     }
                 }
                 plot_ui.line(
                     Line::new(
-                        lang.tr("总径向分布", "Total RDF"),
+                        lang.tr(Msg::TotalRdf),
                         PlotPoints::Borrowed(buffers.get(("rdf_total", 0))),
                     )
                     .color(strong())
@@ -1215,9 +1178,9 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
             };
             ui.horizontal_wrapped(|ui| {
                 ui.label(if is_3d {
-                    lang.tr("三维 Steinhardt 序参量", "3D Steinhardt order")
+                    lang.tr(Msg::N3dSteinhardtOrder)
                 } else {
-                    lang.tr("二维键取向序参量", "2D bond-orientational order")
+                    lang.tr(Msg::N2dBondOrientationalOrder)
                 });
                 for (degree, value) in [(4, global_a), (6, global_b)] {
                     let global = if is_3d {
@@ -1229,7 +1192,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(lang.tr("局部", "local"));
+                ui.label(lang.tr(Msg::Local));
                 for (degree, value) in [(4, local_a), (6, local_b)] {
                     let local = if is_3d {
                         format!("⟨{symbol}_{degree}⟩")
@@ -1244,7 +1207,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                     13.0,
                     text_secondary(),
                 );
-                ui.label(lang.tr("合格粒子", "Qualified sites"));
+                ui.label(lang.tr(Msg::QualifiedSites));
                 formula_styled(
                     ui,
                     &format!("{:.0}%", ord.qualified_fraction * 100.0),
@@ -1260,7 +1223,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
             });
         } else {
             ui.label(
-                RichText::new(lang.tr("尚未采样序参量", "Order metrics not yet sampled"))
+                RichText::new(lang.tr(Msg::OrderMetricsNotYetSampled))
                     .size(11.0)
                     .color(text_muted()),
             );
@@ -1274,7 +1237,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                     13.5,
                     emerald(),
                 );
-                ui.label(lang.tr("扩散系数", "Diffusion coefficient"));
+                ui.label(lang.tr(Msg::DiffusionCoefficient));
                 formula_styled(
                     ui,
                     &format!("D = {:.5}", msd.diffusion_coeff),
@@ -1296,7 +1259,7 @@ fn order_msd_section(
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     if section_header_with_csv(
         ui,
-        lang.tr("4. 晶序参量与均方位移", "4. Order parameters and MSD"),
+        lang.tr(Msg::N4OrderParametersAndMsd),
         None,
         !cache.msd_tracker.history().is_empty(),
         lang,
@@ -1304,21 +1267,17 @@ fn order_msd_section(
         *action = AnalyticsAction::SaveMsdCsv;
     }
     ui.horizontal(|ui| {
-        ui.checkbox(
-            &mut state.analytics.auto_order,
-            lang.tr("自动计算序参量", "Auto Order"),
-        );
-        if compact_button(ui, lang.tr("计算序参量", "Compute Order")).clicked() {
+        ui.checkbox(&mut state.analytics.auto_order, lang.tr(Msg::AutoOrder));
+        if compact_button(ui, lang.tr(Msg::ComputeOrder)).clicked() {
             *action = AnalyticsAction::ComputeOrder;
         }
-        if compact_button(ui, lang.tr("重置 MSD 起点", "Reset MSD origin")).clicked() {
+        if compact_button(ui, lang.tr(Msg::ResetMsdOrigin)).clicked() {
             *action = AnalyticsAction::ResetMsd;
         }
         if ui
             .add_enabled(
                 !cache.order_history.is_empty(),
-                egui::Button::new(RichText::new(lang.tr("导出序参量 CSV", "Order CSV")).size(11.0))
-                    .small(),
+                egui::Button::new(RichText::new(lang.tr(Msg::OrderCsv)).size(11.0)).small(),
             )
             .clicked()
         {
@@ -1329,10 +1288,8 @@ fn order_msd_section(
         show_heavy_analytics_notice(
             ui,
             lang,
-            "序参量",
-            "order parameter",
-            "点击“计算序参量”手动计算。",
-            "click \"Compute Order\" to compute manually.",
+            Msg::MetricOrderParameter,
+            Msg::ClickComputeOrderToComputeManually,
         );
     }
 
@@ -1340,7 +1297,7 @@ fn order_msd_section(
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("拟合跳过前", "Fit skips first"))
+            RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)
                 .color(text_secondary()),
         );
@@ -1349,24 +1306,21 @@ fn order_msd_section(
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )
         .on_hover_ui(|ui| {
-            ui.label(lang.tr(
-                "拟合时跳过早期弹道区间，选取后期线性段。",
-                "Skip the initial ballistic regime and fit the late linear interval.",
-            ));
+            ui.label(lang.tr(Msg::SkipTheInitialBallisticRegimeAndFitThe));
             formula(ui, r"\mathrm{MSD} ∝ t^2");
         });
     });
     let fit = cache.diffusion_fit(is_3d, state.analytics.msd_fit_skip as f64);
     if let Some(f) = fit {
         let regime = match f.alpha {
-            Some(a) if a > 1.6 => lang.tr("弹道", "ballistic"),
-            Some(a) if a > 0.8 => lang.tr("扩散", "diffusive"),
-            Some(_) => lang.tr("亚扩散 / 笼蔽", "sub-diffusive / caged"),
+            Some(a) if a > 1.6 => lang.tr(Msg::Ballistic),
+            Some(a) if a > 0.8 => lang.tr(Msg::Diffusive),
+            Some(_) => lang.tr(Msg::SubDiffusiveCaged),
             None => "—",
         };
         let alpha_txt = f.alpha.map_or("—".into(), |a| format!("{a:.2}"));
         ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr("线性拟合", "Linear fit"));
+            ui.label(lang.tr(Msg::LinearFit));
             for expression in [
                 format!("D = {:.5}", f.d),
                 format!("R^2 = {:.3}", f.r2),
@@ -1378,10 +1332,7 @@ fn order_msd_section(
         })
         .response
         .on_hover_ui(|ui| {
-            ui.label(lang.tr(
-                "爱因斯坦关系与双对数斜率",
-                "Einstein relation and log–log slope",
-            ));
+            ui.label(lang.tr(Msg::EinsteinRelationAndLogLogSlope));
             formula(ui, r"\mathrm{MSD} = 2dDt");
             formula(ui, r"\mathrm{MSD} ∝ t^{α}");
         });
@@ -1407,7 +1358,7 @@ fn msd_and_order_plots(
         .legend(Legend::default())
         .show(ui, |plot_ui| {
             plot_ui.line(
-                Line::new(lang.tr("均方位移", "MSD"), PlotPoints::new(msd_pts))
+                Line::new(lang.tr(Msg::Msd), PlotPoints::new(msd_pts))
                     .color(emerald())
                     .width(2.0),
             );
@@ -1417,7 +1368,7 @@ fn msd_and_order_plots(
                     [f.t_to, f.slope * f.t_to + f.intercept],
                 ];
                 plot_ui.line(
-                    Line::new(lang.tr("线性拟合", "Linear fit"), PlotPoints::new(line))
+                    Line::new(lang.tr(Msg::LinearFit), PlotPoints::new(line))
                         .color(amber())
                         .style(egui_plot::LineStyle::dashed_dense())
                         .width(1.5),
@@ -1426,9 +1377,9 @@ fn msd_and_order_plots(
         });
     if cache.order_history.len() >= 2 {
         let name = if is_3d {
-            lang.tr("六阶 Steinhardt 序", "Sixth-order Steinhardt parameter")
+            lang.tr(Msg::SixthOrderSteinhardtParameter)
         } else {
-            lang.tr("六重键取向序", "Sixfold bond order")
+            lang.tr(Msg::SixfoldBondOrder)
         };
         let pts = cache.order_history.clone();
         Plot::new("order_history_plot")
@@ -1453,30 +1404,27 @@ fn clusters_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    section_header(
-        ui,
-        lang.tr("5. DBSCAN 聚类分析", "5. Universal DBSCAN Clustering"),
-    );
+    section_header(ui, lang.tr(Msg::N5UniversalDbscanClustering));
     let selected_label = match state.analytics.dbscan_species {
-        None => lang.tr("全部物种", "ALL Species").to_string(),
+        None => lang.tr(Msg::AllSpecies).to_string(),
         Some(idx) => state
             .sim
             .effective_config
             .particles
             .get(idx)
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| format!("{} {idx}", lang.tr("物种", "Species"))),
+            .unwrap_or_else(|| format!("{} {idx}", lang.tr(Msg::Species))),
     };
 
     ui.horizontal(|ui| {
-        ui.label(lang.tr("物种筛选", "Species"));
+        ui.label(lang.tr(Msg::SpeciesFilter));
         ComboBox::from_id_salt("dbscan_species_combo")
             .selected_text(selected_label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(
                     &mut state.analytics.dbscan_species,
                     None,
-                    lang.tr("全部物种", "ALL Species"),
+                    lang.tr(Msg::AllSpecies),
                 );
                 for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
                     ui.selectable_value(&mut state.analytics.dbscan_species, Some(idx), &sp.name);
@@ -1485,7 +1433,7 @@ fn clusters_section(
     });
 
     ui.horizontal(|ui| {
-        ui.label(lang.tr("聚类半径", "Radius"));
+        ui.label(lang.tr(Msg::ClusterRadius));
         ui.add(
             Slider::new(&mut state.analytics.dbscan_radius, 0.5..=20.0)
                 .clamping(egui::SliderClamping::Never),
@@ -1493,7 +1441,7 @@ fn clusters_section(
     });
     ui.horizontal(|ui| {
         let mut mp = state.analytics.dbscan_min_points as u32;
-        ui.label(lang.tr("最少点数", "Min Points"));
+        ui.label(lang.tr(Msg::MinPoints));
         if ui.add(Slider::new(&mut mp, 2..=20)).changed() {
             state.analytics.dbscan_min_points = mp as usize;
         }
@@ -1501,16 +1449,16 @@ fn clusters_section(
 
     ui.horizontal(|ui| {
         if ui
-            .button(RichText::new(lang.tr("立即计算", "Calculate")).color(accent()))
+            .button(RichText::new(lang.tr(Msg::Calculate)).color(accent()))
             .clicked()
         {
             *action = AnalyticsAction::ComputeClusters;
         }
-        ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr("自动", "Auto"));
+        ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr(Msg::Auto));
         if ui
             .add_enabled(
                 cache.clusters.is_some(),
-                egui::Button::new(lang.tr("导出 CSV", "Save CSV")),
+                egui::Button::new(lang.tr(Msg::SaveCsv)),
             )
             .clicked()
         {
@@ -1577,7 +1525,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         active_cl_brush.map(|(lo, hi)| {
             format!(
                 "{} {:.0}–{:.0}",
-                lang.tr("簇规模", "size"),
+                lang.tr(Msg::Size),
                 lo.ceil().max(1.0),
                 hi.floor().max(1.0)
             )
@@ -1588,9 +1536,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         .height(125.0)
         .allow_drag(false)
         .show(ui, |plot_ui| {
-            plot_ui.bar_chart(
-                BarChart::new(lang.tr("簇大小分布", "Cluster Sizes"), bars).color(accent()),
-            );
+            plot_ui.bar_chart(BarChart::new(lang.tr(Msg::ClusterSizes), bars).color(accent()));
             if let Some((lo, hi)) = active_cl_brush {
                 draw_brush_band(plot_ui, lo, hi);
             }
@@ -1619,7 +1565,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("统计摘要 · 舍弃前", "Statistics · discard first"))
+            RichText::new(lang.tr(Msg::StatisticsDiscardFirst))
                 .size(11.5)
                 .strong()
                 .color(text_secondary()),
@@ -1628,10 +1574,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
             Slider::new(&mut state.analytics.stats_discard, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )
-        .on_hover_text(lang.tr(
-            "前一段视为平衡期，不计入统计",
-            "The first part is treated as equilibration and left out",
-        ));
+        .on_hover_text(lang.tr(Msg::TheFirstPartIsTreatedAsEquilibrationAnd));
     });
     let (ensemble, canonical) =
         ensemble_of(&state.sim.effective_config, state.sim.annealing_enabled);
@@ -1643,12 +1586,9 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
         state.analytics.stats_discard as f64,
     ) else {
         ui.label(
-            RichText::new(lang.tr(
-                "样本不足（至少需要 4 个）",
-                "Not enough samples yet (4 needed)",
-            ))
-            .size(11.0)
-            .color(text_muted()),
+            RichText::new(lang.tr(Msg::NotEnoughSamplesYet4Needed))
+                .size(11.0)
+                .color(text_muted()),
         );
         return;
     };
@@ -1670,48 +1610,60 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
         let warn = if canonical {
             ""
         } else {
-            lang.tr("  ⚠ 非正则涨落，仅供参考", "  ⚠ not canonical: indicative only")
+            lang.tr(Msg::NotCanonicalIndicativeOnly)
         };
         let cv_color = if canonical { emerald() } else { amber() };
         ui.horizontal_wrapped(|ui| {
-            formula_styled(ui, &format!(r"\frac{{C_V}}{{Nk_{{\mathrm{{B}}}}}} = {cv}"), 14.5, cv_color);
+            formula_styled(
+                ui,
+                &format!(r"\frac{{C_V}}{{Nk_{{\mathrm{{B}}}}}} = {cv}"),
+                14.5,
+                cv_color,
+            );
             ui.label(RichText::new(ens).size(11.0).color(cv_color));
             if !warn.is_empty() {
                 ui.label(RichText::new(warn.trim()).size(11.0).color(amber()));
             }
-        }).response.on_hover_ui(|ui| {
+        })
+        .response
+        .on_hover_ui(|ui| {
             ui.label("NVT");
-            formula(ui, r"\frac{C_V}{Nk_{\mathrm{B}}} = \frac{⟨(δE)^2⟩}{N(k_{\mathrm{B}}T)^2}");
+            formula(
+                ui,
+                r"\frac{C_V}{Nk_{\mathrm{B}}} = \frac{⟨(δE)^2⟩}{N(k_{\mathrm{B}}T)^2}",
+            );
             ui.label("NVE");
-            formula(ui, r"⟨(δK)^2⟩ = \frac{dN(k_{\mathrm{B}}T)^2}{2} (1 - \frac{dNk_{\mathrm{B}}}{2C_V})");
-            ui.label(lang.tr(
-                "Berendsen 恒温器抑制能量涨落。退火期间目标温度随时间变化。",
-                "The Berendsen thermostat damps energy fluctuations. The target temperature varies during annealing.",
-            ));
+            formula(
+                ui,
+                r"⟨(δK)^2⟩ = \frac{dN(k_{\mathrm{B}}T)^2}{2} (1 - \frac{dNk_{\mathrm{B}}}{2C_V})",
+            );
+            ui.label(lang.tr(Msg::TheBerendsenThermostatDampsEnergy));
         });
         let g = sum.temperature.inefficiency.max(1.0);
         ui.horizontal_wrapped(|ui| {
             for (label, value) in [
-                (lang.tr("样本数", "Samples"), format!("n = {}", sum.temperature.n)),
-                (lang.tr("统计低效度", "Inefficiency"), format!("g ≈ {g:.1}")),
-                (lang.tr("有效样本数", "Effective samples"), format!(r"n_{{\mathrm{{eff}}}} ≈ {:.0}", sum.temperature.n as f64 / g)),
+                (lang.tr(Msg::Samples), format!("n = {}", sum.temperature.n)),
+                (lang.tr(Msg::Inefficiency), format!("g ≈ {g:.1}")),
+                (
+                    lang.tr(Msg::EffectiveSamples),
+                    format!(
+                        r"n_{{\mathrm{{eff}}}} ≈ {:.0}",
+                        sum.temperature.n as f64 / g
+                    ),
+                ),
             ] {
                 // Each caption and its value wrap as a single item on a narrow panel.
                 let item = format!(r"\text{{{label}}}\; {value}");
                 formula_styled(ui, &item, 12.5, text_secondary());
             }
-        }).response.on_hover_ui(|ui| {
-            ui.label(lang.tr(
-                "相邻样本存在相关性。均值标准误采用 Flyvbjerg–Petersen 分块估计。",
-                "The standard error of the mean uses Flyvbjerg–Petersen blocking to account for correlated samples.",
-            ));
+        })
+        .response
+        .on_hover_ui(|ui| {
+            ui.label(lang.tr(Msg::TheStandardErrorOfTheMeanUsesFlyvbjerg));
             formula(ui, r"n_{\mathrm{eff}} = \frac{n}{g}");
         });
-        if compact_button(ui, lang.tr("复制为表格", "Copy as table"))
-            .on_hover_text(lang.tr(
-                "Markdown 表格，可直接粘贴到笔记或论文草稿",
-                "A Markdown table for notes or drafts",
-            ))
+        if compact_button(ui, lang.tr(Msg::CopyAsTable))
+            .on_hover_text(lang.tr(Msg::AMarkdownTableForNotesOrDrafts))
             .clicked()
         {
             let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
@@ -1737,11 +1689,15 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
 
 fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
     let rows: [(&str, &str, &SeriesStats); 5] = [
-        (lang.tr("温度", "Temp."), "T", &sum.temperature),
-        (lang.tr("动能", "Kinetic"), "K", &sum.kinetic),
-        (lang.tr("势能", "Potential"), "U", &sum.potential),
-        (lang.tr("总能", "Total"), r"E_{\mathrm{tot}}", &sum.total),
-        (lang.tr("压强", "Press."), "P", &sum.pressure),
+        (lang.tr(Msg::Temp), "T", &sum.temperature),
+        (lang.tr(Msg::Kinetic), "K", &sum.kinetic),
+        (lang.tr(Msg::Potential), "U", &sum.potential),
+        (
+            lang.tr(Msg::TotalEnergyShort),
+            r"E_{\mathrm{tot}}",
+            &sum.total,
+        ),
+        (lang.tr(Msg::Press), "P", &sum.pressure),
     ];
     // A nested full-width card can leave just over 200 points on the smallest dock.
     // Keep each measurement intact there; horizontal scrolling hides the drift column.
@@ -1758,7 +1714,7 @@ fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                     text_primary(),
                 );
                 formula_styled(ui, &format_pm(st.mean, st.sem), 12.5, accent())
-                    .on_hover_text(lang.tr("均值 ± SEM", "mean ± SEM"));
+                    .on_hover_text(lang.tr(Msg::MeanSem));
             });
             ui.horizontal_wrapped(|ui| {
                 formula_styled(
@@ -1769,7 +1725,7 @@ fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                 );
                 let drift = format!(
                     r"\text{{{}}}\; {}",
-                    lang.tr("漂移率", "Drift rate"),
+                    lang.tr(Msg::DriftRate),
                     format_short(st.drift)
                 );
                 drift_readout(ui, lang, st, &drift);
@@ -1786,9 +1742,9 @@ fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                 ui.label(RichText::new(t).size(10.5).color(text_muted()));
             };
             head(ui, "");
-            head(ui, lang.tr("均值 ± SEM", "mean ± SEM"));
+            head(ui, lang.tr(Msg::MeanSem));
             formula_styled(ui, "σ", 13.0, text_muted());
-            head(ui, lang.tr("漂移率", "Drift rate"));
+            head(ui, lang.tr(Msg::DriftRate));
             ui.end_row();
             for (name, symbol, st) in rows {
                 formula_styled(
@@ -1831,15 +1787,12 @@ fn drift_readout(ui: &mut Ui, lang: UiLang, st: &SeriesStats, expression: &str) 
                     ),
                 );
                 if significant {
-                    lang.tr(
-                        "漂移显著，可能尚未达到平衡。",
-                        "Significant drift suggests the system may still be equilibrating.",
-                    )
+                    lang.tr(Msg::SignificantDriftSuggestsTheSystemMayStill)
                 } else {
-                    lang.tr("漂移与噪声相当。", "Drift is within the noise.")
+                    lang.tr(Msg::DriftIsWithinTheNoise)
                 }
             }
-            None => lang.tr("采样时间跨度为零。", "The sample time span is zero."),
+            None => lang.tr(Msg::TheSampleTimeSpanIsZero),
         };
         ui.label(note);
     });
@@ -1855,7 +1808,7 @@ fn structure_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr("6. 静态结构因子", "6. Static structure factor"),
+        lang.tr(Msg::N6StaticStructureFactor),
         Some("S(q)"),
         cache.structure.is_some(),
         lang,
@@ -1866,16 +1819,14 @@ fn structure_section(
         show_heavy_analytics_notice(
             ui,
             lang,
-            "结构因子",
-            "structure-factor",
-            "可在径向分布区域手动刷新。",
-            "refresh it in the radial distribution section above.",
+            Msg::StructureFactor2,
+            Msg::RefreshItInTheRadialDistributionSection,
         );
     }
     let Some(sq) = &cache.structure else {
         if !heavy_analytics_paused(cache.n_particles) {
             ui.label(
-                RichText::new(lang.tr("等待径向分布计算…", "Waiting for the radial distribution…"))
+                RichText::new(lang.tr(Msg::WaitingForTheRadialDistribution))
                     .size(11.0)
                     .color(text_muted()),
             );
@@ -1887,12 +1838,17 @@ fn structure_section(
             for expression in [
                 format!("q^* = {q:.3}"),
                 format!("S(q^*) = {s:.2}"),
-                format!(r"\frac{{2π}}{{q^*}} = {:.3}", 2.0 * std::f64::consts::PI / q),
+                format!(
+                    r"\frac{{2π}}{{q^*}} = {:.3}",
+                    2.0 * std::f64::consts::PI / q
+                ),
             ] {
                 formula_styled(ui, &expression, 13.0, text_secondary());
             }
-        }).response.on_hover_ui(|ui| {
-            ui.label(lang.tr("Lorch 窗傅里叶变换。三维简单液体的 Hansen–Verlet 冻结经验判据", "Lorch-windowed Fourier transform. Hansen–Verlet empirical freezing criterion for simple 3D liquids"));
+        })
+        .response
+        .on_hover_ui(|ui| {
+            ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
             formula(ui, "S(q^*) ≈ 2.8");
         });
     }
@@ -1903,16 +1859,13 @@ fn structure_section(
         .legend(Legend::default())
         .show(ui, |plot_ui| {
             plot_ui.line(
-                Line::new(
-                    lang.tr("结构因子", "Structure factor"),
-                    PlotPoints::new(pts),
-                )
-                .color(accent())
-                .width(1.8),
+                Line::new(lang.tr(Msg::StructureFactor), PlotPoints::new(pts))
+                    .color(accent())
+                    .width(1.8),
             );
             if let Some((q, s)) = peak {
                 plot_ui.points(
-                    Points::new(lang.tr("主峰", "Main peak"), vec![[q, s]])
+                    Points::new(lang.tr(Msg::MainPeak), vec![[q, s]])
                         .radius(4.0)
                         .color(amber()),
                 );
@@ -1931,7 +1884,7 @@ fn density_section(
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     if section_header_with_csv(
         ui,
-        lang.tr("7. 密度剖面", "7. Density profile"),
+        lang.tr(Msg::N7DensityProfile),
         Some(match state.analytics.density_axis {
             1 => "ρ(y)",
             2 => "ρ(z)",
@@ -1944,7 +1897,7 @@ fn density_section(
     }
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("方向", "Axis"))
+            RichText::new(lang.tr(Msg::Axis))
                 .size(11.5)
                 .color(text_secondary()),
         );
@@ -1963,7 +1916,7 @@ fn density_section(
             }
         }
         let mut bins = state.analytics.density_bins as u32;
-        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")));
+        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr(Msg::SlabsUnit)));
         if resp.changed() {
             state.analytics.density_bins = bins as usize;
         }
@@ -1991,12 +1944,9 @@ fn density_section(
                 bg,
             );
             ui.label(
-                RichText::new(lang.tr(
-                    "0 = 均匀混合，1 = 完全分相",
-                    "0 = mixed, 1 = fully separated",
-                ))
-                .size(10.5)
-                .color(text_muted()),
+                RichText::new(lang.tr(Msg::N0Mixed1FullySeparated))
+                    .size(10.5)
+                    .color(text_muted()),
             );
         });
     }
@@ -2051,7 +2001,7 @@ fn density_section(
         .include_y(0.0)
         .show(ui, |plot_ui| {
             plot_ui.line(
-                Line::new(lang.tr("总密度", "Total"), PlotPoints::new(total))
+                Line::new(lang.tr(Msg::TotalDensity), PlotPoints::new(total))
                     .color(strong())
                     .width(1.8),
             );
@@ -2110,24 +2060,18 @@ fn brush_status_row(
         if let Some(label) = active_label {
             pill_badge(
                 ui,
-                &format!("{} {label}", lang.tr("刷选", "Brush")),
+                &format!("{} {label}", lang.tr(Msg::Brush)),
                 Color32::from_rgb(64, 235, 255),
                 Color32::from_rgba_unmultiplied(64, 224, 255, 36),
             );
-            if ui
-                .small_button(lang.tr("清除刷选", "Clear brush"))
-                .clicked()
-            {
+            if ui.small_button(lang.tr(Msg::ClearBrush)).clicked() {
                 *active_brush = None;
             }
         } else {
             ui.label(
-                RichText::new(lang.tr(
-                    "水平拖拽或点击柱条以在 3D 视口高亮匹配粒子",
-                    "Drag horizontally or click a bar to highlight particles in 3D",
-                ))
-                .size(10.5)
-                .color(text_muted()),
+                RichText::new(lang.tr(Msg::DragHorizontallyOrClickABarToHighlight))
+                    .size(10.5)
+                    .color(text_muted()),
             );
         }
     });
@@ -2187,10 +2131,8 @@ mod tests {
 
         let en = heavy_analytics_notice_text(
             UiLang::En,
-            "径向分布与结构因子",
-            "RDF and structure-factor",
-            "点击“计算径向分布”手动刷新。",
-            "click \"Compute RDF\" to refresh manually.",
+            Msg::RdfAndStructureFactor,
+            Msg::ClickComputeRdfToRefreshManually,
         );
         assert!(en.contains("12000"));
         assert!(en.contains("paused"));
@@ -2198,10 +2140,8 @@ mod tests {
 
         let zh = heavy_analytics_notice_text(
             UiLang::Zh,
-            "序参量",
-            "order parameter",
-            "点击“计算序参量”手动计算。",
-            "click \"Compute Order\" to compute manually.",
+            Msg::MetricOrderParameter,
+            Msg::ClickComputeOrderToComputeManually,
         );
         assert!(zh.contains("12000"));
         assert!(zh.contains("暂停"));

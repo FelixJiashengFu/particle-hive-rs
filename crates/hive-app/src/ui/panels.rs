@@ -4,7 +4,7 @@
 //! the screen and pulled back from a peek tab. This module is the geometry: pure and tested.
 //! The interaction lives in `studio_app` and `dock`.
 
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use egui::{Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -40,8 +40,8 @@ impl PanelId {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Workbench => lang.tr("工作台", "Workbench"),
-            Self::Inspector => lang.tr("检视器", "Inspector"),
+            Self::Workbench => lang.tr(Msg::Workbench),
+            Self::Inspector => lang.tr(Msg::Inspector),
         }
     }
 }
@@ -67,11 +67,11 @@ impl DockSide {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Left => lang.tr("停靠左侧", "Dock left"),
-            Self::Right => lang.tr("停靠右侧", "Dock right"),
-            Self::Top => lang.tr("停靠顶部", "Dock top"),
-            Self::Bottom => lang.tr("停靠底部", "Dock bottom"),
-            Self::Float => lang.tr("浮动", "Float"),
+            Self::Left => lang.tr(Msg::DockLeft),
+            Self::Right => lang.tr(Msg::DockRight),
+            Self::Top => lang.tr(Msg::DockTop2),
+            Self::Bottom => lang.tr(Msg::DockBottom2),
+            Self::Float => lang.tr(Msg::Float),
         }
     }
 
@@ -196,20 +196,12 @@ impl LayoutPreset {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Classic => lang.tr("经典：左右两栏", "Classic: left & right"),
-            Self::Mirrored => lang.tr("镜像：左右互换", "Mirrored: swapped sides"),
-            Self::BottomDrawer => {
-                lang.tr("底部抽屉：检视器在下方", "Bottom drawer: inspector below")
-            }
-            Self::StackedRight => lang.tr(
-                "右侧堆叠：两面板同在右侧",
-                "Stacked right: both on the right",
-            ),
-            Self::Floating => lang.tr(
-                "浮动：面板悬浮于场景之上",
-                "Floating: panels over the scene",
-            ),
-            Self::Focus => lang.tr("专注：隐藏全部面板", "Focus: hide both panels"),
+            Self::Classic => lang.tr(Msg::ClassicLeftRight),
+            Self::Mirrored => lang.tr(Msg::MirroredSwappedSides),
+            Self::BottomDrawer => lang.tr(Msg::BottomDrawerInspectorBelow),
+            Self::StackedRight => lang.tr(Msg::StackedRightBothOnTheRight),
+            Self::Floating => lang.tr(Msg::FloatingPanelsOverTheScene),
+            Self::Focus => lang.tr(Msg::FocusHideBothPanels),
         }
     }
 }
@@ -1061,7 +1053,7 @@ pub fn chrome(
     let resp = ui
         .interact(grip, base.with("grip"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::Grab)
-        .on_hover_text(lang.tr("拖动停靠到任意边缘 · 双击浮动/停靠 · 右键更多 · 快速甩向边缘可收起", "Drag to dock to any edge · double-click to float/dock · right-click for more · flick to an edge to hide"));
+        .on_hover_text(lang.tr(Msg::DragToDockToAnyEdgeDoubleClickToFloat));
     glass::a11y_label(&resp, Role::Button, grip_label);
     let active = resp.hovered() || resp.dragged() || resp.has_focus();
     let bar = Rect::from_center_size(
@@ -1107,24 +1099,24 @@ pub fn chrome(
         match side {
             DockSide::Left | DockSide::Right => {
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("宽度", "Width"));
+                    ui.label(lang.tr(Msg::Width));
                     if ui
                         .button("−")
-                        .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
+                        .on_hover_text(lang.tr(Msg::NarrowerAltPlusLeft))
                         .clicked()
                     {
                         ev.resize_step = Some((-1, 0));
                     }
                     if ui
                         .button("+")
-                        .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
+                        .on_hover_text(lang.tr(Msg::WiderAltPlusRight))
                         .clicked()
                     {
                         ev.resize_step = Some((1, 0));
                     }
                     if ui
-                        .button(lang.tr("重置", "Reset"))
-                        .on_hover_text(lang.tr("重置面板宽度", "Reset panel width"))
+                        .button(lang.tr(Msg::Reset))
+                        .on_hover_text(lang.tr(Msg::ResetPanelWidth))
                         .clicked()
                     {
                         ev.reset_size = true;
@@ -1133,24 +1125,24 @@ pub fn chrome(
             }
             DockSide::Top | DockSide::Bottom => {
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("高度", "Height"));
+                    ui.label(lang.tr(Msg::Height));
                     if ui
                         .button("−")
-                        .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
+                        .on_hover_text(lang.tr(Msg::ShorterAltPlusDown))
                         .clicked()
                     {
                         ev.resize_step = Some((0, -1));
                     }
                     if ui
                         .button("+")
-                        .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
+                        .on_hover_text(lang.tr(Msg::TallerAltPlusUp))
                         .clicked()
                     {
                         ev.resize_step = Some((0, 1));
                     }
                     if ui
-                        .button(lang.tr("重置", "Reset"))
-                        .on_hover_text(lang.tr("重置面板高度", "Reset panel height"))
+                        .button(lang.tr(Msg::Reset))
+                        .on_hover_text(lang.tr(Msg::ResetPanelHeight))
                         .clicked()
                     {
                         ev.reset_size = true;
@@ -1159,39 +1151,39 @@ pub fn chrome(
             }
             DockSide::Float => {
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("宽", "W"));
+                    ui.label(lang.tr(Msg::W));
                     if ui
                         .button("−")
-                        .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
+                        .on_hover_text(lang.tr(Msg::NarrowerAltPlusLeft))
                         .clicked()
                     {
                         ev.resize_step = Some((-1, 0));
                     }
                     if ui
                         .button("+")
-                        .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
+                        .on_hover_text(lang.tr(Msg::WiderAltPlusRight))
                         .clicked()
                     {
                         ev.resize_step = Some((1, 0));
                     }
-                    ui.label(lang.tr("高", "H"));
+                    ui.label(lang.tr(Msg::H));
                     if ui
                         .button("−")
-                        .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
+                        .on_hover_text(lang.tr(Msg::ShorterAltPlusDown))
                         .clicked()
                     {
                         ev.resize_step = Some((0, -1));
                     }
                     if ui
                         .button("+")
-                        .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
+                        .on_hover_text(lang.tr(Msg::TallerAltPlusUp))
                         .clicked()
                     {
                         ev.resize_step = Some((0, 1));
                     }
                     if ui
-                        .button(lang.tr("重置", "Reset"))
-                        .on_hover_text(lang.tr("重置浮动尺寸", "Reset floating size"))
+                        .button(lang.tr(Msg::Reset))
+                        .on_hover_text(lang.tr(Msg::ResetFloatingSize))
                         .clicked()
                     {
                         ev.reset_size = true;
@@ -1201,28 +1193,24 @@ pub fn chrome(
         }
         if shares_edge {
             ui.horizontal(|ui| {
-                ui.label(lang.tr("分割", "Split"));
+                ui.label(lang.tr(Msg::Split));
                 if ui
                     .button("−")
-                    .on_hover_text(
-                        lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"),
-                    )
+                    .on_hover_text(lang.tr(Msg::DecreaseWorkbenchShareAltPlus))
                     .clicked()
                 {
                     ev.split_step = Some(-1);
                 }
                 if ui
                     .button("+")
-                    .on_hover_text(
-                        lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"),
-                    )
+                    .on_hover_text(lang.tr(Msg::IncreaseWorkbenchShareAltPlus))
                     .clicked()
                 {
                     ev.split_step = Some(1);
                 }
                 if ui
-                    .button(lang.tr("重置", "Reset"))
-                    .on_hover_text(lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"))
+                    .button(lang.tr(Msg::Reset))
+                    .on_hover_text(lang.tr(Msg::ResetSplitRatioTo50))
                     .clicked()
                 {
                     ev.reset_split = true;
@@ -1230,7 +1218,7 @@ pub fn chrome(
             });
         }
         ui.separator();
-        if ui.button(lang.tr("隐藏面板", "Hide panel")).clicked() {
+        if ui.button(lang.tr(Msg::HidePanel)).clicked() {
             ev.menu = Some(None);
             ui.close();
         }
@@ -1298,15 +1286,15 @@ pub fn chrome(
 fn resize_edge_label(id: PanelId, e: Edges, lang: UiLang) -> String {
     let panel = id.label(lang);
     let edge = match (e.left, e.right, e.top, e.bottom) {
-        (false, true, false, true) => lang.tr("右下角", "bottom-right corner"),
-        (true, false, false, true) => lang.tr("左下角", "bottom-left corner"),
-        (false, true, true, false) => lang.tr("右上角", "top-right corner"),
-        (true, false, true, false) => lang.tr("左上角", "top-left corner"),
-        (false, true, false, false) => lang.tr("右边缘", "right edge"),
-        (true, false, false, false) => lang.tr("左边缘", "left edge"),
-        (false, false, false, true) => lang.tr("下边缘", "bottom edge"),
-        (false, false, true, false) => lang.tr("上边缘", "top edge"),
-        (_, _, _, _) => lang.tr("边缘", "edge"),
+        (false, true, false, true) => lang.tr(Msg::BottomRightCorner),
+        (true, false, false, true) => lang.tr(Msg::BottomLeftCorner),
+        (false, true, true, false) => lang.tr(Msg::TopRightCorner),
+        (true, false, true, false) => lang.tr(Msg::TopLeftCorner),
+        (false, true, false, false) => lang.tr(Msg::RightEdge),
+        (true, false, false, false) => lang.tr(Msg::LeftEdge),
+        (false, false, false, true) => lang.tr(Msg::BottomEdge),
+        (false, false, true, false) => lang.tr(Msg::TopEdge),
+        (_, _, _, _) => lang.tr(Msg::Edge),
     };
     match lang {
         UiLang::Zh => format!("调整{panel}面板{edge}大小"),
@@ -1321,7 +1309,7 @@ pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect, lang: UiLang) ->
     use crate::ui::theme::{accent, wash};
     let vertical_stack = side.is_vertical_edge();
     let hit = divider_hit_rect(side, rect);
-    let label = lang.tr("调整面板分隔条大小", "Resize panel split divider");
+    let label = lang.tr(Msg::ResizePanelSplitDivider);
     let mut out = None;
     egui::Area::new(egui::Id::unique("panel_divider"))
         .order(egui::Order::Middle)
@@ -1396,14 +1384,8 @@ pub fn peek_tab(
         .constrain(false)
         .show(ctx, |ui| {
             let label = match id {
-                PanelId::Workbench => lang.tr(
-                    "展开工作台（点击或向内拉）",
-                    "Show the workbench (click or pull)",
-                ),
-                PanelId::Inspector => lang.tr(
-                    "展开检视器（点击或向内拉）",
-                    "Show the inspector (click or pull)",
-                ),
+                PanelId::Workbench => lang.tr(Msg::ShowTheWorkbenchClickOrPull),
+                PanelId::Inspector => lang.tr(Msg::ShowTheInspectorClickOrPull),
             };
             let resp = ui
                 .allocate_rect(r, egui::Sense::click_and_drag())

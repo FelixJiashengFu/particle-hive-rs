@@ -19,6 +19,7 @@ use crate::studio::io_worker::DialogKind;
 use crate::studio::sim_backend::SimulationBackend;
 use crate::ui::analytics_tab::{heavy_analytics_paused, AnalyticsAction, AnalyticsCache};
 use crate::ui::dock::{Telemetry, TimelineInfo};
+use crate::ui::i18n::Msg;
 use crate::ui::visuals_tab::LegendRange;
 
 /// The NVE energy-drift readout measures from the first sample at or after this step.
@@ -474,7 +475,7 @@ impl AnalyticsController {
                             state
                                 .chrome
                                 .lang
-                                .tr("等待粒子快照", "Waiting for a particle snapshot")
+                                .tr(Msg::WaitingForAParticleSnapshot)
                                 .to_string(),
                         );
                     }
