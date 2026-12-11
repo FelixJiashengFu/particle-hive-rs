@@ -849,7 +849,7 @@ impl CpuSimulation {
                             let vy = p.vel_inv_mass[1] as f64;
                             let vz = p.vel_inv_mass[2] as f64;
                             let v2 = vx * vx + vy * vy + vz * vz;
-                            let inv_m = p.vel_inv_mass[3].max(1e-6) as f64;
+                            let inv_m = f64::from(p.vel_inv_mass[3]);
                             let ke = 0.5 * v2 / inv_m;
                             if ke.is_finite() {
                                 (ke, 1u64)
@@ -1468,7 +1468,7 @@ impl CpuSimulation {
             let vz = p.vel_inv_mass[2] as f64;
             let v2 = vx * vx + vy * vy + vz * vz;
             if v2.is_finite() {
-                let inv_m = p.vel_inv_mass[3].max(1e-6) as f64;
+                let inv_m = f64::from(p.vel_inv_mass[3]);
                 let mass = 1.0 / inv_m;
                 let ke = 0.5 * mass * v2;
                 sum_v2 += v2;

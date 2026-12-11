@@ -767,10 +767,20 @@ impl GpuSimulation {
             }
             self.grid_dirty = true;
         }
+        // Uploaded frames can carry their own mass and radius. Preserve each cached
+        // field until an override actually changes that field for this species.
+        let mut species = effective.to_gpu_species();
+        for ((packed, old), new) in species
+            .iter_mut()
+            .zip(&self.effective_config.particles)
+            .zip(&effective.particles)
+        {
+            packed.convert_meta[2] = i32::from(old.def.radius != new.def.radius);
+            packed.convert_meta[3] = i32::from(old.def.mass != new.def.mass);
+        }
         self.overrides = overrides.clone();
         self.effective_config = effective;
 
-        let species = self.effective_config.to_gpu_species();
         let pair_table = self.effective_config.to_gpu_pair_table();
         let reactions = self.effective_config.to_gpu_reactions();
 
@@ -1789,5 +1799,37 @@ interactions:
                 assert!((p.vel_inv_mass[3] - 1e4).abs() < 1e-1);
             }
         }
+        // Imported values survive unrelated force refreshes. Changing one field
+        // must also preserve the other field and the untouched species.
+        sim.update_overrides(&hive_core::RuntimeOverrides::default());
+        let mut imported = sim.readback_snapshot().unwrap();
+        imported.species_masses = vec![8.0, 10.0];
+        imported.species_radii = vec![1.75, 2.25];
+        sim.upload_snapshot(&imported).unwrap();
+        let mut edit = hive_core::RuntimeOverrides::default();
+        edit.params.insert("simulation.maxForce".into(), 4200.0);
+        sim.update_overrides(&edit);
+        let check = |sim: &super::GpuSimulation, masses: [f32; 2], radii: [f32; 2]| {
+            let particles = sim.readback_raw_particles().unwrap();
+            let mut expected_ke = 0.0;
+            for p in &particles {
+                let species = p.meta[0] as usize;
+                assert_eq!(p.pos_radius[3], radii[species]);
+                assert_eq!(p.vel_inv_mass[3], 1.0 / masses[species]);
+                let v2: f32 = p.vel_inv_mass[..3].iter().map(|v| v * v).sum();
+                expected_ke += 0.5 * masses[species] * v2;
+            }
+            let stats = sim.readback_stats().unwrap();
+            assert!((stats.sum_ke - expected_ke).abs() <= 1e-5 * expected_ke.max(1.0));
+        };
+        check(&sim, [8.0, 10.0], [1.75, 2.25]);
+        edit.params.insert("particles.A.mass".into(), 2_000_000.0);
+        sim.update_overrides(&edit);
+        check(&sim, [2_000_000.0, 10.0], [1.75, 2.25]);
+        edit.params.insert("particles.B.radius".into(), 3.0);
+        sim.update_overrides(&edit);
+        check(&sim, [2_000_000.0, 10.0], [1.75, 3.0]);
+        sim.update_overrides(&hive_core::RuntimeOverrides::default());
+        check(&sim, [1.0, 10.0], [1.75, 1.5]);
     }
 }

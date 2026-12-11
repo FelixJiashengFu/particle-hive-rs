@@ -240,7 +240,9 @@ interactions:
         sim.step(5);
 
         let mut overrides = RuntimeOverrides::default();
-        overrides.params.insert("particles.A.mass".into(), 6.0);
+        overrides
+            .params
+            .insert("particles.A.mass".into(), 2_000_000.0);
         sim.update_overrides(&overrides);
 
         let snap = sim.snapshot();
