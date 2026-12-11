@@ -302,46 +302,61 @@ impl Expr {
         }
     }
 
+    fn layout_text(
+        text: &str,
+        roman: bool,
+        ui: &Ui,
+        family: &FontFamily,
+        em: f32,
+        color: Color32,
+    ) -> Layout {
+        let chars = if roman || *family == FontFamily::Proportional {
+            text.to_owned()
+        } else {
+            let mut chars = text.chars().peekable();
+            let mut shown = String::with_capacity(text.len());
+            while let Some(ch) = chars.next() {
+                if matches!(ch, '=' | '≈' | '≤' | '≥' | '≠' | '∝' | '±' | '×') {
+                    if !shown.ends_with(char::is_whitespace) {
+                        shown.push(' ');
+                    }
+                    shown.push(ch);
+                    if !chars.peek().is_some_and(|c| c.is_whitespace()) {
+                        shown.push(' ');
+                    }
+                } else {
+                    shown.push(italic(ch));
+                }
+            }
+            shown
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(chars, FontId::new(em, family.clone()), color);
+        let baseline = galley
+            .rows
+            .first()
+            .and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y))
+            .unwrap_or(em * 0.762);
+        let mut out = Layout {
+            width: galley.size().x.max(galley.mesh_bounds.right()),
+            ..Default::default()
+        };
+        if galley.mesh_bounds.is_positive() {
+            out.ascent = (baseline - galley.mesh_bounds.top()).max(0.0);
+            out.descent = (galley.mesh_bounds.bottom() - baseline).max(0.0);
+        }
+        out.marks
+            .push((egui::vec2(0.0, -baseline), Mark::Text(galley)));
+        out
+    }
+
     fn layout(&self, ui: &Ui, family: &FontFamily, em: f32, color: Color32) -> Layout {
         let child = |e: &Self, size| e.layout(ui, family, size, color);
         let mut out = Layout::default();
         match self {
             Self::Text(text, roman) => {
-                let chars = if *roman || *family == FontFamily::Proportional {
-                    text.clone()
-                } else {
-                    let mut chars = text.chars().peekable();
-                    let mut shown = String::with_capacity(text.len());
-                    while let Some(ch) = chars.next() {
-                        if matches!(ch, '=' | '≈' | '≤' | '≥' | '≠' | '∝' | '±' | '×') {
-                            if !shown.ends_with(char::is_whitespace) {
-                                shown.push(' ');
-                            }
-                            shown.push(ch);
-                            if !chars.peek().is_some_and(|c| c.is_whitespace()) {
-                                shown.push(' ');
-                            }
-                        } else {
-                            shown.push(italic(ch));
-                        }
-                    }
-                    shown
-                };
-                let galley =
-                    ui.painter()
-                        .layout_no_wrap(chars, FontId::new(em, family.clone()), color);
-                let baseline = galley
-                    .rows
-                    .first()
-                    .and_then(|r| r.glyphs.first().map(|g| r.pos.y + g.pos.y))
-                    .unwrap_or(em * 0.762);
-                out.width = galley.size().x.max(galley.mesh_bounds.right());
-                if galley.mesh_bounds.is_positive() {
-                    out.ascent = (baseline - galley.mesh_bounds.top()).max(0.0);
-                    out.descent = (galley.mesh_bounds.bottom() - baseline).max(0.0);
-                }
-                out.marks
-                    .push((egui::vec2(0.0, -baseline), Mark::Text(galley)));
+                return Self::layout_text(text, *roman, ui, family, em, color)
             }
             Self::Space(ems) => out.width = em * ems,
             Self::Row(items) => {

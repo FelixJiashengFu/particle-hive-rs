@@ -1,4 +1,4 @@
-#[path = "uk.rs"]
+#[path = "uk/mod.rs"]
 mod uk;
 
 use hive_core::{BondStyle, BoundaryMode, IntegratorMode, ThermostatMode};

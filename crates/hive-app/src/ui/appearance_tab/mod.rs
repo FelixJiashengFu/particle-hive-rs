@@ -1,0 +1,314 @@
+//! The Appearance tab: thirty themes on painted swatch cards (filtered by group, as in Yejian
+//! PDF's background picker), accents, light/dark panels, a custom backdrop and the glass.
+
+mod editors;
+mod swatches;
+#[cfg(test)]
+mod tests;
+
+use egui::{Color32, RichText, ScrollArea, Sense, Slider, Stroke, Ui, Vec2};
+use hive_gpu::BackdropPattern;
+
+use crate::app_state::StudioState;
+use crate::ui::glass;
+use crate::ui::i18n::UiLang;
+use crate::ui::theme::{accent, compact_button, section_header, strong, text_secondary, wash};
+use crate::ui::themes::{
+    find_theme, Accent, AppearanceState, CustomBackdrop, ThemeGroup, ThemePreset, UiTone,
+    CUSTOM_THEME_ID, THEMES,
+};
+use crate::ui::visuals_tab::row;
+
+use editors::{custom_editor, glass_editor, notifications_editor};
+use swatches::swatch_card;
+
+/// The name of a pattern in the custom backdrop editor.
+pub fn pattern_label(p: BackdropPattern, lang: UiLang) -> &'static str {
+    use BackdropPattern as P;
+    match p {
+        P::None => lang.tr("无", "None"),
+        P::Grid => lang.tr("网格", "Grid"),
+        P::Linen => lang.tr("亚麻织纹", "Linen"),
+        P::PaperGrain => lang.tr("纸纹", "Paper grain"),
+        P::Marble => lang.tr("大理石", "Marble"),
+        P::WoodDesk => lang.tr("木纹", "Wood"),
+        P::Terrazzo => lang.tr("水磨石", "Terrazzo"),
+        P::Charcoal => lang.tr("炭笔", "Charcoal"),
+        P::StarrySky => lang.tr("星空", "Stars"),
+        P::Candlelight => lang.tr("烛光", "Candlelight"),
+        P::RainWindow => lang.tr("雨痕", "Rain"),
+        P::Tundra => lang.tr("薄雾", "Mist"),
+        P::Sunset => lang.tr("落日", "Sunset"),
+        P::BlankSpace => lang.tr("留白", "Blank space"),
+    }
+}
+
+pub fn theme_name(t: &ThemePreset, lang: UiLang) -> &'static str {
+    lang.tr(t.name_zh, t.name_en)
+}
+
+/// Renders the Appearance tab.
+pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
+    let lang = state.chrome.lang;
+    ScrollArea::vertical()
+        .id_salt("appearance_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            interface_font_section(ui, lang, &mut state.appearance);
+            theme_picker_section(
+                ui,
+                lang,
+                &mut state.appearance,
+                &mut state.chrome.theme_filter,
+            );
+            accent_and_panels_section(ui, lang, &mut state.appearance);
+
+            section_header(ui, lang.tr("自定义背景", "Custom backdrop"));
+            custom_editor(ui, lang, &mut state.appearance);
+
+            section_header(ui, lang.tr("液态玻璃", "Liquid glass"));
+            glass_editor(ui, lang, state);
+
+            section_header(ui, lang.tr("通知", "Notifications"));
+            notifications_editor(ui, lang, &mut state.chrome.toast_prefs);
+            ui.add_space(8.0);
+        });
+}
+
+fn interface_font_section(ui: &mut Ui, lang: UiLang, appearance: &mut AppearanceState) {
+    section_header(ui, lang.tr("界面字体", "Interface font"));
+    ui.horizontal_wrapped(|ui| {
+        for face in super::themes::InterfaceFont::ALL {
+            if ui
+                .selectable_value(&mut appearance.interface_font, face, face.label(lang))
+                .changed()
+            {
+                ui.ctx().request_repaint();
+            }
+        }
+    });
+    ui.label(
+        RichText::new("粒子 · Particles · Частинки")
+            .size(17.0)
+            .color(strong()),
+    );
+    ui.add_space(4.0);
+}
+
+fn theme_picker_section(
+    ui: &mut Ui,
+    lang: UiLang,
+    appearance: &mut AppearanceState,
+    theme_filter: &mut Option<ThemeGroup>,
+) {
+    section_header(ui, lang.tr("主题与背景", "Theme & backdrop"));
+    filter_chips(ui, lang, theme_filter);
+    ui.add_space(4.0);
+    theme_grid(ui, lang, appearance, *theme_filter);
+
+    ui.add_space(2.0);
+    ui.horizontal(|ui| {
+        let current = match find_theme(&appearance.theme_id) {
+            Some(t) if appearance.theme_id != CUSTOM_THEME_ID => {
+                format!(
+                    "{} · {}",
+                    theme_name(t, lang),
+                    lang.tr(t.desc_zh, t.desc_en)
+                )
+            }
+            _ => lang.tr("自定义背景", "Custom backdrop").to_string(),
+        };
+        ui.add(
+            egui::Label::new(RichText::new(current).size(11.5).color(text_secondary())).truncate(),
+        );
+    });
+    ui.horizontal(|ui| {
+        if compact_button(ui, lang.tr("🎲 随机主题", "🎲 Surprise me"))
+            .on_hover_text(lang.tr("随机换一个内置主题", "Pick a random built-in theme"))
+            .clicked()
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as usize)
+                .unwrap_or(7);
+            let cur = THEMES
+                .iter()
+                .position(|t| t.id == appearance.theme_id)
+                .unwrap_or(0);
+            // Never the same one twice in a row.
+            let next = (cur + 1 + now % (THEMES.len() - 1)) % THEMES.len();
+            appearance.theme_id = THEMES[next].id.to_string();
+        }
+        if compact_button(ui, lang.tr("恢复默认", "Reset"))
+            .on_hover_text(lang.tr(
+                "回到深空主题、跟随主题的强调色",
+                "Back to Deep Space with the theme's accent",
+            ))
+            .clicked()
+        {
+            let custom = appearance.custom;
+            *appearance = AppearanceState {
+                custom,
+                ..Default::default()
+            };
+        }
+    });
+}
+
+fn accent_and_panels_section(ui: &mut Ui, lang: UiLang, appearance: &mut AppearanceState) {
+    section_header(ui, lang.tr("强调色与面板", "Accent & panels"));
+    accent_row(ui, lang, appearance);
+    ui.add_space(4.0);
+    row(ui, lang.tr("面板明暗", "Panels"), |ui| {
+        for (tone, label) in [
+            (UiTone::Auto, lang.tr("跟随背景", "Match")),
+            (UiTone::Dark, lang.tr("深色", "Dark")),
+            (UiTone::Light, lang.tr("浅色", "Light")),
+        ] {
+            ui.selectable_value(&mut appearance.tone, tone, label);
+        }
+    });
+    row(ui, lang.tr("纹理强度", "Texture"), |ui| {
+        ui.add(Slider::new(&mut appearance.pattern_strength, 0.0..=2.0))
+            .on_hover_text(lang.tr(
+                "纹理与氛围图案的浓淡（×）",
+                "How strongly textures and atmospheres show (×)",
+            ));
+    });
+    row(ui, lang.tr("柔光强度", "Glow"), |ui| {
+        ui.add(Slider::new(&mut appearance.glow_strength, 0.0..=2.0));
+    });
+}
+
+fn filter_chips(ui: &mut Ui, lang: UiLang, filter: &mut Option<ThemeGroup>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+        let chip = |ui: &mut Ui, label: &str, on: bool| -> bool {
+            let fg = if on { strong() } else { text_secondary() };
+            let fill = if on {
+                let a = accent();
+                Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 70)
+            } else {
+                wash(10)
+            };
+            ui.add(
+                egui::Button::new(RichText::new(label).size(12.0).color(fg))
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0, if on { accent() } else { wash(18) }))
+                    .corner_radius(11),
+            )
+            .clicked()
+        };
+        if chip(ui, lang.tr("全部", "All"), filter.is_none()) {
+            *filter = None;
+        }
+        for g in ThemeGroup::ALL {
+            if chip(ui, g.label(lang), *filter == Some(g)) {
+                *filter = Some(g);
+            }
+        }
+    });
+}
+
+fn theme_grid(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState, filter: Option<ThemeGroup>) {
+    let themes: Vec<&ThemePreset> = THEMES
+        .iter()
+        .filter(|t| filter.is_none_or(|g| t.group == g))
+        .collect();
+    let cols = if ui.available_width() > 420.0 { 4 } else { 3 };
+    let gap = 7.0;
+    let w = ((ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32).max(60.0);
+    let h = w * 0.52 + 22.0;
+    for chunk in themes.chunks(cols) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for t in chunk {
+                let selected = a.theme_id == t.id;
+                let backdrop = CustomBackdrop::from_preset(t);
+                let resp = swatch_card(
+                    ui,
+                    Vec2::new(w, h),
+                    &backdrop,
+                    theme_name(t, lang),
+                    t.dark,
+                    selected,
+                    t.group as usize * 31 + t.id.len(),
+                );
+                if resp.on_hover_text(lang.tr(t.desc_zh, t.desc_en)).clicked() {
+                    a.theme_id = t.id.to_string();
+                }
+            }
+        });
+        ui.add_space(gap - ui.spacing().item_spacing.y);
+    }
+    if filter.is_none() {
+        ui.horizontal(|ui| {
+            let selected = a.theme_id == CUSTOM_THEME_ID;
+            let custom = a.custom;
+            let resp = swatch_card(
+                ui,
+                Vec2::new(w, h),
+                &custom,
+                lang.tr("自定义", "Custom"),
+                custom.is_dark(),
+                selected,
+                99,
+            );
+            if resp
+                .on_hover_text(lang.tr("下方可编辑的自定义背景", "The backdrop you edit below"))
+                .clicked()
+            {
+                a.theme_id = CUSTOM_THEME_ID.to_string();
+            }
+        });
+    }
+}
+
+pub(super) fn accent_row(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState) {
+    let dark = a.is_dark();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        for acc in Accent::ALL {
+            let col = if acc == Accent::Auto {
+                let theme_accent = find_theme(&a.theme_id)
+                    .map(|t| t.accent)
+                    .unwrap_or_default();
+                theme_accent.color(dark)
+            } else {
+                acc.color(dark)
+            };
+            let label = acc.label(lang);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+            let resp = resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(label);
+            let p = ui.painter_at(rect.expand(4.0));
+            let on = a.accent == acc;
+            p.circle_filled(rect.center(), 8.5, col);
+            if acc == Accent::Auto {
+                p.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "A",
+                    egui::FontId::proportional(10.5),
+                    if col.intensity() > 0.55 {
+                        Color32::from_rgb(16, 18, 22)
+                    } else {
+                        Color32::WHITE
+                    },
+                );
+            }
+            if on {
+                p.circle_stroke(rect.center(), 11.2, Stroke::new(2.0, col));
+            } else if resp.hovered() {
+                p.circle_stroke(rect.center(), 11.0, Stroke::new(1.0, wash(60)));
+            }
+            if resp.clicked() {
+                a.accent = acc;
+            }
+            let selected_now = a.accent == acc;
+            glass::a11y_selected(&resp, egui::Role::RadioButton, selected_now, label);
+            glass::paint_focus_ring_circle(&p, &resp, rect.center(), 12.5);
+        }
+    });
+}

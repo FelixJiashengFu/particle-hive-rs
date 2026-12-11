@@ -169,129 +169,7 @@ pub fn show_presets_tab(
                 .filter(|meta| matches_query(meta, &terms))
             {
                 any_visible = true;
-                let is_active = active_preset_id == Some(meta.preset.id);
-                let (title, summary) =
-                    preset_text(lang, meta.preset.id, meta.preset.name, meta.preset.summary);
-
-                let resp = card_frame(is_active)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            // Badges take the right; the title gets what is left, truncated.
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if meta.is_3d {
-                                        pill_badge(ui, "3D", accent(), accent_dim());
-                                    } else {
-                                        pill_badge(ui, "2D", emerald(), emerald_dim());
-                                    }
-                                    if meta.has_anneal {
-                                        pill_badge(
-                                            ui,
-                                            lang.tr("退火", "ANNEAL"),
-                                            amber(),
-                                            amber_dim(),
-                                        );
-                                    }
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(title).strong().size(13.5).color(
-                                                        if is_active {
-                                                            accent()
-                                                        } else {
-                                                            text_primary()
-                                                        },
-                                                    ),
-                                                )
-                                                .truncate(),
-                                            )
-                                            .on_hover_text(title);
-                                        },
-                                    );
-                                },
-                            );
-                        });
-
-                        ui.horizontal_wrapped(|ui| {
-                            let sp_unit = lang.tr("物种", "sp");
-                            let bonds_tag = if meta.has_bonds {
-                                lang.tr("  |  成键", "  |  bonds")
-                            } else {
-                                ""
-                            };
-                            ui.label(
-                                RichText::new(format!(
-                                    "N={}  |  {} {sp_unit}  |  {}{}",
-                                    meta.count, meta.species_count, meta.force_summary, bonds_tag
-                                ))
-                                .size(11.0)
-                                .monospace()
-                                .color(accent().linear_multiply(0.85)),
-                            );
-                        });
-
-                        ui.label(RichText::new(summary).size(11.5).color(text_secondary()));
-
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(meta.preset.id)
-                                    .size(10.0)
-                                    .monospace()
-                                    .color(text_muted()),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let btn_label = if is_active {
-                                        lang.tr("当前预设 · 重载", "Active / Reload")
-                                    } else {
-                                        lang.tr("载入预设", "Load Preset")
-                                    };
-                                    // Render as a non-focusable badge inside the clickable card
-                                    // so each preset card has a single keyboard focus stop.
-                                    egui::Frame::new()
-                                        .fill(if is_active { accent_dim() } else { wash(18) })
-                                        .stroke(egui::Stroke::new(
-                                            1.0,
-                                            if is_active {
-                                                accent().gamma_multiply(0.75)
-                                            } else {
-                                                wash(28)
-                                            },
-                                        ))
-                                        .corner_radius(egui::CornerRadius::same(7))
-                                        .inner_margin(egui::Margin::symmetric(8, 2))
-                                        .show(ui, |ui| {
-                                            ui.label(RichText::new(btn_label).size(11.5).color(
-                                                if is_active { strong() } else { accent() },
-                                            ));
-                                        });
-                                },
-                            );
-                        });
-                    })
-                    .response;
-
-                let card_resp = resp
-                    .interact(egui::Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                let action_suffix = if is_active {
-                    lang.tr("当前预设 · 重载", "Active / Reload")
-                } else {
-                    lang.tr("载入预设", "Load Preset")
-                };
-                glass::a11y_selected(
-                    &card_resp,
-                    egui::Role::Button,
-                    is_active,
-                    format!("{title} — {action_suffix}"),
-                );
-                glass::paint_focus_ring_rect(ui.painter(), &card_resp, card_resp.rect, 14.0);
-                if card_resp.clicked() {
+                if preset_card(ui, lang, meta, active_preset_id == Some(meta.preset.id)) {
                     chosen = Some(meta.preset);
                 }
                 ui.add_space(4.0);
@@ -302,6 +180,117 @@ pub fn show_presets_tab(
         });
 
     chosen
+}
+
+fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool) -> bool {
+    let (title, summary) = preset_text(lang, meta.preset.id, meta.preset.name, meta.preset.summary);
+    let btn_label = if is_active {
+        lang.tr("当前预设 · 重载", "Active / Reload")
+    } else {
+        lang.tr("载入预设", "Load Preset")
+    };
+
+    let resp = card_frame(is_active)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            preset_card_header(ui, lang, meta, title, is_active);
+
+            ui.horizontal_wrapped(|ui| {
+                let sp_unit = lang.tr("物种", "sp");
+                let bonds_tag = if meta.has_bonds {
+                    lang.tr("  |  成键", "  |  bonds")
+                } else {
+                    ""
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "N={}  |  {} {sp_unit}  |  {}{}",
+                        meta.count, meta.species_count, meta.force_summary, bonds_tag
+                    ))
+                    .size(11.0)
+                    .monospace()
+                    .color(accent().linear_multiply(0.85)),
+                );
+            });
+
+            ui.label(RichText::new(summary).size(11.5).color(text_secondary()));
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(meta.preset.id)
+                        .size(10.0)
+                        .monospace()
+                        .color(text_muted()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Frame::new()
+                        .fill(if is_active { accent_dim() } else { wash(18) })
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            if is_active {
+                                accent().gamma_multiply(0.75)
+                            } else {
+                                wash(28)
+                            },
+                        ))
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .inner_margin(egui::Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(btn_label).size(11.5).color(if is_active {
+                                strong()
+                            } else {
+                                accent()
+                            }));
+                        });
+                });
+            });
+        })
+        .response;
+
+    let card_resp = resp
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    glass::a11y_selected(
+        &card_resp,
+        egui::Role::Button,
+        is_active,
+        format!("{title} — {btn_label}"),
+    );
+    glass::paint_focus_ring_rect(ui.painter(), &card_resp, card_resp.rect, 14.0);
+    card_resp.clicked()
+}
+
+fn preset_card_header(
+    ui: &mut Ui,
+    lang: UiLang,
+    meta: &PresetCardMeta,
+    title: &str,
+    is_active: bool,
+) {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if meta.is_3d {
+                pill_badge(ui, "3D", accent(), accent_dim());
+            } else {
+                pill_badge(ui, "2D", emerald(), emerald_dim());
+            }
+            if meta.has_anneal {
+                pill_badge(ui, lang.tr("退火", "ANNEAL"), amber(), amber_dim());
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .strong()
+                            .size(13.5)
+                            .color(if is_active { accent() } else { text_primary() }),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(title);
+            });
+        });
+    });
 }
 
 #[cfg(test)]

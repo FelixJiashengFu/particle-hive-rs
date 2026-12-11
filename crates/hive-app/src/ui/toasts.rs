@@ -176,87 +176,18 @@ pub fn show_toasts(
         );
         glass::push(ctx, rect, size.y * 0.5, GlassKind::Toast, opacity);
 
-        let mut paused = false;
-        let mut clicked_close = false;
-        egui::Area::new(id)
-            .order(egui::Order::Foreground)
-            .fixed_pos(rect.min)
-            .constrain(false)
-            .show(ctx, |ui| {
-                ui.set_opacity(opacity);
-                ui.set_min_size(size);
-                ui.set_max_size(size);
-                // Claim only the pill rect so pointer events outside pass through to the viewport.
-                let pill_resp = ui.allocate_rect(rect, Sense::hover());
-                let painter = ui.painter_at(rect);
-                painter.text(
-                    rect.left_center() + Vec2::new(16.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    mark,
-                    egui::FontId::proportional(12.0),
-                    accent_col,
-                );
-                let close_rect = Rect::from_min_size(
-                    Pos2::new(
-                        rect.right() - 8.0 - close_size,
-                        rect.center().y - close_size * 0.5,
-                    ),
-                    Vec2::splat(close_size),
-                );
-                let text_rect = Rect::from_min_max(
-                    rect.min + Vec2::new(34.0, 0.0),
-                    Pos2::new(close_rect.left() - 6.0, rect.max.y),
-                );
-                let label_resp = ui
-                    .put(
-                        text_rect,
-                        egui::Label::new(
-                            RichText::new(&toast.text).size(12.5).color(text_primary()),
-                        )
-                        .truncate()
-                        .sense(Sense::hover()),
-                    )
-                    .on_hover_text(&toast.text);
-
-                ctx.accesskit_node_builder(label_resp.id, |node| {
-                    match toast.kind {
-                        ToastKind::Error => {
-                            node.set_role(egui::accesskit::Role::Alert);
-                            node.set_live(egui::accesskit::Live::Assertive);
-                        }
-                        ToastKind::Info | ToastKind::Success => {
-                            node.set_role(egui::accesskit::Role::Status);
-                            node.set_live(egui::accesskit::Live::Polite);
-                        }
-                    }
-                    node.set_live_atomic();
-                    node.set_label(toast.text.clone());
-                });
-
-                let close_resp = ui
-                    .scope_builder(egui::UiBuilder::new().max_rect(close_rect), |ui| {
-                        glass::icon_button(ui, close_size, false, close_label, |p, r, c| {
-                            icons::paint(p, Icon::Close, r, c)
-                        })
-                        .on_hover_text(close_label)
-                    })
-                    .inner;
-                ctx.accesskit_node_builder(close_resp.id, |node| {
-                    node.set_role(egui::accesskit::Role::Button);
-                    node.set_label(close_label);
-                });
-
-                if close_resp.clicked() {
-                    clicked_close = true;
-                }
-                let hovered = ui.rect_contains_pointer(rect)
-                    || pill_resp.hovered()
-                    || label_resp.hovered()
-                    || close_resp.hovered();
-                let focused =
-                    pill_resp.has_focus() || label_resp.has_focus() || close_resp.has_focus();
-                paused = hovered || focused;
-            });
+        let (paused, clicked_close) = render_toast_pill(
+            ctx,
+            id,
+            rect,
+            size,
+            opacity,
+            toast,
+            accent_col,
+            mark,
+            close_size,
+            close_label,
+        );
 
         if clicked_close {
             toast.dismissed = true;
@@ -270,6 +201,99 @@ pub fn show_toasts(
     if toasts.iter().any(|t| t.auto_dismisses(prefs)) {
         ctx.request_repaint_after(Duration::from_millis(100));
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_toast_pill(
+    ctx: &egui::Context,
+    id: Id,
+    rect: Rect,
+    size: Vec2,
+    opacity: f32,
+    toast: &Toast,
+    accent_col: egui::Color32,
+    mark: &str,
+    close_size: f32,
+    close_label: &str,
+) -> (bool, bool) {
+    let mut paused = false;
+    let mut clicked_close = false;
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_opacity(opacity);
+            ui.set_min_size(size);
+            ui.set_max_size(size);
+            let pill_resp = ui.allocate_rect(rect, Sense::hover());
+            let painter = ui.painter_at(rect);
+            painter.text(
+                rect.left_center() + Vec2::new(16.0, 0.0),
+                Align2::LEFT_CENTER,
+                mark,
+                egui::FontId::proportional(12.0),
+                accent_col,
+            );
+            let close_rect = Rect::from_min_size(
+                Pos2::new(
+                    rect.right() - 8.0 - close_size,
+                    rect.center().y - close_size * 0.5,
+                ),
+                Vec2::splat(close_size),
+            );
+            let text_rect = Rect::from_min_max(
+                rect.min + Vec2::new(34.0, 0.0),
+                Pos2::new(close_rect.left() - 6.0, rect.max.y),
+            );
+            let label_resp = ui
+                .put(
+                    text_rect,
+                    egui::Label::new(RichText::new(&toast.text).size(12.5).color(text_primary()))
+                        .truncate()
+                        .sense(Sense::hover()),
+                )
+                .on_hover_text(&toast.text);
+
+            ctx.accesskit_node_builder(label_resp.id, |node| {
+                match toast.kind {
+                    ToastKind::Error => {
+                        node.set_role(egui::accesskit::Role::Alert);
+                        node.set_live(egui::accesskit::Live::Assertive);
+                    }
+                    ToastKind::Info | ToastKind::Success => {
+                        node.set_role(egui::accesskit::Role::Status);
+                        node.set_live(egui::accesskit::Live::Polite);
+                    }
+                }
+                node.set_live_atomic();
+                node.set_label(toast.text.clone());
+            });
+
+            let close_resp = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(close_rect), |ui| {
+                    glass::icon_button(ui, close_size, false, close_label, |p, r, c| {
+                        icons::paint(p, Icon::Close, r, c)
+                    })
+                    .on_hover_text(close_label)
+                })
+                .inner;
+            ctx.accesskit_node_builder(close_resp.id, |node| {
+                node.set_role(egui::accesskit::Role::Button);
+                node.set_label(close_label);
+            });
+
+            if close_resp.clicked() {
+                clicked_close = true;
+            }
+            let hovered = ui.rect_contains_pointer(rect)
+                || pill_resp.hovered()
+                || label_resp.hovered()
+                || close_resp.hovered();
+            let focused = pill_resp.has_focus() || label_resp.has_focus() || close_resp.has_focus();
+            paused = hovered || focused;
+        });
+    (paused, clicked_close)
 }
 
 #[cfg(test)]
