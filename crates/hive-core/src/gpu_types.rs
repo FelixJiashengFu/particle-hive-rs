@@ -54,7 +54,7 @@ pub struct SpeciesGpu {
     pub color: [f32; 4],
     /// `[radius, mass, inv_mass, charge]`
     pub phys: [f32; 4],
-    /// `[convert_to_type (-1 = none), indiv_flags, 0, 0]`
+    /// `[convert_to_type (-1 = none), indiv_flags, refresh_cached_radius, refresh_cached_mass]`
     pub convert_meta: [i32; 4],
     /// `[convert_chance, 0.0, 0.0, 0.0]`
     pub convert_params: [f32; 4],
