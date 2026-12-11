@@ -326,10 +326,12 @@ pub fn load_trajectory_from_path(
 
     // Hydrate thermodynamic time series across all loaded frames.
     analytics.cache.clear_thermo();
-    for frame in &frames {
-        analytics
-            .cache
-            .push_thermo(compute_thermo(frame, &state.sim.effective_config, 0.0));
+    for (index, frame) in frames.iter().enumerate() {
+        let point = compute_thermo(frame, &state.sim.effective_config, 0.0);
+        if index == 0 {
+            analytics.replay_temperature = Some(point.temperature);
+        }
+        analytics.cache.push_thermo(point);
     }
 
     analytics.cache.kinetic_only_pressure_through_step =
@@ -372,12 +374,6 @@ pub fn load_trajectory_from_path(
         // report exports must not reuse default-zero diagnostics from the parser.
     }
 
-    analytics.replay_temperature = analytics
-        .cache
-        .thermo_history
-        .points()
-        .first()
-        .map(|p| p.temperature);
     analytics.history.load_trajectory(frames);
     analytics.on_color_mode_changed(state, sim);
 
@@ -659,8 +655,13 @@ mod tests {
         let (mut state, sim, mut analytics) = setup();
         state.tool.selected_orig_id = Some(3);
         let cfg = state.sim.effective_config.clone();
+        analytics.cache.thermo_history.set_capacity(2);
         let frames: Vec<_> = (0..4)
-            .map(|i| MockSimBackend::snapshot_for_config(&cfg, 12, i * 10))
+            .map(|i| {
+                let mut snapshot = MockSimBackend::snapshot_for_config(&cfg, 12, i * 10);
+                snapshot.velocities.fill([i as f32, 0.0, 0.0]);
+                snapshot
+            })
             .collect();
         let path = std::env::temp_dir().join(format!(
             "hive_replay_load_{}_{}.xyz",
@@ -685,7 +686,8 @@ mod tests {
         assert_eq!(analytics.history.len(), 4);
         assert_eq!(analytics.history.cursor(), 0);
         assert!(analytics.history.is_loaded_from_file());
-        assert!(analytics.replay_temperature.is_some());
+        assert_eq!(analytics.replay_temperature, Some(0.0));
+        assert_eq!(analytics.cache.thermo_history.points()[0].step, 20);
         assert_eq!(sim.log_snapshot_uploads(), 1, "first frame uploaded once");
         assert_eq!(sim.log_snapshot().1, 1, "one config reload");
         assert!(camera.pending_fit);
@@ -840,6 +842,8 @@ mod tests {
             (analytics.replay_temperature.unwrap() - expected_temp0).abs() < 1e-3,
             "replay_temperature should match frame 0"
         );
+        analytics.cache.clear_all();
+        assert!(analytics.cache.kinetic_only_pressure_through_step.is_none());
     }
 
     #[test]

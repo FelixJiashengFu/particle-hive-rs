@@ -465,6 +465,7 @@ impl AnalyticsCache {
 
     pub fn clear_all(&mut self) {
         self.thermo_history.clear();
+        self.kinetic_only_pressure_through_step = None;
         self.velocity_hist = None;
         self.rdf = None;
         self.msd_tracker.clear();
