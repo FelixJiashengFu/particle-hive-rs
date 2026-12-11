@@ -260,6 +260,30 @@ pub enum UiDemo {
     Materials,
 }
 
+/// Optional material morphology analysis parameters for `run` and `sweep`.
+#[derive(Debug, Clone, Args, Default, PartialEq)]
+pub struct MaterialsCliArgs {
+    /// First species for material morphology (name or 0-based species index)
+    #[arg(long, value_name = "SPECIES")]
+    pub materials_species_a: Option<String>,
+
+    /// Second species for material morphology (name or 0-based species index)
+    #[arg(long, value_name = "SPECIES")]
+    pub materials_species_b: Option<String>,
+
+    /// Strict contact cutoff radius in reduced length units for material morphology
+    #[arg(long, value_name = "R")]
+    pub materials_cutoff: Option<f32>,
+
+    /// Composition profile axis for material morphology (`x`, `y`, `z`, or `0`, `1`, `2`)
+    #[arg(long, value_name = "AXIS")]
+    pub materials_axis: Option<String>,
+
+    /// Number of composition slabs for material morphology (2..=400)
+    #[arg(long, alias = "materials-bins", value_name = "N")]
+    pub materials_slabs: Option<usize>,
+}
+
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     /// Path to YAML simulation configuration file
@@ -318,6 +342,10 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_density: Option<PathBuf>,
 
+    /// Export material morphology slab table CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_materials: Option<PathBuf>,
+
     /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
     #[arg(long, value_name = "DIR")]
     pub out_dir: Option<PathBuf>,
@@ -367,6 +395,9 @@ pub struct RunArgs {
         value_parser = parse_window_fraction
     )]
     pub msd_fit_skip: f64,
+
+    #[command(flatten)]
+    pub materials: MaterialsCliArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -414,6 +445,13 @@ pub struct SweepArgs {
     /// Output directory for per-run summary JSONs, `sweep_summary.json`, and `sweep_table.csv`
     #[arg(long, value_name = "DIR")]
     pub out_dir: PathBuf,
+
+    /// Also write per-run material morphology CSV files (`run_cXXX_sY_materials.csv`) into `--out-dir`
+    #[arg(long, default_value_t = false)]
+    pub out_materials: bool,
+
+    #[command(flatten)]
+    pub materials: MaterialsCliArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1004,6 +1042,72 @@ mod tests {
                 );
                 assert_eq!(c.out_json, Some(PathBuf::from("diff.json")));
                 assert_eq!(c.out_csv, Some(PathBuf::from("diff.csv")));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_and_sweep_materials_flags() {
+        let cli_run = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "18_oled_host_guest",
+            "--materials-species-a",
+            "Host",
+            "--materials-species-b",
+            "Guest",
+            "--materials-cutoff",
+            "2.25",
+            "--materials-axis",
+            "z",
+            "--materials-slabs",
+            "32",
+            "--out-materials",
+            "mat.csv",
+        ])
+        .expect("parse run with materials flags");
+        match cli_run.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.materials.materials_species_a.as_deref(), Some("Host"));
+                assert_eq!(r.materials.materials_species_b.as_deref(), Some("Guest"));
+                assert_eq!(r.materials.materials_cutoff, Some(2.25));
+                assert_eq!(r.materials.materials_axis.as_deref(), Some("z"));
+                assert_eq!(r.materials.materials_slabs, Some(32));
+                assert_eq!(r.out_materials, Some(PathBuf::from("mat.csv")));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_sweep = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "18_oled_host_guest",
+            "--materials-species-a",
+            "0",
+            "--materials-species-b",
+            "1",
+            "--materials-cutoff",
+            "1.8",
+            "--materials-axis",
+            "y",
+            "--materials-bins",
+            "16",
+            "--out-materials",
+            "--out-dir",
+            "results/oled_sweep",
+        ])
+        .expect("parse sweep with materials flags");
+        match cli_sweep.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.materials.materials_species_a.as_deref(), Some("0"));
+                assert_eq!(s.materials.materials_species_b.as_deref(), Some("1"));
+                assert_eq!(s.materials.materials_cutoff, Some(1.8));
+                assert_eq!(s.materials.materials_axis.as_deref(), Some("y"));
+                assert_eq!(s.materials.materials_slabs, Some(16));
+                assert!(s.out_materials);
             }
             other => panic!("unexpected command: {other:?}"),
         }

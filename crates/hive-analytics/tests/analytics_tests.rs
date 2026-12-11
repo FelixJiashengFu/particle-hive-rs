@@ -2444,10 +2444,18 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     let manifest_val: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(manifest_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
-    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 9); // summary.json + 8 CSVs
+    assert_eq!(manifest_val["files"].as_array().unwrap().len(), 10); // summary.json + 9 CSVs
+    assert!(dir.join("materials.csv").is_file());
+    assert!(manifest_val["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["dataset"] == "materials" && f["path"] == "materials.csv"));
+    assert!(bundle.materials.is_some());
+    assert!(bundle.summary_json["materials"]["pair_count"].is_u64());
 
     // Test particle-count guard omits heavy observables with explicit omitted_reason
-    let mut guarded_cfg = export_cfg;
+    let mut guarded_cfg = export_cfg.clone();
     guarded_cfg.params.max_heavy_particles = 10; // smaller than snapshot.len()
     let guarded = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
@@ -2459,7 +2467,7 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
         order_history: Some(&order_history),
         wall_secs: None,
         export_config: guarded_cfg,
-        provenance,
+        provenance: provenance.clone(),
         cached: CachedObservables::default(),
         force_recompute: false,
     });
@@ -2467,7 +2475,13 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     assert!(guarded.structure_factor.is_none());
     assert!(guarded.order.is_none());
     assert!(guarded.clusters.is_none());
+    assert!(guarded.materials.is_none());
     assert!(guarded.density_profile.is_some()); // O(N) still computed
+    assert!(guarded
+        .caveats
+        .omitted_observables
+        .iter()
+        .any(|o| o == "materials"));
     assert!(guarded.caveats.omitted_reason.is_some());
     assert!(guarded.summary_json["caveats"]["omitted_reason"]
         .as_str()
@@ -2477,6 +2491,67 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
     guarded
         .write_summary_json(&dir.join("guarded.json"))
         .expect("skipped observables are valid summary and raw-curve nulls");
+
+    // Test fresh cached materials is reused even when max_heavy_particles is exceeded
+    let cached_mat = bundle.materials.as_ref().expect("materials");
+    let mut reuse_cfg = export_cfg.clone();
+    reuse_cfg.params.max_heavy_particles = 10;
+    let reused = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: Some(msd.history()),
+        msd_origin_time: None,
+        order_history: Some(&order_history),
+        wall_secs: None,
+        export_config: reuse_cfg,
+        provenance: provenance.clone(),
+        cached: CachedObservables {
+            step: Some(final_snap.step),
+            materials: Some(cached_mat),
+            ..Default::default()
+        },
+        force_recompute: false,
+    });
+    assert!(reused.materials.is_some());
+    assert!(!reused
+        .caveats
+        .omitted_observables
+        .iter()
+        .any(|o| o == "materials"));
+
+    // Test invalid materials options (e.g. out-of-range species index) records omission instead of failing
+    let mut invalid_cfg = export_cfg;
+    invalid_cfg.params.materials = Some(hive_analytics::MaterialsOptions {
+        species_a: 0,
+        species_b: 99,
+        ..Default::default()
+    });
+    let invalid = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: Some(msd.history()),
+        msd_origin_time: None,
+        order_history: Some(&order_history),
+        wall_secs: None,
+        export_config: invalid_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+    assert!(invalid.materials.is_none());
+    assert!(invalid
+        .caveats
+        .omitted_observables
+        .iter()
+        .any(|o| o == "materials"));
+    assert!(invalid.caveats.omitted_reason.is_some());
+    invalid
+        .write_summary_json(&dir.join("invalid_mat.json"))
+        .expect("invalid materials omission produces valid summary json");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

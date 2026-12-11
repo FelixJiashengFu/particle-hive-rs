@@ -13,10 +13,12 @@ use serde_json::{json, Value};
 use crate::clustering::{dbscan_clusters, ClusterOptions, ClusterResult};
 use crate::export::{
     write_clusters_csv_with_header, write_density_profile_csv_with_header,
-    write_msd_csv_with_header, write_order_history_csv_with_header, write_rdf_csv_with_header,
+    write_materials_csv_with_header, write_msd_csv_with_header,
+    write_order_history_csv_with_header, write_rdf_csv_with_header,
     write_structure_factor_csv_with_header, write_summary_json, write_thermo_csv_with_header,
     write_velocity_histogram_csv_with_header,
 };
+use crate::materials::{materials_morphology, MaterialMorphology, MaterialsOptions};
 use crate::msd::MsdPoint;
 use crate::order::{compute_order_metrics, OrderMetrics};
 use crate::rdf::{compute_rdf, RdfResult};
@@ -48,6 +50,8 @@ pub struct AnalyticsParams {
     pub dbscan_radius: f32,
     pub dbscan_min_points: usize,
     pub dbscan_species_filter: Option<Vec<u32>>,
+    #[serde(default)]
+    pub materials: Option<MaterialsOptions>,
     pub max_heavy_particles: usize,
 }
 
@@ -64,6 +68,10 @@ impl AnalyticsParams {
         } else {
             cfg.simulation.size.width.min(cfg.simulation.size.height)
         };
+        let materials = (!cfg.particles.is_empty()).then(|| MaterialsOptions {
+            species_b: usize::from(cfg.particles.len() > 1),
+            ..Default::default()
+        });
         Self {
             stats_discard: 0.2,
             msd_fit_skip: 0.3,
@@ -76,12 +84,20 @@ impl AnalyticsParams {
             dbscan_radius: 3.6,
             dbscan_min_points: 3,
             dbscan_species_filter: None,
+            materials,
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
         }
     }
 
     /// Returns a sanitized copy with bounds clamped to valid ranges.
     pub fn sanitized(&self) -> Self {
+        let materials = self.materials.map(|mut m| {
+            if !m.cutoff.is_finite() || m.cutoff <= 0.0 {
+                m.cutoff = MaterialsOptions::default().cutoff;
+            }
+            m.bins = m.bins.clamp(2, 400);
+            m
+        });
         Self {
             stats_discard: if self.stats_discard.is_finite() {
                 self.stats_discard.clamp(0.0, 0.9)
@@ -110,6 +126,7 @@ impl AnalyticsParams {
             },
             dbscan_min_points: self.dbscan_min_points.max(1),
             dbscan_species_filter: self.dbscan_species_filter.clone(),
+            materials,
             max_heavy_particles: self.max_heavy_particles,
         }
     }
@@ -310,6 +327,7 @@ pub struct CachedObservables<'a> {
     pub density_profile: Option<&'a DensityProfile>,
     pub order: Option<&'a OrderMetrics>,
     pub clusters: Option<&'a ClusterResult>,
+    pub materials: Option<&'a MaterialMorphology>,
 }
 
 /// Inputs to [`AnalyticsExportPipeline::build`].
@@ -361,6 +379,7 @@ pub struct AnalyticsExportBundle {
     pub order_history: Vec<[f64; 2]>,
     pub density_profile: Option<DensityProfile>,
     pub clusters: Option<ClusterResult>,
+    pub materials: Option<MaterialMorphology>,
     pub thermo_stats: Option<ThermoSummary>,
     pub provenance: RunProvenance,
     pub caveats: ExportCaveats,
@@ -488,6 +507,17 @@ impl AnalyticsExportBundle {
                 path: "clusters.csv".to_string(),
                 format: "csv".to_string(),
                 rows: Some(clusters.assignments_by_orig_id.len()),
+            });
+        }
+
+        if let Some(ref materials) = self.materials {
+            let materials_path = dir.join("materials.csv");
+            write_materials_csv_with_header(&materials_path, materials, comment_ref)?;
+            files.push(ManifestFileEntry {
+                dataset: "materials".to_string(),
+                path: "materials.csv".to_string(),
+                format: "csv".to_string(),
+                rows: Some(materials.bins_a.len()),
             });
         }
 
@@ -687,6 +717,32 @@ impl AnalyticsExportPipeline {
             None
         };
 
+        let materials = if let Some(mat_opts) = params.materials {
+            let cached_fresh = (!input.force_recompute)
+                .then_some(input.cached.materials)
+                .flatten()
+                .filter(|m| m.step == snap.step && m.options == mat_opts);
+            if let Some(m) = cached_fresh {
+                Some(m.clone())
+            } else if heavy_allowed {
+                match materials_morphology(snap, mat_opts) {
+                    Ok(m) => Some(m),
+                    Err(err) => {
+                        omitted_observables.push("materials".to_string());
+                        omitted_reason
+                            .get_or_insert_with(|| format!("materials morphology omitted: {err}"));
+                        None
+                    }
+                }
+            } else {
+                omitted_observables.push("materials".to_string());
+                omitted_reason.get_or_insert_with(guard_reason);
+                None
+            }
+        } else {
+            None
+        };
+
         let msd_history: Vec<MsdPoint> = input.msd_history.map(|m| m.to_vec()).unwrap_or_default();
         let diffusion = (!msd_history.is_empty())
             .then(|| {
@@ -803,6 +859,26 @@ impl AnalyticsExportPipeline {
                 "largest_cluster": c.largest_cluster,
                 "size_histogram": c.size_histogram,
             })),
+            "materials": materials.as_ref().map(|m| {
+                let axis = ["x", "y", "z"][m.options.axis];
+                json!({
+                    "species_a": m.species_a_name,
+                    "species_b": m.species_b_name,
+                    "species_a_id": m.options.species_a,
+                    "species_b_id": m.options.species_b,
+                    "cutoff": m.options.cutoff,
+                    "axis": axis,
+                    "bins": m.options.bins,
+                    "count_a": m.count_a,
+                    "count_b": m.count_b,
+                    "pair_count": m.pair_count,
+                    "coordination_a": m.coordination_a,
+                    "coordination_b": m.coordination_b,
+                    "aggregate_count": m.aggregate_count,
+                    "largest_aggregate": m.largest_aggregate,
+                    "overlap": m.overlap,
+                })
+            }),
         });
 
         if export_config.include_curves {
@@ -821,6 +897,7 @@ impl AnalyticsExportPipeline {
                             "sizes": c.sizes,
                             "size_histogram": c.size_histogram,
                         })),
+                        "materials": materials,
                     }),
                 );
             }
@@ -838,6 +915,7 @@ impl AnalyticsExportPipeline {
             order_history,
             density_profile: density_prof,
             clusters,
+            materials,
             thermo_stats,
             provenance,
             caveats,

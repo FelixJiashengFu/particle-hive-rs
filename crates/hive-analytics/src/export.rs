@@ -51,10 +51,23 @@ const OPTIONAL_OBSERVABLE_PATHS: &[&str] = &[
     "order_parameters",
     "order_history.latest",
     "density_profile",
+    "materials",
+    "materials.coordination_a",
+    "materials.coordination_b",
+    "materials.aggregate_count",
+    "materials.largest_aggregate",
+    "materials.overlap",
+    "provenance.analytics_params.materials",
     "curves.rdf",
     "curves.structure_factor",
     "curves.structure_factor.peak",
     "curves.density_profile",
+    "curves.materials",
+    "curves.materials.coordination_a",
+    "curves.materials.coordination_b",
+    "curves.materials.aggregate_count",
+    "curves.materials.largest_aggregate",
+    "curves.materials.overlap",
 ];
 
 fn ensure_finite_f32(val: f32, context: &str) -> Result<()> {
@@ -1203,6 +1216,16 @@ pub fn write_clusters_csv_with_header(
     comment_header: Option<&str>,
 ) -> Result<()> {
     write_clusters_csv(path, result)?;
+    prepend_comment_header(path, comment_header)
+}
+
+/// Writes the material morphology CSV with an optional `#` comment header.
+pub fn write_materials_csv_with_header(
+    path: &Path,
+    morphology: &crate::MaterialMorphology,
+    comment_header: Option<&str>,
+) -> Result<()> {
+    write_materials_csv(path, morphology)?;
     prepend_comment_header(path, comment_header)
 }
 

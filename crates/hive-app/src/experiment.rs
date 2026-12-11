@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, dbscan_clusters, ensemble_stats,
-    EnsembleStats, ThermoHistory,
+    compute_thermo, ensemble_stats, AnalyticsExportConfig, AnalyticsExportInput,
+    AnalyticsExportPipeline, CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
+    ThermoHistory,
 };
 use hive_core::{canonicalize_param_path, CpuSimulation, RuntimeOverrides, SimulationConfig};
 use hive_gpu::GpuSimulation;
@@ -17,9 +18,9 @@ use serde_json::{json, Value};
 use crate::cli::{BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    build_summary_json, save_summary_json, SummaryContext, EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP,
+    resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION, EXPORT_DISCARD,
+    EXPORT_MSD_FIT_SKIP,
 };
-use crate::orchestration::{default_cluster_options, rdf_first_shell_cutoff};
 
 /// One validated parameter sweep axis with its canonical path and ordered values.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,7 +192,7 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
         }
         Value::Object(map) => {
             for (k, v) in map {
-                // Skip non-observable metadata keys inside statistics/thermo/clusters
+                // Skip non-observable metadata keys inside statistics/thermo/clusters/materials
                 if matches!(
                     k.as_str(),
                     "equilibration_discard"
@@ -199,6 +200,10 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
                         | "n"
                         | "per_species_msqv"
                         | "size_histogram"
+                        | "species_a_id"
+                        | "species_b_id"
+                        | "cutoff"
+                        | "bins"
                 ) {
                     continue;
                 }
@@ -211,7 +216,7 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
 }
 
 /// Extracts flat numeric observables from `thermodynamics`, `order_parameters`, `statistics`,
-/// and `clusters` sections of a summary JSON produced by `build_summary_json`.
+/// `clusters`, and `materials` sections of a summary JSON.
 pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for section in [
@@ -219,6 +224,7 @@ pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
         "order_parameters",
         "statistics",
         "clusters",
+        "materials",
     ] {
         if let Some(val) = summary.get(section) {
             collect_numeric_leaves(section, val, &mut out);
@@ -232,6 +238,7 @@ struct SweepJob {
     seed: u64,
     applied_overrides: BTreeMap<String, f32>,
     out_path: PathBuf,
+    materials_csv_path: Option<PathBuf>,
 }
 
 struct SweepRunOutcome {
@@ -248,6 +255,7 @@ fn execute_sweep_job(
     config_path: Option<&str>,
     backend: BackendChoice,
     steps: u64,
+    materials_opts: Option<MaterialsOptions>,
     job: &SweepJob,
 ) -> Result<SweepRunOutcome> {
     let overrides = RuntimeOverrides {
@@ -306,43 +314,45 @@ fn execute_sweep_job(
     };
 
     let wall_secs = t0.elapsed().as_secs_f64();
-    let cl = dbscan_clusters(&final_snap, &default_cluster_options(&cfg));
-    let rdf = (final_snap.len() <= 20_000).then(|| {
-        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-            .iter()
-            .cloned()
-            .fold(f32::INFINITY, f32::min);
-        compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
-    });
-    let ord = compute_order_metrics(
-        &final_snap,
-        rdf_first_shell_cutoff(&final_snap, &cfg, rdf.as_ref()),
+    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    export_cfg.params.stats_discard = EXPORT_DISCARD;
+    export_cfg.params.msd_fit_skip = EXPORT_MSD_FIT_SKIP;
+    export_cfg.params.materials = materials_opts;
+    export_cfg.params = export_cfg.params.sanitized();
+
+    let provenance = RunProvenance::new(
+        APP_VERSION,
+        job.seed,
+        preset_id.map(str::to_string),
+        config_path.map(str::to_string),
+        cfg.simulation.dt,
+        backend_label,
+        !cfg.annealing.is_empty(),
+        overrides,
+        export_cfg.params.clone(),
     );
 
-    let summary = build_summary_json(&SummaryContext {
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
         snapshot: &final_snap,
-        history: &history,
+        thermo_history: &history,
         virial: final_virial,
-        order: Some(&ord),
-        clusters: Some(&cl),
-        backend: backend_label,
-        wall_secs: Some(wall_secs),
-        msd: None,
+        msd_history: None,
         msd_origin_time: None,
-        rdf: rdf.as_ref(),
-        annealing: !cfg.annealing.is_empty(),
-        seed: Some(job.seed),
-        preset: preset_id,
-        config_path,
-        overrides: Some(&job.applied_overrides),
-        equilibration_discard: EXPORT_DISCARD,
-        msd_fit_skip: EXPORT_MSD_FIT_SKIP,
-    })?;
+        order_history: None,
+        wall_secs: Some(wall_secs),
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
 
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
-    save_summary_json(&job.out_path, &summary)?;
-    let observables = extract_numeric_observables(&summary);
+    bundle.write_summary_json(&job.out_path)?;
+    if let (Some(mat_path), Some(ref mat)) = (&job.materials_csv_path, &bundle.materials) {
+        save_materials_csv(mat_path, mat)?;
+    }
+    let observables = extract_numeric_observables(&bundle.summary_json);
     let file_name = job
         .out_path
         .file_name()
@@ -451,6 +461,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         axes.push(axis);
     }
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
+    let materials_opts = resolve_materials_options(&base_cfg, &args.materials)?;
 
     let conditions = expand_cartesian_grid(&axes);
     fs::create_dir_all(&args.out_dir)
@@ -466,11 +477,16 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
             let out_path = args
                 .out_dir
                 .join(format!("run_c{cond_idx:03}_s{seed}.json"));
+            let materials_csv_path = args.out_materials.then(|| {
+                args.out_dir
+                    .join(format!("run_c{cond_idx:03}_s{seed}_materials.csv"))
+            });
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
                 applied_overrides: applied,
                 out_path,
+                materials_csv_path,
             });
         }
     }
@@ -499,6 +515,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     config_path,
                     args.backend,
                     args.steps,
+                    materials_opts,
                     job,
                 )
             })
@@ -512,6 +529,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     config_path,
                     args.backend,
                     args.steps,
+                    materials_opts,
                     job,
                 )
             })
@@ -917,6 +935,8 @@ mod tests {
             steps: 20,
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
         })
         .expect("cmd_sweep");
 
@@ -980,7 +1000,66 @@ mod tests {
         assert!(obs
             .iter()
             .any(|o| o["observable"] == "order_parameters.psi6_global"));
+        assert!(obs
+            .iter()
+            .any(|o| o["observable"] == "materials.pair_count"));
         assert!(diff_csv.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_oled_populates_materials_columns_and_per_run_csv() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_oled_materials_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=64".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 20,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: true,
+            materials: Default::default(),
+        })
+        .expect("oled sweep");
+
+        assert!(sweep_dir.join("run_c000_s1_materials.csv").is_file());
+        assert!(sweep_dir.join("run_c000_s2_materials.csv").is_file());
+
+        let csv_text = fs::read_to_string(sweep_dir.join("sweep_table.csv")).unwrap();
+        let header = csv_text.lines().next().unwrap();
+        assert!(
+            header.contains("materials.pair_count_mean"),
+            "expected materials.pair_count_mean in sweep_table.csv header: {header}"
+        );
+        assert!(
+            header.contains("materials.coordination_a_mean"),
+            "expected materials.coordination_a_mean in sweep_table.csv header: {header}"
+        );
+        assert!(
+            header.contains("materials.overlap_mean"),
+            "expected materials.overlap_mean in sweep_table.csv header: {header}"
+        );
+
+        let summary_val: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+        )
+        .unwrap();
+        let obs = &summary_val["conditions"][0]["observables"];
+        assert!(obs["materials.pair_count"]["mean"].is_number());
+        assert!(obs["materials.coordination_a"]["mean"].is_number());
+        assert!(obs["materials.overlap"]["mean"].is_number());
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

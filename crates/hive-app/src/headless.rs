@@ -3,9 +3,9 @@ use std::time::Instant;
 use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, density_profile, number_density, structure_factor, AnalyticsExportConfig,
-    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker,
-    RunProvenance, StructureFactor, ThermoHistory,
+    dbscan_clusters, density_profile, materials_morphology, number_density, structure_factor,
+    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+    DensityProfile, MsdTracker, RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
@@ -18,8 +18,9 @@ use crate::cli::{
 use crate::config_io::{load_config_source, scale_benchmark_config};
 use crate::experiment::parse_and_validate_set_overrides;
 use crate::export_helpers::{
-    save_clusters_csv, save_density_profile_csv, save_msd_csv, save_rdf_csv,
-    save_structure_factor_csv, save_thermo_csv, save_velocity_csv, save_xyz, APP_VERSION,
+    resolve_materials_options, save_clusters_csv, save_density_profile_csv, save_materials_csv,
+    save_msd_csv, save_rdf_csv, save_structure_factor_csv, save_thermo_csv, save_velocity_csv,
+    save_xyz, APP_VERSION,
 };
 use crate::orchestration::{
     backdrop_from_choice, build_visual_options, default_cluster_options, rdf_first_shell_cutoff,
@@ -132,6 +133,8 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
 
+    let materials_opts = resolve_materials_options(&cfg, &args.materials)?;
+
     let mut sim = match args.backend {
         BackendChoice::Gpu => {
             SimBackend::Gpu(Box::new(GpuSimulation::new_headless(&cfg, args.seed)?))
@@ -157,6 +160,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
     export_cfg.params.stats_discard = args.equilibration_discard;
     export_cfg.params.msd_fit_skip = args.msd_fit_skip;
+    export_cfg.params.materials = materials_opts;
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
@@ -335,6 +339,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         println!("Wrote Density Profile CSV: {}", density_path.display());
     }
 
+    let mut bundle_materials = None;
     if need_bundle {
         let provenance = RunProvenance::new(
             APP_VERSION,
@@ -373,6 +378,21 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
                 out_dir.display()
             );
         }
+        bundle_materials = bundle.materials;
+    }
+
+    if let Some(materials_path) = &args.out_materials {
+        let morphology = match bundle_materials {
+            Some(m) => m,
+            None => {
+                let opts = materials_opts.ok_or_else(|| {
+                    anyhow::anyhow!("No particle species available for material morphology")
+                })?;
+                materials_morphology(&final_snap, opts)?
+            }
+        };
+        save_materials_csv(materials_path, &morphology)?;
+        println!("Wrote Materials CSV: {}", materials_path.display());
     }
 
     if let Some(png_path) = &args.render_png {
@@ -680,6 +700,7 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
             include_curves: false,
             render_png: None,
@@ -690,6 +711,7 @@ interactions:
             thermo_every: None,
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
         }
     }
 
@@ -773,6 +795,7 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
             include_curves: false,
             render_png: None,
@@ -783,6 +806,7 @@ interactions:
             set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
         })
         .expect("cmd_run with --xyz-every 500");
 
@@ -836,6 +860,7 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
             include_curves: false,
             render_png: None,
@@ -846,6 +871,7 @@ interactions:
             set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
         })
         .expect("cmd_run with 4500 steps and --thermo-every 1");
 
@@ -884,6 +910,7 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
             include_curves: false,
             render_png: None,
@@ -894,6 +921,7 @@ interactions:
             set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
         })
         .expect("cmd_run with --thermo-every 0 should not stall");
 
@@ -919,6 +947,7 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
             include_curves: false,
             render_png: None,
@@ -929,6 +958,7 @@ interactions:
             set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
         })
         .expect("cmd_run with 0 steps should succeed");
 
@@ -1039,6 +1069,7 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
             include_curves: false,
             render_png: None,
@@ -1049,6 +1080,7 @@ interactions:
             set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
         });
         assert!(res.is_err());
     }
@@ -1084,6 +1116,7 @@ interactions:
             out_clusters: None,
             out_sq: None,
             out_density: None,
+            out_materials: None,
             out_dir: None,
             include_curves: false,
             render_png: None,
@@ -1094,6 +1127,7 @@ interactions:
             set: Vec::new(),
             equilibration_discard: EXPORT_DISCARD,
             msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
         })
         .expect("cmd_run cpu should succeed");
 
@@ -1126,5 +1160,62 @@ interactions:
             preset: Some("01_morse_liquids".to_string()),
         })
         .expect("cmd_bench cpu should succeed");
+    }
+
+    #[test]
+    fn cmd_run_oled_bundle_and_out_materials_exports_morphology() {
+        let dir = TempTestDir::new("oled_materials_bundle");
+        let bundle_dir = dir.path("bundle");
+        let standalone_csv = dir.path("standalone_materials.csv");
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            steps: 20,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: Some(standalone_csv.clone()),
+            out_dir: Some(bundle_dir.clone()),
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            thermo_every: None,
+            set: vec!["simulation.count=64".to_string()],
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            materials: Default::default(),
+        })
+        .expect("cmd_run oled bundle should succeed");
+
+        assert!(bundle_dir.join("materials.csv").is_file());
+        assert!(standalone_csv.is_file());
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("manifest.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(manifest["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["dataset"] == "materials" && f["path"] == "materials.csv"));
+        let summary: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("summary.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(summary["materials"].is_object());
+        assert!(summary["materials"]["pair_count"].is_u64());
+        assert!(summary["materials"]["coordination_a"].is_number());
+        assert!(summary["materials"]["overlap"].is_number());
     }
 }
