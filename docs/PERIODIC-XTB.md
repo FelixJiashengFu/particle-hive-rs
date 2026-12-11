@@ -22,6 +22,13 @@ used as labels. In tblite 0.8.0, GFN2-xTB gives a cell energy increase of
 about 0.01163 eV and a restoring force of −0.582 eV/Å along x. Tests verify
 the negative energy derivative by centered differences.
 
+**Sensitivity to the Hamiltonian.** Repeat with `--method GFN1-xTB` to get
+a decrease of about 0.00525 eV and a force of +0.249 eV/Å. Centered differences
+with a ±0.0005 Å step reproduce both force signs. The two parametrizations
+disagree about the response of this small Γ-point cell. Check larger cells
+and a converged periodic electronic-structure reference before inferring stability.
+Compare changes within each model, never their absolute energy zeros.
+
 ## Reading the output · 结果解读
 
 * Select specific steps of a fixed-composition XYZ or XYZ.gz. The result follows
@@ -51,4 +58,5 @@ the negative energy derivative by centered differences.
 0.04 Å。脚本计算整胞能量、相对能量、原子力、电荷和键级。要求三维周期边界、
 电中性、偶数电子及显式原子序数映射。请核实长度与能量换算，粗粒化珠子不可直接当原子。
 可指定能量换算来对比经典力场与半经验量子力。请排除截断、热浴等影响。
-小晶胞测试用于检查计算流程，材料结论还需尺寸收敛和更高理论水平验证。
+在本例中，GFN1 与 GFN2 对同一位移给出了相反的能量变化方向，各自的原子力均通过了
+能量差分检查。小晶胞测试用于检查计算流程，材料结论还需尺寸收敛和更高理论水平验证。

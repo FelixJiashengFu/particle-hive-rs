@@ -40,6 +40,19 @@ class PeriodicTests(unittest.TestCase):
         self.assertLess(forces[0, 0], 0)
 
     @unittest.skipUnless(find_spec("tblite"), "install tblite for periodic calculations")
+    def test_gfn1_force_matches_its_own_energy_curve(self):
+        self.args.method = "GFN1-xTB"
+        ref, moved = analyze(self.args)
+        self.assertLess(moved["energy_ev"], ref["energy_ev"])
+        f = next(frames(FIXTURE, ("pos",), 1))
+        energies = []
+        for x in (0.0395, 0.0405):
+            f.vectors["pos"][0, 0] = x
+            energies.append(evaluate(f, self.args)["energy_ev"])
+        force = moved["atoms"][0]["force_ev_per_angstrom"][0]
+        self.assertAlmostEqual(force, (energies[0] - energies[1]) / 0.001, delta=0.002)
+
+    @unittest.skipUnless(find_spec("tblite"), "install tblite for periodic calculations")
     def test_force_derivative_and_unit_scaling(self):
         f = next(frames(FIXTURE, ("pos",), 1))
         h = 0.0005
