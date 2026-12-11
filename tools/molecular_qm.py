@@ -64,22 +64,19 @@ def frontier(energy, occupation):
     return dict(homo_eh=homo, lumo_eh=lumo, orbital_gap_eh=gap)
 
 
-def calculate(args):
-    import pyscf
+def reference(args, symbols, xyz):
+    """Build an unrun HF/KS reference for Cartesian coordinates in angstrom."""
     from pyscf import dft, gto, scf
     from pyscf.data.elements import ELEMENTS
 
-    ids, symbols, xyz = geometry(args)
     if not np.isfinite(xyz).all() or any(s not in ELEMENTS[1:37] for s in symbols):
         raise ValueError("use finite coordinates and canonical H through Kr symbols")
-    if len(np.unique(xyz, axis=0)) != len(ids):
+    if len(np.unique(xyz, axis=0)) != len(symbols):
         raise ValueError("coincident nuclei")
     spin = args.multiplicity - 1
     electrons = sum(ELEMENTS.index(s) for s in symbols) - args.charge
     if electrons <= 0 or not 0 <= spin <= electrons or (electrons - spin) % 2:
         raise ValueError("charge and multiplicity inconsistent with electron count")
-    if args.modes and (spin or len(ids) < 2):
-        raise ValueError("modes require a closed-shell molecule with at least two atoms")
     mol = gto.M(atom=list(zip(symbols, xyz)), unit="Angstrom", basis=args.basis,
                 charge=args.charge, spin=spin, verbose=0)
     if args.method == "hf":
@@ -89,9 +86,37 @@ def calculate(args):
         mf.xc = args.method
         mf.grids.level = 3
     mf.conv_tol = 1e-10
-    energy = mf.kernel()
-    if not mf.converged:
+    return mf
+
+
+def solve(mf):
+    mf.kernel()
+    if not mf.converged or not np.isfinite(mf.e_tot):
         raise RuntimeError("SCF failed to converge, refusing to report observables")
+    return mf
+
+
+def metadata(args, ids, mf):
+    """Record enough geometry and reference information to reproduce a single point."""
+    import pyscf
+
+    return dict(pyscf_version=pyscf.__version__, method=args.method, basis=args.basis,
+                charge=args.charge, multiplicity=args.multiplicity, step=args.step,
+                angstrom_per_unit=args.angstrom_per_unit, ids=ids, boundary="isolated",
+                symbols=[mf.mol.atom_symbol(i) for i in range(mf.mol.natm)],
+                xyz_angstrom=mf.mol.atom_coords(unit="Angstrom").tolist(),
+                total_energy_eh=float(mf.e_tot))
+
+
+def calculate(args):
+    import pyscf
+
+    ids, symbols, xyz = geometry(args)
+    if args.modes and (args.multiplicity != 1 or len(ids) < 2):
+        raise ValueError("modes require a closed-shell molecule with at least two atoms")
+    mf = solve(reference(args, symbols, xyz))
+    mol = mf.mol
+    spin = mol.spin
     grad = mf.nuc_grad_method()
     if args.method != "hf":
         grad.grid_response = True
@@ -102,9 +127,9 @@ def calculate(args):
                 if spin else {"restricted": frontier(mf.mo_energy, mf.mo_occ)})
     max_force = float(np.linalg.norm(force, axis=1).max())
     result = dict(pyscf_version=pyscf.__version__, method=args.method, basis=args.basis,
-                  charge=args.charge, multiplicity=args.multiplicity, electrons=electrons,
+                  charge=args.charge, multiplicity=args.multiplicity, electrons=mol.nelectron,
                   step=args.step, angstrom_per_unit=args.angstrom_per_unit,
-                  boundary="isolated", total_energy_eh=float(energy),
+                  boundary="isolated", total_energy_eh=float(mf.e_tot),
                   dipole_debye=mf.dip_moment(unit="Debye", verbose=0).tolist(),
                   frontier=orbitals, max_force_eh_per_bohr=max_force,
                   atoms=[dict(id=i, element=s, xyz_angstrom=r.tolist(),
@@ -125,8 +150,8 @@ def calculate(args):
     return result
 
 
-def parser():
-    cli = argparse.ArgumentParser(description=__doc__)
+def parser(description=__doc__, *, modes=True):
+    cli = argparse.ArgumentParser(description=description)
     cli.add_argument("input", type=Path, help="single XYZ (angstrom) or HIVE trajectory")
     cli.add_argument("--step", type=int, help="exact Step for HIVE input")
     cli.add_argument("--ids", nargs="+", type=int, help="HIVE fragment IDs, first sets origin")
@@ -137,13 +162,17 @@ def parser():
                      default="def2-svp")
     cli.add_argument("--charge", type=int, default=0)
     cli.add_argument("--multiplicity", type=int, default=1)
-    cli.add_argument("--modes", action="store_true", help="stationary closed-shell molecules only")
+    if modes:
+        cli.add_argument("--modes", action="store_true", help="stationary closed-shell molecules only")
     return cli
 
 
-if __name__ == "__main__":
-    command = parser()
+def run_cli(command, compute):
     try:
-        print(json.dumps(calculate(command.parse_args()), indent=2, allow_nan=False))
+        print(json.dumps(compute(command.parse_args()), indent=2, allow_nan=False))
     except (ImportError, OSError, ValueError, RuntimeError, ArithmeticError) as error:
         command.error(str(error))
+
+
+if __name__ == "__main__":
+    run_cli(parser(), calculate)
