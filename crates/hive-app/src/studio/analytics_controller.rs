@@ -373,6 +373,7 @@ impl AnalyticsController {
                     ord_res.orig_ids,
                     ord_res.sim_time,
                     ord_res.is_3d,
+                    Self::is_live(state),
                 );
             }
             if let Some(clusters) = res.clusters {

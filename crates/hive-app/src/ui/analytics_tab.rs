@@ -331,34 +331,47 @@ impl AnalyticsCache {
             snapshot.orig_ids.clone(),
             snapshot.sim_time,
             snapshot.is_3d,
+            true,
         );
     }
 
     /// Stores precomputed order metrics from the background analytics worker.
+    /// When `record_history` is `false` (e.g. during replay scrubbing), only the displayed
+    /// current-frame order metrics are updated and `order_history` is left intact.
     pub fn set_order_precomputed(
         &mut self,
         order: OrderMetrics,
         orig_ids: Vec<u32>,
         sim_time: f64,
         is_3d: bool,
+        record_history: bool,
     ) {
-        let value = if is_3d {
-            order.q6_global
-        } else {
-            order.psi6_global
-        } as f64;
-        if self.order_history.last().is_some_and(|p| sim_time < p[0]) {
-            // Time went back: a reset or a new preset.
-            self.order_history.clear();
-        }
-        if value.is_finite() && self.order_history.last().is_none_or(|p| sim_time > p[0]) {
-            self.order_history.push([sim_time, value]);
-            if self.order_history.len() > 1024 {
-                self.order_history.drain(0..self.order_history.len() - 1024);
+        if record_history {
+            let value = if is_3d {
+                order.q6_global
+            } else {
+                order.psi6_global
+            } as f64;
+            if self.order_history.last().is_some_and(|p| sim_time < p[0]) {
+                // Time went back: a reset or a new preset.
+                self.order_history.clear();
+            }
+            if value.is_finite() && self.order_history.last().is_none_or(|p| sim_time > p[0]) {
+                self.order_history.push([sim_time, value]);
+                if self.order_history.len() > 1024 {
+                    self.order_history.drain(0..self.order_history.len() - 1024);
+                }
             }
         }
         self.order = Some(order);
         self.order_orig_ids = orig_ids;
+        self.order_gen = self.order_gen.wrapping_add(1);
+    }
+
+    /// Drops order-history samples strictly after `max_time` (used when resuming live from a
+    /// historical frame).
+    pub fn truncate_order_after_time(&mut self, max_time: f64) {
+        self.order_history.retain(|p| p[0] <= max_time);
         self.order_gen = self.order_gen.wrapping_add(1);
     }
 
@@ -2462,6 +2475,7 @@ mod tests {
             snap0.orig_ids.clone(),
             snap0.sim_time + 1.0,
             snap0.is_3d,
+            true,
         );
         assert_eq!(cache.order_gen, ord_gen0 + 2);
 
