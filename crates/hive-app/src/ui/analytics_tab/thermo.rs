@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use egui::{Color32, Ui};
 use egui_plot::{Legend, Line, Plot, PlotPoint, PlotPoints};
 
@@ -53,7 +54,7 @@ pub(super) fn thermo_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr("1. 热力学曲线", "1. Thermodynamics Time-Series"),
+        lang.tr(Msg::N1ThermodynamicsTimeSeries),
         None,
         !cache.thermo_history.is_empty(),
         lang,
@@ -61,10 +62,10 @@ pub(super) fn thermo_section(
         *action = AnalyticsAction::SaveThermoCsv;
     }
     if let Some(step) = cache.kinetic_only_pressure_through_step {
-        ui.label(format!("{} {step}.", state.chrome.lang.tr(
-            "导入的 XYZ 帧缺少相互作用维里项，压强仅含动能项，直至步数",
-            "Imported XYZ frames omit the interaction virial. Pressure is kinetic only through step",
-        )));
+        ui.label(format!(
+            "{} {step}.",
+            state.chrome.lang.tr(Msg::ImportedXyzKineticPressureNote)
+        ));
     }
     thermo_toggles_row(ui, state, action);
     if let Some(latest) = cache.thermo_history.latest() {
@@ -81,12 +82,9 @@ pub(super) fn thermo_section(
     }
     ui.checkbox(
         &mut state.analytics.robust_y,
-        lang.tr("忽略初始尖峰（稳健纵轴）", "Ignore start-up spikes (robust y-axis)"),
+        lang.tr(Msg::IgnoreStartUpSpikesRobustYAxis),
     )
-    .on_hover_text(lang.tr(
-        "随机初始构型中重叠的粒子会让最初的样本高出许多个数量级；纵轴改按前 1/4 之后样本的 1%–99% 分位范围",
-        "Overlapping particles in a random start can put the first samples orders of magnitude off; the y-axis then spans the 1st–99th percentile of the samples after the first quarter",
-    ));
+    .on_hover_text(lang.tr(Msg::OverlappingParticlesInARandomStartCanPut));
     thermo_plot(ui, state, cache);
 }
 
@@ -96,32 +94,32 @@ fn thermo_toggles_row(ui: &mut Ui, state: &mut StudioState, action: &mut Analyti
         for (enabled, caption, symbol) in [
             (
                 &mut state.analytics.show_ke,
-                lang.tr("动能", "Kinetic energy"),
+                lang.tr(Msg::KineticEnergy),
                 "K",
             ),
             (
                 &mut state.analytics.show_pe,
-                lang.tr("势能", "Potential energy"),
+                lang.tr(Msg::ColorModePotentialEnergy),
                 "U",
             ),
             (
                 &mut state.analytics.show_tot,
-                lang.tr("总能", "Total energy"),
+                lang.tr(Msg::TotalEnergy),
                 r"E_{\mathrm{tot}}",
             ),
             (
                 &mut state.analytics.show_temp,
-                lang.tr("温度", "Temperature"),
+                lang.tr(Msg::Temperature),
                 "T",
             ),
             (
                 &mut state.analytics.show_msqv,
-                lang.tr("均方速度", "Mean squared speed"),
+                lang.tr(Msg::MeanSquaredSpeed),
                 "⟨v^2⟩",
             ),
             (
                 &mut state.analytics.show_pressure,
-                lang.tr("压强", "Pressure"),
+                lang.tr(Msg::Pressure),
                 "P",
             ),
         ] {
@@ -129,7 +127,7 @@ fn thermo_toggles_row(ui: &mut Ui, state: &mut StudioState, action: &mut Analyti
                 formula(ui, symbol);
             });
         }
-        if compact_button(ui, lang.tr("清空", "Clear")).clicked() {
+        if compact_button(ui, lang.tr(Msg::Clear)).clicked() {
             *action = AnalyticsAction::ClearThermo;
         }
     });
@@ -145,36 +143,30 @@ fn thermo_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
     let pts = cache.thermo_history.points();
     let a = &state.analytics;
     let lines: [(bool, &str, Color32, ThermoField); 6] = [
-        (
-            a.show_ke,
-            lang.tr("动能", "Kinetic energy"),
-            series_blue(),
-            |p| p.kinetic_energy,
-        ),
+        (a.show_ke, lang.tr(Msg::KineticEnergy), series_blue(), |p| {
+            p.kinetic_energy
+        }),
         (
             a.show_pe,
-            lang.tr("势能", "Potential energy"),
+            lang.tr(Msg::ColorModePotentialEnergy),
             amber(),
             |p| p.potential_energy,
         ),
-        (
-            a.show_tot,
-            lang.tr("总能", "Total energy"),
-            emerald(),
-            |p| p.total_energy,
-        ),
-        (a.show_temp, lang.tr("温度", "Temperature"), rose(), |p| {
+        (a.show_tot, lang.tr(Msg::TotalEnergy), emerald(), |p| {
+            p.total_energy
+        }),
+        (a.show_temp, lang.tr(Msg::Temperature), rose(), |p| {
             p.temperature
         }),
         (
             a.show_msqv,
-            lang.tr("均方速度", "Mean squared speed"),
+            lang.tr(Msg::MeanSquaredSpeed),
             series_violet(),
             |p| p.msqv,
         ),
         (
             a.show_pressure,
-            lang.tr("压强", "Pressure"),
+            lang.tr(Msg::Pressure),
             series_orange(),
             |p| p.pressure,
         ),

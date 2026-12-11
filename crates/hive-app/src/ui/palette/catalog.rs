@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use hive_core::builtin_presets;
 
 use crate::actions::StudioAction;
@@ -18,10 +19,10 @@ pub(super) struct CatalogCtx {
 }
 
 impl CatalogCtx {
-    pub(super) fn both(&self, zh: &str, en: &str) -> (String, String) {
+    pub(super) fn both(&self, msg: Msg) -> (String, String) {
         (
-            self.lang.tr(zh, en).to_string(),
-            self.other.tr(zh, en).to_string(),
+            self.lang.tr(msg).to_string(),
+            self.other.tr(msg).to_string(),
         )
     }
 }
@@ -50,11 +51,11 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
 }
 
 fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<PaletteEntry>) {
-    let group_action = cx.lang.tr("操作", "Action");
+    let group_action = cx.lang.tr(Msg::Action);
     let play = if state.sim.paused {
-        cx.both("运行模拟", "Play simulation")
+        cx.both(Msg::PlaySimulation)
     } else {
-        cx.both("暂停模拟", "Pause simulation")
+        cx.both(Msg::PauseSimulation)
     };
     out.push(entry(
         StudioAction::TogglePlay,
@@ -63,7 +64,7 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         cx.shortcut_mode.format_hint("Space"),
         play.1,
     ));
-    let e = cx.both("单步推进 / 前进一帧", "Step forward");
+    let e = cx.both(Msg::StepForward);
     out.push(entry(
         StudioAction::StepOnce,
         e.0,
@@ -71,7 +72,7 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         cx.shortcut_mode.format_hint("."),
         e.1,
     ));
-    let e = cx.both("后退一帧", "Step back one frame");
+    let e = cx.both(Msg::StepBackOneFrame);
     out.push(entry(
         StudioAction::StepBack,
         e.0,
@@ -84,10 +85,7 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         },
         e.1 + " rewind timeline",
     ));
-    let e = cx.both(
-        "从当前历史帧恢复实时模拟",
-        "Resume live simulation from here",
-    );
+    let e = cx.both(Msg::ResumeLiveSimulationFromHere);
     out.push(entry(
         StudioAction::ReturnToLive,
         e.0,
@@ -95,7 +93,7 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         String::new(),
         e.1 + " branch live replay",
     ));
-    let e = cx.both("重置模拟", "Reset simulation");
+    let e = cx.both(Msg::ResetSimulation);
     out.push(entry(
         StudioAction::ResetSim,
         e.0,
@@ -104,9 +102,9 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
         e.1,
     ));
     let e = if state.chrome.recording.is_some() {
-        cx.both("停止录制帧序列", "Stop recording frames")
+        cx.both(Msg::StopRecordingFrames)
     } else {
-        cx.both("录制 PNG 帧序列", "Record PNG frame sequence")
+        cx.both(Msg::RecordPngFrameSequence)
     };
     out.push(entry(
         StudioAction::ToggleRecording,
@@ -118,8 +116,8 @@ fn push_playback_entries(cx: &CatalogCtx, state: &StudioState, out: &mut Vec<Pal
 }
 
 fn push_preset_and_tool_entries(cx: &CatalogCtx, out: &mut Vec<PaletteEntry>) {
-    let group_preset = cx.lang.tr("预设", "Preset");
-    let group_tool = cx.lang.tr("工具", "Tool");
+    let group_preset = cx.lang.tr(Msg::Preset);
+    let group_tool = cx.lang.tr(Msg::Tool);
     for p in builtin_presets() {
         let (title, _) = preset_text(cx.lang, p.id, p.name, p.summary);
         out.push(entry(

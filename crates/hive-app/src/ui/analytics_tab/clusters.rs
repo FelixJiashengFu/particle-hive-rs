@@ -3,7 +3,7 @@ use egui_plot::{Bar, BarChart, Plot};
 use hive_analytics::ClusterResult;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
     pill_badge, section_header, text_primary,
@@ -20,25 +20,22 @@ pub(super) fn clusters_section(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    section_header(
-        ui,
-        lang.tr("5. DBSCAN 聚类分析", "5. Universal DBSCAN Clustering"),
-    );
+    section_header(ui, lang.tr(Msg::N5UniversalDbscanClustering));
     let selected_label = match state.analytics.dbscan_species {
-        None => lang.tr("全部物种", "ALL Species").to_string(),
+        None => lang.tr(Msg::AllSpecies).to_string(),
         Some(idx) => state
             .sim
             .effective_config
             .particles
             .get(idx)
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| format!("{} {idx}", lang.tr("物种", "Species"))),
+            .unwrap_or_else(|| format!("{} {idx}", lang.tr(Msg::Species))),
     };
 
     ui.horizontal(|ui| {
         labeled_combo_box(
             ui,
-            lang.tr("物种筛选", "Species"),
+            lang.tr(Msg::SpeciesFilter),
             "dbscan_species_combo",
             selected_label,
             None,
@@ -46,7 +43,7 @@ pub(super) fn clusters_section(
                 ui.selectable_value(
                     &mut state.analytics.dbscan_species,
                     None,
-                    lang.tr("全部物种", "ALL Species"),
+                    lang.tr(Msg::AllSpecies),
                 );
                 for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
                     ui.selectable_value(&mut state.analytics.dbscan_species, Some(idx), &sp.name);
@@ -56,7 +53,7 @@ pub(super) fn clusters_section(
     });
 
     ui.horizontal(|ui| {
-        ui.label(lang.tr("聚类半径", "Radius"));
+        ui.label(lang.tr(Msg::ClusterRadius));
         ui.add(
             Slider::new(&mut state.analytics.dbscan_radius, 0.5..=20.0)
                 .clamping(egui::SliderClamping::Never),
@@ -64,7 +61,7 @@ pub(super) fn clusters_section(
     });
     ui.horizontal(|ui| {
         let mut mp = state.analytics.dbscan_min_points as u32;
-        ui.label(lang.tr("最少点数", "Min Points"));
+        ui.label(lang.tr(Msg::MinPoints));
         if ui.add(Slider::new(&mut mp, 2..=20)).changed() {
             state.analytics.dbscan_min_points = mp as usize;
         }
@@ -72,16 +69,16 @@ pub(super) fn clusters_section(
 
     ui.horizontal(|ui| {
         if ui
-            .button(RichText::new(lang.tr("立即计算", "Calculate")).color(accent()))
+            .button(RichText::new(lang.tr(Msg::Calculate)).color(accent()))
             .clicked()
         {
             *action = AnalyticsAction::ComputeClusters;
         }
-        ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr("自动", "Auto"));
+        ui.checkbox(&mut state.analytics.dbscan_auto, lang.tr(Msg::Auto));
         if ui
             .add_enabled(
                 cache.clusters.is_some(),
-                egui::Button::new(lang.tr("导出 CSV", "Save CSV")),
+                egui::Button::new(lang.tr(Msg::SaveCsv)),
             )
             .clicked()
         {
@@ -148,7 +145,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         active_cl_brush.map(|(lo, hi)| {
             format!(
                 "{} {:.0}–{:.0}",
-                lang.tr("簇规模", "size"),
+                lang.tr(Msg::Size),
                 lo.ceil().max(1.0),
                 hi.floor().max(1.0)
             )
@@ -159,9 +156,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
         .height(125.0)
         .allow_drag(false)
         .show(ui, |plot_ui| {
-            plot_ui.bar_chart(
-                BarChart::new(lang.tr("簇大小分布", "Cluster Sizes"), bars).color(accent()),
-            );
+            plot_ui.bar_chart(BarChart::new(lang.tr(Msg::ClusterSizes), bars).color(accent()));
             if let Some((lo, hi)) = active_cl_brush {
                 draw_brush_band(plot_ui, lo, hi);
             }

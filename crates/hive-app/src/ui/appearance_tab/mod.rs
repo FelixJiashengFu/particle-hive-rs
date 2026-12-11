@@ -11,7 +11,7 @@ use hive_gpu::BackdropPattern;
 
 use crate::app_state::StudioState;
 use crate::ui::glass;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{
     accent, compact_button, labeled_row, section_header, strong, text_secondary, wash,
 };
@@ -27,25 +27,25 @@ use swatches::swatch_card;
 pub fn pattern_label(p: BackdropPattern, lang: UiLang) -> &'static str {
     use BackdropPattern as P;
     match p {
-        P::None => lang.tr("无", "None"),
-        P::Grid => lang.tr("网格", "Grid"),
-        P::Linen => lang.tr("亚麻织纹", "Linen"),
-        P::PaperGrain => lang.tr("纸纹", "Paper grain"),
-        P::Marble => lang.tr("大理石", "Marble"),
-        P::WoodDesk => lang.tr("木纹", "Wood"),
-        P::Terrazzo => lang.tr("水磨石", "Terrazzo"),
-        P::Charcoal => lang.tr("炭笔", "Charcoal"),
-        P::StarrySky => lang.tr("星空", "Stars"),
-        P::Candlelight => lang.tr("烛光", "Candlelight"),
-        P::RainWindow => lang.tr("雨痕", "Rain"),
-        P::Tundra => lang.tr("薄雾", "Mist"),
-        P::Sunset => lang.tr("落日", "Sunset"),
-        P::BlankSpace => lang.tr("留白", "Blank space"),
+        P::None => lang.tr(Msg::None),
+        P::Grid => lang.tr(Msg::Grid),
+        P::Linen => lang.tr(Msg::Linen),
+        P::PaperGrain => lang.tr(Msg::PatternPaperGrain),
+        P::Marble => lang.tr(Msg::ThemeMarbleName),
+        P::WoodDesk => lang.tr(Msg::Wood),
+        P::Terrazzo => lang.tr(Msg::ThemeTerrazzoName),
+        P::Charcoal => lang.tr(Msg::Charcoal),
+        P::StarrySky => lang.tr(Msg::Stars),
+        P::Candlelight => lang.tr(Msg::ThemeCandlelightName),
+        P::RainWindow => lang.tr(Msg::Rain),
+        P::Tundra => lang.tr(Msg::Mist),
+        P::Sunset => lang.tr(Msg::ThemeSunsetName),
+        P::BlankSpace => lang.tr(Msg::PatternBlankSpace),
     }
 }
 
 pub fn theme_name(t: &ThemePreset, lang: UiLang) -> &'static str {
-    lang.tr(t.name_zh, t.name_en)
+    t.name(lang)
 }
 
 /// Renders the Appearance tab.
@@ -64,20 +64,20 @@ pub fn show_appearance_tab(ui: &mut Ui, state: &mut StudioState) {
             );
             accent_and_panels_section(ui, lang, &mut state.appearance);
 
-            section_header(ui, lang.tr("自定义背景", "Custom backdrop"));
+            section_header(ui, lang.tr(Msg::CustomBackdrop));
             custom_editor(ui, lang, &mut state.appearance);
 
-            section_header(ui, lang.tr("液态玻璃", "Liquid glass"));
+            section_header(ui, lang.tr(Msg::LiquidGlass));
             glass_editor(ui, lang, state);
 
-            section_header(ui, lang.tr("通知", "Notifications"));
+            section_header(ui, lang.tr(Msg::Notifications));
             notifications_editor(ui, lang, &mut state.chrome.toast_prefs);
             ui.add_space(8.0);
         });
 }
 
 fn interface_font_section(ui: &mut Ui, lang: UiLang, appearance: &mut AppearanceState) {
-    section_header(ui, lang.tr("界面字体", "Interface font"));
+    section_header(ui, lang.tr(Msg::InterfaceFont));
     ui.horizontal_wrapped(|ui| {
         for face in super::themes::InterfaceFont::ALL {
             if ui
@@ -102,7 +102,7 @@ fn theme_picker_section(
     appearance: &mut AppearanceState,
     theme_filter: &mut Option<ThemeGroup>,
 ) {
-    section_header(ui, lang.tr("主题与背景", "Theme & backdrop"));
+    section_header(ui, lang.tr(Msg::ThemeBackdrop));
     filter_chips(ui, lang, theme_filter);
     ui.add_space(4.0);
     theme_grid(ui, lang, appearance, *theme_filter);
@@ -111,21 +111,17 @@ fn theme_picker_section(
     ui.horizontal(|ui| {
         let current = match find_theme(&appearance.theme_id) {
             Some(t) if appearance.theme_id != CUSTOM_THEME_ID => {
-                format!(
-                    "{} · {}",
-                    theme_name(t, lang),
-                    lang.tr(t.desc_zh, t.desc_en)
-                )
+                format!("{} · {}", theme_name(t, lang), t.desc(lang))
             }
-            _ => lang.tr("自定义背景", "Custom backdrop").to_string(),
+            _ => lang.tr(Msg::CustomBackdrop).to_string(),
         };
         ui.add(
             egui::Label::new(RichText::new(current).size(11.5).color(text_secondary())).truncate(),
         );
     });
     ui.horizontal(|ui| {
-        if compact_button(ui, lang.tr("🎲 随机主题", "🎲 Surprise me"))
-            .on_hover_text(lang.tr("随机换一个内置主题", "Pick a random built-in theme"))
+        if compact_button(ui, lang.tr(Msg::SurpriseMe))
+            .on_hover_text(lang.tr(Msg::PickARandomBuiltInTheme))
             .clicked()
         {
             let now = std::time::SystemTime::now()
@@ -140,11 +136,8 @@ fn theme_picker_section(
             let next = (cur + 1 + now % (THEMES.len() - 1)) % THEMES.len();
             appearance.theme_id = THEMES[next].id.to_string();
         }
-        if compact_button(ui, lang.tr("恢复默认", "Reset"))
-            .on_hover_text(lang.tr(
-                "回到深空主题、跟随主题的强调色",
-                "Back to Deep Space with the theme's accent",
-            ))
+        if compact_button(ui, lang.tr(Msg::ResetDefault))
+            .on_hover_text(lang.tr(Msg::BackToDeepSpaceWithTheThemesAccent))
             .clicked()
         {
             let custom = appearance.custom;
@@ -157,27 +150,24 @@ fn theme_picker_section(
 }
 
 fn accent_and_panels_section(ui: &mut Ui, lang: UiLang, appearance: &mut AppearanceState) {
-    section_header(ui, lang.tr("强调色与面板", "Accent & panels"));
+    section_header(ui, lang.tr(Msg::AccentPanels));
     accent_row(ui, lang, appearance);
     ui.add_space(4.0);
-    labeled_row(ui, lang.tr("面板明暗", "Panels"), |ui, _| {
+    labeled_row(ui, lang.tr(Msg::Panels), |ui, _| {
         for (tone, label) in [
-            (UiTone::Auto, lang.tr("跟随背景", "Match")),
-            (UiTone::Dark, lang.tr("深色", "Dark")),
-            (UiTone::Light, lang.tr("浅色", "Light")),
+            (UiTone::Auto, lang.tr(Msg::Match)),
+            (UiTone::Dark, lang.tr(Msg::Dark)),
+            (UiTone::Light, lang.tr(Msg::Light)),
         ] {
             ui.selectable_value(&mut appearance.tone, tone, label);
         }
     });
-    labeled_row(ui, lang.tr("纹理强度", "Texture"), |ui, label_id| {
+    labeled_row(ui, lang.tr(Msg::TextureStrength), |ui, label_id| {
         ui.add(Slider::new(&mut appearance.pattern_strength, 0.0..=2.0))
             .labelled_by(label_id)
-            .on_hover_text(lang.tr(
-                "纹理与氛围图案的浓淡（×）",
-                "How strongly textures and atmospheres show (×)",
-            ));
+            .on_hover_text(lang.tr(Msg::HowStronglyTexturesAndAtmospheresShow));
     });
-    labeled_row(ui, lang.tr("柔光强度", "Glow"), |ui, label_id| {
+    labeled_row(ui, lang.tr(Msg::GlowStrength), |ui, label_id| {
         ui.add(Slider::new(&mut appearance.glow_strength, 0.0..=2.0))
             .labelled_by(label_id);
     });
@@ -202,7 +192,7 @@ fn filter_chips(ui: &mut Ui, lang: UiLang, filter: &mut Option<ThemeGroup>) {
             )
             .clicked()
         };
-        if chip(ui, lang.tr("全部", "All"), filter.is_none()) {
+        if chip(ui, lang.tr(Msg::All), filter.is_none()) {
             *filter = None;
         }
         for g in ThemeGroup::ALL {
@@ -237,7 +227,7 @@ fn theme_grid(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState, filter: Option
                     selected,
                     t.group as usize * 31 + t.id.len(),
                 );
-                if resp.on_hover_text(lang.tr(t.desc_zh, t.desc_en)).clicked() {
+                if resp.on_hover_text(t.desc(lang)).clicked() {
                     a.theme_id = t.id.to_string();
                 }
             }
@@ -252,13 +242,13 @@ fn theme_grid(ui: &mut Ui, lang: UiLang, a: &mut AppearanceState, filter: Option
                 ui,
                 Vec2::new(w, h),
                 &custom,
-                lang.tr("自定义", "Custom"),
+                lang.tr(Msg::Custom),
                 custom.is_dark(),
                 selected,
                 99,
             );
             if resp
-                .on_hover_text(lang.tr("下方可编辑的自定义背景", "The backdrop you edit below"))
+                .on_hover_text(lang.tr(Msg::TheBackdropYouEditBelow))
                 .clicked()
             {
                 a.theme_id = CUSTOM_THEME_ID.to_string();

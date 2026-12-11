@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use egui::{Align2, Color32, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
 
 use crate::actions::StudioAction;
@@ -82,30 +83,28 @@ pub fn show_status_bar(
 fn show_playback_status(ui: &mut Ui, state: &StudioState, mode: PlaybackMode) {
     let lang = state.chrome.lang;
     let (dot, label, live_summary, is_alert) = if state.chrome.gpu_fault {
-        let text = lang
-            .tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
-            .to_string();
+        let text = lang.tr(Msg::GpuFaultResetToRecover).to_string();
         (rose(), text.clone(), text, true)
     } else if let Some(rec) = &state.chrome.recording {
         (
             rose(),
             format!("REC {}", rec.frames_written),
-            lang.tr("正在录制", "Recording").to_string(),
+            lang.tr(Msg::Recording).to_string(),
             false,
         )
     } else if state.sim.paused {
-        let text = lang.tr("已暂停", "Paused");
+        let text = lang.tr(Msg::Paused);
         let summary = if mode == PlaybackMode::Replay {
-            lang.tr("回放已暂停", "Replay paused")
+            lang.tr(Msg::ReplayPaused)
         } else {
             text
         };
         (amber(), text.to_string(), summary.to_string(), false)
     } else if mode == PlaybackMode::Replay {
-        let text = lang.tr("回放中", "Replaying").to_string();
+        let text = lang.tr(Msg::Replaying).to_string();
         (accent(), text.clone(), text, false)
     } else {
-        let text = lang.tr("运行中", "Running").to_string();
+        let text = lang.tr(Msg::Running).to_string();
         (emerald(), text.clone(), text, false)
     };
     let indicator_resp = status_indicator(
@@ -136,11 +135,11 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
             ui.label(mono(format!(
                 "{:.0} {}",
                 state.timing.sims_per_sec,
-                lang.tr("步/秒", "steps/s")
+                lang.tr(Msg::StepsS)
             )));
         }
         crate::ui::math::formula_styled(ui, &format!("N={}", t.count), 12.0, text_secondary());
-        ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
+        ui.label(mono(format!("{} {}", lang.tr(Msg::StepLower), t.step)));
         crate::ui::math::formula_styled(ui, &format!("t={:.3}", t.time), 12.0, text_secondary());
         if let Some(temp) = t.temperature {
             crate::ui::math::formula_styled(ui, &format!("T={temp:.3}"), 12.0, text_secondary());
@@ -157,10 +156,7 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
                 12.0,
                 col,
             )
-            .on_hover_text(lang.tr(
-                "微正则 (NVE) 运行自上次重置以来的总能量相对漂移",
-                "Relative drift of the total energy since the last reset (NVE runs)",
-            ));
+            .on_hover_text(lang.tr(Msg::RelativeDriftOfTheTotalEnergySinceThe));
         }
         if wide && tl.bytes_used > 0 {
             let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
@@ -171,10 +167,7 @@ fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineIn
                     .monospace()
                     .color(text_muted()),
             )
-            .on_hover_text(lang.tr(
-                "快照环形缓冲区已用内存 / 上限",
-                "Snapshot ring buffer memory used / cap",
-            ));
+            .on_hover_text(lang.tr(Msg::SnapshotRingBufferMemoryUsedCap));
         }
         let dim = if state.sim.effective_config.simulation.three_dimensions {
             "3D"
@@ -205,9 +198,9 @@ fn timeline_row(
         ui.spacing_mut().item_spacing.x = 6.0;
         let is_replay = tl.mode == PlaybackMode::Replay;
         let (badge_col, badge_text) = if is_replay {
-            (amber(), lang.tr("回放", "Replay"))
+            (amber(), lang.tr(Msg::Replay))
         } else {
-            (emerald(), lang.tr("实时", "Live"))
+            (emerald(), lang.tr(Msg::Live))
         };
         status_indicator(
             ui,
@@ -220,7 +213,7 @@ fn timeline_row(
         );
         glass::hairline_v(ui, 18.0);
 
-        let back_tip = lang.tr("后退一帧 (,)", "Step back (,)");
+        let back_tip = lang.tr(Msg::StepBack2);
         if glass::icon_button(ui, 24.0, false, back_tip, |p, r, c| {
             icons::paint(p, Icon::StepBack, r, c)
         })
@@ -233,9 +226,9 @@ fn timeline_row(
         let paused = state.sim.paused;
         let play_icon = if paused { Icon::Play } else { Icon::Pause };
         let play_tip = if paused {
-            lang.tr("播放 (Space)", "Play (Space)")
+            lang.tr(Msg::PlaySpace)
         } else {
-            lang.tr("暂停 (Space)", "Pause (Space)")
+            lang.tr(Msg::PauseSpace)
         };
         if glass::icon_button(ui, 24.0, !paused, play_tip, |p, r, c| {
             icons::paint(p, play_icon, r, c)
@@ -246,7 +239,7 @@ fn timeline_row(
             *action = StudioAction::TogglePlay;
         }
 
-        let fwd_tip = lang.tr("前进一帧 (.)", "Step forward (.)");
+        let fwd_tip = lang.tr(Msg::StepForward2);
         if glass::icon_button(ui, 24.0, false, fwd_tip, |p, r, c| {
             icons::paint(p, Icon::Step, r, c)
         })
@@ -264,11 +257,8 @@ fn timeline_row(
                 max_frame > 1,
                 Slider::new(&mut frame_1based, 1..=max_frame).show_value(false),
             )
-            .on_hover_text(lang.tr(
-                "拖动时间轴查看历史帧",
-                "Scrub timeline across buffered frames",
-            ));
-        glass::a11y_name(&slider_resp, lang.tr("时间轴进度", "Timeline frame"));
+            .on_hover_text(lang.tr(Msg::ScrubTimelineAcrossBufferedFrames));
+        glass::a11y_name(&slider_resp, lang.tr(Msg::TimelineFrame));
         if slider_resp.changed() {
             *action = StudioAction::SeekFrame(frame_1based.saturating_sub(1));
         }
@@ -284,17 +274,14 @@ fn timeline_row(
             && ui
                 .add(
                     egui::Button::new(
-                        RichText::new(lang.tr("恢复实时", "Resume Live"))
+                        RichText::new(lang.tr(Msg::ResumeLive))
                             .size(11.5)
                             .strong()
                             .color(emerald()),
                     )
                     .corner_radius(12),
                 )
-                .on_hover_text(lang.tr(
-                    "从当前历史帧继续实时 GPU 模拟并截断后续帧",
-                    "Continue live GPU simulation from this frame (truncating future frames)",
-                ))
+                .on_hover_text(lang.tr(Msg::ContinueLiveGpuSimulationFromThisFrame))
                 .clicked()
         {
             *action = StudioAction::ReturnToLive;

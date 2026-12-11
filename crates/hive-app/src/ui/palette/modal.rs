@@ -3,7 +3,7 @@ use egui::{Align2, CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Sense
 use crate::actions::StudioAction;
 use crate::app_state::StudioState;
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL, SPRING_SLIDE};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{accent, strong, text_muted, text_primary, text_secondary, wash};
 
@@ -140,10 +140,7 @@ fn palette_search_bar(
         let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         icons::paint(ui.painter(), Icon::Search, r.shrink(2.0), text_secondary());
         let edit = egui::TextEdit::singleline(&mut palette.query)
-            .hint_text(lang.tr(
-                "搜索预设、工具、着色与操作…",
-                "Search presets, tools, coloring and actions…",
-            ))
+            .hint_text(lang.tr(Msg::SearchPresetsToolsColoringAndActions))
             .frame(egui::Frame::NONE)
             .font(egui::FontId::proportional(16.0))
             .desired_width(ui.available_width() - 70.0);
@@ -187,7 +184,7 @@ fn palette_results_list(
         ui.painter().text(
             list_rect.left_top() + Vec2::new(8.0, ROW * 0.5),
             Align2::LEFT_CENTER,
-            lang.tr("没有匹配项", "No matches"),
+            lang.tr(Msg::NoMatches),
             egui::FontId::proportional(13.0),
             text_muted(),
         );

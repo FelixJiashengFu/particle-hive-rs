@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use egui::{RichText, Slider, Ui};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoint, PlotPoints, VLine};
 use hive_analytics::VelocityHistogram;
@@ -22,10 +23,7 @@ pub(super) fn velocity_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr(
-            "2. 速率分布 & Maxwell-Boltzmann",
-            "2. Velocity & Maxwell-Boltzmann",
-        ),
+        lang.tr(Msg::N2VelocityMaxwellBoltzmann),
         Some("P(v)"),
         cache.velocity_hist.is_some(),
         lang,
@@ -34,13 +32,13 @@ pub(super) fn velocity_section(
     }
     ui.horizontal(|ui| {
         let mut bins = state.analytics.velocity_bins as u32;
-        ui.label(lang.tr("分箱数", "Bins"));
+        ui.label(lang.tr(Msg::Bins));
         let resp = ui.add(Slider::new(&mut bins, 12..=64));
         if resp.changed() {
             state.analytics.velocity_bins = bins as usize;
         }
         apply_distribution_slider_response(&resp, DistributionTarget::Velocity, action);
-        if compact_button(ui, lang.tr("刷新", "Refresh")).clicked() {
+        if compact_button(ui, lang.tr(Msg::Refresh)).clicked() {
             *action = AnalyticsAction::RefreshDistribution {
                 target: DistributionTarget::All,
                 debounced: false,
@@ -52,7 +50,7 @@ pub(super) fn velocity_section(
         velocity_plot(ui, state, vh);
     } else {
         ui.label(
-            RichText::new(lang.tr("正在采集速率样本...", "Collecting velocity samples..."))
+            RichText::new(lang.tr(Msg::CollectingVelocitySamples))
                 .size(11.0)
                 .color(text_muted()),
         );
@@ -100,7 +98,8 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
     brush_status_row(
         ui,
         lang,
-        active_vel_brush.map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr("速率", "Speed"))),
+        active_vel_brush
+            .map(|(lo, hi)| format!("{} {lo:.2}–{hi:.2}", lang.tr(Msg::ColorModeSpeed))),
         &mut state.analytics.active_brush,
     );
     let resp = Plot::new("velocity_plot")
@@ -109,16 +108,13 @@ fn velocity_plot(ui: &mut Ui, state: &mut StudioState, vh: &VelocityHistogram) {
         .legend(Legend::default())
         .show(ui, |plot_ui| {
             plot_ui.bar_chart(
-                BarChart::new(lang.tr("速率分布", "Speed distribution"), bars)
+                BarChart::new(lang.tr(Msg::SpeedDistribution), bars)
                     .color(accent().linear_multiply(0.7)),
             );
             plot_ui.line(
-                Line::new(
-                    lang.tr("Maxwell-Boltzmann 理论曲线", "Maxwell-Boltzmann"),
-                    PlotPoints::new(mb_pts),
-                )
-                .color(amber())
-                .width(2.0),
+                Line::new(lang.tr(Msg::MaxwellBoltzmann), PlotPoints::new(mb_pts))
+                    .color(amber())
+                    .width(2.0),
             );
             if let Some((lo, hi)) = active_vel_brush {
                 draw_brush_band(plot_ui, lo, hi);
@@ -146,7 +142,7 @@ pub(super) fn rdf_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr("3. 径向分布函数", "3. Radial distribution"),
+        lang.tr(Msg::N3RadialDistribution),
         Some("g(r)"),
         cache.rdf.is_some(),
         lang,
@@ -166,30 +162,24 @@ fn rdf_controls(
 ) {
     let lang = state.chrome.lang;
     ui.horizontal(|ui| {
-        ui.label(lang.tr("截断半径", "Cutoff radius"));
+        ui.label(lang.tr(Msg::CutoffRadius));
         formula(ui, r"r_{\mathrm{max}}");
         let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
     });
     ui.horizontal(|ui| {
         let mut bins = state.analytics.rdf_bins as u32;
-        ui.label(lang.tr("分箱数", "Bins"));
+        ui.label(lang.tr(Msg::Bins));
         let resp = ui.add(Slider::new(&mut bins, 24..=160));
         if resp.changed() {
             state.analytics.rdf_bins = bins as usize;
         }
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
-        ui.checkbox(
-            &mut state.analytics.rdf_show_pairs,
-            lang.tr("显示分对曲线", "Per-pair"),
-        );
+        ui.checkbox(&mut state.analytics.rdf_show_pairs, lang.tr(Msg::PerPair));
     });
     ui.horizontal(|ui| {
-        if compact_button(ui, lang.tr("计算径向分布", "Compute RDF"))
-            .on_hover_text(lang.tr(
-                "刷新径向分布函数与静态结构因子",
-                "Refresh the radial distribution and static structure factor",
-            ))
+        if compact_button(ui, lang.tr(Msg::ComputeRdf))
+            .on_hover_text(lang.tr(Msg::RefreshTheRadialDistributionAndStatic))
             .clicked()
         {
             *action = AnalyticsAction::RefreshDistribution {
@@ -202,10 +192,8 @@ fn rdf_controls(
         show_heavy_analytics_notice(
             ui,
             lang,
-            "径向分布与结构因子",
-            "RDF and structure-factor",
-            "点击“计算径向分布”手动刷新。",
-            "click \"Compute RDF\" to refresh manually.",
+            Msg::RdfAndStructureFactor,
+            Msg::ClickComputeRdfToRefreshManually,
         );
     }
 }
@@ -218,7 +206,7 @@ fn rdf_shell_summary(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
     let minimum = sh.first_min_r.map_or("—".into(), |v| format!("{v:.3}"));
     let coordination = sh.coordination.map_or("—".into(), |v| format!("{v:.2}"));
     ui.horizontal_wrapped(|ui| {
-        ui.label(lang.tr("第一配位壳", "First coordination shell"));
+        ui.label(lang.tr(Msg::FirstCoordinationShell));
         for expression in [
             format!(r"r_{{\mathrm{{peak}}}} = {:.3}", sh.first_peak_r),
             format!(r"g_{{\mathrm{{peak}}}} = {:.2}", sh.first_peak_g),
@@ -230,10 +218,7 @@ fn rdf_shell_summary(ui: &mut Ui, state: &StudioState, cache: &AnalyticsCache) {
     })
     .response
     .on_hover_ui(|ui| {
-        ui.label(lang.tr(
-            "第一谷以内的平均近邻数",
-            "Mean neighbour count inside the first minimum",
-        ));
+        ui.label(lang.tr(Msg::MeanNeighbourCountInsideTheFirstMinimum));
         let integral = if state.sim.effective_config.simulation.three_dimensions {
             r"n = 4πρ ∫_{0}^{r_{\mathrm{min}}} g(r)r^2\,\mathrm{d}r"
         } else {
@@ -277,19 +262,18 @@ fn rdf_plot(ui: &mut Ui, state: &StudioState, cache: &mut AnalyticsCache) {
             .show(ui, |plot_ui| {
                 if let Some(sh) = shells {
                     plot_ui.vline(
-                        VLine::new(lang.tr("第一峰", "1st peak"), sh.first_peak_r)
+                        VLine::new(lang.tr(Msg::N1stPeak), sh.first_peak_r)
                             .color(accent().gamma_multiply(0.6)),
                     );
                     if let Some(m) = sh.first_min_r {
                         plot_ui.vline(
-                            VLine::new(lang.tr("第一谷", "1st min"), m)
-                                .color(amber().gamma_multiply(0.6)),
+                            VLine::new(lang.tr(Msg::N1stMin), m).color(amber().gamma_multiply(0.6)),
                         );
                     }
                 }
                 plot_ui.line(
                     Line::new(
-                        lang.tr("总径向分布", "Total RDF"),
+                        lang.tr(Msg::TotalRdf),
                         PlotPoints::Borrowed(buffers.get(("rdf_total", 0))),
                     )
                     .color(strong())

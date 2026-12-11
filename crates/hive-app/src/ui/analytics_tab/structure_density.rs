@@ -3,7 +3,7 @@ use egui_plot::{Legend, Line, Plot, PlotPoints, Points};
 use hive_analytics::DensityProfile;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, amber_dim, emerald, emerald_dim, pill_badge, strong, text_muted, text_secondary,
@@ -26,7 +26,7 @@ pub(super) fn structure_section(
     let lang = state.chrome.lang;
     if section_header_with_csv(
         ui,
-        lang.tr("6. 静态结构因子", "6. Static structure factor"),
+        lang.tr(Msg::N6StaticStructureFactor),
         Some("S(q)"),
         cache.structure.is_some(),
         lang,
@@ -37,16 +37,14 @@ pub(super) fn structure_section(
         show_heavy_analytics_notice(
             ui,
             lang,
-            "结构因子",
-            "structure-factor",
-            "可在径向分布区域手动刷新。",
-            "refresh it in the radial distribution section above.",
+            Msg::StructureFactor2,
+            Msg::RefreshItInTheRadialDistributionSection,
         );
     }
     let Some(sq) = &cache.structure else {
         if !heavy_analytics_paused(cache.n_particles) {
             ui.label(
-                RichText::new(lang.tr("等待径向分布计算…", "Waiting for the radial distribution…"))
+                RichText::new(lang.tr(Msg::WaitingForTheRadialDistribution))
                     .size(11.0)
                     .color(text_muted()),
             );
@@ -58,17 +56,17 @@ pub(super) fn structure_section(
             for expression in [
                 format!("q^* = {q:.3}"),
                 format!("S(q^*) = {s:.2}"),
-                format!(r"\frac{{2π}}{{q^*}} = {:.3}", 2.0 * std::f64::consts::PI / q),
+                format!(
+                    r"\frac{{2π}}{{q^*}} = {:.3}",
+                    2.0 * std::f64::consts::PI / q
+                ),
             ] {
                 formula_styled(ui, &expression, 13.0, text_secondary());
             }
         })
         .response
         .on_hover_ui(|ui| {
-            ui.label(lang.tr(
-                "Lorch 窗傅里叶变换。三维简单液体的 Hansen–Verlet 冻结经验判据",
-                "Lorch-windowed Fourier transform. Hansen–Verlet empirical freezing criterion for simple 3D liquids",
-            ));
+            ui.label(lang.tr(Msg::LorchWindowedFourierTransformHansenVerlet));
             formula(ui, "S(q^*) ≈ 2.8");
         });
     }
@@ -79,16 +77,13 @@ pub(super) fn structure_section(
         .legend(Legend::default())
         .show(ui, |plot_ui| {
             plot_ui.line(
-                Line::new(
-                    lang.tr("结构因子", "Structure factor"),
-                    PlotPoints::new(pts),
-                )
-                .color(accent())
-                .width(1.8),
+                Line::new(lang.tr(Msg::StructureFactor), PlotPoints::new(pts))
+                    .color(accent())
+                    .width(1.8),
             );
             if let Some((q, s)) = peak {
                 plot_ui.points(
-                    Points::new(lang.tr("主峰", "Main peak"), vec![[q, s]])
+                    Points::new(lang.tr(Msg::MainPeak), vec![[q, s]])
                         .radius(4.0)
                         .color(amber()),
                 );
@@ -107,7 +102,7 @@ pub(super) fn density_section(
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     if section_header_with_csv(
         ui,
-        lang.tr("7. 密度剖面", "7. Density profile"),
+        lang.tr(Msg::N7DensityProfile),
         Some(match state.analytics.density_axis {
             1 => "ρ(y)",
             2 => "ρ(z)",
@@ -135,7 +130,7 @@ fn density_controls(
     let lang = state.chrome.lang;
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("方向", "Axis"))
+            RichText::new(lang.tr(Msg::Axis))
                 .size(11.5)
                 .color(text_secondary()),
         );
@@ -162,7 +157,7 @@ fn density_controls(
             }
         }
         let mut bins = state.analytics.density_bins as u32;
-        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr("分层", "slabs")));
+        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr(Msg::SlabsUnit)));
         if resp.changed() {
             state.analytics.density_bins = bins as usize;
         }
@@ -192,12 +187,9 @@ fn density_segregation_row(ui: &mut Ui, lang: UiLang, d: &DensityProfile) {
             bg,
         );
         ui.label(
-            RichText::new(lang.tr(
-                "0 = 均匀混合，1 = 完全分相",
-                "0 = mixed, 1 = fully separated",
-            ))
-            .size(10.5)
-            .color(text_muted()),
+            RichText::new(lang.tr(Msg::N0Mixed1FullySeparated))
+                .size(10.5)
+                .color(text_muted()),
         );
     });
 }
@@ -250,7 +242,7 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
         .include_y(0.0)
         .show(ui, |plot_ui| {
             plot_ui.line(
-                Line::new(lang.tr("总密度", "Total"), PlotPoints::new(total))
+                Line::new(lang.tr(Msg::TotalDensity), PlotPoints::new(total))
                     .color(strong())
                     .width(1.8),
             );

@@ -19,7 +19,7 @@ use crate::studio::input::reload_simulation_from_yaml;
 use crate::studio::replay;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::dock::StudioLayout;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::BG_OBSIDIAN;
 use crate::ui::toasts::ToastKind;
 
@@ -159,18 +159,15 @@ impl IoWorker {
         let lang = state.chrome.lang;
         let summary = worker.finish();
         if let Some(err) = summary.error.as_deref() {
-            state.set_status(
-                format!("{}: {err}", lang.tr("录制失败", "Recording failed")),
-                true,
-            );
+            state.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
             return;
         }
         state.notify(
             format!(
                 "{} {} {} → {}",
-                lang.tr("录制完成：", "Recorded"),
+                lang.tr(Msg::Recorded),
                 summary.frames_written,
-                lang.tr("帧", "frames"),
+                lang.tr(Msg::Frames),
                 dir.map(|d| d.display().to_string()).unwrap_or_default()
             ),
             ToastKind::Success,
@@ -185,10 +182,7 @@ impl IoWorker {
             let _ = worker.finish();
         }
         let lang = state.chrome.lang;
-        state.set_status(
-            format!("{}: {err}", lang.tr("录制失败", "Recording failed")),
-            true,
-        );
+        state.set_status(format!("{}: {err}", lang.tr(Msg::RecordingFailed)), true);
     }
 
     /// Schedules an egui window screenshot capture to `path`.
@@ -214,15 +208,14 @@ impl IoWorker {
                 Ok(path) => state.notify(
                     format!(
                         "{}: {}",
-                        lang.tr("已保存工作室截图", "Saved studio screenshot"),
+                        lang.tr(Msg::SavedStudioScreenshot),
                         path.display()
                     ),
                     ToastKind::Success,
                 ),
-                Err(e) => state.set_status(
-                    format!("{}: {e}", lang.tr("截图保存失败", "Screenshot failed")),
-                    true,
-                ),
+                Err(e) => {
+                    state.set_status(format!("{}: {e}", lang.tr(Msg::ScreenshotFailed)), true)
+                }
             }
         }
     }
@@ -269,14 +262,12 @@ impl IoWorker {
                         true,
                     ) {
                         state.notify(
-                            format!("{}: {}", lang.tr("已打开", "Opened"), path.display()),
+                            format!("{}: {}", lang.tr(Msg::Opened), path.display()),
                             ToastKind::Success,
                         );
                     }
                 }
-                Err(e) => {
-                    state.set_status(format!("{}: {e}", lang.tr("打开失败", "Open failed")), true)
-                }
+                Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::OpenFailed)), true),
             },
             DialogKind::SaveYaml => {
                 let text = if state.yaml.dirty {
@@ -289,23 +280,19 @@ impl IoWorker {
                     Ok(()) => {
                         state.sim.active_file_path = Some(path.clone());
                         state.notify(
-                            format!("{}: {}", lang.tr("已保存", "Saved"), path.display()),
+                            format!("{}: {}", lang.tr(Msg::Saved), path.display()),
                             ToastKind::Success,
                         );
                     }
-                    Err(e) => state
-                        .set_status(format!("{}: {e}", lang.tr("保存失败", "Save failed")), true),
+                    Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::SaveFailed)), true),
                 }
             }
             DialogKind::SavePng => match render_png(state, &path, [1920, 1080]) {
                 Ok(()) => state.notify(
-                    format!("{}: {}", lang.tr("已保存截图", "Saved PNG"), path.display()),
+                    format!("{}: {}", lang.tr(Msg::SavedPng), path.display()),
                     ToastKind::Success,
                 ),
-                Err(e) => state.set_status(
-                    format!("{}: {e}", lang.tr("截图保存失败", "PNG save failed")),
-                    true,
-                ),
+                Err(e) => state.set_status(format!("{}: {e}", lang.tr(Msg::PngSaveFailed)), true),
             },
             DialogKind::SaveStudioScreenshot => {
                 self.request_studio_screenshot(ctx, path);
@@ -340,13 +327,11 @@ impl IoWorker {
                         false,
                     ) {
                         Ok(()) => state.notify(
-                            format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                             ToastKind::Success,
                         ),
-                        Err(e) => state.set_status(
-                            format!("{}: {e}", lang.tr("XYZ 导出失败", "XYZ export failed")),
-                            true,
-                        ),
+                        Err(e) => state
+                            .set_status(format!("{}: {e}", lang.tr(Msg::XyzExportFailed)), true),
                     }
                 }
             }
@@ -359,18 +344,15 @@ impl IoWorker {
                     Ok(()) => state.notify(
                         format!(
                             "{}: {} ({} {})",
-                            lang.tr("已导出轨迹", "Exported trajectory"),
+                            lang.tr(Msg::ExportedTrajectory),
                             path.display(),
                             frames.len(),
-                            lang.tr("帧", "frames")
+                            lang.tr(Msg::Frames)
                         ),
                         ToastKind::Success,
                     ),
                     Err(e) => state.set_status(
-                        format!(
-                            "{}: {e}",
-                            lang.tr("轨迹导出失败", "Trajectory export failed")
-                        ),
+                        format!("{}: {e}", lang.tr(Msg::TrajectoryExportFailed)),
                         true,
                     ),
                 }
@@ -379,13 +361,12 @@ impl IoWorker {
                 let species_names = state.sim.effective_config.species_names();
                 match save_thermo_csv(&path, &analytics.cache.thermo_history, &species_names) {
                     Ok(()) => state.notify(
-                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                        format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                         ToastKind::Success,
                     ),
-                    Err(e) => state.set_status(
-                        format!("{}: {e}", lang.tr("CSV 导出失败", "CSV export failed")),
-                        true,
-                    ),
+                    Err(e) => {
+                        state.set_status(format!("{}: {e}", lang.tr(Msg::CsvExportFailed)), true)
+                    }
                 }
             }
             DialogKind::ExportJson => {
@@ -398,13 +379,11 @@ impl IoWorker {
                     let bundle = build_and_sync_export_bundle(state, analytics, &snap, false);
                     match bundle.write_summary_json(&path) {
                         Ok(()) => state.notify(
-                            format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                            format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                             ToastKind::Success,
                         ),
-                        Err(e) => state.set_status(
-                            format!("{}: {e}", lang.tr("JSON 导出失败", "JSON export failed")),
-                            true,
-                        ),
+                        Err(e) => state
+                            .set_status(format!("{}: {e}", lang.tr(Msg::JsonExportFailed)), true),
                     }
                 }
             }
@@ -420,17 +399,15 @@ impl IoWorker {
                         Ok(manifest) => state.notify(
                             format!(
                                 "{} ({} {}): {}",
-                                lang.tr("已导出分析包", "Exported analytics bundle"),
+                                lang.tr(Msg::ExportedAnalyticsBundle),
                                 manifest.files.len(),
-                                lang.tr("个文件", "files"),
+                                lang.tr(Msg::Files),
                                 path.display()
                             ),
                             ToastKind::Success,
                         ),
-                        Err(e) => state.set_status(
-                            format!("{}: {e}", lang.tr("分析包导出失败", "Bundle export failed")),
-                            true,
-                        ),
+                        Err(e) => state
+                            .set_status(format!("{}: {e}", lang.tr(Msg::BundleExportFailed)), true),
                     }
                 }
             }
@@ -440,16 +417,12 @@ impl IoWorker {
                 };
                 match save_clusters_csv(&path, cl) {
                     Ok(()) => state.notify(
-                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                        format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                         ToastKind::Success,
                     ),
-                    Err(e) => state.set_status(
-                        format!(
-                            "{}: {e}",
-                            lang.tr("聚类 CSV 导出失败", "Clusters CSV failed")
-                        ),
-                        true,
-                    ),
+                    Err(e) => {
+                        state.set_status(format!("{}: {e}", lang.tr(Msg::ClustersCsvFailed)), true)
+                    }
                 }
             }
             DialogKind::ExportSpeedsCsv
@@ -467,44 +440,44 @@ impl IoWorker {
                             .velocity_hist
                             .as_ref()
                             .map(|vh| save_velocity_csv(&path, vh)),
-                        lang.tr("速率 CSV 导出失败", "Speeds CSV failed"),
+                        lang.tr(Msg::SpeedsCsvFailed),
                     ),
                     DialogKind::ExportRdfCsv => (
                         cache.rdf.as_ref().map(|rdf| save_rdf_csv(&path, rdf)),
-                        lang.tr("g(r) CSV 导出失败", "RDF CSV failed"),
+                        lang.tr(Msg::RdfCsvFailed),
                     ),
                     DialogKind::ExportMsdCsv => (
                         Some(save_msd_csv(&path, cache.msd_tracker.history())),
-                        lang.tr("MSD CSV 导出失败", "MSD CSV failed"),
+                        lang.tr(Msg::MsdCsvFailed),
                     ),
                     DialogKind::ExportOrderHistoryCsv => (
                         Some(save_order_history_csv(&path, &cache.order_history, is_3d)),
-                        lang.tr("序参量 CSV 导出失败", "Order history CSV failed"),
+                        lang.tr(Msg::OrderHistoryCsvFailed),
                     ),
                     DialogKind::ExportStructureFactorCsv => (
                         cache
                             .structure
                             .as_ref()
                             .map(|sq| save_structure_factor_csv(&path, sq)),
-                        lang.tr("S(q) CSV 导出失败", "S(q) CSV failed"),
+                        lang.tr(Msg::SQCsvFailed),
                     ),
                     DialogKind::ExportMaterialsCsv => (
                         self.materials_to_export
                             .take()
                             .map(|m| hive_analytics::export::write_materials_csv(&path, &m)),
-                        lang.tr("材料形貌 CSV 导出失败", "Materials CSV failed"),
+                        lang.tr(Msg::MaterialsCsvFailed),
                     ),
                     _ => (
                         cache
                             .density
                             .as_ref()
                             .map(|profile| save_density_profile_csv(&path, profile)),
-                        lang.tr("密度剖面 CSV 导出失败", "Density CSV failed"),
+                        lang.tr(Msg::DensityCsvFailed),
                     ),
                 };
                 match result {
                     Some(Ok(())) => state.notify(
-                        format!("{}: {}", lang.tr("已导出", "Exported"), path.display()),
+                        format!("{}: {}", lang.tr(Msg::Exported), path.display()),
                         ToastKind::Success,
                     ),
                     Some(Err(e)) => state.set_status(format!("{failed}: {e}"), true),
@@ -524,19 +497,12 @@ impl IoWorker {
                     });
                     state.sim.paused = false;
                     state.notify(
-                        format!(
-                            "{}: {}",
-                            lang.tr("开始录制", "Recording to"),
-                            path.display()
-                        ),
+                        format!("{}: {}", lang.tr(Msg::RecordingTo), path.display()),
                         ToastKind::Info,
                     );
                 }
                 Err(e) => state.set_status(
-                    format!(
-                        "{}: {e}",
-                        lang.tr("录制启动失败", "Failed to start recording")
-                    ),
+                    format!("{}: {e}", lang.tr(Msg::FailedToStartRecording)),
                     true,
                 ),
             },
@@ -620,12 +586,12 @@ async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
     let picked = match kind {
         DialogKind::OpenYaml => rfd::AsyncFileDialog::new()
             .add_filter(
-                lang.tr("YAML 配置 / 扩展 XYZ", "YAML Config / Extended XYZ"),
+                lang.tr(Msg::YamlConfigExtendedXyz),
                 &["yml", "yaml", "xyz", "extxyz", "gz"],
             )
-            .add_filter(lang.tr("YAML 配置", "YAML Config"), &["yml", "yaml"])
+            .add_filter(lang.tr(Msg::YamlConfig), &["yml", "yaml"])
             .add_filter(
-                lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
+                lang.tr(Msg::ExtendedXyzTrajectory),
                 &["xyz", "extxyz", "gz"],
             )
             .pick_file()
@@ -633,41 +599,38 @@ async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
             .map(|h| h.path().to_path_buf()),
         DialogKind::OpenTrajectory => rfd::AsyncFileDialog::new()
             .add_filter(
-                lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
+                lang.tr(Msg::ExtendedXyzTrajectory),
                 &["xyz", "extxyz", "gz"],
             )
             .pick_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::SaveYaml => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr("YAML 配置", "YAML Config"), &["yml", "yaml"])
+            .add_filter(lang.tr(Msg::YamlConfig), &["yml", "yaml"])
             .set_file_name("simulation.yml")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::SavePng => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr("PNG 图像", "PNG Image"), &["png"])
+            .add_filter(lang.tr(Msg::PngImage), &["png"])
             .set_file_name("render.png")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::SaveStudioScreenshot => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr("PNG 图像", "PNG Image"), &["png"])
+            .add_filter(lang.tr(Msg::PngImage), &["png"])
             .set_file_name("studio.png")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::ExportXyz => rfd::AsyncFileDialog::new()
-            .add_filter(lang.tr("扩展 XYZ", "Extended XYZ"), &["xyz"])
+            .add_filter(lang.tr(Msg::ExtendedXyz), &["xyz"])
             .set_file_name("particles.xyz")
             .save_file()
             .await
             .map(|h| h.path().to_path_buf()),
         DialogKind::ExportTrajectoryXyz => rfd::AsyncFileDialog::new()
-            .add_filter(
-                lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
-                &["xyz", "extxyz"],
-            )
+            .add_filter(lang.tr(Msg::ExtendedXyzTrajectory), &["xyz", "extxyz"])
             .set_file_name("trajectory.xyz")
             .save_file()
             .await

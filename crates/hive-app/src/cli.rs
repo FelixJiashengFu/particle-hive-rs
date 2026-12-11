@@ -114,6 +114,7 @@ impl ColormapChoice {
         Self::Coolwarm,
     ];
 
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Inferno => "Inferno",

@@ -1,7 +1,7 @@
 use egui::{CursorIcon, Id, Pos2, Rect, Role, Sense, Stroke, Ui, Vec2};
 
 use crate::ui::glass;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{accent, wash};
 
 use super::edges::Edges;
@@ -183,10 +183,7 @@ fn chrome_grip(
     let resp = ui
         .interact(grip, base.with("grip"), Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::Grab)
-        .on_hover_text(lang.tr(
-            "拖动停靠到任意边缘 · 双击浮动/停靠 · 右键更多 · 快速甩向边缘可收起",
-            "Drag to dock to any edge · double-click to float/dock · right-click for more · flick to an edge to hide",
-        ));
+        .on_hover_text(lang.tr(Msg::DragToDockToAnyEdgeDoubleClickToFloat));
     glass::a11y_label(&resp, Role::Button, grip_label);
     let active = resp.hovered() || resp.dragged() || resp.has_focus();
     let bar = Rect::from_center_size(
@@ -243,7 +240,7 @@ fn chrome_context_menu(
         chrome_menu_split_controls(ui, lang, ev);
     }
     ui.separator();
-    if ui.button(lang.tr("隐藏面板", "Hide panel")).clicked() {
+    if ui.button(lang.tr(Msg::HidePanel)).clicked() {
         ev.menu = Some(None);
         ui.close();
     }
@@ -254,14 +251,14 @@ fn chrome_menu_size_controls(ui: &mut Ui, side: DockSide, lang: UiLang, ev: &mut
         ui.label(label);
         if ui
             .button("−")
-            .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
+            .on_hover_text(lang.tr(Msg::NarrowerAltPlusLeft))
             .clicked()
         {
             ev.resize_step = Some((-1, 0));
         }
         if ui
             .button("+")
-            .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
+            .on_hover_text(lang.tr(Msg::WiderAltPlusRight))
             .clicked()
         {
             ev.resize_step = Some((1, 0));
@@ -271,14 +268,14 @@ fn chrome_menu_size_controls(ui: &mut Ui, side: DockSide, lang: UiLang, ev: &mut
         ui.label(label);
         if ui
             .button("−")
-            .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
+            .on_hover_text(lang.tr(Msg::ShorterAltPlusDown))
             .clicked()
         {
             ev.resize_step = Some((0, -1));
         }
         if ui
             .button("+")
-            .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
+            .on_hover_text(lang.tr(Msg::TallerAltPlusUp))
             .clicked()
         {
             ev.resize_step = Some((0, 1));
@@ -286,31 +283,31 @@ fn chrome_menu_size_controls(ui: &mut Ui, side: DockSide, lang: UiLang, ev: &mut
     };
     ui.horizontal(|ui| match side {
         DockSide::Left | DockSide::Right => {
-            width_step(ui, lang.tr("宽度", "Width"), ev);
+            width_step(ui, lang.tr(Msg::Width), ev);
             if ui
-                .button(lang.tr("重置", "Reset"))
-                .on_hover_text(lang.tr("重置面板宽度", "Reset panel width"))
+                .button(lang.tr(Msg::Reset))
+                .on_hover_text(lang.tr(Msg::ResetPanelWidth))
                 .clicked()
             {
                 ev.reset_size = true;
             }
         }
         DockSide::Top | DockSide::Bottom => {
-            height_step(ui, lang.tr("高度", "Height"), ev);
+            height_step(ui, lang.tr(Msg::Height), ev);
             if ui
-                .button(lang.tr("重置", "Reset"))
-                .on_hover_text(lang.tr("重置面板高度", "Reset panel height"))
+                .button(lang.tr(Msg::Reset))
+                .on_hover_text(lang.tr(Msg::ResetPanelHeight))
                 .clicked()
             {
                 ev.reset_size = true;
             }
         }
         DockSide::Float => {
-            width_step(ui, lang.tr("宽", "W"), ev);
-            height_step(ui, lang.tr("高", "H"), ev);
+            width_step(ui, lang.tr(Msg::W), ev);
+            height_step(ui, lang.tr(Msg::H), ev);
             if ui
-                .button(lang.tr("重置", "Reset"))
-                .on_hover_text(lang.tr("重置浮动尺寸", "Reset floating size"))
+                .button(lang.tr(Msg::Reset))
+                .on_hover_text(lang.tr(Msg::ResetFloatingSize))
                 .clicked()
             {
                 ev.reset_size = true;
@@ -321,24 +318,24 @@ fn chrome_menu_size_controls(ui: &mut Ui, side: DockSide, lang: UiLang, ev: &mut
 
 fn chrome_menu_split_controls(ui: &mut Ui, lang: UiLang, ev: &mut ChromeEvents) {
     ui.horizontal(|ui| {
-        ui.label(lang.tr("分割", "Split"));
+        ui.label(lang.tr(Msg::Split));
         if ui
             .button("−")
-            .on_hover_text(lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"))
+            .on_hover_text(lang.tr(Msg::DecreaseWorkbenchShareAltPlus))
             .clicked()
         {
             ev.split_step = Some(-1);
         }
         if ui
             .button("+")
-            .on_hover_text(lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"))
+            .on_hover_text(lang.tr(Msg::IncreaseWorkbenchShareAltPlus))
             .clicked()
         {
             ev.split_step = Some(1);
         }
         if ui
-            .button(lang.tr("重置", "Reset"))
-            .on_hover_text(lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"))
+            .button(lang.tr(Msg::Reset))
+            .on_hover_text(lang.tr(Msg::ResetSplitRatioTo50))
             .clicked()
         {
             ev.reset_split = true;
@@ -413,15 +410,15 @@ fn chrome_resize_handles(
 fn resize_edge_label(id: PanelId, e: Edges, lang: UiLang) -> String {
     let panel = id.label(lang);
     let edge = match (e.left, e.right, e.top, e.bottom) {
-        (false, true, false, true) => lang.tr("右下角", "bottom-right corner"),
-        (true, false, false, true) => lang.tr("左下角", "bottom-left corner"),
-        (false, true, true, false) => lang.tr("右上角", "top-right corner"),
-        (true, false, true, false) => lang.tr("左上角", "top-left corner"),
-        (false, true, false, false) => lang.tr("右边缘", "right edge"),
-        (true, false, false, false) => lang.tr("左边缘", "left edge"),
-        (false, false, false, true) => lang.tr("下边缘", "bottom edge"),
-        (false, false, true, false) => lang.tr("上边缘", "top edge"),
-        (_, _, _, _) => lang.tr("边缘", "edge"),
+        (false, true, false, true) => lang.tr(Msg::BottomRightCorner),
+        (true, false, false, true) => lang.tr(Msg::BottomLeftCorner),
+        (false, true, true, false) => lang.tr(Msg::TopRightCorner),
+        (true, false, true, false) => lang.tr(Msg::TopLeftCorner),
+        (false, true, false, false) => lang.tr(Msg::RightEdge),
+        (true, false, false, false) => lang.tr(Msg::LeftEdge),
+        (false, false, false, true) => lang.tr(Msg::BottomEdge),
+        (false, false, true, false) => lang.tr(Msg::TopEdge),
+        (_, _, _, _) => lang.tr(Msg::Edge),
     };
     match lang {
         UiLang::Zh => format!("调整{panel}面板{edge}大小"),

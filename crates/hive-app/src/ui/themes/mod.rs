@@ -15,7 +15,7 @@ use egui::Color32;
 use hive_gpu::{BackdropPattern, BackdropStyle};
 use serde::{Deserialize, Serialize};
 
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 
 #[allow(unused_imports)]
 pub use catalog::{find_theme, THEMES};
@@ -25,20 +25,16 @@ pub use palette::{color32, luminance, pal, rgb, set_pal, Palette};
 #[allow(clippy::too_many_arguments)]
 pub(super) const fn t(
     id: &'static str,
-    name_zh: &'static str,
-    name_en: &'static str,
-    desc_zh: &'static str,
-    desc_en: &'static str,
+    name: Msg,
+    desc: Msg,
     group: ThemeGroup,
     dark: bool,
     stops: [u32; 3],
 ) -> ThemePreset {
     ThemePreset {
         id,
-        name_zh,
-        name_en,
-        desc_zh,
-        desc_en,
+        name,
+        desc,
         group,
         dark,
         stops,
@@ -91,11 +87,11 @@ impl ThemeGroup {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Studio => lang.tr("工作室", "Studio"),
-            Self::Solid => lang.tr("素色", "Solid"),
-            Self::Gradient => lang.tr("渐变", "Gradient"),
-            Self::Texture => lang.tr("纹理", "Texture"),
-            Self::Atmosphere => lang.tr("氛围", "Ambient"),
+            Self::Studio => lang.tr(Msg::Studio),
+            Self::Solid => lang.tr(Msg::ThemeGroupSolid),
+            Self::Gradient => lang.tr(Msg::Gradient),
+            Self::Texture => lang.tr(Msg::ThemeGroupTexture),
+            Self::Atmosphere => lang.tr(Msg::Ambient),
         }
     }
 }
@@ -130,14 +126,14 @@ impl Accent {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Auto => lang.tr("跟随主题", "Theme"),
-            Self::Blue => lang.tr("冰蓝", "Glass blue"),
-            Self::Vermilion => lang.tr("朱砂", "Vermilion"),
-            Self::Jade => lang.tr("翡翠", "Jade"),
-            Self::Amber => lang.tr("琥珀", "Amber"),
-            Self::Violet => lang.tr("紫晶", "Violet"),
-            Self::Rose => lang.tr("海棠", "Rose"),
-            Self::Graphite => lang.tr("石墨", "Graphite"),
+            Self::Auto => lang.tr(Msg::AccentThemeAuto),
+            Self::Blue => lang.tr(Msg::GlassBlue),
+            Self::Vermilion => lang.tr(Msg::Vermilion),
+            Self::Jade => lang.tr(Msg::Jade),
+            Self::Amber => lang.tr(Msg::Amber),
+            Self::Violet => lang.tr(Msg::Violet),
+            Self::Rose => lang.tr(Msg::Rose),
+            Self::Graphite => lang.tr(Msg::ThemeGraphiteName),
         }
     }
 
@@ -183,10 +179,10 @@ impl InterfaceFont {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::WenKai => lang.tr("霞鹜文楷", "LXGW WenKai"),
-            Self::NotoSans => lang.tr("Noto 黑体", "Noto Sans CJK SC"),
-            Self::NotoSerif => lang.tr("Noto 宋体", "Noto Serif CJK SC"),
-            Self::XiaoWei => lang.tr("站酷小薇", "ZCOOL XiaoWei"),
+            Self::WenKai => lang.tr(Msg::InterfaceFontWenkai),
+            Self::NotoSans => lang.tr(Msg::InterfaceFontNotoSans),
+            Self::NotoSerif => lang.tr(Msg::InterfaceFontNotoSerif),
+            Self::XiaoWei => lang.tr(Msg::InterfaceFontXiaowei),
         }
     }
 }
@@ -195,10 +191,8 @@ impl InterfaceFont {
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePreset {
     pub id: &'static str,
-    pub name_zh: &'static str,
-    pub name_en: &'static str,
-    pub desc_zh: &'static str,
-    pub desc_en: &'static str,
+    pub name: Msg,
+    pub desc: Msg,
     pub group: ThemeGroup,
     pub dark: bool,
     /// Top, middle, bottom (0xRRGGBB).
@@ -207,6 +201,16 @@ pub struct ThemePreset {
     pub pattern: BackdropPattern,
     pub pattern_color: (u32, f32),
     pub accent: Accent,
+}
+
+impl ThemePreset {
+    pub const fn name(&self, lang: UiLang) -> &'static str {
+        lang.tr(self.name)
+    }
+
+    pub const fn desc(&self, lang: UiLang) -> &'static str {
+        lang.tr(self.desc)
+    }
 }
 
 /// A backdrop the user composed (persisted).

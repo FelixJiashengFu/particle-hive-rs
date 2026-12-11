@@ -3,7 +3,7 @@ use egui::{Align2, Color32, CornerRadius, Id, Pos2, Rect, RichText, Ui, Vec2};
 use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::StudioState;
 use crate::ui::glass::{self, GlassKind};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockSide, PanelId, RailSide};
 use crate::ui::theme::{accent, accent_dim, text_muted, text_primary};
@@ -80,24 +80,12 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     for (cam, label, tip) in [
         (
             CameraAction::Iso,
-            lang.tr("等轴", "Iso"),
-            lang.tr("等轴视角", "Isometric view"),
+            lang.tr(Msg::Iso),
+            lang.tr(Msg::IsometricView),
         ),
-        (
-            CameraAction::Xy,
-            "XY",
-            lang.tr("俯视 XY 平面", "Top view of the XY plane"),
-        ),
-        (
-            CameraAction::Xz,
-            "XZ",
-            lang.tr("正视 XZ 平面", "Front view of the XZ plane"),
-        ),
-        (
-            CameraAction::Yz,
-            "YZ",
-            lang.tr("侧视 YZ 平面", "Side view of the YZ plane"),
-        ),
+        (CameraAction::Xy, "XY", lang.tr(Msg::TopViewOfTheXyPlane)),
+        (CameraAction::Xz, "XZ", lang.tr(Msg::FrontViewOfTheXzPlane)),
+        (CameraAction::Yz, "YZ", lang.tr(Msg::SideViewOfTheYzPlane)),
     ] {
         if ui
             .add(
@@ -113,7 +101,7 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     }
     glass::hairline_v(ui, 26.0);
     let ortho_active = state.visuals.orthographic;
-    let ortho_btn = egui::Button::new(RichText::new(lang.tr("正交", "Ortho")).size(12.0).color(
+    let ortho_btn = egui::Button::new(RichText::new(lang.tr(Msg::Ortho)).size(12.0).color(
         if ortho_active {
             accent()
         } else {
@@ -129,10 +117,7 @@ fn camera_view_buttons(ui: &mut Ui, state: &StudioState, action: &mut StudioActi
     .min_size(Vec2::new(42.0, 28.0));
     if ui
         .add(ortho_btn)
-        .on_hover_text(lang.tr(
-            "切换正交 / 透视投影 (O)",
-            "Toggle orthographic / perspective projection (O)",
-        ))
+        .on_hover_text(lang.tr(Msg::ToggleOrthographicPerspectiveProjectionO))
         .clicked()
     {
         *action = StudioAction::Camera(CameraAction::ToggleOrthographic);
@@ -154,22 +139,18 @@ fn camera_action_buttons(
         .clicked()
     };
     let shortcut_mode = state.chrome.single_key_shortcuts;
-    let fit_tip = shortcut_mode.format_tooltip(lang.tr("自适应取景", "Fit to the free space"), "F");
+    let fit_tip = shortcut_mode.format_tooltip(lang.tr(Msg::FitToTheFreeSpace), "F");
     if small(ui, Icon::Fit, false, &fit_tip) {
         *action = StudioAction::Camera(CameraAction::Fit);
     }
-    let rotate_tip = shortcut_mode.format_tooltip(lang.tr("自动旋转", "Auto-rotate"), "A");
+    let rotate_tip = shortcut_mode.format_tooltip(lang.tr(Msg::AutoRotate), "A");
     if small(ui, Icon::AutoRotate, state.chrome.auto_rotate, &rotate_tip) {
         *action = StudioAction::ToggleAutoRotate;
     }
     let follow_tip = if has_selection {
-        shortcut_mode.format_tooltip(
-            lang.tr("相机跟随选中粒子", "Follow the selected particle"),
-            "G",
-        )
+        shortcut_mode.format_tooltip(lang.tr(Msg::FollowTheSelectedParticle), "G")
     } else {
-        lang.tr("先点击选中一个粒子", "Click a particle first")
-            .to_string()
+        lang.tr(Msg::ClickAParticleFirst).to_string()
     };
     let follow = ui.add_enabled_ui(has_selection, |ui| {
         small(ui, Icon::Follow, state.chrome.follow_selected, &follow_tip)
@@ -185,10 +166,7 @@ fn step_btn(ui: &mut Ui, label: &str, tip: &str) -> bool {
 
 fn camera_nav_popup(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
     let lang = state.chrome.lang;
-    let nav_tip = lang.tr(
-        "单步导航：旋转 / 平移 / 缩放 / 切换粒子",
-        "Navigate: single-click orbit, pan, zoom & particle selection",
-    );
+    let nav_tip = lang.tr(Msg::NavigateSingleClickOrbitPanZoomParticle);
     let nav_resp = glass::icon_button(ui, 28.0, false, nav_tip, |p, r, c| {
         icons::paint(p, Icon::Navigate, r, c)
     })
@@ -210,22 +188,22 @@ fn camera_nav_popup(ui: &mut Ui, state: &StudioState, action: &mut StudioAction)
 
 fn nav_orbit_row(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) {
     ui.label(
-        RichText::new(lang.tr("旋转 (方向键)", "Orbit (Arrows)"))
+        RichText::new(lang.tr(Msg::OrbitArrows))
             .size(11.5)
             .color(text_muted()),
     );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if step_btn(ui, "←", lang.tr("向左旋转 (←)", "Orbit left (Left)")) {
+        if step_btn(ui, "←", lang.tr(Msg::OrbitLeftLeft)) {
             *action = StudioAction::Camera(CameraAction::OrbitStep(-1, 0));
         }
-        if step_btn(ui, "→", lang.tr("向右旋转 (→)", "Orbit right (Right)")) {
+        if step_btn(ui, "→", lang.tr(Msg::OrbitRightRight)) {
             *action = StudioAction::Camera(CameraAction::OrbitStep(1, 0));
         }
-        if step_btn(ui, "↑", lang.tr("向上旋转 (↑)", "Orbit up (Up)")) {
+        if step_btn(ui, "↑", lang.tr(Msg::OrbitUpUp)) {
             *action = StudioAction::Camera(CameraAction::OrbitStep(0, 1));
         }
-        if step_btn(ui, "↓", lang.tr("向下旋转 (↓)", "Orbit down (Down)")) {
+        if step_btn(ui, "↓", lang.tr(Msg::OrbitDownDown)) {
             *action = StudioAction::Camera(CameraAction::OrbitStep(0, -1));
         }
     });
@@ -234,37 +212,25 @@ fn nav_orbit_row(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) {
 fn nav_pan_row(ui: &mut Ui, lang: UiLang, is_3d: bool, action: &mut StudioAction) {
     ui.label(
         RichText::new(if is_3d {
-            lang.tr("平移 (Shift+方向键)", "Pan (Shift+Arrows)")
+            lang.tr(Msg::PanShiftPlusArrows)
         } else {
-            lang.tr("平移 (方向键)", "Pan (Arrows)")
+            lang.tr(Msg::PanArrows)
         })
         .size(11.5)
         .color(text_muted()),
     );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if step_btn(
-            ui,
-            "←",
-            lang.tr("向左平移 (Shift+←)", "Pan left (Shift+Left)"),
-        ) {
+        if step_btn(ui, "←", lang.tr(Msg::PanLeftShiftPlusLeft)) {
             *action = StudioAction::Camera(CameraAction::PanStep(-1, 0));
         }
-        if step_btn(
-            ui,
-            "→",
-            lang.tr("向右平移 (Shift+→)", "Pan right (Shift+Right)"),
-        ) {
+        if step_btn(ui, "→", lang.tr(Msg::PanRightShiftPlusRight)) {
             *action = StudioAction::Camera(CameraAction::PanStep(1, 0));
         }
-        if step_btn(ui, "↑", lang.tr("向上平移 (Shift+↑)", "Pan up (Shift+Up)")) {
+        if step_btn(ui, "↑", lang.tr(Msg::PanUpShiftPlusUp)) {
             *action = StudioAction::Camera(CameraAction::PanStep(0, 1));
         }
-        if step_btn(
-            ui,
-            "↓",
-            lang.tr("向下平移 (Shift+↓)", "Pan down (Shift+Down)"),
-        ) {
+        if step_btn(ui, "↓", lang.tr(Msg::PanDownShiftPlusDown)) {
             *action = StudioAction::Camera(CameraAction::PanStep(0, -1));
         }
     });
@@ -272,22 +238,22 @@ fn nav_pan_row(ui: &mut Ui, lang: UiLang, is_3d: bool, action: &mut StudioAction
 
 fn nav_zoom_and_particle_rows(ui: &mut Ui, lang: UiLang, action: &mut StudioAction) {
     ui.label(
-        RichText::new(lang.tr("缩放 (+ / -)", "Zoom (+ / -)"))
+        RichText::new(lang.tr(Msg::ZoomPlus))
             .size(11.5)
             .color(text_muted()),
     );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        if step_btn(ui, "−", lang.tr("缩小 (-)", "Zoom out (-)")) {
+        if step_btn(ui, "−", lang.tr(Msg::ZoomOut)) {
             *action = StudioAction::Camera(CameraAction::ZoomStep(-1));
         }
-        if step_btn(ui, "+", lang.tr("放大 (+)", "Zoom in (+)")) {
+        if step_btn(ui, "+", lang.tr(Msg::ZoomInPlus)) {
             *action = StudioAction::Camera(CameraAction::ZoomStep(1));
         }
     });
     ui.separator();
     ui.label(
-        RichText::new(lang.tr("选择粒子 (N / Shift+N)", "Particle (N / Shift+N)"))
+        RichText::new(lang.tr(Msg::ParticleNShiftPlusN))
             .size(11.5)
             .color(text_muted()),
     );
@@ -295,16 +261,12 @@ fn nav_zoom_and_particle_rows(ui: &mut Ui, lang: UiLang, action: &mut StudioActi
         ui.spacing_mut().item_spacing.x = 4.0;
         if step_btn(
             ui,
-            lang.tr("‹ 上一个", "‹ Prev"),
-            lang.tr("选择上一个粒子 (Shift+N)", "Previous particle (Shift+N)"),
+            lang.tr(Msg::Prev),
+            lang.tr(Msg::PreviousParticleTooltip),
         ) {
             *action = StudioAction::CycleParticle(-1);
         }
-        if step_btn(
-            ui,
-            lang.tr("下一个 ›", "Next ›"),
-            lang.tr("选择下一个粒子 (N)", "Next particle (N)"),
-        ) {
+        if step_btn(ui, lang.tr(Msg::Next), lang.tr(Msg::NextParticleTooltip)) {
             *action = StudioAction::CycleParticle(1);
         }
     });

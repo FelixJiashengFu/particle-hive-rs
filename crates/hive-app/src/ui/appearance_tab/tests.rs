@@ -18,7 +18,15 @@ fn every_pattern_has_a_label_and_every_card_paints() {
     let mut out = ctx.run_ui(Default::default(), |ui| {
         for (i, t) in THEMES.iter().enumerate() {
             let b = CustomBackdrop::from_preset(t);
-            let _ = swatch_card(ui, Vec2::new(100.0, 74.0), &b, t.name_en, t.dark, i == 0, i);
+            let _ = swatch_card(
+                ui,
+                Vec2::new(100.0, 74.0),
+                &b,
+                t.name(UiLang::En),
+                t.dark,
+                i == 0,
+                i,
+            );
         }
     });
     assert!(!out.shapes.is_empty());
@@ -73,7 +81,7 @@ fn swatch_card_and_accent_row_emit_accesskit_metadata() {
             ui,
             Vec2::new(100.0, 74.0),
             &b0,
-            t0.name_en,
+            t0.name(UiLang::En),
             t0.dark,
             true,
             0,
@@ -82,7 +90,7 @@ fn swatch_card_and_accent_row_emit_accesskit_metadata() {
             ui,
             Vec2::new(100.0, 74.0),
             &b1,
-            t1.name_en,
+            t1.name(UiLang::En),
             t1.dark,
             false,
             1,
@@ -98,14 +106,18 @@ fn swatch_card_and_accent_row_emit_accesskit_metadata() {
     let (_, card0) = update
         .nodes
         .iter()
-        .find(|(_, n)| n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[0].name_en))
+        .find(|(_, n)| {
+            n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[0].name(UiLang::En))
+        })
         .expect("missing first swatch_card node");
     assert_eq!(card0.toggled(), Some(egui::accesskit::Toggled::True));
 
     let (_, card1) = update
         .nodes
         .iter()
-        .find(|(_, n)| n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[1].name_en))
+        .find(|(_, n)| {
+            n.role() == egui::Role::RadioButton && n.label() == Some(THEMES[1].name(UiLang::En))
+        })
         .expect("missing second swatch_card node");
     assert_eq!(card1.toggled(), Some(egui::accesskit::Toggled::False));
 

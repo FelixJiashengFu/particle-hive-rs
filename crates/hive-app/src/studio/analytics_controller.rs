@@ -12,6 +12,7 @@ use crate::analytics_worker::{
     AnalyticsJob, AnalyticsJobOptions, AnalyticsWorker, DistributionDebouncer, TargetedFlags,
     SLIDER_DEBOUNCE_WINDOW,
 };
+use crate::ui::i18n::Msg;
 
 use crate::app_state::{RightTab, StudioState};
 use crate::cli::ColorModeChoice;
@@ -485,7 +486,7 @@ impl AnalyticsController {
                             state
                                 .chrome
                                 .lang
-                                .tr("等待粒子快照", "Waiting for a particle snapshot")
+                                .tr(Msg::WaitingForAParticleSnapshot)
                                 .to_string(),
                         );
                     }

@@ -3,7 +3,7 @@ use hive_core::AnnealStage;
 
 use crate::app_state::StudioState;
 use crate::ui::glass;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim, pill_badge, rose,
@@ -14,10 +14,7 @@ use crate::ui::theme::{
 /// Returns `true` if the annealing schedule or enable toggle was modified.
 pub fn show_annealing_tab(ui: &mut Ui, state: &mut StudioState, current_step: u64) -> bool {
     let lang = state.chrome.lang;
-    section_header(
-        ui,
-        lang.tr("退火控温调度", "Temperature Annealing Schedule"),
-    );
+    section_header(ui, lang.tr(Msg::TemperatureAnnealingSchedule));
 
     let mut changed = annealing_toolbar(ui, state, lang);
     let active_info = if state.sim.annealing_enabled {
@@ -66,14 +63,14 @@ fn annealing_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> bool
         if ui
             .checkbox(
                 &mut state.sim.annealing_enabled,
-                lang.tr("启用退火调度", "Enable annealing schedule"),
+                lang.tr(Msg::EnableAnnealingSchedule),
             )
             .changed()
         {
             changed = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(lang.tr("+ 新增阶段", "+ Add Stage")).clicked() {
+            if ui.button(lang.tr(Msg::PlusAddStage)).clicked() {
                 let idx = state.sim.base_config.annealing.len() + 1;
                 state.sim.base_config.annealing.push(AnnealStage {
                     name: match lang {
@@ -117,9 +114,9 @@ fn annealing_status_banner(
                 .get(stage_idx)
                 .map(|s| s.name.as_str())
                 .filter(|n| !n.is_empty())
-                .unwrap_or(lang.tr("阶段", "Stage"));
+                .unwrap_or(lang.tr(Msg::Stage));
             ui.horizontal(|ui| {
-                pill_badge(ui, lang.tr("进行中", "ACTIVE"), emerald(), emerald_dim());
+                pill_badge(ui, lang.tr(Msg::Active), emerald(), emerald_dim());
                 ui.label(
                     RichText::new(format!("#{}: {stage_name}", stage_idx + 1))
                         .strong()
@@ -127,13 +124,10 @@ fn annealing_status_banner(
                 );
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(format!("{} {current_step}", lang.tr("步", "Step")));
-                ui.label(lang.tr("目标", "Target"));
+                ui.label(format!("{} {current_step}", lang.tr(Msg::Step)));
+                ui.label(lang.tr(Msg::Target));
                 formula_styled(ui, &format!("⟨v^2⟩ = {target_v2:.3}"), 13.5, accent());
-                ui.label(format!(
-                    "{} {strength:.2}",
-                    lang.tr("耦合强度", "Coupling strength")
-                ));
+                ui.label(format!("{} {strength:.2}", lang.tr(Msg::CouplingStrength)));
             });
             ui.add(
                 ProgressBar::new(frac.clamp(0.0, 1.0))
@@ -142,12 +136,12 @@ fn annealing_status_banner(
             );
         } else {
             ui.horizontal(|ui| {
-                pill_badge(ui, lang.tr("空闲", "IDLE"), amber(), amber_dim());
+                pill_badge(ui, lang.tr(Msg::Idle), amber(), amber_dim());
                 ui.label(
                     RichText::new(if state.sim.base_config.annealing.is_empty() {
-                        lang.tr("未定义退火阶段", "No annealing stages defined")
+                        lang.tr(Msg::NoAnnealingStagesDefined)
                     } else {
-                        lang.tr("退火调度已暂停或关闭", "Schedule paused or disabled")
+                        lang.tr(Msg::SchedulePausedOrDisabled)
                     })
                     .size(11.5)
                     .color(text_secondary()),
@@ -182,13 +176,11 @@ fn annealing_stage_card(
                 .add(
                     egui::TextEdit::singleline(&mut stage.name)
                         .desired_width(140.0)
-                        .hint_text(lang.tr("阶段名称", "Stage name")),
+                        .hint_text(lang.tr(Msg::StageName)),
                 )
                 .changed();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if compact_button(ui, RichText::new(lang.tr("删除", "Delete")).color(rose()))
-                    .clicked()
-                {
+                if compact_button(ui, RichText::new(lang.tr(Msg::Delete)).color(rose())).clicked() {
                     delete = true;
                 }
             });
@@ -198,7 +190,7 @@ fn annealing_stage_card(
             .num_columns(2)
             .spacing([8.0, 4.0])
             .show(ui, |ui| {
-                ui.label(lang.tr("持续步数:", "Duration (steps):"));
+                ui.label(lang.tr(Msg::DurationSteps));
                 changed |= ui
                     .add(
                         DragValue::new(&mut stage.duration_steps)
@@ -209,7 +201,7 @@ fn annealing_stage_card(
                 ui.end_row();
 
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("起始值", "Start"));
+                    ui.label(lang.tr(Msg::Start));
                     formula(ui, "⟨v^2⟩");
                 });
                 changed |= ui
@@ -222,7 +214,7 @@ fn annealing_stage_card(
                 ui.end_row();
 
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("终止值", "End"));
+                    ui.label(lang.tr(Msg::End));
                     formula(ui, "⟨v^2⟩");
                 });
                 changed |= ui
@@ -234,7 +226,7 @@ fn annealing_stage_card(
                     .changed();
                 ui.end_row();
 
-                ui.label(lang.tr("耦合强度:", "Strength:"));
+                ui.label(lang.tr(Msg::Strength));
                 changed |= ui
                     .add(
                         DragValue::new(&mut stage.strength)

@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use std::collections::BTreeMap;
 
 use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui};
@@ -54,8 +55,8 @@ fn override_badge_and_reset(
         return false;
     }
     pill_badge(ui, "(*)", amber(), amber_dim());
-    if compact_button(ui, lang.tr("重置", "Reset"))
-        .on_hover_text(lang.tr("恢复 YAML 中的默认值", "Restore default value from YAML"))
+    if compact_button(ui, lang.tr(Msg::Reset))
+        .on_hover_text(lang.tr(Msg::RestoreDefaultValueFromYaml))
         .clicked()
     {
         reset_fn();
@@ -99,19 +100,16 @@ fn params_header_bar(ui: &mut Ui, state: &mut StudioState) -> bool {
             pill_badge(ui, &badge_txt, amber(), amber_dim());
         } else {
             ui.label(
-                RichText::new(lang.tr(
-                    "所有参数均处于 YAML 默认值",
-                    "All parameters at YAML defaults",
-                ))
-                .size(11.5)
-                .color(text_muted()),
+                RichText::new(lang.tr(Msg::AllParametersAtYamlDefaults))
+                    .size(11.5)
+                    .color(text_muted()),
             );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled(
                     !state.sim.overrides.is_empty(),
-                    egui::Button::new(lang.tr("恢复默认", "Reset All")),
+                    egui::Button::new(lang.tr(Msg::ResetAll)),
                 )
                 .clicked()
             {
@@ -130,10 +128,7 @@ fn live_params_section(ui: &mut Ui, state: &mut StudioState) -> bool {
         return false;
     }
     let mut changed = false;
-    section_header(
-        ui,
-        lang.tr("YAML !param 实时滑块", "YAML !param Live Controls"),
-    );
+    section_header(ui, lang.tr(Msg::YamlParamLiveControls));
     for spec in &live_specs {
         let is_ov = state.has_param_override(&spec.path);
         let mut val = state.current_param_value(&spec.path, spec.default);
@@ -215,7 +210,7 @@ fn sim_field_row<T: Copy + PartialEq>(
 fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     let lang = state.chrome.lang;
     let mut changed = false;
-    section_header(ui, lang.tr("模拟控制与积分器", "Simulation & Integrator"));
+    section_header(ui, lang.tr(Msg::SimulationIntegrator));
     let base_v2 = state.sim.base_config.simulation.target_velocity;
     let eff = state.sim.effective_config.simulation.clone();
     let ov = &mut state.sim.overrides.sim;
@@ -223,7 +218,7 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("时间步长", "Time step"),
+        lang.tr(Msg::TimeStep),
         Some("Δt"),
         eff.dt,
         &mut ov.dt,
@@ -240,7 +235,7 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("每帧步数", "Passes/frame"),
+        lang.tr(Msg::PassesFrame),
         None,
         eff.passes_per_frame,
         &mut ov.passes_per_frame,
@@ -250,7 +245,7 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("目标均方速度", "Target mean squared speed"),
+        lang.tr(Msg::TargetMeanSquaredSpeed),
         Some("⟨v^2⟩"),
         eff.target_velocity,
         &mut ov.target_velocity,
@@ -262,7 +257,7 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("控温耦合强度", "Thermo coupling"),
+        lang.tr(Msg::ThermoCoupling),
         None,
         eff.target_velocity_strength,
         &mut ov.target_velocity_strength,
@@ -274,7 +269,7 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("最大速度", "maxVelocity"),
+        lang.tr(Msg::Maxvelocity),
         None,
         eff.max_velocity,
         &mut ov.max_velocity,
@@ -286,7 +281,7 @@ fn simulation_core_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("最大受力", "maxForce"),
+        lang.tr(Msg::Maxforce),
         None,
         eff.max_force,
         &mut ov.max_force,
@@ -336,7 +331,7 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_combo_row(
         ui,
         lang,
-        (lang.tr("边界条件", "Boundary"), "sim_boundary"),
+        (lang.tr(Msg::Boundary), "sim_boundary"),
         eff.boundary,
         &[
             BoundaryMode::Periodic,
@@ -349,7 +344,7 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_combo_row(
         ui,
         lang,
-        (lang.tr("积分器", "Integrator"), "sim_integrator"),
+        (lang.tr(Msg::Integrator), "sim_integrator"),
         eff.integrator,
         &[
             IntegratorMode::VelocityVerlet,
@@ -362,7 +357,7 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_combo_row(
         ui,
         lang,
-        (lang.tr("控温器", "Thermostat"), "sim_thermostat"),
+        (lang.tr(Msg::Thermostat), "sim_thermostat"),
         eff.thermostat,
         &[
             ThermostatMode::None,
@@ -376,7 +371,7 @@ fn simulation_modes_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("阻尼系数", "Langevin friction"),
+        lang.tr(Msg::LangevinFriction),
         Some("γ"),
         eff.langevin_gamma,
         &mut ov.langevin_gamma,
@@ -399,7 +394,7 @@ fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("墙排斥尺度", "Wall length scale"),
+        lang.tr(Msg::WallLengthScale),
         Some("σ"),
         eff.wall_sigma,
         &mut ov.wall_sigma,
@@ -411,7 +406,7 @@ fn soft_wall_section(ui: &mut Ui, state: &mut StudioState) -> bool {
     changed |= sim_field_row(
         ui,
         lang,
-        lang.tr("墙排斥强度", "Wall energy scale"),
+        lang.tr(Msg::WallEnergyScale),
         Some("ε"),
         eff.wall_epsilon,
         &mut ov.wall_epsilon,
@@ -435,7 +430,7 @@ fn force_field_section(ui: &mut Ui, state: &mut StudioState) -> bool {
         return false;
     }
     let mut changed = false;
-    section_header(ui, lang.tr("力场相互作用参数", "Force-Field Parameters"));
+    section_header(ui, lang.tr(Msg::ForceFieldParameters));
     let mut grouped: BTreeMap<String, Vec<super::param_metadata::EditableForceParam>> =
         BTreeMap::new();
     for item in editable {

@@ -22,6 +22,7 @@ use crate::studio::camera_controller::CameraController;
 use crate::studio::input::sync_overrides_to_gpu;
 use crate::studio::sim_backend::{readback_or_report, SimulationBackend};
 use crate::ui::dock::StudioLayout;
+use crate::ui::i18n::Msg;
 use crate::ui::toasts::ToastKind;
 
 /// Replay advances one buffered frame per tick (about 30 frames per second).
@@ -43,10 +44,7 @@ fn apply_historical_frame(
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
             state.set_status(
-                format!(
-                    "{}: {err:#}",
-                    lang.tr("历史帧载入失败", "Failed to show history frame")
-                ),
+                format!("{}: {err:#}", lang.tr(Msg::FailedToShowHistoryFrame)),
                 true,
             );
             return false;
@@ -220,10 +218,7 @@ pub fn return_to_live(
     state.sim.paused = false;
     sync_overrides_to_gpu(state, sim);
     state.notify(
-        lang.tr(
-            "已从当前帧恢复实时模拟",
-            "Resumed live simulation from frame",
-        ),
+        lang.tr(Msg::ResumedLiveSimulationFromFrame),
         ToastKind::Info,
     );
 }
@@ -242,10 +237,7 @@ pub fn load_trajectory_from_path(
     let lang = state.chrome.lang;
     let failed = |state: &mut StudioState, detail: String| {
         state.set_status(
-            format!(
-                "{}: {detail}",
-                lang.tr("轨迹加载失败", "Trajectory load failed")
-            ),
+            format!("{}: {detail}", lang.tr(Msg::TrajectoryLoadFailed)),
             true,
         );
         false
@@ -391,10 +383,10 @@ pub fn load_trajectory_from_path(
     state.notify(
         format!(
             "{}: {} ({} {})",
-            lang.tr("已加载轨迹", "Loaded trajectory"),
+            lang.tr(Msg::LoadedTrajectory),
             path.display(),
             frame_count,
-            lang.tr("帧", "frames")
+            lang.tr(Msg::Frames)
         ),
         ToastKind::Success,
     );

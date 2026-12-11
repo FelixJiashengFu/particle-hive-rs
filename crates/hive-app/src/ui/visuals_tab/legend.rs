@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use egui::{Color32, CornerRadius, RichText, Stroke, Ui, Vec2};
 
 use crate::app_state::StudioState;
@@ -29,7 +30,7 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
             let label = if sp.def.radius > 0.0 {
                 sp.name.clone()
             } else {
-                format!("{} ({})", sp.name, lang.tr("隐藏", "hidden"))
+                format!("{} ({})", sp.name, lang.tr(Msg::Hidden))
             };
             let text = if visible {
                 RichText::new(label).size(12.0).color(text_primary())
@@ -69,10 +70,7 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
                     ui.scope_id().with(("species_chip", idx)),
                     egui::Sense::click(),
                 )
-                .on_hover_text(lang.tr(
-                    "点击显示/隐藏物种 · Alt+点击仅显示该物种",
-                    "Click to hide/show species · Alt-click to isolate",
-                ));
+                .on_hover_text(lang.tr(Msg::ClickToHideShowSpeciesAltClickToIsolate));
             if resp.clicked() {
                 if alt_held {
                     clicked_isolate = Some(idx);
@@ -82,7 +80,7 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
             }
         }
         if state.visuals.any_species_hidden(num_species)
-            && compact_button(ui, lang.tr("显示全部", "Show all")).clicked()
+            && compact_button(ui, lang.tr(Msg::ShowAll)).clicked()
         {
             state.visuals.reset_species_visibility();
         }

@@ -2,177 +2,98 @@ use egui::{Id, Key, Rect, RichText, Ui, Vec2};
 
 use crate::app_state::SingleKeyShortcutMode;
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{accent, strong, text_muted, text_primary, text_secondary};
 
 use super::search::{trap_modal_focus, ModalFocusState};
 
 /// Builds the rows for the keyboard shortcut sheet according to the active single-key mode.
-pub fn help_rows(
-    mode: SingleKeyShortcutMode,
-    lang: UiLang,
-) -> Vec<(String, &'static str, &'static str)> {
+pub fn help_rows(mode: SingleKeyShortcutMode, lang: UiLang) -> Vec<(String, Msg)> {
     let mut candidates = keyboard_help_rows(mode);
     candidates.extend(pointer_help_rows(lang));
     candidates
         .into_iter()
-        .filter(|(keys, _, _)| !keys.is_empty())
+        .filter(|(keys, _)| !keys.is_empty())
         .collect()
 }
 
-fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, &'static str, &'static str)> {
+fn keyboard_help_rows(mode: SingleKeyShortcutMode) -> Vec<(String, Msg)> {
     let help_key = match mode {
         SingleKeyShortcutMode::Enabled => "F1  ?".to_string(),
         SingleKeyShortcutMode::RequireAlt => "F1  Alt+?".to_string(),
         SingleKeyShortcutMode::Disabled => "F1".to_string(),
     };
     vec![
-        (mode.format_hint("Space"), "运行 / 暂停", "Play / pause"),
-        (
-            mode.format_hint("."),
-            "单步推进 / 前进一帧",
-            "Step forward / one pass",
-        ),
+        (mode.format_hint("Space"), Msg::PlayPause),
+        (mode.format_hint("."), Msg::StepForwardOnePass),
         (
             if mode == SingleKeyShortcutMode::Enabled {
                 ",".to_string()
             } else {
                 String::new()
             },
-            "后退一帧（历史回放）",
-            "Step back one frame",
+            Msg::StepBackOneFrame2,
         ),
-        (mode.format_hint("R"), "重置模拟", "Reset simulation"),
-        (
-            mode.format_pair_hint("1", "8", " – "),
-            "切换交互工具",
-            "Switch tool",
-        ),
-        (
-            "Esc".to_string(),
-            "取消选中 / 关闭面板",
-            "Clear selection / close",
-        ),
-        ("Ctrl/⌘ K".to_string(), "命令面板", "Command palette"),
-        (help_key, "快捷键一览", "This sheet"),
-        (mode.format_hint("F"), "相机自适应取景", "Fit camera"),
-        (
-            "← → ↑ ↓".to_string(),
-            "旋转相机（2D 下平移）",
-            "Orbit camera (pan in 2D)",
-        ),
-        ("⇧ ← → ↑ ↓".to_string(), "平移相机", "Pan camera"),
-        (
-            mode.format_pair_hint("+", "-", "   "),
-            "缩放相机",
-            "Zoom camera",
-        ),
+        (mode.format_hint("R"), Msg::ResetSimulation),
+        (mode.format_pair_hint("1", "8", " – "), Msg::SwitchTool),
+        ("Esc".to_string(), Msg::ClearSelectionClose),
+        ("Ctrl/⌘ K".to_string(), Msg::CommandPalette),
+        (help_key, Msg::ThisSheet),
+        (mode.format_hint("F"), Msg::FitCamera),
+        ("← → ↑ ↓".to_string(), Msg::OrbitCameraPanIn2d),
+        ("⇧ ← → ↑ ↓".to_string(), Msg::PanCamera),
+        (mode.format_pair_hint("+", "-", "   "), Msg::ZoomCamera),
         (
             mode.format_pair_hint("N", "⇧ N", "  /  "),
-            "切换下一个 / 上一个粒子",
-            "Next / previous particle",
+            Msg::NextPreviousParticle,
         ),
-        (mode.format_hint("A"), "自动旋转", "Auto-rotate"),
-        (
-            mode.format_hint("G"),
-            "跟随选中粒子",
-            "Follow selected particle",
-        ),
+        (mode.format_hint("A"), Msg::AutoRotate),
+        (mode.format_hint("G"), Msg::FollowSelectedParticle2),
         (
             mode.format_pair_hint("[", "]", "   "),
-            "工作台 / 检视器面板",
-            "Workbench / inspector panel",
+            Msg::WorkbenchInspectorPanel,
         ),
-        (
-            "Alt ← → ↑ ↓".to_string(),
-            "调整活动面板尺寸",
-            "Resize active panel",
-        ),
-        (
-            "Alt ,  /  .".to_string(),
-            "调整共享边缘分割比例",
-            "Adjust shared split ratio",
-        ),
-        (
-            mode.format_hint("T"),
-            "浅色 / 深色面板",
-            "Light / dark panels",
-        ),
-        (
-            "Ctrl/⌘ O".to_string(),
-            "打开 YAML / XYZ 轨迹",
-            "Open YAML / XYZ trajectory",
-        ),
-        ("Ctrl/⌘ S".to_string(), "保存 YAML", "Save YAML"),
-        (
-            "Ctrl/⌘ ⇧ S".to_string(),
-            "保存工作室截图",
-            "Save studio screenshot",
-        ),
+        ("Alt ← → ↑ ↓".to_string(), Msg::ResizeActivePanel),
+        ("Alt ,  /  .".to_string(), Msg::AdjustSharedSplitRatio),
+        (mode.format_hint("T"), Msg::LightDarkPanels),
+        ("Ctrl/⌘ O".to_string(), Msg::OpenYamlXyzTrajectory),
+        ("Ctrl/⌘ S".to_string(), Msg::SaveYaml),
+        ("Ctrl/⌘ ⇧ S".to_string(), Msg::SaveStudioScreenshot),
     ]
 }
 
-fn pointer_help_rows(lang: UiLang) -> Vec<(String, &'static str, &'static str)> {
+fn pointer_help_rows(lang: UiLang) -> Vec<(String, Msg)> {
     let alt = if cfg!(target_os = "macos") {
         "Option"
     } else {
         "Alt"
     };
-    let left_drag = lang.tr("左键拖动", "Left drag");
+    let left_drag = lang.tr(Msg::LeftDrag);
     vec![
         (
             left_drag.to_string(),
-            "用「视角」在三维环绕、二维平移，用「点选」平移，或施加画刷",
-            "Orbit in 3D or pan in 2D with Orbit, pan with Inspect, or apply a brush",
+            Msg::OrbitIn3dOrPanIn2dWithOrbitPanWith,
         ),
         (
-            lang.tr("右键拖动", "Right drag").to_string(),
-            "平移，使用三维画刷时环绕",
-            "Pan, or orbit with a 3D brush",
+            lang.tr(Msg::RightDrag).to_string(),
+            Msg::PanOrOrbitWithA3dBrush,
         ),
-        (
-            lang.tr("中键拖动", "Middle drag").to_string(),
-            "平移相机",
-            "Pan camera",
-        ),
-        (format!("Shift + {left_drag}"), "平移相机", "Pan camera"),
-        (
-            format!("{alt} + {left_drag}"),
-            "上下拖动可拉近或拉远",
-            "Drag up or down to zoom",
-        ),
+        (lang.tr(Msg::MiddleDrag).to_string(), Msg::PanCamera),
+        (format!("Shift + {left_drag}"), Msg::PanCamera),
+        (format!("{alt} + {left_drag}"), Msg::DragUpOrDownToZoom),
         (
             format!("Shift + {alt} + {left_drag}"),
-            "左右拖动可在屏幕平面内旋转",
-            "Drag left or right to rotate in the screen plane",
+            Msg::DragLeftOrRightToRotateInTheScreenPlane,
         ),
+        (lang.tr(Msg::MouseWheel).to_string(), Msg::ZoomBrushRadius),
         (
-            lang.tr("鼠标滚轮", "Mouse wheel").to_string(),
-            "缩放（画刷：半径）",
-            "Zoom (brush: radius)",
+            lang.tr(Msg::TwoFingerTrackpadGestures).to_string(),
+            Msg::SlideToPanPinchToZoomTwistToRotateIn,
         ),
-        (
-            lang.tr("触控板双指手势", "Two-finger trackpad gestures")
-                .to_string(),
-            "滑动可平移，捏合可缩放，扭转可在屏幕平面内旋转",
-            "Slide to pan, pinch to zoom, twist to rotate in the screen plane",
-        ),
-        (
-            "Drop .yml/.xyz".to_string(),
-            "拖入加载配置或轨迹",
-            "Load dropped YAML or XYZ",
-        ),
-        (
-            "Grip".to_string(),
-            "拖动面板把手：停靠任意边缘 / 浮动",
-            "Drag a panel's grip: dock to any edge or float",
-        ),
-        (
-            "Flick".to_string(),
-            "把面板甩向边缘：收起",
-            "Flick a panel to an edge: put it away",
-        ),
+        ("Drop .yml/.xyz".to_string(), Msg::LoadDroppedYamlOrXyz),
+        ("Grip".to_string(), Msg::DragAPanelsGripDockToAnyEdgeOrFloat),
+        ("Flick".to_string(), Msg::FlickAPanelToAnEdgePutItAway),
     ]
 }
 
@@ -256,13 +177,13 @@ fn help_header(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("快捷键与手势", "Shortcuts and gestures"))
+            RichText::new(lang.tr(Msg::ShortcutsAndGestures))
                 .size(17.0)
                 .strong()
                 .color(strong()),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let close_label = lang.tr("关闭快捷键一览", "Close keyboard shortcuts");
+            let close_label = lang.tr(Msg::CloseKeyboardShortcuts);
             let close_resp = glass::icon_button_labeled(ui, 26.0, false, close_label, |p, r, c| {
                 icons::paint(p, Icon::Close, r, c)
             });
@@ -285,7 +206,7 @@ fn help_mode_bar(
 ) {
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("单键快捷键", "Single-key shortcuts"))
+            RichText::new(lang.tr(Msg::SingleKeyShortcuts))
                 .size(12.0)
                 .color(text_secondary()),
         );
@@ -297,24 +218,21 @@ fn help_mode_bar(
     if *mode == SingleKeyShortcutMode::Disabled {
         ui.add_space(4.0);
         ui.label(
-            RichText::new(lang.tr(
-                "已禁用单键快捷键；Ctrl/⌘+K、F1、Esc 与工具栏仍可正常使用。",
-                "Single-key shortcuts are disabled; Ctrl/⌘+K, F1, Esc and toolbar controls remain active.",
-            ))
-            .size(11.5)
-            .color(text_muted()),
+            RichText::new(lang.tr(Msg::SingleKeyShortcutsAreDisabledCtrlCmdPlus))
+                .size(11.5)
+                .color(text_muted()),
         );
     }
 }
 
-fn help_rows_scroll(ui: &mut Ui, rows: &[(String, &'static str, &'static str)], lang: UiLang) {
+fn help_rows_scroll(ui: &mut Ui, rows: &[(String, Msg)], lang: UiLang) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            for (keys, zh, en) in rows {
+            for (keys, msg) in rows {
                 ui.label(RichText::new(keys).monospace().size(12.0).color(accent()));
                 ui.label(
-                    RichText::new(lang.tr(zh, en))
+                    RichText::new(lang.tr(*msg))
                         .size(13.0)
                         .color(text_primary()),
                 );

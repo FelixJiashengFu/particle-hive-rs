@@ -2,7 +2,7 @@ use egui::{Color32, RichText, Ui};
 use egui_plot::{PlotPoints, Polygon};
 
 use crate::app_state::ActivePlotBrush;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{compact_button, pill_badge, text_muted};
 
 /// Renders a translucent cyan vertical selection band over `[x_min, x_max]` on an `egui_plot`.
@@ -37,21 +37,18 @@ pub(in crate::ui) fn brush_status_row(
         if let Some(label) = active_label {
             pill_badge(
                 ui,
-                &format!("{} {label}", lang.tr("刷选", "Brush")),
+                &format!("{} {label}", lang.tr(Msg::Brush)),
                 Color32::from_rgb(64, 235, 255),
                 Color32::from_rgba_unmultiplied(64, 224, 255, 36),
             );
-            if compact_button(ui, lang.tr("清除刷选", "Clear brush")).clicked() {
+            if compact_button(ui, lang.tr(Msg::ClearBrush)).clicked() {
                 *active_brush = None;
             }
         } else {
             ui.label(
-                RichText::new(lang.tr(
-                    "水平拖拽或点击柱条以在 3D 视口高亮匹配粒子",
-                    "Drag horizontally or click a bar to highlight particles in 3D",
-                ))
-                .size(10.5)
-                .color(text_muted()),
+                RichText::new(lang.tr(Msg::DragHorizontallyOrClickABarToHighlight))
+                    .size(10.5)
+                    .color(text_muted()),
             );
         }
     });

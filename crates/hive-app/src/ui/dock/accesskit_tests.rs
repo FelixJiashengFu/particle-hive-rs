@@ -9,7 +9,7 @@ use crate::ui::theme;
 use super::*;
 use crate::app_state::{InteractiveTool, StudioState};
 use crate::history::PlaybackMode;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::panels::{DockLayout, DockSide, PanelId};
 use egui::{Pos2, Rect, Vec2};
 use hive_core::builtin_presets;
@@ -181,7 +181,7 @@ fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_lab
             state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Left;
             assert!(state.chrome.panels.shares_edge());
 
-            let trigger = lang.tr("布局菜单", "Layout menu");
+            let trigger = lang.tr(Msg::LayoutMenu);
             let update = run_open_popup(&ctx, screen, trigger, |ctx| {
                 egui::Area::new(Id::unique("test_layout_menu_shared"))
                     .fixed_pos(Pos2::new(20.0, 20.0))
@@ -228,7 +228,7 @@ fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_lab
             state.chrome.panels.get_mut(PanelId::Workbench).side = DockSide::Top;
             state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Float;
 
-            let trigger = lang.tr("布局菜单", "Layout menu");
+            let trigger = lang.tr(Msg::LayoutMenu);
             let update = run_open_popup(&ctx, screen, trigger, |ctx| {
                 egui::Area::new(Id::unique("test_layout_menu_mixed"))
                     .fixed_pos(Pos2::new(20.0, 20.0))
@@ -279,10 +279,7 @@ fn camera_pill_navigate_step_buttons_have_24px_targets_and_unique_accesskit_labe
         state.sim.effective_config.simulation.three_dimensions = true;
         let layout = DockLayout::compute(screen, &state.chrome.panels, [1.0, 1.0], None);
 
-        let trigger = lang.tr(
-            "单步导航：旋转 / 平移 / 缩放 / 切换粒子",
-            "Navigate: single-click orbit, pan, zoom & particle selection",
-        );
+        let trigger = lang.tr(Msg::NavigateSingleClickOrbitPanZoomParticle);
         let update = run_open_popup(&ctx, screen, trigger, |ctx| {
             let _ = show_camera_pill(ctx, &state, &layout, true);
         });

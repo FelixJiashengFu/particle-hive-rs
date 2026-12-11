@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use std::sync::OnceLock;
 
 use egui::{RichText, ScrollArea, Ui};
@@ -124,17 +125,14 @@ pub fn show_presets_tab(
         ui,
         &format!(
             "{} ({})",
-            lang.tr("精选科学仿真预设", "Curated Scientific Presets"),
+            lang.tr(Msg::CuratedScientificPresets),
             builtin_presets().len()
         ),
     );
     ui.label(
-        RichText::new(lang.tr(
-            "点击任意预设卡片即可在 GPU 上初始化模拟并重置相机视角。",
-            "Click any preset card to initialize the GPU simulation and reset camera.",
-        ))
-        .size(11.5)
-        .color(text_secondary()),
+        RichText::new(lang.tr(Msg::ClickAnyPresetCardToInitializeTheGpu))
+            .size(11.5)
+            .color(text_secondary()),
     );
     ui.add_space(4.0);
 
@@ -143,10 +141,7 @@ pub fn show_presets_tab(
         .ctx()
         .data_mut(|data| data.get_temp::<String>(search_id).unwrap_or_default());
     let width = ui.available_width();
-    let search_label = lang.tr(
-        "搜索预设（ID、名称或力场）",
-        "Search presets (ID, name or force)",
-    );
+    let search_label = lang.tr(Msg::SearchPresetsIdNameOrForce);
     let search = ui.add(
         egui::TextEdit::singleline(&mut query)
             .hint_text(search_label)
@@ -177,7 +172,7 @@ pub fn show_presets_tab(
                 ui.add_space(4.0);
             }
             if !any_visible {
-                ui.label(lang.tr("没有匹配的预设", "No matching presets"));
+                ui.label(lang.tr(Msg::NoMatchingPresets));
             }
         });
 
@@ -187,9 +182,9 @@ pub fn show_presets_tab(
 fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool) -> bool {
     let (title, summary) = preset_text(lang, meta.preset.id, meta.preset.name, meta.preset.summary);
     let btn_label = if is_active {
-        lang.tr("当前预设 · 重载", "Active / Reload")
+        lang.tr(Msg::ActiveReload)
     } else {
-        lang.tr("载入预设", "Load Preset")
+        lang.tr(Msg::LoadPreset)
     };
 
     let resp = card_frame(is_active)
@@ -198,9 +193,9 @@ fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool
             preset_card_header(ui, lang, meta, title, is_active);
 
             ui.horizontal_wrapped(|ui| {
-                let sp_unit = lang.tr("物种", "sp");
+                let sp_unit = lang.tr(Msg::Sp);
                 let bonds_tag = if meta.has_bonds {
-                    lang.tr("  |  成键", "  |  bonds")
+                    lang.tr(Msg::Bonds)
                 } else {
                     ""
                 };
@@ -277,7 +272,7 @@ fn preset_card_header(
                 pill_badge(ui, "2D", emerald(), emerald_dim());
             }
             if meta.has_anneal {
-                pill_badge(ui, lang.tr("退火", "ANNEAL"), amber(), amber_dim());
+                pill_badge(ui, lang.tr(Msg::AnnealBadge), amber(), amber_dim());
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add(

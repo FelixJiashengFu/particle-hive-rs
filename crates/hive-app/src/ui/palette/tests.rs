@@ -113,20 +113,20 @@ fn palette_entries_and_help_rows_match_single_key_shortcut_mode() {
     );
 
     let rows_en = help_rows(SingleKeyShortcutMode::Enabled, UiLang::En);
-    assert!(rows_en.iter().any(|(k, _, _)| k == "Space"));
-    assert!(rows_en.iter().any(|(k, _, _)| k == "F1  ?"));
+    assert!(rows_en.iter().any(|(k, _)| k == "Space"));
+    assert!(rows_en.iter().any(|(k, _)| k == "F1  ?"));
 
     let rows_alt = help_rows(SingleKeyShortcutMode::RequireAlt, UiLang::En);
-    assert!(rows_alt.iter().any(|(k, _, _)| k == "Alt+Space"));
-    assert!(rows_alt.iter().any(|(k, _, _)| k == "Alt+1 – Alt+8"));
-    assert!(rows_alt.iter().any(|(k, _, _)| k == "Alt+[   Alt+]"));
-    assert!(rows_alt.iter().any(|(k, _, _)| k == "F1  Alt+?"));
+    assert!(rows_alt.iter().any(|(k, _)| k == "Alt+Space"));
+    assert!(rows_alt.iter().any(|(k, _)| k == "Alt+1 – Alt+8"));
+    assert!(rows_alt.iter().any(|(k, _)| k == "Alt+[   Alt+]"));
+    assert!(rows_alt.iter().any(|(k, _)| k == "F1  Alt+?"));
 
     let rows_dis = help_rows(SingleKeyShortcutMode::Disabled, UiLang::En);
-    assert!(!rows_dis.iter().any(|(k, _, _)| k.contains("Space")));
-    assert!(!rows_dis.iter().any(|(k, _, _)| k.contains('?')));
-    assert!(rows_dis.iter().any(|(k, _, _)| k == "F1"));
-    assert!(rows_dis.iter().any(|(k, _, _)| k == "Ctrl/⌘ K"));
+    assert!(!rows_dis.iter().any(|(k, _)| k.contains("Space")));
+    assert!(!rows_dis.iter().any(|(k, _)| k.contains('?')));
+    assert!(rows_dis.iter().any(|(k, _)| k == "F1"));
+    assert!(rows_dis.iter().any(|(k, _)| k == "Ctrl/⌘ K"));
 }
 
 #[test]

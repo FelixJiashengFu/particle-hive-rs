@@ -6,6 +6,7 @@ use hive_core::{ParticleSnapshot, RuntimeOverrides, SimulationConfig};
 use hive_gpu::{BrushState, GpuSimulation, GpuStatsOut, InspectedParticle, RawSnapshotReadback};
 
 use crate::app_state::StudioState;
+use crate::ui::i18n::Msg;
 
 /// Error returned when acquiring the simulation mutex fails due to poisoning.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,10 +71,10 @@ impl<T> SimMutex<T> {
     pub fn report_lock_error(&self, state: &mut StudioState, err: &SimLockError) {
         mark_gpu_fault(state);
         if !self.poison_notified.swap(true, Ordering::AcqRel) {
-            let prefix = state.chrome.lang.tr(
-                "模拟引擎锁已损坏，请重置或重启工作室",
-                "Simulation engine lock poisoned; please reset or restart the studio",
-            );
+            let prefix = state
+                .chrome
+                .lang
+                .tr(Msg::SimulationEngineLockPoisonedPleaseResetOr);
             state.set_status(format!("{prefix} ({err})"), true);
         }
     }
@@ -122,7 +123,7 @@ pub fn readback_or_report<T>(
     match res {
         Ok(Ok(value)) => Some(value),
         Ok(Err(err)) => {
-            let prefix = state.chrome.lang.tr("GPU 读回失败", "GPU readback failed");
+            let prefix = state.chrome.lang.tr(Msg::GpuReadbackFailed);
             state.set_status(format!("{prefix}: {err:#}"), true);
             None
         }

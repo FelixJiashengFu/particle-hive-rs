@@ -1,7 +1,7 @@
 use egui::{Pos2, Rect, Vec2};
 
 use crate::ui::glass::{self, GlassKind, SPRING_SLIDE};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::theme::{accent, text_secondary, wash};
 
 use super::state::{DockSide, PanelId};
@@ -24,7 +24,7 @@ pub fn divider_hit_rect(side: DockSide, rect: Rect) -> Rect {
 pub fn divider(ctx: &egui::Context, side: DockSide, rect: Rect, lang: UiLang) -> Option<f32> {
     let vertical_stack = side.is_vertical_edge();
     let hit = divider_hit_rect(side, rect);
-    let label = lang.tr("调整面板分隔条大小", "Resize panel split divider");
+    let label = lang.tr(Msg::ResizePanelSplitDivider);
     let mut out = None;
     egui::Area::new(egui::Id::unique("panel_divider"))
         .order(egui::Order::Middle)
@@ -96,14 +96,8 @@ pub fn peek_tab(
         .constrain(false)
         .show(ctx, |ui| {
             let label = match id {
-                PanelId::Workbench => lang.tr(
-                    "展开工作台（点击或向内拉）",
-                    "Show the workbench (click or pull)",
-                ),
-                PanelId::Inspector => lang.tr(
-                    "展开检视器（点击或向内拉）",
-                    "Show the inspector (click or pull)",
-                ),
+                PanelId::Workbench => lang.tr(Msg::ShowTheWorkbenchClickOrPull),
+                PanelId::Inspector => lang.tr(Msg::ShowTheInspectorClickOrPull),
             };
             let resp = ui
                 .allocate_rect(r, egui::Sense::click_and_drag())

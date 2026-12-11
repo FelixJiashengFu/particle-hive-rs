@@ -1,7 +1,7 @@
 use egui::{Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 
 /// The two panels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -29,8 +29,8 @@ impl PanelId {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Workbench => lang.tr("工作台", "Workbench"),
-            Self::Inspector => lang.tr("检视器", "Inspector"),
+            Self::Workbench => lang.tr(Msg::Workbench),
+            Self::Inspector => lang.tr(Msg::Inspector),
         }
     }
 }
@@ -56,11 +56,11 @@ impl DockSide {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Left => lang.tr("停靠左侧", "Dock left"),
-            Self::Right => lang.tr("停靠右侧", "Dock right"),
-            Self::Top => lang.tr("停靠顶部", "Dock top"),
-            Self::Bottom => lang.tr("停靠底部", "Dock bottom"),
-            Self::Float => lang.tr("浮动", "Float"),
+            Self::Left => lang.tr(Msg::DockLeft),
+            Self::Right => lang.tr(Msg::DockRight),
+            Self::Top => lang.tr(Msg::DockTop2),
+            Self::Bottom => lang.tr(Msg::DockBottom2),
+            Self::Float => lang.tr(Msg::Float),
         }
     }
 
@@ -185,20 +185,12 @@ impl LayoutPreset {
 
     pub fn label(self, lang: UiLang) -> &'static str {
         match self {
-            Self::Classic => lang.tr("经典：左右两栏", "Classic: left & right"),
-            Self::Mirrored => lang.tr("镜像：左右互换", "Mirrored: swapped sides"),
-            Self::BottomDrawer => {
-                lang.tr("底部抽屉：检视器在下方", "Bottom drawer: inspector below")
-            }
-            Self::StackedRight => lang.tr(
-                "右侧堆叠：两面板同在右侧",
-                "Stacked right: both on the right",
-            ),
-            Self::Floating => lang.tr(
-                "浮动：面板悬浮于场景之上",
-                "Floating: panels over the scene",
-            ),
-            Self::Focus => lang.tr("专注：隐藏全部面板", "Focus: hide both panels"),
+            Self::Classic => lang.tr(Msg::ClassicLeftRight),
+            Self::Mirrored => lang.tr(Msg::MirroredSwappedSides),
+            Self::BottomDrawer => lang.tr(Msg::BottomDrawerInspectorBelow),
+            Self::StackedRight => lang.tr(Msg::StackedRightBothOnTheRight),
+            Self::Floating => lang.tr(Msg::FloatingPanelsOverTheScene),
+            Self::Focus => lang.tr(Msg::FocusHideBothPanels),
         }
     }
 }

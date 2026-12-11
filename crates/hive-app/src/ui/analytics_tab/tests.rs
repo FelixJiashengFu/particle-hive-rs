@@ -5,7 +5,7 @@ use hive_analytics::{
 use hive_core::{IntegratorMode, ParticleSnapshot, ThermostatMode};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 
 use super::clusters::clusters_section;
 use super::statistics::statistics_grid;
@@ -20,10 +20,8 @@ fn heavy_analytics_threshold_and_bilingual_notices() {
 
     let en = heavy_analytics_notice_text(
         UiLang::En,
-        "径向分布与结构因子",
-        "RDF and structure-factor",
-        "点击“计算径向分布”手动刷新。",
-        "click \"Compute RDF\" to refresh manually.",
+        Msg::RdfAndStructureFactor,
+        Msg::ClickComputeRdfToRefreshManually,
     );
     assert!(en.contains("12000"));
     assert!(en.contains("paused"));
@@ -31,10 +29,8 @@ fn heavy_analytics_threshold_and_bilingual_notices() {
 
     let zh = heavy_analytics_notice_text(
         UiLang::Zh,
-        "序参量",
-        "order parameter",
-        "点击“计算序参量”手动计算。",
-        "click \"Compute Order\" to compute manually.",
+        Msg::MetricOrderParameter,
+        Msg::ClickComputeOrderToComputeManually,
     );
     assert!(zh.contains("12000"));
     assert!(zh.contains("暂停"));

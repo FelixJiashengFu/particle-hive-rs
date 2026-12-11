@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use egui::{Key, Pos2, Rect};
 use hive_core::{parse_yaml_config, serialize_yaml_config, PresetInfo};
 
@@ -454,10 +455,7 @@ impl PanelController {
                         format!(
                             "{}{}",
                             id.label(lang),
-                            lang.tr(
-                                "已收起：从窗口边缘的小标签拉回",
-                                " put away: pull it back from the edge tab"
-                            )
+                            lang.tr(Msg::PutAwayPullItBackFromTheEdgeTab)
                         ),
                         ToastKind::Info,
                     );
@@ -537,9 +535,9 @@ impl PanelController {
     ) {
         let lang = state.chrome.lang;
         let tabs = [
-            (LeftTab::Presets, lang.tr("预设", "Presets")),
-            (LeftTab::LiveParams, lang.tr("参数", "Params")),
-            (LeftTab::Annealing, lang.tr("退火", "Anneal")),
+            (LeftTab::Presets, lang.tr(Msg::Presets)),
+            (LeftTab::LiveParams, lang.tr(Msg::Params)),
+            (LeftTab::Annealing, lang.tr(Msg::Anneal)),
             (LeftTab::YamlEditor, "YAML"),
         ];
         let mut selected = tabs
@@ -597,9 +595,9 @@ impl PanelController {
     ) -> (AnalyticsAction, bool) {
         let lang = state.chrome.lang;
         let tabs = [
-            (RightTab::Visuals, lang.tr("视觉", "Visuals")),
-            (RightTab::Analytics, lang.tr("分析", "Analytics")),
-            (RightTab::Appearance, lang.tr("外观", "Appearance")),
+            (RightTab::Visuals, lang.tr(Msg::Visuals)),
+            (RightTab::Analytics, lang.tr(Msg::Analytics)),
+            (RightTab::Appearance, lang.tr(Msg::Appearance)),
         ];
         let mut selected = tabs
             .iter()

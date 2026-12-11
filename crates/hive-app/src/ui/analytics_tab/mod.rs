@@ -13,7 +13,7 @@ mod thermo;
 use egui::{Color32, RichText, ScrollArea, Ui};
 
 use crate::app_state::{ActivePlotBrush, StudioState};
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{scientific_notation, text_muted, text_secondary, wash};
 
@@ -31,39 +31,24 @@ pub fn heavy_analytics_paused(n_particles: usize) -> bool {
     n_particles > HEAVY_ANALYTICS_LIMIT
 }
 
-pub(super) fn heavy_analytics_notice_text(
-    lang: UiLang,
-    metric_zh: &str,
-    metric_en: &str,
-    hint_zh: &str,
-    hint_en: &str,
-) -> String {
+pub(super) fn heavy_analytics_notice_text(lang: UiLang, metric: Msg, hint: Msg) -> String {
+    let metric_text = lang.tr(metric);
+    let hint_text = lang.tr(hint);
     match lang {
         UiLang::Zh => {
-            format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_zh}；{hint_zh}")
+            format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_text}；{hint_text}")
         }
-        UiLang::En => {
-            format!(
-                "Automatic {metric_en} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_en}"
-            )
-        }
+        UiLang::En => format!(
+            "Automatic {metric_text} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_text}"
+        ),
         UiLang::Uk => format!(
-            "Понад {HEAVY_ANALYTICS_LIMIT} частинок. Автооновлення ({}) призупинено. {}",
-            lang.tr(metric_zh, metric_en),
-            lang.tr(hint_zh, hint_en)
+            "Понад {HEAVY_ANALYTICS_LIMIT} частинок. Автооновлення ({metric_text}) призупинено. {hint_text}"
         ),
     }
 }
 
-pub(super) fn show_heavy_analytics_notice(
-    ui: &mut Ui,
-    lang: UiLang,
-    metric_zh: &str,
-    metric_en: &str,
-    hint_zh: &str,
-    hint_en: &str,
-) {
-    let text = heavy_analytics_notice_text(lang, metric_zh, metric_en, hint_zh, hint_en);
+pub(super) fn show_heavy_analytics_notice(ui: &mut Ui, lang: UiLang, metric: Msg, hint: Msg) {
+    let text = heavy_analytics_notice_text(lang, metric, hint);
     ui.label(
         RichText::new(text)
             .size(10.5)
@@ -224,8 +209,7 @@ pub(super) fn section_header_with_csv(
             if ui
                 .add_enabled(
                     enabled,
-                    egui::Button::new(RichText::new(lang.tr("导出 CSV", "Save CSV")).size(11.0))
-                        .small(),
+                    egui::Button::new(RichText::new(lang.tr(Msg::SaveCsv)).size(11.0)).small(),
                 )
                 .clicked()
             {
@@ -265,16 +249,16 @@ pub(super) const PAIR_PALETTE: [Color32; 6] = [
 ];
 
 /// The sections of the tab, for the quick-jump chips.
-const SECTIONS: [(&str, &str); 9] = [
-    ("热力学", "Thermo"),
-    ("统计", "Stats"),
-    ("速率", "Speeds"),
-    ("径向分布", "RDF"),
-    ("序参量·MSD", "Order·MSD"),
-    ("聚类", "Clusters"),
-    ("结构因子", "Structure factor"),
-    ("密度", "Density"),
-    ("材料形貌", "Materials"),
+const SECTIONS: [Msg; 9] = [
+    Msg::Thermo,
+    Msg::Stats,
+    Msg::Speeds,
+    Msg::Rdf,
+    Msg::OrderMsd,
+    Msg::Clusters,
+    Msg::StructureFactor,
+    Msg::Density,
+    Msg::Materials,
 ];
 const MATERIALS_SECTION: usize = SECTIONS.len() - 1;
 
@@ -298,7 +282,7 @@ pub fn show_analytics_tab(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         for (k, label) in SECTIONS.iter().enumerate() {
-            let text = lang.tr(label.0, label.1);
+            let text = lang.tr(*label);
             if ui
                 .add(
                     egui::Button::new(RichText::new(text).size(11.0).color(text_secondary()))

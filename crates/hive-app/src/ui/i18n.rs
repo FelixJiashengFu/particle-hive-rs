@@ -1,10 +1,9 @@
-#[path = "uk/mod.rs"]
-mod uk;
-
 use hive_core::{BondStyle, BoundaryMode, IntegratorMode, ThermostatMode};
 
 use crate::app_state::InteractiveTool;
 use crate::cli::{ColorModeChoice, ColormapChoice};
+
+include!(concat!(env!("OUT_DIR"), "/i18n_generated.rs"));
 
 /// Active Studio UI display language.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -16,13 +15,14 @@ pub enum UiLang {
 }
 
 impl UiLang {
-    /// Selects the translation of a Studio message. The English text is the Ukrainian catalog key.
+    /// Selects the compile-time verified translation of a Studio message in O(1) time.
     #[inline]
-    pub fn tr<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
+    pub const fn tr(self, msg: Msg) -> &'static str {
+        let idx = msg as usize;
         match self {
-            Self::Zh => zh,
-            Self::En => en,
-            Self::Uk => uk::text(en),
+            Self::Zh => ZH[idx],
+            Self::En => EN[idx],
+            Self::Uk => UK[idx],
         }
     }
 
@@ -58,166 +58,151 @@ impl UiLang {
 }
 
 pub fn studio_window_title(lang: UiLang) -> &'static str {
-    lang.tr(
-        "Particle HIVE RS — GPU 分子动力学工作室",
-        "Particle HIVE RS — GPU Molecular Dynamics Studio",
-    )
+    lang.tr(Msg::ParticleHiveRsGpuMolecularDynamicsStudio)
 }
 
 pub fn boundary_label(lang: UiLang, mode: BoundaryMode) -> &'static str {
     match mode {
-        BoundaryMode::Periodic => lang.tr("周期边界 (PBC)", "Periodic (PBC)"),
-        BoundaryMode::SoftWall => lang.tr("软排斥墙", "Soft Wall"),
-        BoundaryMode::Reflect => lang.tr("镜面反射", "Reflect"),
+        BoundaryMode::Periodic => lang.tr(Msg::PeriodicPbc),
+        BoundaryMode::SoftWall => lang.tr(Msg::SoftWall),
+        BoundaryMode::Reflect => lang.tr(Msg::Reflect),
     }
 }
 
 pub fn integrator_label(lang: UiLang, mode: IntegratorMode) -> &'static str {
     match mode {
-        IntegratorMode::VelocityVerlet => lang.tr("速度 Verlet", "Velocity Verlet"),
-        IntegratorMode::Langevin => lang.tr("朗之万 (BAOAB)", "Langevin (BAOAB)"),
-        IntegratorMode::Minimize => lang.tr("能量最小化", "Energy Minimize"),
+        IntegratorMode::VelocityVerlet => lang.tr(Msg::VelocityVerlet),
+        IntegratorMode::Langevin => lang.tr(Msg::LangevinBaoab),
+        IntegratorMode::Minimize => lang.tr(Msg::EnergyMinimize),
     }
 }
 
 pub fn thermostat_label(lang: UiLang, mode: ThermostatMode) -> &'static str {
     match mode {
-        ThermostatMode::None => lang.tr("无 (NVE 微正则)", "None (NVE)"),
-        ThermostatMode::Berendsen => lang.tr("Berendsen 控温", "Berendsen"),
-        ThermostatMode::Langevin => lang.tr("朗之万控温", "Langevin"),
-        ThermostatMode::NoseHoover => lang.tr("Nosé-Hoover 控温", "Nose-Hoover"),
+        ThermostatMode::None => lang.tr(Msg::NoneNve),
+        ThermostatMode::Berendsen => lang.tr(Msg::Berendsen),
+        ThermostatMode::Langevin => lang.tr(Msg::Langevin),
+        ThermostatMode::NoseHoover => lang.tr(Msg::NoseHoover),
     }
 }
 
 pub fn color_mode_label(lang: UiLang, mode: ColorModeChoice) -> &'static str {
     match mode {
-        ColorModeChoice::Type => lang.tr("物种类型", mode.label()),
-        ColorModeChoice::Speed => lang.tr("速率", "Speed"),
-        ColorModeChoice::Force => lang.tr("力的大小", "Force magnitude"),
-        ColorModeChoice::Energy => lang.tr("势能", "Potential energy"),
-        ColorModeChoice::Neighbors => lang.tr("局部配位数", mode.label()),
-        ColorModeChoice::Cluster => lang.tr("簇编号", mode.label()),
-        ColorModeChoice::Order => lang.tr("序参量", mode.label()),
+        ColorModeChoice::Type => lang.tr(Msg::ColorModeSpeciesType),
+        ColorModeChoice::Speed => lang.tr(Msg::ColorModeSpeed),
+        ColorModeChoice::Force => lang.tr(Msg::ColorModeForce),
+        ColorModeChoice::Energy => lang.tr(Msg::ColorModePotentialEnergy),
+        ColorModeChoice::Neighbors => lang.tr(Msg::ColorModeLocalNeighbors),
+        ColorModeChoice::Cluster => lang.tr(Msg::ColorModeClusterId),
+        ColorModeChoice::Order => lang.tr(Msg::ColorModeOrderParameter),
     }
 }
 
 pub fn colormap_label(lang: UiLang, map: ColormapChoice) -> &'static str {
-    match (lang, map) {
-        (UiLang::Zh, ColormapChoice::Inferno) => "Inferno (熔岩)",
-        (UiLang::Zh, ColormapChoice::Viridis) => "Viridis (翠绿)",
-        (UiLang::Zh, ColormapChoice::Plasma) => "Plasma (等离子)",
-        (UiLang::Zh, ColormapChoice::Magma) => "Magma (岩浆)",
-        (UiLang::Zh, ColormapChoice::Turbo) => "Turbo (彩虹)",
-        (UiLang::Zh, ColormapChoice::Coolwarm) => "Coolwarm (冷暖)",
-        (UiLang::En | UiLang::Uk, _) => map.label(),
+    match map {
+        ColormapChoice::Inferno => lang.tr(Msg::ColormapInferno),
+        ColormapChoice::Viridis => lang.tr(Msg::ColormapViridis),
+        ColormapChoice::Plasma => lang.tr(Msg::ColormapPlasma),
+        ColormapChoice::Magma => lang.tr(Msg::ColormapMagma),
+        ColormapChoice::Turbo => lang.tr(Msg::ColormapTurbo),
+        ColormapChoice::Coolwarm => lang.tr(Msg::ColormapCoolwarm),
     }
 }
 
 pub fn tool_label(lang: UiLang, tool: InteractiveTool) -> &'static str {
-    let zh = match tool {
-        InteractiveTool::Orbit => "视角",
-        InteractiveTool::Inspect => "点选",
-        InteractiveTool::Attract => "吸引",
-        InteractiveTool::Repel => "排斥",
-        InteractiveTool::Vortex => "涡旋",
-        InteractiveTool::Heat => "加热",
-        InteractiveTool::Freeze => "冻结",
-        InteractiveTool::Spawn => "发射",
-    };
-    lang.tr(zh, tool.label())
+    match tool {
+        InteractiveTool::Orbit => lang.tr(Msg::ToolOrbit),
+        InteractiveTool::Inspect => lang.tr(Msg::ToolInspect),
+        InteractiveTool::Attract => lang.tr(Msg::ToolAttract),
+        InteractiveTool::Repel => lang.tr(Msg::ToolRepel),
+        InteractiveTool::Vortex => lang.tr(Msg::ToolVortex),
+        InteractiveTool::Heat => lang.tr(Msg::ToolHeat),
+        InteractiveTool::Freeze => lang.tr(Msg::ToolFreeze),
+        InteractiveTool::Spawn => lang.tr(Msg::ToolSpawn),
+    }
 }
 
 pub fn bond_style_label(lang: UiLang, style: BondStyle) -> &'static str {
     match style {
-        BondStyle::Solid => lang.tr("实线", "Solid"),
-        BondStyle::Dashed => lang.tr("虚线", "Dashed"),
-        BondStyle::Glow => lang.tr("辉光", "Glow"),
+        BondStyle::Solid => lang.tr(Msg::BondStyleSolid),
+        BondStyle::Dashed => lang.tr(Msg::Dashed),
+        BondStyle::Glow => lang.tr(Msg::BondStyleGlow),
     }
 }
 
-/// Returns `(name, summary)` localized for each built-in presets.
+/// Returns `(name, summary)` localized for each built-in preset.
 pub fn preset_text<'a>(
     lang: UiLang,
     id: &str,
     en_name: &'a str,
     en_summary: &'a str,
 ) -> (&'a str, &'a str) {
-    match lang {
-        UiLang::En => return (en_name, en_summary),
-        UiLang::Uk => return (uk::text(en_name), uk::text(en_summary)),
-        UiLang::Zh => {}
-    }
-    match id {
+    let pair = match id {
         "01_morse_liquids" => (
-            "01 · 莫尔斯双组分流体 (2D)",
-            "配体-单体 2D 莫尔斯流体混合模拟，支持实时参数滑块调参",
+            Msg::Preset01MorseLiquidsName,
+            Msg::Preset01MorseLiquidsSummary,
         ),
         "05_tersoff_covalent" => (
-            "05 · Tersoff 共价键级网络 (2D)",
-            "简化 Tersoff 键级多体共价网络，支持配位与截断参数实时调节",
+            Msg::Preset05TersoffCovalentName,
+            Msg::Preset05TersoffCovalentSummary,
         ),
         "06_stillinger_weber_3d" => (
-            "06 · Stillinger-Weber 四面体网络 (3D)",
-            "真实三体角度 Stillinger-Weber 3D 四面体共价晶格自组装",
+            Msg::Preset06StillingerWeber3dName,
+            Msg::Preset06StillingerWeber3dSummary,
         ),
         "07_ionic_nacl_crystal" => (
-            "07 · NaCl 离子晶体自组装 (3D)",
-            "带电 Na⁺/Cl⁻ 屏蔽汤川库仑 + WCA 排斥的立方离子晶体结晶",
+            Msg::Preset07IonicNaclCrystalName,
+            Msg::Preset07IonicNaclCrystalSummary,
         ),
         "08_gravity_sedimentation" => (
-            "08 · 重力沉降分层 (2D)",
-            "重质与轻质莫尔斯粒子在向下重力场下的沉降与相分层",
+            Msg::Preset08GravitySedimentationName,
+            Msg::Preset08GravitySedimentationSummary,
         ),
         "09_catalytic_reaction" => (
-            "09 · 催化化学反应网络 (2D)",
-            "邻近触发对反应 A + C → B + C 与自发物种衰变耦合动力学",
+            Msg::Preset09CatalyticReactionName,
+            Msg::Preset09CatalyticReactionSummary,
         ),
         "10_benchmark_100k" => (
-            "10 · 十万粒子 GPU 性能基准 (2D)",
-            "100,000 粒子氩莫尔斯流体基准测试，检验 GPU 空间哈希吞吐量",
+            Msg::Preset10Benchmark100kName,
+            Msg::Preset10Benchmark100kSummary,
         ),
-        "11_ionic_film" => (
-            "11 · 离子薄膜：局部方形有序 (2D)",
-            "冷却屏蔽 Yukawa/WCA 离子薄膜，观察聚集与局部方形配位",
-        ),
+        "11_ionic_film" => (Msg::Preset11IonicFilmName, Msg::Preset11IonicFilmSummary),
         "12_silicon_cycle" => (
-            "12 · 硅模型热循环 (3D)",
-            "对 Stillinger-Weber 硅类网络升温、淬冷并比较四面体有序度",
+            Msg::Preset12SiliconCycleName,
+            Msg::Preset12SiliconCycleSummary,
         ),
         "13_colloid_demixing" => (
-            "13 · 双组分胶体分相 (2D)",
-            "同类 Morse 吸引与异类 WCA 排斥形成局部六角有序团簇",
+            Msg::Preset13ColloidDemixingName,
+            Msg::Preset13ColloidDemixingSummary,
         ),
-        "14_argon_film" => (
-            "14 · 氩薄膜：降温与复热 (2D)",
-            "冷却、复热约化单位 Lennard-Jones 薄膜，比较聚集与重新分散",
-        ),
+        "14_argon_film" => (Msg::Preset14ArgonFilmName, Msg::Preset14ArgonFilmSummary),
         "15_electrolyte_dilute" => (
-            "15 · 模型电解液：稀盐 (3D)",
-            "含中性溶剂珠的稀 Li 类盐模型，具有屏蔽离子作用和离子-溶剂吸引",
+            Msg::Preset15ElectrolyteDiluteName,
+            Msg::Preset15ElectrolyteDiluteSummary,
         ),
         "16_electrolyte_concentrated" => (
-            "16 · 模型电解液：浓盐 (3D)",
-            "在相同温度和密度下比较浓 Li 类盐模型的离子缔合与溶剂化",
+            Msg::Preset16ElectrolyteConcentratedName,
+            Msg::Preset16ElectrolyteConcentratedSummary,
         ),
         "17_dynamic_ion_traps" => (
-            "17 · 可动结合位点俘获离子 (2D)",
-            "调节可动位点亲和力，比较 Li 类示踪离子的接触比例与有限时间位移",
+            Msg::Preset17DynamicIonTrapsName,
+            Msg::Preset17DynamicIonTrapsSummary,
         ),
         "18_oled_host_guest" => (
-            "18 · OLED 主客体分散 (3D)",
-            "调节主体与客体之间的吸引强度，比较客体分散和主客体配位",
+            Msg::Preset18OledHostGuestName,
+            Msg::Preset18OledHostGuestSummary,
         ),
         "19_oled_bilayer_interface" => (
-            "19 · OLED 双传输层界面 (3D)",
-            "沿 y 方向对空穴与电子传输层粒子施加相反的制备力，观察混合物形成界面的过程",
+            Msg::Preset19OledBilayerInterfaceName,
+            Msg::Preset19OledBilayerInterfaceSummary,
         ),
         "20_oled_emitter_aggregation" => (
-            "20 · OLED 发光体聚集 (2D)",
-            "调节主体薄膜中发光体之间的吸引强度，比较发光体的接触与团簇",
+            Msg::Preset20OledEmitterAggregationName,
+            Msg::Preset20OledEmitterAggregationSummary,
         ),
-        _ => (en_name, en_summary),
-    }
+        _ => return (en_name, en_summary),
+    };
+    (lang.tr(pair.0), lang.tr(pair.1))
 }
 
 #[cfg(test)]
@@ -227,16 +212,38 @@ mod tests {
 
     #[test]
     fn tr_selects_expected_language() {
-        assert_eq!(UiLang::Zh.tr("中文", "English"), "中文");
-        assert_eq!(UiLang::En.tr("中文", "English"), "English");
+        assert_eq!(UiLang::Zh.tr(Msg::Play), "运行");
+        assert_eq!(UiLang::En.tr(Msg::Play), "Play");
         assert_eq!(UiLang::Zh.toggle(), UiLang::Uk);
         assert_eq!(UiLang::Uk.toggle(), UiLang::En);
-        assert_eq!(UiLang::Uk.tr("运行", "Play"), "Пуск");
+        assert_eq!(UiLang::Uk.tr(Msg::Play), "Пуск");
         assert_eq!(UiLang::from_locale("uk_UA.UTF-8"), Some(UiLang::Uk));
         assert_eq!(UiLang::from_locale("UK-ua"), Some(UiLang::Uk));
         assert_eq!(UiLang::from_locale("zh-Hans"), Some(UiLang::Zh));
         assert_eq!(UiLang::from_locale("unknown"), None);
         assert_eq!(UiLang::En.toggle(), UiLang::Zh);
+    }
+
+    #[test]
+    fn every_msg_has_non_empty_translations_in_all_locales() {
+        assert!(!ALL_MSGS.is_empty());
+        for &msg in ALL_MSGS {
+            for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+                let text = lang.tr(msg);
+                assert!(
+                    !text.trim().is_empty(),
+                    "empty translation for {msg:?} in {lang:?}"
+                );
+            }
+        }
+        assert_ne!(
+            UiLang::Uk.tr(Msg::MaterialsCsvFailed),
+            UiLang::En.tr(Msg::MaterialsCsvFailed)
+        );
+        assert_ne!(
+            UiLang::Zh.tr(Msg::MaterialsCsvFailed),
+            UiLang::En.tr(Msg::MaterialsCsvFailed)
+        );
     }
 
     #[test]
@@ -247,8 +254,8 @@ mod tests {
             assert_ne!(desc, preset.summary, "{}", preset.id);
         }
         for theme in crate::ui::themes::THEMES {
-            assert_ne!(UiLang::Uk.tr(theme.name_zh, theme.name_en), theme.name_en);
-            assert_ne!(UiLang::Uk.tr(theme.desc_zh, theme.desc_en), theme.desc_en);
+            assert_ne!(theme.name(UiLang::Uk), theme.name(UiLang::En));
+            assert_ne!(theme.desc(UiLang::Uk), theme.desc(UiLang::En));
         }
     }
 

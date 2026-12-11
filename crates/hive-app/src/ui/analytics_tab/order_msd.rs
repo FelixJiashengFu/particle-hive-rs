@@ -3,7 +3,7 @@ use egui_plot::{Legend, Line, Plot, PlotPoints};
 use hive_analytics::DiffusionFit;
 
 use crate::app_state::StudioState;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, card_frame, compact_button, emerald, text_muted, text_secondary,
@@ -37,9 +37,9 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
             };
             ui.horizontal_wrapped(|ui| {
                 ui.label(if is_3d {
-                    lang.tr("三维 Steinhardt 序参量", "3D Steinhardt order")
+                    lang.tr(Msg::N3dSteinhardtOrder)
                 } else {
-                    lang.tr("二维键取向序参量", "2D bond-orientational order")
+                    lang.tr(Msg::N2dBondOrientationalOrder)
                 });
                 for (degree, value) in [(4, global_a), (6, global_b)] {
                     let global = if is_3d {
@@ -51,7 +51,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label(lang.tr("局部", "local"));
+                ui.label(lang.tr(Msg::Local));
                 for (degree, value) in [(4, local_a), (6, local_b)] {
                     let local = if is_3d {
                         format!("⟨{symbol}_{degree}⟩")
@@ -66,7 +66,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                     13.0,
                     text_secondary(),
                 );
-                ui.label(lang.tr("合格粒子", "Qualified sites"));
+                ui.label(lang.tr(Msg::QualifiedSites));
                 formula_styled(
                     ui,
                     &format!("{:.0}%", ord.qualified_fraction * 100.0),
@@ -82,7 +82,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
             });
         } else {
             ui.label(
-                RichText::new(lang.tr("尚未采样序参量", "Order metrics not yet sampled"))
+                RichText::new(lang.tr(Msg::OrderMetricsNotYetSampled))
                     .size(11.0)
                     .color(text_muted()),
             );
@@ -96,7 +96,7 @@ fn order_msd_summary_card(ui: &mut Ui, lang: UiLang, is_3d: bool, cache: &Analyt
                     13.5,
                     emerald(),
                 );
-                ui.label(lang.tr("扩散系数", "Diffusion coefficient"));
+                ui.label(lang.tr(Msg::DiffusionCoefficient));
                 formula_styled(
                     ui,
                     &format!("D = {:.5}", msd.diffusion_coeff),
@@ -118,7 +118,7 @@ pub(super) fn order_msd_section(
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     if section_header_with_csv(
         ui,
-        lang.tr("4. 晶序参量与均方位移", "4. Order parameters and MSD"),
+        lang.tr(Msg::N4OrderParametersAndMsd),
         None,
         !cache.msd_tracker.history().is_empty(),
         lang,
@@ -126,21 +126,17 @@ pub(super) fn order_msd_section(
         *action = AnalyticsAction::SaveMsdCsv;
     }
     ui.horizontal(|ui| {
-        ui.checkbox(
-            &mut state.analytics.auto_order,
-            lang.tr("自动计算序参量", "Auto Order"),
-        );
-        if compact_button(ui, lang.tr("计算序参量", "Compute Order")).clicked() {
+        ui.checkbox(&mut state.analytics.auto_order, lang.tr(Msg::AutoOrder));
+        if compact_button(ui, lang.tr(Msg::ComputeOrder)).clicked() {
             *action = AnalyticsAction::ComputeOrder;
         }
-        if compact_button(ui, lang.tr("重置 MSD 起点", "Reset MSD origin")).clicked() {
+        if compact_button(ui, lang.tr(Msg::ResetMsdOrigin)).clicked() {
             *action = AnalyticsAction::ResetMsd;
         }
         if ui
             .add_enabled(
                 !cache.order_history.is_empty(),
-                egui::Button::new(RichText::new(lang.tr("导出序参量 CSV", "Order CSV")).size(11.0))
-                    .small(),
+                egui::Button::new(RichText::new(lang.tr(Msg::OrderCsv)).size(11.0)).small(),
             )
             .clicked()
         {
@@ -151,10 +147,8 @@ pub(super) fn order_msd_section(
         show_heavy_analytics_notice(
             ui,
             lang,
-            "序参量",
-            "order parameter",
-            "点击“计算序参量”手动计算。",
-            "click \"Compute Order\" to compute manually.",
+            Msg::MetricOrderParameter,
+            Msg::ClickComputeOrderToComputeManually,
         );
     }
 
@@ -162,7 +156,7 @@ pub(super) fn order_msd_section(
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("拟合跳过前", "Fit skips first"))
+            RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)
                 .color(text_secondary()),
         );
@@ -171,24 +165,21 @@ pub(super) fn order_msd_section(
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )
         .on_hover_ui(|ui| {
-            ui.label(lang.tr(
-                "拟合时跳过早期弹道区间，选取后期线性段。",
-                "Skip the initial ballistic regime and fit the late linear interval.",
-            ));
+            ui.label(lang.tr(Msg::SkipTheInitialBallisticRegimeAndFitThe));
             formula(ui, r"\mathrm{MSD} ∝ t^2");
         });
     });
     let fit = cache.diffusion_fit(is_3d, state.analytics.msd_fit_skip as f64);
     if let Some(f) = fit {
         let regime = match f.alpha {
-            Some(a) if a > 1.6 => lang.tr("弹道", "ballistic"),
-            Some(a) if a > 0.8 => lang.tr("扩散", "diffusive"),
-            Some(_) => lang.tr("亚扩散 / 笼蔽", "sub-diffusive / caged"),
+            Some(a) if a > 1.6 => lang.tr(Msg::Ballistic),
+            Some(a) if a > 0.8 => lang.tr(Msg::Diffusive),
+            Some(_) => lang.tr(Msg::SubDiffusiveCaged),
             None => "—",
         };
         let alpha_txt = f.alpha.map_or("—".into(), |a| format!("{a:.2}"));
         ui.horizontal_wrapped(|ui| {
-            ui.label(lang.tr("线性拟合", "Linear fit"));
+            ui.label(lang.tr(Msg::LinearFit));
             for expression in [
                 format!("D = {:.5}", f.d),
                 format!("R^2 = {:.3}", f.r2),
@@ -200,10 +191,7 @@ pub(super) fn order_msd_section(
         })
         .response
         .on_hover_ui(|ui| {
-            ui.label(lang.tr(
-                "爱因斯坦关系与双对数斜率",
-                "Einstein relation and log–log slope",
-            ));
+            ui.label(lang.tr(Msg::EinsteinRelationAndLogLogSlope));
             formula(ui, r"\mathrm{MSD} = 2dDt");
             formula(ui, r"\mathrm{MSD} ∝ t^{α}");
         });
@@ -229,7 +217,7 @@ fn msd_and_order_plots(
         .legend(Legend::default())
         .show(ui, |plot_ui| {
             plot_ui.line(
-                Line::new(lang.tr("均方位移", "MSD"), PlotPoints::new(msd_pts))
+                Line::new(lang.tr(Msg::Msd), PlotPoints::new(msd_pts))
                     .color(emerald())
                     .width(2.0),
             );
@@ -239,7 +227,7 @@ fn msd_and_order_plots(
                     [f.t_to, f.slope * f.t_to + f.intercept],
                 ];
                 plot_ui.line(
-                    Line::new(lang.tr("线性拟合", "Linear fit"), PlotPoints::new(line))
+                    Line::new(lang.tr(Msg::LinearFit), PlotPoints::new(line))
                         .color(amber())
                         .style(egui_plot::LineStyle::dashed_dense())
                         .width(1.5),
@@ -248,9 +236,9 @@ fn msd_and_order_plots(
         });
     if cache.order_history.len() >= 2 {
         let name = if is_3d {
-            lang.tr("六阶 Steinhardt 序", "Sixth-order Steinhardt parameter")
+            lang.tr(Msg::SixthOrderSteinhardtParameter)
         } else {
-            lang.tr("六重键取向序", "Sixfold bond order")
+            lang.tr(Msg::SixfoldBondOrder)
         };
         let pts = cache.order_history.clone();
         Plot::new("order_history_plot")

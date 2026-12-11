@@ -2,7 +2,7 @@ use egui::{RichText, Slider, Ui};
 use hive_analytics::{Ensemble, SeriesStats, ThermoSummary};
 
 use crate::app_state::StudioState;
-use crate::ui::i18n::UiLang;
+use crate::ui::i18n::{Msg, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, amber, card_frame, compact_button, emerald, scientific_notation, text_muted,
@@ -20,7 +20,7 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
     let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.tr("统计摘要 · 舍弃前", "Statistics · discard first"))
+            RichText::new(lang.tr(Msg::StatisticsDiscardFirst))
                 .size(11.5)
                 .strong()
                 .color(text_secondary()),
@@ -29,10 +29,7 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
             Slider::new(&mut state.analytics.stats_discard, 0.0..=0.8)
                 .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
         )
-        .on_hover_text(lang.tr(
-            "前一段视为平衡期，不计入统计",
-            "The first part is treated as equilibration and left out",
-        ));
+        .on_hover_text(lang.tr(Msg::TheFirstPartIsTreatedAsEquilibrationAnd));
     });
     let (ensemble, canonical) =
         ensemble_of(&state.sim.effective_config, state.sim.annealing_enabled);
@@ -44,12 +41,9 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
         state.analytics.stats_discard as f64,
     ) else {
         ui.label(
-            RichText::new(lang.tr(
-                "样本不足（至少需要 4 个）",
-                "Not enough samples yet (4 needed)",
-            ))
-            .size(11.0)
-            .color(text_muted()),
+            RichText::new(lang.tr(Msg::NotEnoughSamplesYet4Needed))
+                .size(11.0)
+                .color(text_muted()),
         );
         return;
     };
@@ -90,10 +84,7 @@ fn statistics_cv_row(
     let warn = if canonical {
         ""
     } else {
-        lang.tr(
-            "  ⚠ 非正则涨落，仅供参考",
-            "  ⚠ not canonical: indicative only",
-        )
+        lang.tr(Msg::NotCanonicalIndicativeOnly)
     };
     let cv_color = if canonical { emerald() } else { amber() };
     ui.horizontal_wrapped(|ui| {
@@ -120,10 +111,7 @@ fn statistics_cv_row(
             ui,
             r"⟨(δK)^2⟩ = \frac{dN(k_{\mathrm{B}}T)^2}{2} (1 - \frac{dNk_{\mathrm{B}}}{2C_V})",
         );
-        ui.label(lang.tr(
-            "Berendsen 恒温器抑制能量涨落。退火期间目标温度随时间变化。",
-            "The Berendsen thermostat damps energy fluctuations. The target temperature varies during annealing.",
-        ));
+        ui.label(lang.tr(Msg::TheBerendsenThermostatDampsEnergy));
     });
 }
 
@@ -138,14 +126,14 @@ fn statistics_samples_and_copy(
     let g = sum.temperature.inefficiency.max(1.0);
     ui.horizontal_wrapped(|ui| {
         for (label, value) in [
+            (lang.tr(Msg::Samples), format!("n = {}", sum.temperature.n)),
+            (lang.tr(Msg::Inefficiency), format!("g ≈ {g:.1}")),
             (
-                lang.tr("样本数", "Samples"),
-                format!("n = {}", sum.temperature.n),
-            ),
-            (lang.tr("统计低效度", "Inefficiency"), format!("g ≈ {g:.1}")),
-            (
-                lang.tr("有效样本数", "Effective samples"),
-                format!(r"n_{{\mathrm{{eff}}}} ≈ {:.0}", sum.temperature.n as f64 / g),
+                lang.tr(Msg::EffectiveSamples),
+                format!(
+                    r"n_{{\mathrm{{eff}}}} ≈ {:.0}",
+                    sum.temperature.n as f64 / g
+                ),
             ),
         ] {
             let item = format!(r"\text{{{label}}}\; {value}");
@@ -154,17 +142,11 @@ fn statistics_samples_and_copy(
     })
     .response
     .on_hover_ui(|ui| {
-        ui.label(lang.tr(
-            "相邻样本存在相关性。均值标准误采用 Flyvbjerg–Petersen 分块估计。",
-            "The standard error of the mean uses Flyvbjerg–Petersen blocking to account for correlated samples.",
-        ));
+        ui.label(lang.tr(Msg::TheStandardErrorOfTheMeanUsesFlyvbjerg));
         formula(ui, r"n_{\mathrm{eff}} = \frac{n}{g}");
     });
-    if compact_button(ui, lang.tr("复制为表格", "Copy as table"))
-        .on_hover_text(lang.tr(
-            "Markdown 表格，可直接粘贴到笔记或论文草稿",
-            "A Markdown table for notes or drafts",
-        ))
+    if compact_button(ui, lang.tr(Msg::CopyAsTable))
+        .on_hover_text(lang.tr(Msg::AMarkdownTableForNotesOrDrafts))
         .clicked()
     {
         let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
@@ -191,11 +173,15 @@ fn statistics_samples_and_copy(
 
 pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
     let rows: [(&str, &str, &SeriesStats); 5] = [
-        (lang.tr("温度", "Temp."), "T", &sum.temperature),
-        (lang.tr("动能", "Kinetic"), "K", &sum.kinetic),
-        (lang.tr("势能", "Potential"), "U", &sum.potential),
-        (lang.tr("总能", "Total"), r"E_{\mathrm{tot}}", &sum.total),
-        (lang.tr("压强", "Press."), "P", &sum.pressure),
+        (lang.tr(Msg::Temp), "T", &sum.temperature),
+        (lang.tr(Msg::Kinetic), "K", &sum.kinetic),
+        (lang.tr(Msg::Potential), "U", &sum.potential),
+        (
+            lang.tr(Msg::TotalEnergyShort),
+            r"E_{\mathrm{tot}}",
+            &sum.total,
+        ),
+        (lang.tr(Msg::Press), "P", &sum.pressure),
     ];
     if ui.available_width() < 286.0 {
         for (i, (name, symbol, st)) in rows.into_iter().enumerate() {
@@ -210,7 +196,7 @@ pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                     text_primary(),
                 );
                 formula_styled(ui, &format_pm(st.mean, st.sem), 12.5, accent())
-                    .on_hover_text(lang.tr("均值 ± SEM", "mean ± SEM"));
+                    .on_hover_text(lang.tr(Msg::MeanSem));
             });
             ui.horizontal_wrapped(|ui| {
                 formula_styled(
@@ -221,7 +207,7 @@ pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                 );
                 let drift = format!(
                     r"\text{{{}}}\; {}",
-                    lang.tr("漂移率", "Drift rate"),
+                    lang.tr(Msg::DriftRate),
                     format_short(st.drift)
                 );
                 drift_readout(ui, lang, st, &drift);
@@ -238,9 +224,9 @@ pub(super) fn statistics_grid(ui: &mut Ui, lang: UiLang, sum: &ThermoSummary) {
                 ui.label(RichText::new(t).size(10.5).color(text_muted()));
             };
             head(ui, "");
-            head(ui, lang.tr("均值 ± SEM", "mean ± SEM"));
+            head(ui, lang.tr(Msg::MeanSem));
             formula_styled(ui, "σ", 13.0, text_muted());
-            head(ui, lang.tr("漂移率", "Drift rate"));
+            head(ui, lang.tr(Msg::DriftRate));
             ui.end_row();
             for (name, symbol, st) in rows {
                 formula_styled(
@@ -282,15 +268,12 @@ fn drift_readout(ui: &mut Ui, lang: UiLang, st: &SeriesStats, expression: &str) 
                     ),
                 );
                 if significant {
-                    lang.tr(
-                        "漂移显著，可能尚未达到平衡。",
-                        "Significant drift suggests the system may still be equilibrating.",
-                    )
+                    lang.tr(Msg::SignificantDriftSuggestsTheSystemMayStill)
                 } else {
-                    lang.tr("漂移与噪声相当。", "Drift is within the noise.")
+                    lang.tr(Msg::DriftIsWithinTheNoise)
                 }
             }
-            None => lang.tr("采样时间跨度为零。", "The sample time span is zero."),
+            None => lang.tr(Msg::TheSampleTimeSpanIsZero),
         };
         ui.label(note);
     });

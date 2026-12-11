@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use egui::{Align2, ComboBox, Pos2, RichText, Slider, Ui};
 use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
@@ -50,10 +51,7 @@ pub fn show_top_bar(
 fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
     let lang = state.chrome.lang;
     let shortcut_mode = state.chrome.single_key_shortcuts;
-    let workbench_tip = shortcut_mode.format_tooltip(
-        lang.tr("工作台面板（预设/参数/退火/YAML）", "Workbench panel"),
-        "[",
-    );
+    let workbench_tip = shortcut_mode.format_tooltip(lang.tr(Msg::WorkbenchPanel), "[");
     if icon(
         ui,
         Icon::SidebarLeft,
@@ -64,9 +62,9 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     }
     glass::hairline_v(ui, 30.0);
     let back_tip = if shortcut_mode == SingleKeyShortcutMode::Enabled {
-        shortcut_mode.format_tooltip(lang.tr("后退一帧", "Step back"), ",")
+        shortcut_mode.format_tooltip(lang.tr(Msg::StepBack), ",")
     } else {
-        lang.tr("后退一帧", "Step back").to_string()
+        lang.tr(Msg::StepBack).to_string()
     };
     if icon(ui, Icon::StepBack, false, &back_tip) {
         *action = StudioAction::StepBack;
@@ -74,31 +72,30 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     let (which, tip) = if state.sim.paused {
         (
             Icon::Play,
-            shortcut_mode.format_tooltip(lang.tr("运行", "Play"), "Space"),
+            shortcut_mode.format_tooltip(lang.tr(Msg::Play), "Space"),
         )
     } else {
         (
             Icon::Pause,
-            shortcut_mode.format_tooltip(lang.tr("暂停", "Pause"), "Space"),
+            shortcut_mode.format_tooltip(lang.tr(Msg::Pause), "Space"),
         )
     };
     if icon(ui, which, !state.sim.paused, &tip) {
         *action = StudioAction::TogglePlay;
     }
-    let step_tip =
-        shortcut_mode.format_tooltip(lang.tr("单步推进 / 前进一帧", "Step forward"), ".");
+    let step_tip = shortcut_mode.format_tooltip(lang.tr(Msg::StepForward), ".");
     if icon(ui, Icon::Step, false, &step_tip) {
         *action = StudioAction::StepOnce;
     }
-    let reset_tip = shortcut_mode.format_tooltip(lang.tr("重置模拟", "Reset simulation"), "R");
+    let reset_tip = shortcut_mode.format_tooltip(lang.tr(Msg::ResetSimulation), "R");
     if icon(ui, Icon::Reset, false, &reset_tip) {
         *action = StudioAction::ResetSim;
     }
     let recording = state.chrome.recording.is_some();
     let rec_tip = if recording {
-        lang.tr("停止录制", "Stop recording")
+        lang.tr(Msg::StopRecording)
     } else {
-        lang.tr("录制 PNG 帧序列", "Record a PNG frame sequence")
+        lang.tr(Msg::RecordAPngFrameSequence)
     };
     let rec = glass::icon_button(ui, 32.0, recording, rec_tip, |p, r, c| {
         if recording {
@@ -113,7 +110,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     }
     glass::hairline_v(ui, 30.0);
     ui.label(
-        RichText::new(lang.tr("步/帧", "Passes"))
+        RichText::new(lang.tr(Msg::Passes))
             .size(11.5)
             .color(text_secondary()),
     );
@@ -121,7 +118,7 @@ fn top_bar_left(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction)
     ui.spacing_mut().slider_width = 96.0;
     if ui
         .add(Slider::new(&mut passes, 1..=MAX_PASSES_PER_FRAME).show_value(true))
-        .on_hover_text(lang.tr("每帧推进的模拟步数", "Simulation passes per rendered frame"))
+        .on_hover_text(lang.tr(Msg::SimulationPassesPerRenderedFrame))
         .changed()
     {
         state.sim.overrides.sim.passes_per_frame = Some(passes);
@@ -138,7 +135,7 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
         .as_deref()
         .and_then(|id| builtin_presets().iter().find(|p| p.id == id))
         .map(|p| preset_text(lang, p.id, p.name, p.summary).0)
-        .unwrap_or_else(|| lang.tr("自定义 YAML", "Custom YAML"));
+        .unwrap_or_else(|| lang.tr(Msg::CustomYaml));
     ui.add_space(4.0);
     let preset_combo_resp = ComboBox::from_id_salt("dock_preset_combo")
         .selected_text(RichText::new(current).strong().size(13.0))
@@ -160,63 +157,40 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
         .response;
     glass::a11y_name(
         &preset_combo_resp,
-        format!("{}: {current}", lang.tr("预设", "Preset")),
+        format!("{}: {current}", lang.tr(Msg::Preset)),
     );
     glass::hairline_v(ui, 30.0);
-    if text_button(
-        ui,
-        lang.tr("打开", "Open"),
-        lang.tr("打开 YAML 配置 (Ctrl+O)", "Open YAML (Ctrl+O)"),
-    ) {
+    if text_button(ui, lang.tr(Msg::Open), lang.tr(Msg::OpenYamlCtrlPlusO)) {
         *action = StudioAction::OpenYaml;
     }
-    if text_button(
-        ui,
-        lang.tr("保存", "Save"),
-        lang.tr("保存 YAML 配置 (Ctrl+S)", "Save YAML (Ctrl+S)"),
-    ) {
+    if text_button(ui, lang.tr(Msg::Save), lang.tr(Msg::SaveYamlCtrlPlusS)) {
         *action = StudioAction::SaveYaml;
     }
-    ui.menu_button(
-        RichText::new(lang.tr("导出 ▾", "Export ▾")).size(12.5),
-        |ui| {
-            for (act, label) in [
-                (
-                    StudioAction::SavePng,
-                    lang.tr("场景 PNG (1920×1080)", "Scene PNG (1920×1080)"),
-                ),
-                (
-                    StudioAction::SaveStudioScreenshot,
-                    lang.tr(
-                        "工作室截图 (Ctrl+Shift+S)",
-                        "Studio screenshot (Ctrl+Shift+S)",
-                    ),
-                ),
-                (StudioAction::ExportXyz, "Extended XYZ (.xyz)"),
-                (
-                    StudioAction::ExportCsv,
-                    lang.tr("热力学 CSV (.csv)", "Thermodynamics CSV (.csv)"),
-                ),
-                (
-                    StudioAction::ExportJson,
-                    lang.tr("汇总 JSON (.json)", "Summary JSON (.json)"),
-                ),
-                (
-                    StudioAction::ExportBundle,
-                    lang.tr("完整分析包（目录）", "Analytics bundle (folder)"),
-                ),
-                (
-                    StudioAction::ExportBundle,
-                    lang.tr("完整分析包（目录）", "Analytics bundle (folder)"),
-                ),
-            ] {
-                if ui.button(label).clicked() {
-                    *action = act;
-                    ui.close();
-                }
+    ui.menu_button(RichText::new(lang.tr(Msg::Export)).size(12.5), |ui| {
+        for (act, label) in [
+            (StudioAction::SavePng, lang.tr(Msg::ScenePng19201080)),
+            (
+                StudioAction::SaveStudioScreenshot,
+                lang.tr(Msg::StudioScreenshotCtrlPlusShiftPlusS),
+            ),
+            (StudioAction::ExportXyz, "Extended XYZ (.xyz)"),
+            (StudioAction::ExportCsv, lang.tr(Msg::ThermodynamicsCsvCsv)),
+            (StudioAction::ExportJson, lang.tr(Msg::SummaryJsonJson)),
+            (
+                StudioAction::ExportBundle,
+                lang.tr(Msg::AnalyticsBundleFolder),
+            ),
+            (
+                StudioAction::ExportBundle,
+                lang.tr(Msg::AnalyticsBundleFolder),
+            ),
+        ] {
+            if ui.button(label).clicked() {
+                *action = act;
+                ui.close();
             }
-        },
-    );
+        }
+    });
 }
 
 fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
@@ -225,16 +199,13 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
     let search = ui
         .add(
             egui::Button::new(
-                RichText::new(format!("⌕  {}   Ctrl K", lang.tr("搜索", "Search")))
+                RichText::new(format!("⌕  {}   Ctrl K", lang.tr(Msg::Search)))
                     .size(12.5)
                     .color(text_secondary()),
             )
             .corner_radius(14),
         )
-        .on_hover_text(lang.tr(
-            "命令面板：预设、工具与操作",
-            "Command palette: presets, tools and actions",
-        ));
+        .on_hover_text(lang.tr(Msg::CommandPalettePresetsToolsAndActions));
     if search.clicked() {
         *action = StudioAction::OpenPalette;
     }
@@ -242,7 +213,7 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
         ui,
         Icon::Help,
         state.chrome.help_open,
-        lang.tr("键盘快捷键 (F1)", "Keyboard shortcuts (F1)"),
+        lang.tr(Msg::KeyboardShortcutsF1),
     ) {
         *action = StudioAction::ToggleHelp;
     }
@@ -256,10 +227,7 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
             )
             .corner_radius(14),
         )
-        .on_hover_text(lang.tr(
-            "切换界面语言 (中文 / English / Українська)",
-            "Switch UI language (中文 / English / Українська)",
-        ))
+        .on_hover_text(lang.tr(Msg::SwitchUiLanguageEnglish))
         .clicked()
     {
         *action = StudioAction::ToggleLanguage;
@@ -268,19 +236,13 @@ fn top_bar_right(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction
         ui,
         Icon::Appearance,
         false,
-        lang.tr(
-            "外观：主题、背景与强调色",
-            "Appearance: themes, backdrop and accent",
-        ),
+        lang.tr(Msg::AppearanceThemesBackdropAndAccent),
     ) {
         *action = StudioAction::OpenAppearance;
     }
     layout_menu(ui, state, action);
     glass::hairline_v(ui, 30.0);
-    let inspector_tip = shortcut_mode.format_tooltip(
-        lang.tr("检视器面板（视觉/分析/外观）", "Inspector panel"),
-        "]",
-    );
+    let inspector_tip = shortcut_mode.format_tooltip(lang.tr(Msg::InspectorPanel), "]");
     if icon(
         ui,
         Icon::SidebarRight,

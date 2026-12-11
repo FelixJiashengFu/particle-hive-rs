@@ -1,3 +1,4 @@
+use crate::ui::i18n::Msg;
 use egui::{Align2, Id, Pos2, Rect, RichText, Slider};
 
 use crate::actions::StudioAction;
@@ -118,7 +119,7 @@ fn show_brush_popover(
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(lang.tr("半径", "Radius"))
+                    RichText::new(lang.tr(Msg::Radius))
                         .size(12.0)
                         .color(text_secondary()),
                 );
@@ -138,7 +139,7 @@ fn show_brush_popover(
                         .unwrap_or_else(|| "default".into());
                     labeled_combo_box(
                         ui,
-                        RichText::new(lang.tr("物种", "Species"))
+                        RichText::new(lang.tr(Msg::Species))
                             .size(12.0)
                             .color(text_secondary()),
                         "spawn_species_combo",
@@ -159,7 +160,7 @@ fn show_brush_popover(
             } else {
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(lang.tr("强度", "Strength"))
+                        RichText::new(lang.tr(Msg::Strength2))
                             .size(12.0)
                             .color(text_secondary()),
                     );
@@ -170,12 +171,9 @@ fn show_brush_popover(
                 });
             }
             ui.label(
-                RichText::new(lang.tr(
-                    "鼠标滚轮调半径 · 触控板双指滑动平移",
-                    "Wheel: brush radius · Two-finger slide: pan",
-                ))
-                .size(11.0)
-                .color(text_muted()),
+                RichText::new(lang.tr(Msg::WheelBrushRadiusTwoFingerSlidePan))
+                    .size(11.0)
+                    .color(text_muted()),
             );
         },
     );
