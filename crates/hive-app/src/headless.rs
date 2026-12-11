@@ -2,10 +2,10 @@ use std::time::Instant;
 
 use anyhow::{bail, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
-    dbscan_clusters, density_profile, number_density, structure_factor, AnalyticsExportConfig,
-    AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker,
-    RunProvenance, StructureFactor, ThermoHistory,
+    compute_order_metrics, compute_primary_global_order, compute_rdf, compute_thermo,
+    compute_velocity_histogram, dbscan_clusters, density_profile, number_density, structure_factor,
+    AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+    DensityProfile, MsdTracker, RunProvenance, StructureFactor, ThermoHistory,
 };
 use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
@@ -107,12 +107,7 @@ fn record_order_sample(history: &mut Vec<[f64; 2]>, snap: &ParticleSnapshot, max
     if snap.len() > max_heavy {
         return;
     }
-    let ord = compute_order_metrics(snap, None);
-    let primary = if snap.is_3d {
-        ord.q6_global as f64
-    } else {
-        ord.psi6_global as f64
-    };
+    let primary = compute_primary_global_order(snap, None) as f64;
     if primary.is_finite() && history.last().is_none_or(|p| snap.sim_time > p[0] + 1e-12) {
         history.push([snap.sim_time, primary]);
     }
@@ -160,6 +155,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
+    let need_order_history = args.out_dir.is_some() || args.include_curves;
     let mut order_history: Vec<[f64; 2]> = Vec::new();
 
     let need_thermo_series = args.out_csv.is_some() || need_bundle || args.out_msd.is_some();
@@ -179,7 +175,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
         if thermo_stride.is_some() {
             history.push(compute_thermo(&snap0, &cfg, sim.virial()?));
             msd.sample(&snap0);
-            if need_bundle {
+            if need_order_history {
                 record_order_sample(
                     &mut order_history,
                     &snap0,
@@ -211,7 +207,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
             if take_thermo {
                 history.push(compute_thermo(&snap, &cfg, sim.virial()?));
                 msd.sample(&snap);
-                if need_bundle {
+                if need_order_history {
                     record_order_sample(
                         &mut order_history,
                         &snap,
@@ -1126,5 +1122,76 @@ interactions:
             preset: Some("01_morse_liquids".to_string()),
         })
         .expect("cmd_bench cpu should succeed");
+    }
+
+    #[test]
+    fn cmd_run_gates_order_history_to_curves_and_bundle_dir() {
+        let dir = TempTestDir::new("order_history_gating");
+        let cfg_path = dir.path("small.yml");
+        std::fs::write(&cfg_path, SMALL_TEST_CONFIG_YAML).expect("write test config");
+
+        // 1. Summary-only --out-json: skips in-loop order sampling and records only 1 final sample.
+        let summary_only_path = dir.path("summary_only.json");
+        cmd_run(cpu_run_args(
+            cfg_path.clone(),
+            20,
+            summary_only_path.clone(),
+        ))
+        .expect("summary-only cmd_run should succeed");
+
+        let summary_only: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&summary_only_path).expect("read summary_only.json"),
+        )
+        .expect("parse summary_only.json");
+        assert_eq!(summary_only["order_history"]["samples_recorded"], 1);
+        let latest_val = summary_only["order_history"]["latest"]["value"]
+            .as_f64()
+            .expect("summary_only order_history.latest.value");
+        let order_param_val = summary_only["order_parameters"]["psi6_global"]
+            .as_f64()
+            .expect("summary_only order_parameters.psi6_global");
+        assert!(latest_val.is_finite());
+        assert!(
+            (latest_val - order_param_val).abs() <= 1e-6,
+            "latest={latest_val} should match order_parameters.psi6_global={order_param_val}"
+        );
+
+        // 2. --out-json --include-curves: records full time series (initial + 20 steps = 21 samples).
+        let curves_path = dir.path("summary_curves.json");
+        let mut curves_args = cpu_run_args(cfg_path.clone(), 20, curves_path.clone());
+        curves_args.include_curves = true;
+        cmd_run(curves_args).expect("include-curves cmd_run should succeed");
+
+        let with_curves: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(&curves_path).expect("read summary_curves.json"),
+        )
+        .expect("parse summary_curves.json");
+        assert_eq!(with_curves["order_history"]["samples_recorded"], 21);
+        let curve_rows = with_curves["curves"]["order_history"]
+            .as_array()
+            .expect("curves.order_history array");
+        assert_eq!(curve_rows.len(), 21);
+
+        // 3. --out-dir: records full time series in both summary.json and order_history.csv.
+        let bundle_dir = dir.path("bundle");
+        let mut dir_args = cpu_run_args(cfg_path, 20, dir.path("unused.json"));
+        dir_args.out_json = None;
+        dir_args.out_dir = Some(bundle_dir.clone());
+        cmd_run(dir_args).expect("out-dir cmd_run should succeed");
+
+        let bundle_summary: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(bundle_dir.join("summary.json"))
+                .expect("read bundle summary.json"),
+        )
+        .expect("parse bundle summary.json");
+        assert_eq!(bundle_summary["order_history"]["samples_recorded"], 21);
+
+        let order_csv = std::fs::read_to_string(bundle_dir.join("order_history.csv"))
+            .expect("read bundle order_history.csv");
+        let data_rows = order_csv
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.starts_with("time,") && !line.is_empty())
+            .count();
+        assert_eq!(data_rows, 21);
     }
 }
