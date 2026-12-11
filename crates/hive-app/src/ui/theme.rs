@@ -318,13 +318,35 @@ pub fn labeled_combo_box<R>(
     inner
 }
 
-/// A compact action button that still meets the WCAG 2.2 24×24 logical-pixel minimum target size.
-pub fn compact_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+fn compact_button_sized(
+    ui: &mut Ui,
+    text: impl Into<egui::WidgetText>,
+    min_size: Vec2,
+) -> egui::Response {
+    let min_size = min_size.max(Vec2::new(24.0, 24.0));
     let prev_padding = ui.spacing().button_padding;
     ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
-    let response = ui.add(egui::Button::new(text).min_size(Vec2::new(24.0, 24.0)));
+    let response = ui.add(egui::Button::new(text).min_size(min_size));
     ui.spacing_mut().button_padding = prev_padding;
     response
+}
+
+/// A compact action button that still meets the WCAG 2.2 24×24 logical-pixel minimum target size.
+pub fn compact_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+    compact_button_sized(ui, text, Vec2::new(24.0, 24.0))
+}
+
+/// A compact action button with an explicit AccessKit button label and hover tooltip
+/// (WCAG 2.2 SC 2.5.8, SC 4.1.2, and SC 2.4.6).
+pub fn labeled_compact_button(
+    ui: &mut Ui,
+    text: impl Into<egui::WidgetText>,
+    a11y_name: &str,
+    min_size: Vec2,
+) -> egui::Response {
+    let response = compact_button_sized(ui, text, min_size);
+    crate::ui::glass::a11y_label(&response, egui::Role::Button, a11y_name);
+    response.on_hover_text(a11y_name)
 }
 
 /// A compact pill badge (`2D`, `3D`, `(*)`, `PBC`, …).
@@ -491,6 +513,58 @@ mod tests {
             assert!(
                 rect.width() >= 24.0 && rect.height() >= 24.0,
                 "compact_button({label:?}) too small: {rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn labeled_compact_button_enforces_24px_minimum_and_accesskit_label_in_en_and_zh() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let p = Palette::default();
+        apply_palette(&ctx, &p);
+
+        let cases = [
+            ("−", "Workbench: Narrower (Alt+Left)", Vec2::new(12.0, 14.0)),
+            ("+", "工作台: 加宽 (Alt+→)", Vec2::new(10.0, 10.0)),
+            ("←", "Orbit left (Left)", Vec2::new(34.0, 26.0)),
+            ("重置", "重置工作台宽度", Vec2::new(24.0, 24.0)),
+        ];
+
+        let mut results = Vec::new();
+        let mut padding_restored = false;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let before = ui.spacing().button_padding;
+            for (visible, a11y_name, requested_min) in cases {
+                let resp = labeled_compact_button(ui, visible, a11y_name, requested_min);
+                results.push((visible, a11y_name, requested_min, resp.id, resp.rect));
+            }
+            padding_restored = ui.spacing().button_padding == before;
+        });
+        out.textures_delta.clear();
+
+        assert!(padding_restored, "button_padding should be restored");
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        for (visible, a11y_name, requested_min, id, rect) in results {
+            let expected_min = requested_min.max(Vec2::new(24.0, 24.0));
+            assert!(
+                rect.width() >= expected_min.x && rect.height() >= expected_min.y,
+                "labeled_compact_button({visible:?}, {a11y_name:?}) too small: {rect:?} < {expected_min:?}"
+            );
+            let (_, node) = update
+                .nodes
+                .iter()
+                .find(|(nid, _)| *nid == id.accesskit_id())
+                .unwrap_or_else(|| panic!("missing AccessKit node for {a11y_name:?}"));
+            assert_eq!(node.role(), egui::accesskit::Role::Button);
+            assert_eq!(
+                node.label(),
+                Some(a11y_name),
+                "AccessKit label should use descriptive name instead of visible glyph {visible:?}"
             );
         }
     }

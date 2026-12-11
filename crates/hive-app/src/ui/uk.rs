@@ -425,6 +425,7 @@ pub(super) fn text(source: &str) -> &str {
         "Remove perspective distortion to inspect crystal planes and geometry" => "Прибрати перспективне спотворення для огляду кристалічних площин і геометрії",
         "Renders zero-radius virtual sites such as water TIP5P lone pairs L1/L2" => "Показує віртуальні центри нульового радіуса, наприклад неподілені пари L1/L2 у воді TIP5P",
         "Repel" => "Відштовхування",
+        "Replay paused" => "Відтворення призупинено",
         "Replaying" => "Відтворення",
         "Require Alt" => "З клавішею Alt",
         "Reset" => "Скинути",

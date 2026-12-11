@@ -590,3 +590,54 @@ pub fn eval_individual_forces(
     }
     (pe, f)
 }
+
+/// Evaluates SoftWall WCA boundary forces and potential energy mirroring `forces_and_step.wgsl`.
+///
+/// Each wall distance is floored with `dist.max(-0.09) + 0.1` and each wall's scalar force
+/// is clamped to `[-max_force, max_force]` before accumulation.
+/// Returns `(potential_energy, force_vec)`.
+#[inline]
+pub fn eval_soft_wall_forces(
+    pos: Vec3,
+    box_size: [f32; 3],
+    is_3d: bool,
+    wall_sigma: f32,
+    wall_epsilon: f32,
+    max_force: f32,
+) -> (f32, Vec3) {
+    let bx = box_size[0].max(1e-3);
+    let by = box_size[1].max(1e-3);
+    let bz = box_size[2].max(1e-3);
+    let max_f = max_force.max(1e-3);
+
+    let mut force = Vec3::ZERO;
+    let mut pe = 0.0f32;
+
+    let (vx0, fx0) = wca(pos.x.max(-0.09) + 0.1, wall_sigma, wall_epsilon);
+    force.x += fx0.clamp(-max_f, max_f);
+    pe += vx0;
+
+    let (vx1, fx1) = wca((bx - pos.x).max(-0.09) + 0.1, wall_sigma, wall_epsilon);
+    force.x -= fx1.clamp(-max_f, max_f);
+    pe += vx1;
+
+    let (vy0, fy0) = wca(pos.y.max(-0.09) + 0.1, wall_sigma, wall_epsilon);
+    force.y += fy0.clamp(-max_f, max_f);
+    pe += vy0;
+
+    let (vy1, fy1) = wca((by - pos.y).max(-0.09) + 0.1, wall_sigma, wall_epsilon);
+    force.y -= fy1.clamp(-max_f, max_f);
+    pe += vy1;
+
+    if is_3d {
+        let (vz0, fz0) = wca(pos.z.max(-0.09) + 0.1, wall_sigma, wall_epsilon);
+        force.z += fz0.clamp(-max_f, max_f);
+        pe += vz0;
+
+        let (vz1, fz1) = wca((bz - pos.z).max(-0.09) + 0.1, wall_sigma, wall_epsilon);
+        force.z -= fz1.clamp(-max_f, max_f);
+        pe += vz1;
+    }
+
+    (pe, force)
+}

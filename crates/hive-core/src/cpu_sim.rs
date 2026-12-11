@@ -10,8 +10,8 @@ use crate::gpu_types::{
 };
 use crate::init::{init_particles, try_init_particles};
 use crate::potentials::{
-    derive_rng_seed, eval_individual_forces, eval_pairwise_entry, rand_f32, rand_normal3,
-    stillinger_weber_three_body_precomputed, tersoff_cutoff, wca, SwPrecomputedPair,
+    derive_rng_seed, eval_individual_forces, eval_pairwise_entry, eval_soft_wall_forces, rand_f32,
+    rand_normal3, stillinger_weber_three_body_precomputed, tersoff_cutoff, SwPrecomputedPair,
     SOFT_WALL_CLAMP_EPS,
 };
 use crate::state::ParticleSnapshot;
@@ -609,18 +609,8 @@ impl CpuSimulation {
     }
 
     fn effective_target_thermostat(&self) -> (f32, f32) {
-        let cfg = &self.effective_config;
-        let mut target_v2 = cfg.simulation.target_velocity;
-        let mut strength = cfg.simulation.target_velocity_strength;
-        if self.overrides.sim.target_velocity.is_none() {
-            if let Some((av2, astrength, _, _)) = cfg.anneal_target_at_step(self.step) {
-                target_v2 = av2;
-                if self.overrides.sim.target_velocity_strength.is_none() {
-                    strength = astrength;
-                }
-            }
-        }
-        (target_v2, strength)
+        self.effective_config
+            .resolve_thermostat_targets(self.step, &self.overrides)
     }
 
     fn single_step(&mut self) {
@@ -897,8 +887,7 @@ impl CpuSimulation {
         self.sim_time += dt as f64;
 
         // Spontaneous conversions and proximity pair reactions
-        let conv_rate = cfg.simulation.conversion_rate;
-        if conv_rate > 0 && self.step.is_multiple_of(conv_rate as u64) && self.apply_reactions() {
+        if cfg.should_run_reactions_at_step(self.step) && self.apply_reactions() {
             // The next half-kick and snapshot must use forces for the new species.
             self.last_virial = self.compute_all_forces();
         }
@@ -982,23 +971,16 @@ impl CpuSimulation {
 
         let finalize_force = |pos_i: Vec3, mut net_force: Vec3, mut pe_i: f32| -> (Vec3, f32) {
             if is_soft_wall {
-                let extra = 0.1f32;
-                let (vx0, fx0) = wca(pos_i.x + extra, wall_sigma, wall_epsilon);
-                let (vx1, fx1) = wca((box_arr[0] - pos_i.x) + extra, wall_sigma, wall_epsilon);
-                net_force.x += fx0 - fx1;
-                pe_i += vx0 + vx1;
-
-                let (vy0, fy0) = wca(pos_i.y + extra, wall_sigma, wall_epsilon);
-                let (vy1, fy1) = wca((box_arr[1] - pos_i.y) + extra, wall_sigma, wall_epsilon);
-                net_force.y += fy0 - fy1;
-                pe_i += vy0 + vy1;
-
-                if is_3d {
-                    let (vz0, fz0) = wca(pos_i.z + extra, wall_sigma, wall_epsilon);
-                    let (vz1, fz1) = wca((box_arr[2] - pos_i.z) + extra, wall_sigma, wall_epsilon);
-                    net_force.z += fz0 - fz1;
-                    pe_i += vz0 + vz1;
-                }
+                let (wall_pe, wall_force) = eval_soft_wall_forces(
+                    pos_i,
+                    box_arr,
+                    is_3d,
+                    wall_sigma,
+                    wall_epsilon,
+                    max_force,
+                );
+                net_force += wall_force;
+                pe_i += wall_pe;
             }
 
             if !is_3d {
@@ -1399,7 +1381,7 @@ impl CpuSimulation {
                                                 ^ rng_seed
                                                 ^ salt,
                                         );
-                                        if u <= rxn.params[1] {
+                                        if rxn.params[1] > 0.0 && u <= rxn.params[1] {
                                             let (new_ti, new_tj) = if forward {
                                                 (rxn.types[2], rxn.types[3])
                                             } else {
