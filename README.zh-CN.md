@@ -156,6 +156,10 @@ flowchart LR
 
 </details>
 
+### 量子化学工具
+
+用氢分子的全组态相互作用计算或外部势能数据[拟合 Morse 势](docs/QUANTUM-MORSE.md)。可选 Python 工具会报告留出误差并将参数换算为模型单位。另见基于轨迹快照的[分子 HF 与 DFT 计算](https://github.com/FelixJiashengFu/particle-rust/pull/96)和[周期性紧束缚计算](https://github.com/FelixJiashengFu/particle-rust/pull/97)。
+
 ### v0.7.0 新功能
 
 打开普通或 gzip 压缩的 Extended XYZ 轨迹即可逐帧回放并查看已记录的观测量。`run` 和 `sweep` 现在使用相同的分析设置。用 `sweep --out-materials` 导出每次运行的组成剖面，再用 `compare` 比较两组模拟的接触对数、配位数和剖面重叠度。[发布说明](docs/release-notes/v0.7.0.md)

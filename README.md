@@ -156,6 +156,10 @@ flowchart LR
 
 </details>
 
+### Quantum chemistry tools
+
+[Fit a Morse pair](docs/QUANTUM-MORSE.md) from an H₂ full configuration interaction scan or an external energy table. The optional Python tool reports held-out errors and converts fitted parameters to model units. Related work on [molecular HF and DFT](https://github.com/FelixJiashengFu/particle-rust/pull/96) and [periodic tight binding](https://github.com/FelixJiashengFu/particle-rust/pull/97) uses saved snapshots.
+
 ### New in v0.7.0
 
 Open a plain or gzipped Extended XYZ trajectory to replay its frames and inspect its recorded observables. The `run` and `sweep` commands now use the same analysis settings. Use `sweep --out-materials` to export a composition profile for each run, then use `compare` to compare contact counts, coordination and overlap across ensembles. [Release notes](docs/release-notes/v0.7.0.md)
