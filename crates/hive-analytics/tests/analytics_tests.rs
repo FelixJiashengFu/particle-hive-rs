@@ -2367,6 +2367,24 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
         ANALYTICS_SCHEMA_VERSION
     );
     assert!(bundle.summary_json["statistics"]["diffusion"]["d"].is_number());
+    for field in [
+        "psi4_global",
+        "psi6_global",
+        "q4_global",
+        "q6_global",
+        "psi4_local_mean",
+        "psi6_local_mean",
+        "q4_local_mean",
+        "q6_local_mean",
+        "cutoff_used",
+        "qualified_fraction",
+        "mean_neighbors",
+    ] {
+        assert!(
+            bundle.summary_json["order_parameters"][field].is_number(),
+            "missing or non-numeric order_parameters.{field}"
+        );
+    }
     assert!(bundle.summary_json["curves"]["rdf"]["r_bins"].is_array());
     assert!(bundle.summary_json["curves"]["structure_factor"]["q"].is_array());
     assert!(bundle.summary_json["curves"]["velocity_histogram"]["bin_centers"].is_array());
@@ -2729,4 +2747,118 @@ fn materials_csv_identifies_original_snapshot_and_has_a_rectangular_slab_table()
     assert_eq!(&rows[1][17..], &["z", "2", "0", "0", "4", "1", "0"]);
     assert_eq!(&rows[2][17..], &["z", "2", "1", "4", "8", "0", "1"]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn test_pipeline_serializes_all_order_diagnostics_and_reconciles_final_history() {
+    use hive_analytics::{
+        AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables,
+        RunProvenance,
+    };
+    use hive_core::{builtin_presets, parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    let preset = &builtin_presets()[0];
+    let mut cfg = parse_yaml_config(preset.yaml).expect("parse preset");
+    cfg.simulation.count = 64;
+    let mut sim = CpuSimulation::new(&cfg, 42);
+    let mut history = ThermoHistory::new(64);
+    let mut order_history = Vec::new();
+
+    for i in 0..4 {
+        if i > 0 {
+            sim.step(5);
+        }
+        let snap = sim.snapshot();
+        history.push(compute_thermo(&snap, &cfg, sim.stats().sum_virial));
+        // Deliberately store a stale value on the final timestamp to verify reconciliation.
+        let val = if i == 3 { 0.123_456 } else { 0.5 };
+        order_history.push([snap.sim_time, val]);
+    }
+    let final_snap = sim.snapshot();
+    let final_virial = sim.stats().sum_virial;
+
+    let export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    let provenance = RunProvenance::new(
+        "0.3.0",
+        42,
+        Some(preset.id.to_string()),
+        None,
+        cfg.simulation.dt,
+        "cpu",
+        false,
+        RuntimeOverrides::default(),
+        export_cfg.params.clone(),
+    );
+
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: Some(&order_history),
+        wall_secs: None,
+        export_config: export_cfg.clone(),
+        provenance: provenance.clone(),
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
+    let ord = bundle.order.as_ref().expect("order metrics computed");
+    let ord_json = &bundle.summary_json["order_parameters"];
+    let expected_keys = [
+        "psi4_global",
+        "psi6_global",
+        "q4_global",
+        "q6_global",
+        "psi4_local_mean",
+        "psi6_local_mean",
+        "q4_local_mean",
+        "q6_local_mean",
+        "cutoff_used",
+        "qualified_fraction",
+        "mean_neighbors",
+    ];
+    assert_eq!(
+        ord_json.as_object().expect("order_parameters object").len(),
+        expected_keys.len()
+    );
+    for key in expected_keys {
+        let v = ord_json[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("missing or non-numeric order_parameters.{key}"));
+        assert!(v.is_finite(), "order_parameters.{key} must be finite");
+    }
+    assert!((ord_json["psi6_global"].as_f64().unwrap() - ord.psi6_global as f64).abs() < 1e-6);
+    assert!((ord_json["cutoff_used"].as_f64().unwrap() - ord.cutoff_used as f64).abs() < 1e-6);
+    assert!(
+        (ord_json["mean_neighbors"].as_f64().unwrap() - ord.mean_neighbors as f64).abs() < 1e-6
+    );
+
+    // Final order_history point at matching timestamp must be overwritten, not duplicated.
+    assert_eq!(bundle.order_history.len(), order_history.len());
+    let latest = &bundle.summary_json["order_history"]["latest"];
+    assert!((latest["time"].as_f64().unwrap() - final_snap.sim_time).abs() <= 1e-12);
+    assert!((latest["value"].as_f64().unwrap() - ord.psi6_global as f64).abs() < 1e-12);
+
+    // Empty order_history appends the final point cleanly without panicking.
+    let empty_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &final_snap,
+        thermo_history: &history,
+        virial: final_virial,
+        msd_history: None,
+        msd_origin_time: None,
+        order_history: Some(&[]),
+        wall_secs: None,
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+    assert_eq!(empty_bundle.order_history.len(), 1);
+    let empty_latest = &empty_bundle.summary_json["order_history"]["latest"];
+    assert!((empty_latest["time"].as_f64().unwrap() - final_snap.sim_time).abs() <= 1e-12);
+    assert!((empty_latest["value"].as_f64().unwrap() - ord.psi6_global as f64).abs() < 1e-12);
 }

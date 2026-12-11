@@ -2245,3 +2245,280 @@ reactions:
         assert_eq!(product_count, expected_products, "barrier {barrier}");
     }
 }
+
+#[test]
+fn thermostat_resolver_handles_annealing_and_independent_overrides() {
+    use hive_core::{AnnealStage, RuntimeOverrides};
+
+    let mut cfg = parse_yaml_config(
+        r#"
+simulation:
+  count: 4
+  dT: 0.001
+  minGridSize: 5
+  size: { width: 20, height: 20 }
+  targetVelocity: 1.0
+  targetVelocityStrength: 0.5
+particles:
+  A: { color: "ffffff", radius: 1, distribution: 1 }
+"#,
+    )
+    .unwrap();
+    cfg.annealing = vec![AnnealStage {
+        name: "cool".into(),
+        duration_steps: 100,
+        start_target_v2: 10.0,
+        end_target_v2: 2.0,
+        strength: 3.5,
+        enabled: true,
+    }];
+
+    // No overrides: both target_velocity and strength follow the annealing stage at step 50.
+    let empty = RuntimeOverrides::default();
+    let (v2, strength) = cfg.resolve_thermostat_targets(50, &empty);
+    assert!((v2 - 6.0).abs() < 1e-5, "expected 6.0, got {v2}");
+    assert!(
+        (strength - 3.5).abs() < 1e-5,
+        "expected 3.5, got {strength}"
+    );
+
+    // `overrides.sim.target_velocity` fixes target_velocity while strength still anneals.
+    let mut ov_sim_v2 = RuntimeOverrides::default();
+    ov_sim_v2.sim.target_velocity = Some(2.25);
+    let (v2, strength) = cfg.resolve_thermostat_targets(50, &ov_sim_v2);
+    assert!((v2 - 2.25).abs() < 1e-5);
+    assert!((strength - 3.5).abs() < 1e-5);
+
+    // `overrides.sim.target_velocity_strength` fixes strength while target_velocity still anneals.
+    let mut ov_sim_str = RuntimeOverrides::default();
+    ov_sim_str.sim.target_velocity_strength = Some(0.75);
+    let (v2, strength) = cfg.resolve_thermostat_targets(50, &ov_sim_str);
+    assert!((v2 - 6.0).abs() < 1e-5);
+    assert!((strength - 0.75).abs() < 1e-5);
+
+    // `overrides.params` supports camelCase, snake_case, and kebab-case independently.
+    for key in [
+        "simulation.targetVelocity",
+        "simulation.target_velocity",
+        "simulation.target-velocity",
+    ] {
+        let mut ov = RuntimeOverrides::default();
+        ov.params.insert(key.into(), 4.5);
+        let (v2, strength) = cfg.resolve_thermostat_targets(50, &ov);
+        assert!((v2 - 4.5).abs() < 1e-5, "key {key} gave v2={v2}");
+        assert!(
+            (strength - 3.5).abs() < 1e-5,
+            "key {key} changed strength={strength}"
+        );
+    }
+
+    for key in [
+        "simulation.targetVelocityStrength",
+        "simulation.target_velocity_strength",
+    ] {
+        let mut ov = RuntimeOverrides::default();
+        ov.params.insert(key.into(), 1.25);
+        let (v2, strength) = cfg.resolve_thermostat_targets(50, &ov);
+        assert!((v2 - 6.0).abs() < 1e-5, "key {key} changed v2={v2}");
+        assert!(
+            (strength - 1.25).abs() < 1e-5,
+            "key {key} gave strength={strength}"
+        );
+    }
+
+    // `overrides.params` takes precedence over `overrides.sim`, matching `apply_overrides`.
+    let mut ov_both = RuntimeOverrides::default();
+    ov_both.sim.target_velocity = Some(1.5);
+    ov_both
+        .params
+        .insert("simulation.target_velocity".into(), 7.5);
+    let (v2, strength) = cfg.resolve_thermostat_targets(50, &ov_both);
+    assert!((v2 - 7.5).abs() < 1e-5);
+    assert!((strength - 3.5).abs() < 1e-5);
+}
+
+#[test]
+fn conversion_rate_zero_disables_reactions_and_set_param_allows_zero() {
+    use hive_core::should_run_reactions;
+
+    assert!(!should_run_reactions(0, 0));
+    assert!(!should_run_reactions(1, 0));
+    assert!(!should_run_reactions(100, 0));
+    assert!(!should_run_reactions(0, 1));
+    assert!(should_run_reactions(1, 1));
+    assert!(should_run_reactions(5, 5));
+    assert!(!should_run_reactions(4, 5));
+
+    let mut cfg = parse_yaml_config(
+        r#"
+simulation:
+  count: 16
+  dT: 0.001
+  minGridSize: 5
+  size: { width: 12, height: 12 }
+  conversionRate: 1
+  thermostat: none
+particles:
+  A:
+    color: "ff0000"
+    radius: 1
+    distribution: 1
+    convertTo: { type: B, chance: 1.0 }
+  B:
+    color: "00ff00"
+    radius: 1
+    distribution: 1
+reactions:
+  - reactants: [A, B]
+    products: [B, B]
+    cutoff: 10.0
+    probability: 1.0
+"#,
+    )
+    .unwrap();
+
+    assert!(cfg.set_param_by_path("simulation.conversionRate", 0.0));
+    assert_eq!(cfg.simulation.conversion_rate, 0);
+    assert!(!cfg.should_run_reactions_at_step(1));
+
+    assert!(cfg.set_param_by_path("simulation.conversion_rate", -3.0));
+    assert_eq!(cfg.simulation.conversion_rate, 0);
+
+    let validated = ValidatedConfig::try_from(cfg).unwrap();
+    let mut sim = CpuSimulation::new(&validated, 42);
+    let types_before = sim.snapshot().types;
+    sim.step(10);
+    let types_after = sim.snapshot().types;
+    assert_eq!(
+        types_before, types_after,
+        "conversionRate: 0 must disable both reactions and convertTo"
+    );
+}
+
+#[test]
+fn zero_probability_pair_reaction_never_fires_even_when_rng_is_zero() {
+    use hive_core::potentials::{derive_rng_seed, rand_f32};
+    use hive_core::{AuxParticleGpu, ParticleGpu};
+
+    // Invert pcg_hash(input) == 0:
+    // state = input * 747_796_405 + 2_891_336_453 == 0 (mod 2^32).
+    let mut inv_mult = 1u32;
+    for _ in 0..5 {
+        inv_mult = inv_mult.wrapping_mul(2u32.wrapping_sub(747_796_405u32.wrapping_mul(inv_mult)));
+    }
+    assert_eq!(747_796_405u32.wrapping_mul(inv_mult), 1);
+    let zero_hash_input = 0u32.wrapping_sub(2_891_336_453).wrapping_mul(inv_mult);
+    assert_eq!(rand_f32(zero_hash_input), 0.0);
+
+    // Choose seed so that on step_idx = 1 with orig_ids (0, 1) and salt = 1,
+    // the pair reaction RNG input equals `zero_hash_input` and `rand_f32` returns 0.0.
+    let target_rng_seed = zero_hash_input ^ 1u32.wrapping_mul(1_664_525) ^ 747_796_405u32 ^ 1u32;
+    let seed = u64::from(target_rng_seed ^ 0x9e37_79b9);
+    assert_eq!(derive_rng_seed(seed), target_rng_seed);
+
+    let cfg = ValidatedConfig::try_from(
+        parse_yaml_config(
+            r#"
+simulation:
+  count: 2
+  dT: 0.001
+  minGridSize: 5
+  size: { width: 20, height: 20 }
+  conversionRate: 1
+  thermostat: none
+particles:
+  A: { color: "ffffff", radius: 1, distribution: 1, mass: 1 }
+  B: { color: "00ff00", radius: 1, distribution: 1, mass: 1 }
+reactions:
+  - reactants: [A, B]
+    products: [B, B]
+    cutoff: 5.0
+    probability: 0.0
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let particles = vec![
+        ParticleGpu {
+            pos_radius: [5.0, 5.0, 0.0, 1.0],
+            vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [0, 0, u32::MAX, 0],
+        },
+        ParticleGpu {
+            pos_radius: [6.0, 5.0, 0.0, 1.0],
+            vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [1, 1, u32::MAX, 0],
+        },
+    ];
+    let aux = vec![
+        AuxParticleGpu {
+            unwrapped_local: [5.0, 5.0, 0.0, 0.0],
+        },
+        AuxParticleGpu {
+            unwrapped_local: [6.0, 5.0, 0.0, 0.0],
+        },
+    ];
+
+    let mut sim = CpuSimulation::from_particles(&cfg, particles, aux, seed);
+    sim.step(1);
+    let types = sim.snapshot().types;
+    assert_eq!(
+        types.iter().filter(|&&t| t == 0).count(),
+        1,
+        "probability: 0.0 must never fire even when rand_f32 returns 0.0"
+    );
+    assert_eq!(types.iter().filter(|&&t| t == 1).count(), 1);
+}
+
+#[test]
+fn eval_soft_wall_forces_applies_distance_floor_and_per_wall_clamping() {
+    use glam::Vec3;
+    use hive_core::potentials::{eval_soft_wall_forces, wca};
+
+    let box_size = [10.0, 10.0, 10.0];
+    let max_force = 50.0;
+
+    // Outside wall (< -0.09) floors distance to -0.09 + 0.1 = 0.01 and clamps each wall to max_force.
+    let (pe_out, f_out) = eval_soft_wall_forces(
+        Vec3::new(-1.0, 0.05, 5.0),
+        box_size,
+        false,
+        2.0,
+        1.0,
+        max_force,
+    );
+    let (pe_floor, f_floor) = eval_soft_wall_forces(
+        Vec3::new(-0.09, 0.05, 5.0),
+        box_size,
+        false,
+        2.0,
+        1.0,
+        max_force,
+    );
+    assert!((pe_out - pe_floor).abs() < 1e-5);
+    assert!((f_out - f_floor).length() < 1e-5);
+    assert_eq!(f_out.x, max_force);
+    assert_eq!(f_out.y, max_force);
+    assert_eq!(f_out.z, 0.0);
+
+    // 3D corner near (0, 0, 0): each wall contributes +max_force independently on X, Y, Z.
+    let (pe_3d, f_3d) = eval_soft_wall_forces(
+        Vec3::new(0.01, 0.01, 0.01),
+        box_size,
+        true,
+        2.0,
+        1.0,
+        max_force,
+    );
+    let (w_pe, w_f) = wca(0.11, 2.0, 1.0);
+    assert!(
+        w_f > max_force,
+        "test setup requires unclamped wca force > max_force"
+    );
+    assert_eq!(f_3d, Vec3::splat(max_force));
+    assert!((pe_3d - 3.0 * w_pe).abs() < 1e-3);
+}

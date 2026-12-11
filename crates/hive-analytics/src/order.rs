@@ -146,6 +146,88 @@ pub fn compute_order_metrics(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -
     )
 }
 
+/// Computes only the primary global order scalar (`q6_global` in 3D, `psi6_global` in 2D)
+/// without allocating per-particle buffers or evaluating `l = 4` harmonics.
+pub fn compute_primary_global_order(snapshot: &ParticleSnapshot, cutoff: Option<f32>) -> f32 {
+    let n = snapshot.len();
+    if n < 2 {
+        return 0.0;
+    }
+
+    let active_indices: Vec<usize> = (0..n)
+        .filter(|&i| is_finite_pos(snapshot.positions[i], snapshot.is_3d))
+        .collect();
+    if active_indices.len() < 2 {
+        return 0.0;
+    }
+
+    let (cutoff, estimated_grid) = match cutoff {
+        Some(c) if c > 0.0 && c.is_finite() => (c, None),
+        _ => estimate_first_shell_cutoff(snapshot, &active_indices),
+    };
+    if cutoff <= 0.0 || !cutoff.is_finite() {
+        return 0.0;
+    }
+
+    let min_neighbors = DEFAULT_MIN_NEIGHBORS.max(1);
+    let grid = match estimated_grid {
+        Some((grid, r_search)) if cutoff <= r_search && r_search <= cutoff * 2.5 => grid,
+        _ => SpatialGrid::build(snapshot, Some(&active_indices), cutoff),
+    };
+    let cutoff_sq = (cutoff as f64) * (cutoff as f64);
+    let denom = active_indices.len() as f64;
+
+    if snapshot.is_3d {
+        let (global_c6, global_s6) = active_indices
+            .par_iter()
+            .fold(
+                || ([0.0f64; 7], [0.0f64; 7]),
+                |(mut acc_c6, mut acc_s6), &i| {
+                    if let Some((c6, s6)) =
+                        local_steinhardt_q6(snapshot, &grid, i, cutoff_sq, min_neighbors)
+                    {
+                        for m in 0..7 {
+                            acc_c6[m] += c6[m];
+                            acc_s6[m] += s6[m];
+                        }
+                    }
+                    (acc_c6, acc_s6)
+                },
+            )
+            .reduce(
+                || ([0.0f64; 7], [0.0f64; 7]),
+                |(mut c_a, mut s_a), (c_b, s_b)| {
+                    for m in 0..7 {
+                        c_a[m] += c_b[m];
+                        s_a[m] += s_b[m];
+                    }
+                    (c_a, s_a)
+                },
+            );
+
+        let inv_denom2 = 1.0 / (denom * denom);
+        steinhardt_norm(&STEINHARDT_WEIGHTS_L6, &global_c6, &global_s6, inv_denom2) as f32
+    } else {
+        let (sum_re6, sum_im6) = active_indices
+            .par_iter()
+            .fold(
+                || (0.0f64, 0.0f64),
+                |(acc_re6, acc_im6), &i| {
+                    if let Some((re6, im6)) =
+                        local_psi6(snapshot, &grid, i, cutoff_sq, min_neighbors)
+                    {
+                        (acc_re6 + re6, acc_im6 + im6)
+                    } else {
+                        (acc_re6, acc_im6)
+                    }
+                },
+            )
+            .reduce(|| (0.0f64, 0.0f64), |(ra, ia), (rb, ib)| (ra + rb, ia + ib));
+
+        (sum_re6.hypot(sum_im6) / denom) as f32
+    }
+}
+
 /// Computes order metrics with optional species filtering and explicit or automatic cutoff.
 pub fn compute_order_metrics_with_options(
     snapshot: &ParticleSnapshot,
@@ -475,6 +557,52 @@ fn local_psi4_psi6(
     }
 }
 
+/// Evaluates only the local 2D `psi_6` complex components `(re6, im6)` for a qualified particle.
+fn local_psi6(
+    snapshot: &ParticleSnapshot,
+    grid: &SpatialGrid,
+    i: usize,
+    cutoff_sq: f64,
+    min_neighbors: usize,
+) -> Option<(f64, f64)> {
+    let pos_i = snapshot.positions[i];
+    let mut re6 = 0.0f64;
+    let mut im6 = 0.0f64;
+    let mut nb = 0usize;
+
+    grid.for_each_candidate(pos_i, |j| {
+        if j == i {
+            return;
+        }
+        let d = snapshot.min_image_delta(snapshot.positions[j], pos_i);
+        let dx = d[0] as f64;
+        let dy = d[1] as f64;
+        let d2 = dx * dx + dy * dy;
+        if d2 <= 1e-12 || d2 > cutoff_sq || !d2.is_finite() {
+            return;
+        }
+        let inv_r = 1.0 / d2.sqrt();
+        let ux = dx * inv_r;
+        let uy = dy * inv_r;
+        let u2x = ux * ux - uy * uy;
+        let u2y = 2.0 * ux * uy;
+        let u4x = u2x * u2x - u2y * u2y;
+        let u4y = 2.0 * u2x * u2y;
+        let u6x = u4x * u2x - u4y * u2y;
+        let u6y = u4x * u2y + u4y * u2x;
+
+        re6 += u6x;
+        im6 += u6y;
+        nb += 1;
+    });
+
+    if nb < min_neighbors {
+        return None;
+    }
+    let inv_nb = 1.0 / nb as f64;
+    Some((re6 * inv_nb, im6 * inv_nb))
+}
+
 #[derive(Default)]
 struct LocalSteinhardt {
     c4: [f64; 5],
@@ -607,6 +735,91 @@ fn local_steinhardt_q4_q6(
         nb,
         qualified: true,
     }
+}
+
+/// Evaluates only the local 3D Steinhardt `l = 6` spherical harmonic sums for a qualified particle.
+fn local_steinhardt_q6(
+    snapshot: &ParticleSnapshot,
+    grid: &SpatialGrid,
+    i: usize,
+    cutoff_sq: f64,
+    min_neighbors: usize,
+) -> Option<([f64; 7], [f64; 7])> {
+    let pos_i = snapshot.positions[i];
+    let mut sum_c6 = [0.0f64; 7];
+    let mut sum_s6 = [0.0f64; 7];
+    let mut nb = 0usize;
+
+    grid.for_each_candidate(pos_i, |j| {
+        if j == i {
+            return;
+        }
+        let d = snapshot.min_image_delta(snapshot.positions[j], pos_i);
+        let dx = d[0] as f64;
+        let dy = d[1] as f64;
+        let dz = d[2] as f64;
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 <= 1e-12 || d2 > cutoff_sq || !d2.is_finite() {
+            return;
+        }
+        let inv_r = 1.0 / d2.sqrt();
+        let x = dx * inv_r;
+        let y = dy * inv_r;
+        let z = (dz * inv_r).clamp(-1.0, 1.0);
+
+        // Powers (x + i*y)^m for m = 1..=6
+        let r1 = x;
+        let i1 = y;
+        let r2 = r1 * x - i1 * y;
+        let i2 = r1 * y + i1 * x;
+        let r3 = r2 * x - i2 * y;
+        let i3 = r2 * y + i2 * x;
+        let r4 = r3 * x - i3 * y;
+        let i4 = r3 * y + i3 * x;
+        let r5 = r4 * x - i4 * y;
+        let i5 = r4 * y + i4 * x;
+        let r6 = r5 * x - i5 * y;
+        let i6 = r5 * y + i5 * x;
+
+        let z2 = z * z;
+        let z4 = z2 * z2;
+        let z6 = z4 * z2;
+
+        // Closed-form unnormalized Legendre derivatives P_6^m(z) / (1 - z^2)^(m/2)
+        let p6_0 = 0.0625 * (231.0 * z6 - 315.0 * z4 + 105.0 * z2 - 5.0);
+        let p6_1 = 2.625 * z * (33.0 * z4 - 30.0 * z2 + 5.0);
+        let p6_2 = 13.125 * (33.0 * z4 - 18.0 * z2 + 1.0);
+        let p6_3 = 157.5 * z * (11.0 * z2 - 3.0);
+        let p6_4 = 472.5 * (11.0 * z2 - 1.0);
+        let p6_5 = 10_395.0 * z;
+        let p6_6 = 10_395.0;
+
+        sum_c6[0] += p6_0;
+        sum_c6[1] += p6_1 * r1;
+        sum_s6[1] += p6_1 * i1;
+        sum_c6[2] += p6_2 * r2;
+        sum_s6[2] += p6_2 * i2;
+        sum_c6[3] += p6_3 * r3;
+        sum_s6[3] += p6_3 * i3;
+        sum_c6[4] += p6_4 * r4;
+        sum_s6[4] += p6_4 * i4;
+        sum_c6[5] += p6_5 * r5;
+        sum_s6[5] += p6_5 * i5;
+        sum_c6[6] += p6_6 * r6;
+        sum_s6[6] += p6_6 * i6;
+
+        nb += 1;
+    });
+
+    if nb < min_neighbors {
+        return None;
+    }
+    let inv_nb = 1.0 / nb as f64;
+    for m in 0..7 {
+        sum_c6[m] *= inv_nb;
+        sum_s6[m] *= inv_nb;
+    }
+    Some((sum_c6, sum_s6))
 }
 
 const STEINHARDT_WEIGHTS_L4: [f64; 5] =
@@ -856,5 +1069,92 @@ mod tests {
         let (cl_cutoff, cl_grid) = estimate_first_shell_cutoff(&clustered_snap, &large_active);
         let (_, cl_r_search) = cl_grid.expect("expected estimation grid for clustered m > 256");
         assert!(cl_r_search > cl_cutoff * 2.5);
+    }
+
+    #[test]
+    fn compute_primary_global_order_matches_compute_order_metrics_2d_and_3d() {
+        let mut seed = 0xCAFE_BABE_1234_5678u64;
+        let mut next_jitter = || {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            let v = seed.wrapping_mul(0x2545_F491_4F6C_DD1D);
+            (((v >> 11) as f64) / ((1u64 << 53) as f64) * 2.0 - 1.0) as f32 * 0.15
+        };
+
+        // 2D small (N = 100 <= 256) and large (N = 400 > 256)
+        for &(side, label) in &[(10usize, "2d_small"), (20usize, "2d_large")] {
+            let spacing = 2.0f32;
+            let box_len = side as f32 * spacing;
+            let mut positions = Vec::with_capacity(side * side);
+            for iy in 0..side {
+                for ix in 0..side {
+                    positions.push([
+                        (ix as f32 * spacing + next_jitter()).rem_euclid(box_len),
+                        (iy as f32 * spacing + next_jitter()).rem_euclid(box_len),
+                        0.0,
+                    ]);
+                }
+            }
+            let snap = make_snap(
+                positions,
+                false,
+                BoundaryMode::Periodic,
+                [box_len, box_len, 0.0],
+            );
+            for cutoff in [None, Some(2.8)] {
+                let full = compute_order_metrics(&snap, cutoff);
+                let fast = compute_primary_global_order(&snap, cutoff);
+                assert!(
+                    (fast - full.psi6_global).abs() <= 1e-6,
+                    "{label} cutoff={cutoff:?}: fast={fast}, full={}",
+                    full.psi6_global
+                );
+            }
+        }
+
+        // 3D small (N = 125 <= 256) and large (N = 343 > 256)
+        for &(side, label) in &[(5usize, "3d_small"), (7usize, "3d_large")] {
+            let spacing = 2.0f32;
+            let box_len = side as f32 * spacing;
+            let mut positions = Vec::with_capacity(side * side * side);
+            for iz in 0..side {
+                for iy in 0..side {
+                    for ix in 0..side {
+                        positions.push([
+                            (ix as f32 * spacing + next_jitter()).rem_euclid(box_len),
+                            (iy as f32 * spacing + next_jitter()).rem_euclid(box_len),
+                            (iz as f32 * spacing + next_jitter()).rem_euclid(box_len),
+                        ]);
+                    }
+                }
+            }
+            let snap = make_snap(
+                positions,
+                true,
+                BoundaryMode::Periodic,
+                [box_len, box_len, box_len],
+            );
+            for cutoff in [None, Some(2.8)] {
+                let full = compute_order_metrics(&snap, cutoff);
+                let fast = compute_primary_global_order(&snap, cutoff);
+                assert!(
+                    (fast - full.q6_global).abs() <= 1e-6,
+                    "{label} cutoff={cutoff:?}: fast={fast}, full={}",
+                    full.q6_global
+                );
+            }
+        }
+
+        // Degenerate N < 2
+        let empty = make_snap(vec![], true, BoundaryMode::Periodic, [10.0, 10.0, 10.0]);
+        assert_eq!(compute_primary_global_order(&empty, None), 0.0);
+        let single = make_snap(
+            vec![[1.0, 2.0, 3.0]],
+            false,
+            BoundaryMode::Periodic,
+            [10.0, 10.0, 0.0],
+        );
+        assert_eq!(compute_primary_global_order(&single, None), 0.0);
     }
 }

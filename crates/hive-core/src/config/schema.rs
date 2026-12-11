@@ -393,4 +393,22 @@ impl SimulationConfig {
         }
         last_enabled.map(|(idx, s)| (s.end_target_v2, s.strength, idx, 1.0))
     }
+
+    /// Returns whether chemical reactions / spontaneous conversions should run after `completed_step`.
+    ///
+    /// A `conversion_rate` of `0` disables reactions completely.
+    #[inline]
+    pub fn should_run_reactions_at_step(&self, completed_step: u64) -> bool {
+        should_run_reactions(completed_step, self.simulation.conversion_rate)
+    }
+}
+
+/// Returns whether chemical reactions / spontaneous conversions should run after `completed_step`.
+///
+/// A `conversion_rate` of `0` disables reactions completely.
+#[inline]
+pub fn should_run_reactions(completed_step: u64, conversion_rate: u32) -> bool {
+    conversion_rate > 0
+        && completed_step > 0
+        && completed_step.is_multiple_of(u64::from(conversion_rate))
 }
