@@ -15,8 +15,8 @@ use hive_core::gpu_types::{
 };
 use hive_gpu::glass::{GlassShapeGpu, MAX_GLASS_SHAPES};
 use hive_gpu::types::{
-    BackgroundUniformsGpu, BondInstanceGpu, CameraUniformsGpu, DrawIndirectArgsGpu, ThermoStateGpu,
-    VisualUniformsGpu,
+    BackgroundUniformsGpu, BondInstanceGpu, CameraUniformsGpu, DrawIndirectArgsGpu, SwBondGpu,
+    ThermoStateGpu, VisualUniformsGpu,
 };
 
 #[allow(dead_code)]
@@ -58,8 +58,8 @@ fn every_wgsl_shader_parses_and_validates() {
 
     assert_eq!(
         disk_names.len(),
-        18,
-        "expected 18 shaders on disk (including common_physics.wgsl and pick_particle.wgsl), found {}",
+        19,
+        "expected 19 shaders on disk (including common_physics.wgsl, pick_particle.wgsl, and sw_three_body.wgsl), found {}",
         disk_names.len()
     );
     assert_eq!(
@@ -245,6 +245,17 @@ fn expected_gpu_layouts() -> Vec<ExpectedStructLayout> {
                 ("press", offset_of!(GlassShapeGpu, press)),
                 ("extra", offset_of!(GlassShapeGpu, extra)),
                 ("misc", offset_of!(GlassShapeGpu, misc)),
+            ],
+        },
+        ExpectedStructLayout {
+            wgsl_name: "SwBondGpu",
+            rust_size: size_of::<SwBondGpu>(),
+            fields: &[
+                ("u_hat_inv_r", offset_of!(SwBondGpu, u_hat_inv_r)),
+                ("exp_term", offset_of!(SwBondGpu, exp_term)),
+                ("alpha", offset_of!(SwBondGpu, alpha)),
+                ("neighbor_idx", offset_of!(SwBondGpu, neighbor_idx)),
+                ("type_j", offset_of!(SwBondGpu, type_j)),
             ],
         },
         ExpectedStructLayout {

@@ -93,6 +93,13 @@ fn compare_gpu_vs_cpu_parity(yaml: &str, steps: u32, seed: u64, pos_tol: f32, en
         "Max unwrapped position error {max_unwrapped_err} exceeded tol {pos_tol} after {steps} steps"
     );
 
+    let virial_err = (cpu_stats.sum_virial - gpu_stats.sum_virial).abs();
+    assert!(
+        virial_err <= 1e-2 + energy_tol * cpu_stats.sum_virial.abs().max(1.0),
+        "Virial mismatch: cpu={} gpu={}",
+        cpu_stats.sum_virial,
+        gpu_stats.sum_virial
+    );
     let ke_err = (cpu_stats.sum_ke - gpu_stats.sum_ke).abs();
     let pe_err = (cpu_stats.sum_pe - gpu_stats.sum_pe).abs();
     assert!(
@@ -3149,6 +3156,77 @@ interactions:
 }
 
 #[test]
+fn sw_buffers_are_lazily_allocated_and_released_on_config_reload() {
+    let lj_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 4.5
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  A: { color: "38bdf8", radius: 0.9, distribution: 1 }
+interactions:
+  lennard_jones:
+    A-A: { sigma: 1.5, epsilon: 1.0 }
+"#;
+    let sw_yaml = r#"
+simulation:
+  count: 32
+  minGridSize: 4.5
+  dT: 0.002
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  size: { width: 16, height: 16, depth: 16 }
+particles:
+  Si: { color: "f59e0b", radius: 0.95, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+
+    let lj_cfg = parse_yaml_config(lj_yaml).unwrap();
+    let sw_cfg = parse_yaml_config(sw_yaml).unwrap();
+
+    let mut gpu = GpuSimulation::new_headless(&lj_cfg, 7).expect("init LJ GPU sim");
+    assert!(
+        !gpu.has_sw_buffers(),
+        "pairwise-only simulation must not allocate Stillinger-Weber neighbor buffers"
+    );
+    gpu.step(2);
+
+    gpu.reload_config(&sw_cfg, 7)
+        .expect("reload SW config on existing GPU sim");
+    assert!(
+        gpu.has_sw_buffers(),
+        "reloading Stillinger-Weber config must lazily allocate SW neighbor buffers"
+    );
+    gpu.step(2);
+
+    gpu.reload_config(&lj_cfg, 7)
+        .expect("reload back to pairwise-only config");
+    assert!(
+        !gpu.has_sw_buffers(),
+        "reloading non-SW config must release SW neighbor buffers"
+    );
+}
+
+#[test]
 fn live_mass_and_radius_override_parity_across_integrators() {
     let modes = [
         ("velocityVerlet", "none"),
@@ -3348,4 +3426,130 @@ particles:
     );
     let _ = std::fs::remove_file(&small_path);
     let _ = std::fs::remove_file(&large_path);
+}
+
+#[test]
+fn gpu_vs_cpu_parity_reactive_stillinger_weber_refreshes_3body_forces() {
+    let reactive_sw_yaml = r#"
+simulation:
+  count: 36
+  minGridSize: 4.5
+  dT: 0.001
+  conversionRate: 2
+  maxVelocity: 10.0
+  maxForce: 15000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.3
+  size: { width: 12, height: 12, depth: 12 }
+particles:
+  A:
+    color: "38bdf8"
+    radius: 0.9
+    distribution: 0.5
+    convertTo: { target_type: Si, chance: 1.0 }
+  Si:
+    color: "f59e0b"
+    radius: 0.95
+    distribution: 0.5
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    // Step across conversionRate=2 so A -> Si mutates species and triggers indirect
+    // SW neighbor rebuild + 3-body eval + compute_forces_only refresh, then continues stepping.
+    compare_gpu_vs_cpu_parity(reactive_sw_yaml, 6, 314, 5e-3, 5e-3);
+}
+
+#[test]
+fn gpu_sw_angular_terms_match_independent_scalar_reference() {
+    let yaml = r#"
+simulation:
+  count: 3
+  minGridSize: 4.5
+  dT: 0.001
+  maxVelocity: 10.0
+  maxForce: 50000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 0.2
+  size: { width: 4.2, height: 4.2, depth: 4.2 }
+particles:
+  Si: { color: "f59e0b", radius: 0.05, distribution: 1 }
+interactions:
+  stillinger_weber:
+    Si-Si-Si:
+      epsilon: 2.168
+      sigma: 2.0951
+      a: 1.80
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: 21.0
+      gamma: 1.20
+      cosTheta0: -0.3333333
+"#;
+    let cfg = parse_yaml_config(yaml).unwrap();
+    let baseline_cfg = parse_yaml_config(&yaml.replace("lambda: 21.0", "lambda: 0.0")).unwrap();
+    let gpu = GpuSimulation::new_headless(&cfg, 4242).unwrap();
+    let baseline = GpuSimulation::new_headless(&baseline_cfg, 4242).unwrap();
+    let snap = gpu.readback_snapshot().unwrap();
+    let base = baseline.readback_snapshot().unwrap();
+    let mut expected_force = [glam::Vec3::ZERO; 3];
+    let mut expected_pe = [0.0f32; 3];
+    let mut expected_virial = 0.0;
+    for i in 0..3 {
+        let j = (i + 1) % 3;
+        let k = (i + 2) % 3;
+        let u = glam::Vec3::from_array(snap.min_image_delta(snap.positions[j], snap.positions[i]));
+        let v = glam::Vec3::from_array(snap.min_image_delta(snap.positions[k], snap.positions[i]));
+        let (energy, fi, fj, fk) = hive_core::potentials::stillinger_weber_three_body(
+            u, v, 2.168, 2.0951, 1.8, 21.0, 1.2, -0.3333333,
+        );
+        expected_force[i] += fi;
+        expected_force[j] += fj;
+        expected_force[k] += fk;
+        for pe in &mut expected_pe {
+            *pe += energy / 3.0;
+        }
+        expected_virial += u.dot(fj) + v.dot(fk);
+    }
+    assert!(
+        expected_virial.abs() > 1e-4,
+        "fixture must exercise angular forces"
+    );
+    for i in 0..3 {
+        assert_eq!(snap.orig_ids[i], base.orig_ids[i]);
+        for d in 0..3 {
+            let actual = snap.forces[i][d] - base.forces[i][d];
+            let expected = expected_force[i][d];
+            assert!(
+                (actual - expected).abs() < 0.01 + 0.001 * expected.abs(),
+                "angular force {i}/{d}: {actual} vs {expected}"
+            );
+        }
+        let actual = snap.potential_energies[i] - base.potential_energies[i];
+        assert!((actual - expected_pe[i]).abs() < 0.01 + 0.001 * expected_pe[i].abs());
+    }
+    let actual_virial =
+        gpu.readback_stats().unwrap().sum_virial - baseline.readback_stats().unwrap().sum_virial;
+    assert!(
+        (actual_virial - expected_virial).abs() < 0.01 + 0.001 * expected_virial.abs(),
+        "angular virial: {actual_virial} vs {expected_virial}"
+    );
 }
