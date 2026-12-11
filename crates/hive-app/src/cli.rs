@@ -491,6 +491,18 @@ pub struct CompareArgs {
     )]
     pub against: Vec<PathBuf>,
 
+    /// Condition index to select when baseline includes a multi-condition sweep directory
+    #[arg(long, value_name = "INDEX")]
+    pub baseline_condition: Option<usize>,
+
+    /// Condition index to select when candidate includes a multi-condition sweep directory
+    #[arg(long, value_name = "INDEX")]
+    pub against_condition: Option<usize>,
+
+    /// Explicitly allow pooling all conditions from a multi-condition sweep directory
+    #[arg(long, default_value_t = false)]
+    pub pool_conditions: bool,
+
     /// Optional output path for JSON comparison report
     #[arg(long, value_name = "PATH")]
     pub out_json: Option<PathBuf>,
@@ -1154,6 +1166,33 @@ mod tests {
                 );
                 assert_eq!(c.out_json, Some(PathBuf::from("diff.json")));
                 assert_eq!(c.out_csv, Some(PathBuf::from("diff.csv")));
+                assert_eq!(c.baseline_condition, None);
+                assert_eq!(c.against_condition, None);
+                assert!(!c.pool_conditions);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_cmp_cond = Cli::try_parse_from([
+            "particle-hive-rs",
+            "compare",
+            "results/sweep",
+            "--against",
+            "results/sweep",
+            "--baseline-condition",
+            "0",
+            "--against-condition",
+            "2",
+            "--pool-conditions",
+        ])
+        .expect("parse compare with condition flags");
+        match cli_cmp_cond.command {
+            Some(Command::Compare(c)) => {
+                assert_eq!(c.baseline, vec![PathBuf::from("results/sweep")]);
+                assert_eq!(c.against, vec![PathBuf::from("results/sweep")]);
+                assert_eq!(c.baseline_condition, Some(0));
+                assert_eq!(c.against_condition, Some(2));
+                assert!(c.pool_conditions);
             }
             other => panic!("unexpected command: {other:?}"),
         }
