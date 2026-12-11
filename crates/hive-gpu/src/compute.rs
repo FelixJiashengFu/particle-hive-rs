@@ -11,7 +11,8 @@ use crate::limits::GpuLimitsValidator;
 use crate::prefix_sum::{PrefixSumDispatch, PrefixSumPipeline};
 use crate::readback::{PickParamsGpu, PickedParticleGpu};
 use crate::types::{
-    BondInstanceGpu, DrawIndirectArgsGpu, ThermoStateGpu, VisualUniformsGpu, MAX_GPU_BONDS,
+    BondInstanceGpu, DrawIndirectArgsGpu, SwBondGpu, ThermoStateGpu, VisualUniformsGpu,
+    MAX_GPU_BONDS, SW_MAX_BONDS_PER_PARTICLE,
 };
 
 pub const BATCH_UNIFORM_SLOTS: usize = 64;
@@ -75,6 +76,8 @@ pub struct ComputePipelines {
     pub verlet_half: wgpu::ComputePipeline,
     pub apply_clusters: wgpu::ComputePipeline,
     pub local_count: wgpu::ComputePipeline,
+    pub sw_build_neighbors: wgpu::ComputePipeline,
+    pub sw_eval_three_body: wgpu::ComputePipeline,
     pub compute_forces_only: wgpu::ComputePipeline,
     pub compute_forces_and_step: wgpu::ComputePipeline,
     pub reduce_particles: wgpu::ComputePipeline,
@@ -96,6 +99,8 @@ pub struct ComputePipelines {
     pub bgl_spatial_hash: wgpu::BindGroupLayout,
     pub bgl_verlet: wgpu::BindGroupLayout,
     pub bgl_local_count: wgpu::BindGroupLayout,
+    pub bgl_sw_build: wgpu::BindGroupLayout,
+    pub bgl_sw_eval: wgpu::BindGroupLayout,
     pub bgl_forces: wgpu::BindGroupLayout,
     pub bgl_reduce: wgpu::BindGroupLayout,
     pub bgl_reactions: wgpu::BindGroupLayout,
@@ -148,6 +153,10 @@ struct IntegrationStage {
 struct ForcesStage {
     bgl_local_count: wgpu::BindGroupLayout,
     local_count: wgpu::ComputePipeline,
+    bgl_sw_build: wgpu::BindGroupLayout,
+    bgl_sw_eval: wgpu::BindGroupLayout,
+    sw_build_neighbors: wgpu::ComputePipeline,
+    sw_eval_three_body: wgpu::ComputePipeline,
     bgl_forces: wgpu::BindGroupLayout,
     compute_forces_only: wgpu::ComputePipeline,
     compute_forces_and_step: wgpu::ComputePipeline,
@@ -211,6 +220,8 @@ impl ComputePipelines {
             verlet_half: integration.verlet_half,
             apply_clusters: integration.apply_clusters,
             local_count: forces.local_count,
+            sw_build_neighbors: forces.sw_build_neighbors,
+            sw_eval_three_body: forces.sw_eval_three_body,
             compute_forces_only: forces.compute_forces_only,
             compute_forces_and_step: forces.compute_forces_and_step,
             reduce_particles: reduction.reduce_particles,
@@ -231,6 +242,8 @@ impl ComputePipelines {
             bgl_spatial_hash: spatial_hash.bgl,
             bgl_verlet: integration.bgl,
             bgl_local_count: forces.bgl_local_count,
+            bgl_sw_build: forces.bgl_sw_build,
+            bgl_sw_eval: forces.bgl_sw_eval,
             bgl_forces: forces.bgl_forces,
             bgl_reduce: reduction.bgl,
             bgl_reactions: reactions.bgl,
@@ -348,6 +361,46 @@ impl ComputePipelines {
             ],
             "pl_local_count",
         );
+        let sw_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sw_three_body_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::SW_THREE_BODY.into()),
+        });
+        let bgl_sw_build = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_sw_build"),
+            entries: &[
+                bgl_uniform(0, true, sim_sz),
+                bgl_storage(1, true),
+                bgl_storage(2, true),
+                bgl_storage(3, true),
+                bgl_storage(4, true),
+                bgl_storage(5, false),
+                bgl_storage(6, false),
+            ],
+        });
+        let pl_sw_build = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_sw_build"),
+            bind_group_layouts: &[Some(&bgl_sw_build)],
+            immediate_size: 0,
+        });
+        let bgl_sw_eval = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bgl_sw_eval"),
+            entries: &[
+                bgl_uniform(0, true, sim_sz),
+                bgl_storage(1, true),
+                bgl_storage(2, true),
+                bgl_storage(3, true),
+                bgl_storage(4, true),
+                bgl_storage(5, false),
+                bgl_storage(6, false),
+                bgl_storage(7, false),
+                bgl_storage(8, false),
+            ],
+        });
+        let pl_sw_eval = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("pl_sw_eval"),
+            bind_group_layouts: &[Some(&bgl_sw_eval)],
+            immediate_size: 0,
+        });
         let (fs_mod, bgl_forces, pl_fs) = make_shader_and_layout(
             device,
             "forces_and_step_wgsl",
@@ -374,6 +427,22 @@ impl ComputePipelines {
                 &pl_lc,
                 &lc_mod,
                 "compute_local_count",
+            ),
+            bgl_sw_build,
+            bgl_sw_eval,
+            sw_build_neighbors: make_compute_pipeline(
+                device,
+                "sw_build_neighbors",
+                &pl_sw_build,
+                &sw_mod,
+                "sw_build_neighbors",
+            ),
+            sw_eval_three_body: make_compute_pipeline(
+                device,
+                "sw_eval_three_body",
+                &pl_sw_eval,
+                &sw_mod,
+                "sw_eval_three_body",
             ),
             bgl_forces,
             compute_forces_only: make_compute_pipeline(
@@ -578,6 +647,14 @@ impl ComputePipelines {
     }
 }
 
+/// Lazily allocated GPU buffers and bind groups for precomputed Stillinger-Weber 3-body passes.
+pub struct SwBuffers {
+    pub sw_bonds: wgpu::Buffer,
+    pub sw_counts: wgpu::Buffer,
+    pub bg_sw_build: wgpu::BindGroup,
+    pub bg_sw_eval: wgpu::BindGroup,
+}
+
 pub struct GpuBuffers {
     pub particle_cap: usize,
     pub species_cap: usize,
@@ -628,6 +705,7 @@ pub struct GpuBuffers {
     pub bg_color: wgpu::BindGroup,
     pub bg_bonds: wgpu::BindGroup,
     pub bg_pick: wgpu::BindGroup,
+    pub sw: Option<SwBuffers>,
     pub prefix_sum_dispatch: PrefixSumDispatch,
 }
 
@@ -721,6 +799,7 @@ struct ComputeBindGroups {
 }
 
 impl GpuBuffers {
+    #[allow(clippy::too_many_arguments)]
     pub fn allocate(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -729,6 +808,7 @@ impl GpuBuffers {
         species_count: usize,
         reaction_count: usize,
         total_cells: u32,
+        sw_enabled: bool,
     ) -> anyhow::Result<Self> {
         if particle_count > MAX_PARTICLE_COUNT as usize {
             anyhow::bail!(
@@ -747,14 +827,15 @@ impl GpuBuffers {
         let cell_cap = total_cells.clamp(1, MAX_GRID_CELLS);
         // Every size the helpers below compute is checked here first (overflow and device
         // limits), so they can multiply plainly.
-        Self::validate_buffer_sizes(device, particle_cap, species_cap, reaction_cap)?;
+        Self::validate_buffer_sizes(device, particle_cap, species_cap, reaction_cap, sw_enabled)?;
         // Grid cells, prefix-sum capacity, dispatch workgroups and binding sizes, all against
         // this device's limits, before anything is allocated.
-        GpuLimitsValidator::from_device(device).validate_simulation_workload(
+        GpuLimitsValidator::from_device(device).validate_simulation_workload_with_sw(
             particle_count,
             species_count,
             reaction_count,
             cell_cap,
+            sw_enabled,
         )?;
 
         let allocated = AllocatedBuffers {
@@ -773,6 +854,22 @@ impl GpuBuffers {
         };
 
         let bgs = Self::create_bind_groups(device, pipelines, &allocated);
+        let sw = if sw_enabled {
+            Some(Self::allocate_sw_buffers(
+                device,
+                pipelines,
+                particle_cap,
+                &allocated.uniforms.uniform_ring,
+                &allocated.particles.particles_b,
+                &allocated.grid.cell_offsets,
+                &allocated.grid.cell_counts,
+                &allocated.interactions.pair_table,
+                &allocated.particles.particles_a,
+                &allocated.particles.virial,
+            ))
+        } else {
+            None
+        };
 
         let prefix_sum_dispatch = pipelines.prefix_sum.prepare_bind_groups(
             device,
@@ -834,6 +931,7 @@ impl GpuBuffers {
             bg_color: bgs.bg_color,
             bg_bonds: bgs.bg_bonds,
             bg_pick: bgs.bg_pick,
+            sw,
             prefix_sum_dispatch,
         })
     }
@@ -844,6 +942,7 @@ impl GpuBuffers {
         particle_cap: usize,
         species_cap: usize,
         reaction_cap: usize,
+        sw_enabled: bool,
     ) -> anyhow::Result<()> {
         let limits = device.limits();
         let max_allowed = limits
@@ -895,6 +994,13 @@ impl GpuBuffers {
             std::mem::size_of::<ReactionRuleGpu>(),
             "reactions_buf",
         )?;
+        if sw_enabled {
+            let sw_slots = particle_cap
+                .checked_mul(SW_MAX_BONDS_PER_PARTICLE)
+                .ok_or_else(|| anyhow::anyhow!("GPU buffer `sw_bonds` slot count overflow."))?;
+            checked_bytes(sw_slots, std::mem::size_of::<SwBondGpu>(), "sw_bonds")?;
+            checked_bytes(particle_cap, 4, "sw_counts")?;
+        }
         Ok(())
     }
 
@@ -1530,6 +1636,148 @@ impl GpuBuffers {
                 },
             ],
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn allocate_sw_buffers(
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        particle_cap: usize,
+        uniform_ring: &wgpu::Buffer,
+        particles_b: &wgpu::Buffer,
+        cell_offsets: &wgpu::Buffer,
+        cell_counts: &wgpu::Buffer,
+        pair_table: &wgpu::Buffer,
+        particles_a: &wgpu::Buffer,
+        virial: &wgpu::Buffer,
+    ) -> SwBuffers {
+        let sw_bonds_bytes =
+            (particle_cap * SW_MAX_BONDS_PER_PARTICLE * std::mem::size_of::<SwBondGpu>()) as u64;
+        let sw_counts_bytes = (particle_cap * 4) as u64;
+        let sw_bonds = create_rw_storage(device, "sw_bonds", sw_bonds_bytes, false);
+        let sw_counts = create_rw_storage(device, "sw_counts", sw_counts_bytes, false);
+
+        let sim_u_sz = std::mem::size_of::<SimUniformsGpu>() as u64;
+        let dyn_ring = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: uniform_ring,
+            offset: 0,
+            size: NonZeroU64::new(sim_u_sz),
+        });
+
+        let bg_sw_build = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_sw_build"),
+            layout: &pipelines.bgl_sw_build,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring.clone(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: cell_offsets.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: cell_counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: pair_table.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: sw_bonds.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: sw_counts.as_entire_binding(),
+                },
+            ],
+        });
+
+        let bg_sw_eval = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_sw_eval"),
+            layout: &pipelines.bgl_sw_eval,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: dyn_ring,
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: particles_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: cell_offsets.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: cell_counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: pair_table.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: sw_bonds.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: sw_counts.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: particles_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: virial.as_entire_binding(),
+                },
+            ],
+        });
+
+        SwBuffers {
+            sw_bonds,
+            sw_counts,
+            bg_sw_build,
+            bg_sw_eval,
+        }
+    }
+
+    /// Lazily allocates Stillinger-Weber neighbor buffers when `sw_enabled` becomes true,
+    /// and releases them when `sw_enabled` becomes false.
+    pub fn sync_sw_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        pipelines: &ComputePipelines,
+        sw_enabled: bool,
+    ) -> anyhow::Result<()> {
+        if sw_enabled {
+            if self.sw.is_none() {
+                GpuLimitsValidator::from_device(device).validate_sw_buffers(self.particle_cap)?;
+                self.sw = Some(Self::allocate_sw_buffers(
+                    device,
+                    pipelines,
+                    self.particle_cap,
+                    &self.uniform_ring,
+                    &self.particles_b,
+                    &self.cell_offsets,
+                    &self.cell_counts,
+                    &self.pair_table,
+                    &self.particles_a,
+                    &self.virial,
+                ));
+            }
+        } else {
+            self.sw = None;
+        }
+        Ok(())
     }
 
     pub fn refresh_prefix_sum_count(

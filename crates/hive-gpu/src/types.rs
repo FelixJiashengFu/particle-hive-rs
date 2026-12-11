@@ -5,6 +5,22 @@ pub use hive_core::GpuStatsOut;
 /// Maximum number of GPU-extracted bonds per frame.
 pub const MAX_GPU_BONDS: u32 = 262_144;
 
+/// Maximum number of precomputed Stillinger-Weber neighbors stored per particle on the GPU.
+/// Particles exceeding this count fall back to spatial-grid scanning without truncation.
+pub const SW_MAX_BONDS_PER_PARTICLE: usize = 32;
+
+/// 32-byte precomputed Stillinger-Weber neighbor bond record shared with `sw_three_body.wgsl`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub struct SwBondGpu {
+    /// `[u_hat.x, u_hat.y, u_hat.z, inv_r]` where `u = pos_j - pos_i`.
+    pub u_hat_inv_r: [f32; 4],
+    pub exp_term: f32,
+    pub alpha: f32,
+    pub neighbor_idx: u32,
+    pub type_j: u32,
+}
+
 /// 7 supported particle coloring modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
