@@ -81,16 +81,47 @@ fn validation_status_summary(
 
 /// Renders the live YAML Editor tab with real-time validation banner and hot-reload.
 pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
-    let mut action = YamlAction::None;
-    let mut focus_editor = false;
     let lang = state.chrome.lang;
-
     section_header(
         ui,
         lang.tr("YAML 实时编辑器", "Live YAML Configuration Editor"),
     );
 
-    // Action toolbar
+    let (mut action, focus_editor) = yaml_toolbar(ui, state, lang);
+
+    if state.yaml_can_apply()
+        && ui.input(|i| i.modifiers.matches_logically(Modifiers::CTRL) && i.key_pressed(Key::Enter))
+    {
+        action = YamlAction::ApplyHotReload;
+    }
+
+    yaml_validation_banner(ui, state, lang);
+    ui.add_space(4.0);
+
+    ScrollArea::vertical()
+        .id_salt("yaml_editor_scroll")
+        .show(ui, |ui| {
+            let resp = ui.add(
+                TextEdit::multiline(&mut state.yaml.text)
+                    .font(egui::TextStyle::Monospace)
+                    .code_editor()
+                    .desired_width(f32::INFINITY)
+                    .desired_rows(26),
+            );
+            if focus_editor {
+                resp.request_focus();
+            }
+            if resp.changed() {
+                state.revalidate_yaml_buffer();
+            }
+        });
+
+    action
+}
+
+fn yaml_toolbar(ui: &mut Ui, state: &mut StudioState, lang: UiLang) -> (YamlAction, bool) {
+    let mut action = YamlAction::None;
+    let mut focus_editor = false;
     ui.horizontal_wrapped(|ui| {
         if ui.button(lang.tr("打开...", "Open...")).clicked() {
             action = YamlAction::OpenFileDialog;
@@ -141,10 +172,9 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             action = YamlAction::RevertToActive;
         }
 
-        let can_apply = state.yaml_can_apply();
         if ui
             .add_enabled(
-                can_apply,
+                state.yaml_can_apply(),
                 egui::Button::new(
                     RichText::new(lang.tr("热重载 (Ctrl+Enter)", "Apply (Ctrl+Enter)"))
                         .color(accent()),
@@ -155,15 +185,10 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             action = YamlAction::ApplyHotReload;
         }
     });
+    (action, focus_editor)
+}
 
-    // Ctrl+Enter hot-reload shortcut when editor is open
-    if state.yaml_can_apply()
-        && ui.input(|i| i.modifiers.matches_logically(Modifiers::CTRL) && i.key_pressed(Key::Enter))
-    {
-        action = YamlAction::ApplyHotReload;
-    }
-
-    // Real-time Validation Banner
+fn yaml_validation_banner(ui: &mut Ui, state: &StudioState, lang: UiLang) {
     let has_parse_err = state.yaml.parse_error.is_some();
     let err_count = state
         .yaml
@@ -243,34 +268,10 @@ pub fn show_yaml_tab(ui: &mut Ui, state: &mut StudioState) -> YamlAction {
             }
         }
 
-        // Stable AccessKit live region summarizing validation state without moving focus.
         let status_id = ui.make_persistent_id("yaml_validation_status");
         let status_resp = ui.interact(ui.min_rect(), status_id, Sense::hover());
         glass::a11y_live_region(&status_resp, is_alert, &status_summary);
     });
-
-    ui.add_space(4.0);
-
-    // Monospace YAML Editor
-    ScrollArea::vertical()
-        .id_salt("yaml_editor_scroll")
-        .show(ui, |ui| {
-            let resp = ui.add(
-                TextEdit::multiline(&mut state.yaml.text)
-                    .font(egui::TextStyle::Monospace)
-                    .code_editor()
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(26),
-            );
-            if focus_editor {
-                resp.request_focus();
-            }
-            if resp.changed() {
-                state.revalidate_yaml_buffer();
-            }
-        });
-
-    action
 }
 
 #[cfg(test)]

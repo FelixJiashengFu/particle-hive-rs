@@ -1,0 +1,444 @@
+use hive_analytics::{
+    thermo_summary, ClusterResult, DensityProfile, Ensemble, MsdPoint, RdfResult, ThermoPoint,
+    VelocityHistogram,
+};
+use hive_core::{IntegratorMode, ParticleSnapshot, ThermostatMode};
+
+use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::ui::i18n::UiLang;
+
+use super::clusters::clusters_section;
+use super::statistics::statistics_grid;
+use super::*;
+
+#[test]
+fn heavy_analytics_threshold_and_bilingual_notices() {
+    assert_eq!(HEAVY_ANALYTICS_LIMIT, 12_000);
+    assert!(!heavy_analytics_paused(0));
+    assert!(!heavy_analytics_paused(HEAVY_ANALYTICS_LIMIT));
+    assert!(heavy_analytics_paused(HEAVY_ANALYTICS_LIMIT + 1));
+
+    let en = heavy_analytics_notice_text(
+        UiLang::En,
+        "径向分布与结构因子",
+        "RDF and structure-factor",
+        "点击“计算径向分布”手动刷新。",
+        "click \"Compute RDF\" to refresh manually.",
+    );
+    assert!(en.contains("12000"));
+    assert!(en.contains("paused"));
+    assert!(en.contains("Compute RDF"));
+
+    let zh = heavy_analytics_notice_text(
+        UiLang::Zh,
+        "序参量",
+        "order parameter",
+        "点击“计算序参量”手动计算。",
+        "click \"Compute Order\" to compute manually.",
+    );
+    assert!(zh.contains("12000"));
+    assert!(zh.contains("暂停"));
+    assert!(zh.contains("计算序参量"));
+}
+
+#[test]
+fn robust_range_ignores_a_start_up_spike_only() {
+    let mut energies: Vec<f64> = (0..200)
+        .map(|i| -18_000.0 + (i as f64).sin() * 50.0)
+        .collect();
+    assert_eq!(robust_range(&energies), None, "no spike, no override");
+    energies[0] = 2.9e20;
+    let (lo, hi) = robust_range(&energies).expect("spike detected");
+    assert!(lo > -18_200.0 && hi < -17_800.0, "{lo}..{hi}");
+    assert_eq!(robust_range(&[1.0, f64::NAN]), None);
+}
+
+#[test]
+fn a_short_history_still_hides_its_start_up_samples() {
+    let mut e: Vec<f64> = (0..40).map(|i| -100.0 - i as f64 * 0.5).collect();
+    e[0] = 2.0e5;
+    e[1] = 6.0e4;
+    e[2] = 1.5e4;
+    let (lo, hi) = robust_range_series(&[e.clone()]).expect("spike hidden");
+    assert!(lo > -130.0 && hi < -90.0, "{lo}..{hi}");
+    let calm: Vec<f64> = (0..40).map(|i| (i as f64).sin()).collect();
+    assert_eq!(robust_range_series(&[calm]), None);
+}
+
+#[test]
+fn ensembles_and_error_formatting() {
+    let mut cfg = hive_core::parse_yaml_config(hive_core::builtin_presets()[0].yaml).unwrap();
+    cfg.simulation.integrator = IntegratorMode::VelocityVerlet;
+    cfg.simulation.thermostat = ThermostatMode::None;
+    assert_eq!(ensemble_of(&cfg, false), (Ensemble::Nve, true));
+    assert_eq!(ensemble_of(&cfg, true), (Ensemble::Nvt, false));
+    cfg.simulation.thermostat = ThermostatMode::Berendsen;
+    assert_eq!(ensemble_of(&cfg, false), (Ensemble::Nvt, false));
+    cfg.simulation.thermostat = ThermostatMode::Langevin;
+    assert_eq!(ensemble_of(&cfg, false), (Ensemble::Nvt, true));
+    assert_eq!(format_pm(1.23456, 0.012), "1.235 ± 0.012");
+    assert_eq!(format_pm(-18000.0, 30.0), "-18000 ± 30");
+    assert_eq!(format_pm(3.0e7, 1.0e4), "3.000 × 10^{7} ± 1.0 × 10^{4}");
+    assert_eq!(format_pm(f64::NAN, 1.0), "—");
+}
+
+#[test]
+fn plot_buffers_rebuild_only_when_their_data_changes() {
+    let preset = &hive_core::builtin_presets()[0];
+    let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+    state.chrome.panels.inspector.open = true;
+    state.chrome.right_tab = crate::app_state::RightTab::Analytics;
+    let mut cache = AnalyticsCache::new();
+    for i in 0..64 {
+        cache.push_thermo(sample_thermo_point(i, false));
+    }
+    let ctx = egui::Context::default();
+    let frame = |state: &mut StudioState, cache: &mut AnalyticsCache| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = show_analytics_tab(ui, state, cache);
+        });
+        out.textures_delta.clear();
+    };
+
+    frame(&mut state, &mut cache);
+    let after_first = cache.plot_buffers.rebuild_count();
+    assert!(after_first > 0, "the first frame builds the thermo buffers");
+    let ke = cache.plot_buffers.get(("thermo", 0));
+    assert_eq!(ke.len(), 64);
+    assert_eq!(ke[3].x, sample_thermo_point(3, false).time);
+    assert_eq!(ke[3].y, sample_thermo_point(3, false).kinetic_energy as f64);
+
+    frame(&mut state, &mut cache);
+    assert_eq!(
+        cache.plot_buffers.rebuild_count(),
+        after_first,
+        "an unchanged frame rebuilds nothing"
+    );
+
+    cache.push_thermo(sample_thermo_point(64, false));
+    frame(&mut state, &mut cache);
+    assert!(cache.plot_buffers.rebuild_count() > after_first);
+    assert_eq!(cache.plot_buffers.get(("thermo", 0)).len(), 65);
+}
+
+fn sample_thermo_point(i: usize, spike: bool) -> ThermoPoint {
+    let base = -100.0 - i as f32 * 0.5;
+    let pe = if spike { 2.0e5 } else { base };
+    let ke = 50.0 + (i as f32).sin() * 2.0;
+    ThermoPoint {
+        step: i as u64,
+        time: i as f64 * 0.1,
+        kinetic_energy: ke,
+        potential_energy: pe,
+        total_energy: ke + pe,
+        temperature: 1.0 + (i as f32 * 0.3).cos() * 0.05,
+        msqv: 2.0,
+        pressure: 0.5 + (i as f32 * 0.2).sin() * 0.02,
+        per_species_msqv: Vec::new(),
+    }
+}
+
+fn sample_snapshot(time: f64, x_offset: f32) -> ParticleSnapshot {
+    ParticleSnapshot {
+        step: (time * 10.0) as u64,
+        sim_time: time,
+        box_size: [20.0, 20.0, 20.0],
+        is_3d: false,
+        boundary: hive_core::BoundaryMode::Periodic,
+        positions: vec![[x_offset, 0.0, 0.0], [1.0 + x_offset * 1.5, 0.0, 0.0]],
+        unwrapped_positions: vec![[x_offset, 0.0, 0.0], [1.0 + x_offset * 1.5, 0.0, 0.0]],
+        velocities: vec![[1.0, 0.0, 0.0], [1.5, 0.0, 0.0]],
+        forces: vec![[0.0, 0.0, 0.0]; 2],
+        types: vec![0, 0],
+        cluster_ids: None,
+        species_names: vec!["A".into()],
+        species_masses: vec![1.0],
+        species_radii: vec![0.5],
+        orig_ids: vec![0, 1],
+        potential_energies: vec![-1.0, -1.0],
+        local_counts: vec![1.0, 1.0],
+    }
+}
+
+#[test]
+fn narrow_statistics_fit_inside_the_card_in_every_language() {
+    let points: Vec<_> = (0..40).map(|i| sample_thermo_point(i, false)).collect();
+    let mut summary = thermo_summary(&points, 200, false, Ensemble::Nvt, 0.2).unwrap();
+    summary.pressure.drift = -1.03e-6;
+    let ctx = egui::Context::default();
+    crate::ui::theme::install_fonts(&ctx, Default::default());
+    for lang in [UiLang::Zh, UiLang::En, UiLang::Uk] {
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(212.0);
+            statistics_grid(ui, lang, &summary);
+            assert!(
+                ui.min_rect().width() <= 213.0,
+                "{lang:?}: {:?}",
+                ui.min_rect()
+            );
+        });
+        frame.textures_delta.clear();
+    }
+}
+
+#[test]
+fn analytics_cache_hits_and_invalidates_thermo_derived_entries() {
+    let mut cache = AnalyticsCache::new();
+    for i in 0..40 {
+        cache.push_thermo(sample_thermo_point(i, i < 3));
+    }
+    let gen0 = cache.thermo_gen;
+    assert_eq!(gen0, 40);
+
+    let r_pe = cache.robust_range(1 << 1);
+    assert!(r_pe.is_some());
+    assert_eq!(
+        cache.cached_robust_range.map(|(k, _)| k),
+        Some((gen0, 1 << 1))
+    );
+    assert_eq!(cache.robust_range(1 << 1), r_pe);
+    assert_eq!(cache.robust_range(1 << 0), None);
+    assert_eq!(
+        cache.cached_robust_range.map(|(k, _)| k),
+        Some((gen0, 1 << 0))
+    );
+
+    let sum_nvt = cache
+        .thermo_summary(64, false, Ensemble::Nvt, 0.2)
+        .expect("summary")
+        .clone();
+    assert_eq!(
+        cache.thermo_summary(64, false, Ensemble::Nvt, 0.2),
+        Some(&sum_nvt)
+    );
+    let sum_discard = cache
+        .thermo_summary(64, false, Ensemble::Nvt, 0.5)
+        .expect("summary with 0.5 discard")
+        .clone();
+    assert_ne!(sum_discard.temperature.n, sum_nvt.temperature.n);
+
+    let sum_nve = cache
+        .thermo_summary(64, false, Ensemble::Nve, 0.5)
+        .expect("nve summary")
+        .clone();
+    assert_eq!(sum_nve.ensemble, Ensemble::Nve);
+
+    cache.push_thermo(sample_thermo_point(40, false));
+    assert_eq!(cache.thermo_gen, gen0 + 1);
+    assert!(cache.cached_robust_range.is_none());
+    assert!(cache.cached_thermo_summary.is_none());
+
+    let _ = cache.thermo_summary(64, false, Ensemble::Nvt, 0.2);
+    cache.clear_thermo();
+    assert_eq!(cache.thermo_gen, gen0 + 2);
+    assert!(cache.cached_robust_range.is_none());
+    assert!(cache.cached_thermo_summary.is_none());
+    assert!(cache
+        .thermo_summary(64, false, Ensemble::Nvt, 0.2)
+        .is_none());
+}
+
+#[test]
+fn analytics_cache_hits_and_invalidates_msd_and_order() {
+    let mut cache = AnalyticsCache::new();
+    let snap0 = sample_snapshot(0.0, 0.0);
+    cache.reset_msd(&snap0);
+    let gen_after_reset = cache.msd_gen;
+    for i in 1..=12 {
+        let t = i as f64 * 0.5;
+        let snap = sample_snapshot(t, (t as f32).sqrt());
+        cache.sample_msd(&snap);
+    }
+    let gen1 = cache.msd_gen;
+    assert_eq!(gen1, gen_after_reset + 12);
+
+    let fit_20 = cache.diffusion_fit(false, 0.2).expect("fit at 0.2 skip");
+    assert_eq!(cache.diffusion_fit(false, 0.2), Some(fit_20));
+    let fit_50 = cache.diffusion_fit(false, 0.5).expect("fit at 0.5 skip");
+    assert_ne!(fit_50.t_from, fit_20.t_from);
+    let fit_3d = cache.diffusion_fit(true, 0.5).expect("3d fit");
+    assert!((fit_3d.d * 3.0 - fit_50.d * 2.0).abs() < 1e-12);
+
+    cache.push_msd_sample(MsdPoint {
+        time: 6.5,
+        msd: 6.5,
+        diffusion_coeff: 0.25,
+    });
+    assert_eq!(cache.msd_gen, gen1 + 1);
+    assert!(cache.cached_diffusion_fit.is_none());
+    assert!(cache.diffusion_fit(false, 0.2).is_some());
+
+    cache.reset_msd(&snap0);
+    assert_eq!(cache.msd_gen, gen1 + 2);
+    assert!(cache.cached_diffusion_fit.is_none());
+    assert!(cache.diffusion_fit(false, 0.2).is_none());
+
+    let ord_gen0 = cache.order_gen;
+    let ord = hive_analytics::compute_order_metrics(&snap0, None);
+    cache.set_order(ord.clone(), &snap0);
+    assert_eq!(cache.order_gen, ord_gen0 + 1);
+    cache.set_order_precomputed(
+        ord,
+        snap0.orig_ids.clone(),
+        snap0.sim_time + 1.0,
+        snap0.is_3d,
+        true,
+    );
+    assert_eq!(cache.order_gen, ord_gen0 + 2);
+
+    cache.clear_all();
+    assert_eq!(cache.order_gen, ord_gen0 + 3);
+    assert!(cache.cached_robust_range.is_none());
+    assert!(cache.cached_thermo_summary.is_none());
+    assert!(cache.cached_diffusion_fit.is_none());
+}
+
+fn populated_analytics_cache() -> AnalyticsCache {
+    let mut cache = AnalyticsCache::new();
+    cache.n_particles = 200;
+    for i in 0..32 {
+        cache.push_thermo(sample_thermo_point(i, false));
+    }
+    cache.set_velocity_hist(Some(VelocityHistogram {
+        bin_centers: vec![0.5, 1.5, 2.5, 3.5],
+        densities: vec![0.2, 0.5, 0.25, 0.05],
+        maxwell_boltzmann: vec![0.18, 0.48, 0.26, 0.08],
+        mean_speed: 1.6,
+        rms_speed: 1.8,
+    }));
+    let snap0 = sample_snapshot(0.0, 0.0);
+    cache.set_rdf(
+        RdfResult {
+            r_bins: vec![0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
+            total_gr: vec![0.0, 2.5, 0.8, 1.2, 0.95, 1.0],
+            pair_gr: vec![("A–A".into(), vec![0.0, 2.5, 0.8, 1.2, 0.95, 1.0])],
+        },
+        &snap0,
+    );
+    cache.reset_msd(&snap0);
+    for i in 1..=8 {
+        let t = i as f64 * 0.5;
+        cache.sample_msd(&sample_snapshot(t, (t as f32).sqrt()));
+    }
+    let ord = hive_analytics::compute_order_metrics(&snap0, None);
+    cache.set_order(ord.clone(), &snap0);
+    cache.set_order_precomputed(ord, snap0.orig_ids.clone(), 1.0, snap0.is_3d, true);
+    cache.set_clusters(Some(ClusterResult {
+        assignments_by_orig_id: vec![0, 0, 1, -1],
+        num_clusters: 2,
+        noise_count: 1,
+        largest_cluster: 2,
+        mean_size: 1.5,
+        sizes: vec![2, 1],
+        size_histogram: vec![(1, 1), (2, 1)],
+    }));
+    cache.set_density_profile(Some(DensityProfile {
+        axis: 0,
+        centers: vec![2.5, 7.5, 12.5, 17.5],
+        total: vec![0.4, 0.6, 0.5, 0.3],
+        per_species: vec![
+            ("A".into(), vec![0.3, 0.4, 0.2, 0.1]),
+            ("B".into(), vec![0.1, 0.2, 0.3, 0.2]),
+        ],
+        segregation: 0.42,
+    }));
+    cache
+}
+
+#[test]
+fn headless_analytics_plotting_sections_render_all_plots_and_buffers() {
+    let preset = &hive_core::builtin_presets()[0];
+    let mut state =
+        StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
+    state.analytics.rdf_show_pairs = true;
+    state.analytics.active_brush = Some(ActivePlotBrush::Velocity { min: 0.5, max: 2.0 });
+    let mut cache = populated_analytics_cache();
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(420.0, 2200.0));
+    let mut action = AnalyticsAction::None;
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| {
+            action = show_analytics_tab(ui, &mut state, &mut cache);
+        },
+    );
+    out.textures_delta.clear();
+
+    assert_eq!(action, AnalyticsAction::None);
+    assert_eq!(cache.plot_buffers.get(("thermo", 0)).len(), 32);
+    assert_eq!(cache.plot_buffers.get(("rdf_total", 0)).len(), 6);
+    assert_eq!(cache.plot_buffers.get(("rdf_pair", 0)).len(), 6);
+}
+
+#[test]
+fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() {
+    let preset = &hive_core::builtin_presets()[0];
+    let mut state =
+        StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
+    state.analytics.density_axis = 1;
+    state.analytics.materials.axis = 1;
+    state.analytics.active_brush = Some(ActivePlotBrush::Density {
+        axis: 0,
+        min: 1.0,
+        max: 5.0,
+    });
+    let mut cache = populated_analytics_cache();
+    cache.n_particles = HEAVY_ANALYTICS_LIMIT + 1;
+
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(420.0, 2200.0));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| {
+            let _ = show_analytics_tab(ui, &mut state, &mut cache);
+        },
+    );
+    out.textures_delta.clear();
+    assert!(
+        state.analytics.active_brush.is_none(),
+        "stale density brush from another axis should clear on render"
+    );
+}
+
+#[test]
+fn dbscan_species_combo_links_accesskit_label() {
+    let preset = &hive_core::builtin_presets()[0];
+    let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+    let cache = AnalyticsCache::default();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+
+    let mut action = AnalyticsAction::None;
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        clusters_section(ui, &mut state, &cache, &mut action);
+    });
+    out.textures_delta.clear();
+    let update = out
+        .platform_output
+        .accesskit_update
+        .expect("accesskit update");
+
+    let combo_labels: Vec<String> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+        .filter_map(|(_, n)| {
+            n.labelled_by().iter().find_map(|id| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(nid, _)| nid == id)
+                    .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                    .map(ToOwned::to_owned)
+            })
+        })
+        .collect();
+    assert_eq!(combo_labels, vec!["Species".to_string()]);
+}

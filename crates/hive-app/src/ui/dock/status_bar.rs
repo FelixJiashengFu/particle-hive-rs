@@ -1,0 +1,303 @@
+use egui::{Align2, Color32, Id, Pos2, Rect, RichText, Slider, Ui, Vec2};
+
+use crate::actions::StudioAction;
+use crate::app_state::StudioState;
+use crate::history::PlaybackMode;
+use crate::ui::glass::{self, GlassKind};
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme::{accent, amber, emerald, rose, text_muted, text_primary, text_secondary};
+
+use super::StudioLayout;
+
+/// Live numbers for the status bar.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Telemetry {
+    pub step: u64,
+    pub time: f64,
+    pub count: usize,
+    pub temperature: Option<f32>,
+    /// Relative drift of the total energy since the last reset, when the run is microcanonical.
+    pub energy_drift: Option<f64>,
+    pub timeline: TimelineInfo,
+}
+
+/// Timeline state shown in the bottom capsule.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TimelineInfo {
+    pub mode: PlaybackMode,
+    pub frame_index: usize,
+    pub frame_count: usize,
+    pub bytes_used: usize,
+    pub max_bytes: usize,
+}
+
+/// Reserve the same leading column for both lines of the status capsule.
+fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) -> egui::Response {
+    let spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, dot);
+    ui.spacing_mut().item_spacing.x = spacing;
+    ui.label(label)
+}
+
+/// The status capsule at the bottom of the viewport, with the history timeline above it.
+pub fn show_status_bar(
+    ctx: &egui::Context,
+    state: &StudioState,
+    layout: &StudioLayout,
+    t: Telemetry,
+) -> (StudioAction, Rect) {
+    let free = layout.free;
+    let wide = free.width() > 760.0;
+    let mut action = StudioAction::None;
+    let tl = t.timeline;
+    let rect = glass::floating(
+        ctx,
+        Id::unique("status_bar"),
+        Align2::CENTER_BOTTOM,
+        Pos2::new(free.center().x, free.bottom()),
+        GlassKind::Dock,
+        None,
+        egui::Margin::symmetric(14, 6),
+        1.0,
+        |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if tl.frame_count > 0 {
+                    timeline_row(ui, state, &tl, wide, &mut action);
+                }
+                let status_row_id = ui.make_persistent_id("status_bar_row");
+                ui.scope_builder(egui::UiBuilder::new().scope_id(status_row_id), |ui| {
+                    telemetry_row(ui, state, t, &tl, wide);
+                });
+            });
+        },
+    )
+    .response
+    .rect;
+    (action, rect)
+}
+
+fn show_playback_status(ui: &mut Ui, state: &StudioState, mode: PlaybackMode) {
+    let lang = state.chrome.lang;
+    let (dot, label, live_summary, is_alert) = if state.chrome.gpu_fault {
+        let text = lang
+            .tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
+            .to_string();
+        (rose(), text.clone(), text, true)
+    } else if let Some(rec) = &state.chrome.recording {
+        (
+            rose(),
+            format!("REC {}", rec.frames_written),
+            lang.tr("正在录制", "Recording").to_string(),
+            false,
+        )
+    } else if state.sim.paused {
+        let text = lang.tr("已暂停", "Paused");
+        let summary = if mode == PlaybackMode::Replay {
+            lang.tr("回放已暂停", "Replay paused")
+        } else {
+            text
+        };
+        (amber(), text.to_string(), summary.to_string(), false)
+    } else if mode == PlaybackMode::Replay {
+        let text = lang.tr("回放中", "Replaying").to_string();
+        (accent(), text.clone(), text, false)
+    } else {
+        let text = lang.tr("运行中", "Running").to_string();
+        (emerald(), text.clone(), text, false)
+    };
+    let indicator_resp = status_indicator(
+        ui,
+        dot,
+        RichText::new(label)
+            .size(12.0)
+            .strong()
+            .color(text_primary()),
+    );
+    glass::a11y_live_region(&indicator_resp, is_alert, &live_summary);
+}
+
+fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineInfo, wide: bool) {
+    let lang = state.chrome.lang;
+    ui.horizontal(|ui| {
+        ui.set_height(22.0);
+        ui.spacing_mut().item_spacing.x = 10.0;
+        show_playback_status(ui, state, tl.mode);
+        let mono = |s: String| {
+            RichText::new(s)
+                .size(12.0)
+                .monospace()
+                .color(text_secondary())
+        };
+        ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
+        if wide && tl.mode == PlaybackMode::Live {
+            ui.label(mono(format!(
+                "{:.0} {}",
+                state.timing.sims_per_sec,
+                lang.tr("步/秒", "steps/s")
+            )));
+        }
+        crate::ui::math::formula_styled(ui, &format!("N={}", t.count), 12.0, text_secondary());
+        ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
+        crate::ui::math::formula_styled(ui, &format!("t={:.3}", t.time), 12.0, text_secondary());
+        if let Some(temp) = t.temperature {
+            crate::ui::math::formula_styled(ui, &format!("T={temp:.3}"), 12.0, text_secondary());
+        }
+        if let Some(drift) = t.energy_drift {
+            let col = if drift.abs() < 0.01 {
+                emerald()
+            } else {
+                amber()
+            };
+            crate::ui::math::formula_styled(
+                ui,
+                &format!(r"\frac{{\Delta E}}{{E_0}}={:+.3}\%", drift * 100.0),
+                12.0,
+                col,
+            )
+            .on_hover_text(lang.tr(
+                "微正则 (NVE) 运行自上次重置以来的总能量相对漂移",
+                "Relative drift of the total energy since the last reset (NVE runs)",
+            ));
+        }
+        if wide && tl.bytes_used > 0 {
+            let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
+            let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
+            ui.label(
+                RichText::new(format!("{mb:.1}/{cap_mb:.0} MB"))
+                    .size(11.0)
+                    .monospace()
+                    .color(text_muted()),
+            )
+            .on_hover_text(lang.tr(
+                "快照环形缓冲区已用内存 / 上限",
+                "Snapshot ring buffer memory used / cap",
+            ));
+        }
+        let dim = if state.sim.effective_config.simulation.three_dimensions {
+            "3D"
+        } else {
+            "2D"
+        };
+        ui.label(
+            RichText::new(dim)
+                .size(11.5)
+                .strong()
+                .monospace()
+                .color(accent()),
+        );
+    });
+}
+
+/// History transport: mode badge, step back / play / step forward, scrubber and "Resume live".
+fn timeline_row(
+    ui: &mut Ui,
+    state: &StudioState,
+    tl: &TimelineInfo,
+    wide: bool,
+    action: &mut StudioAction,
+) {
+    let lang = state.chrome.lang;
+    ui.horizontal(|ui| {
+        ui.set_height(24.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let is_replay = tl.mode == PlaybackMode::Replay;
+        let (badge_col, badge_text) = if is_replay {
+            (amber(), lang.tr("回放", "Replay"))
+        } else {
+            (emerald(), lang.tr("实时", "Live"))
+        };
+        status_indicator(
+            ui,
+            badge_col,
+            RichText::new(badge_text)
+                .size(11.0)
+                .strong()
+                .monospace()
+                .color(badge_col),
+        );
+        glass::hairline_v(ui, 18.0);
+
+        let back_tip = lang.tr("后退一帧 (,)", "Step back (,)");
+        if glass::icon_button(ui, 24.0, false, back_tip, |p, r, c| {
+            icons::paint(p, Icon::StepBack, r, c)
+        })
+        .on_hover_text(back_tip)
+        .clicked()
+        {
+            *action = StudioAction::StepBack;
+        }
+
+        let paused = state.sim.paused;
+        let play_icon = if paused { Icon::Play } else { Icon::Pause };
+        let play_tip = if paused {
+            lang.tr("播放 (Space)", "Play (Space)")
+        } else {
+            lang.tr("暂停 (Space)", "Pause (Space)")
+        };
+        if glass::icon_button(ui, 24.0, !paused, play_tip, |p, r, c| {
+            icons::paint(p, play_icon, r, c)
+        })
+        .on_hover_text(play_tip)
+        .clicked()
+        {
+            *action = StudioAction::TogglePlay;
+        }
+
+        let fwd_tip = lang.tr("前进一帧 (.)", "Step forward (.)");
+        if glass::icon_button(ui, 24.0, false, fwd_tip, |p, r, c| {
+            icons::paint(p, Icon::Step, r, c)
+        })
+        .on_hover_text(fwd_tip)
+        .clicked()
+        {
+            *action = StudioAction::StepOnce;
+        }
+
+        let max_frame = tl.frame_count.max(1);
+        let mut frame_1based = (tl.frame_index + 1).clamp(1, max_frame);
+        ui.spacing_mut().slider_width = if wide { 220.0 } else { 130.0 };
+        let slider_resp = ui
+            .add_enabled(
+                max_frame > 1,
+                Slider::new(&mut frame_1based, 1..=max_frame).show_value(false),
+            )
+            .on_hover_text(lang.tr(
+                "拖动时间轴查看历史帧",
+                "Scrub timeline across buffered frames",
+            ));
+        glass::a11y_name(&slider_resp, lang.tr("时间轴进度", "Timeline frame"));
+        if slider_resp.changed() {
+            *action = StudioAction::SeekFrame(frame_1based.saturating_sub(1));
+        }
+        ui.label(
+            RichText::new(format!("{frame_1based} / {max_frame}"))
+                .size(11.5)
+                .monospace()
+                .strong()
+                .color(text_primary()),
+        );
+
+        if is_replay
+            && ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(lang.tr("恢复实时", "Resume Live"))
+                            .size(11.5)
+                            .strong()
+                            .color(emerald()),
+                    )
+                    .corner_radius(12),
+                )
+                .on_hover_text(lang.tr(
+                    "从当前历史帧继续实时 GPU 模拟并截断后续帧",
+                    "Continue live GPU simulation from this frame (truncating future frames)",
+                ))
+                .clicked()
+        {
+            *action = StudioAction::ReturnToLive;
+        }
+    });
+}

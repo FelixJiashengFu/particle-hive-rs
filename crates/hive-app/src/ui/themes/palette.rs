@@ -1,0 +1,162 @@
+use std::cell::Cell;
+
+use egui::Color32;
+
+use super::AppearanceState;
+
+pub fn rgb(hex: u32) -> [f32; 3] {
+    [
+        ((hex >> 16) & 0xFF) as f32 / 255.0,
+        ((hex >> 8) & 0xFF) as f32 / 255.0,
+        (hex & 0xFF) as f32 / 255.0,
+    ]
+}
+
+pub fn color32(c: [f32; 3]) -> Color32 {
+    let b = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(b(c[0]), b(c[1]), b(c[2]))
+}
+
+pub(super) fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+/// Relative luminance of an sRGB colour (WCAG).
+pub fn luminance(c: [f32; 3]) -> f32 {
+    let lin = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+}
+
+/// The colours of the interface: text, accents, washes and the panels' glass tint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Palette {
+    pub dark: bool,
+    pub text: Color32,
+    pub text2: Color32,
+    pub muted: Color32,
+    pub accent: Color32,
+    pub accent_dim: Color32,
+    pub amber: Color32,
+    pub amber_dim: Color32,
+    pub emerald: Color32,
+    pub emerald_dim: Color32,
+    pub rose: Color32,
+    pub rose_dim: Color32,
+    /// Calibrated resting interactive control and card border (>= 3.0:1 against `panel_tint`).
+    pub border: Color32,
+    /// Calibrated hovered/open interactive control border (>= 3.0:1 against `panel_tint`).
+    pub border_strong: Color32,
+    /// sRGB tint of panel glass, harmonised with the backdrop.
+    pub panel_tint: [f32; 3],
+    /// Popups and menus.
+    pub window_fill: Color32,
+    /// The window's clear colour (behind everything, rarely seen).
+    pub clear: Color32,
+}
+
+impl Palette {
+    pub fn new(dark: bool, accent: Color32, backdrop_mid: [f32; 3]) -> Self {
+        let dim = |c: Color32, a: u8| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a);
+        if dark {
+            let tint = mix3(backdrop_mid, [0.045, 0.055, 0.08], 0.62);
+            Self {
+                dark,
+                text: Color32::from_rgb(236, 241, 248),
+                text2: Color32::from_rgb(172, 182, 198),
+                muted: Color32::from_rgb(124, 136, 156),
+                accent,
+                accent_dim: dim(accent, 46),
+                amber: Color32::from_rgb(255, 196, 92),
+                amber_dim: Color32::from_rgba_unmultiplied(255, 196, 92, 40),
+                emerald: Color32::from_rgb(72, 222, 160),
+                emerald_dim: Color32::from_rgba_unmultiplied(72, 222, 160, 40),
+                rose: Color32::from_rgb(255, 112, 132),
+                rose_dim: Color32::from_rgba_unmultiplied(255, 112, 132, 40),
+                border: Color32::from_rgba_premultiplied(104, 104, 104, 104),
+                border_strong: Color32::from_rgba_premultiplied(140, 140, 140, 140),
+                panel_tint: tint,
+                window_fill: Color32::from_rgba_unmultiplied(
+                    ((tint[0] * 255.0) as u8).saturating_add(6),
+                    ((tint[1] * 255.0) as u8).saturating_add(8),
+                    ((tint[2] * 255.0) as u8).saturating_add(12),
+                    246,
+                ),
+                clear: color32(mix3(backdrop_mid, [0.0, 0.0, 0.0], 0.4)),
+            }
+        } else {
+            let tint = mix3(backdrop_mid, [0.985, 0.985, 0.99], 0.72);
+            Self {
+                dark,
+                text: Color32::from_rgb(29, 29, 31),
+                text2: Color32::from_rgb(84, 84, 92),
+                muted: Color32::from_rgb(106, 106, 114),
+                accent,
+                accent_dim: dim(accent, 38),
+                amber: Color32::from_rgb(154, 86, 10),
+                amber_dim: Color32::from_rgba_unmultiplied(154, 86, 10, 34),
+                emerald: Color32::from_rgb(12, 122, 74),
+                emerald_dim: Color32::from_rgba_unmultiplied(12, 122, 74, 34),
+                rose: Color32::from_rgb(196, 42, 56),
+                rose_dim: Color32::from_rgba_unmultiplied(196, 42, 56, 34),
+                border: Color32::from_rgba_premultiplied(0, 0, 0, 118),
+                border_strong: Color32::from_rgba_premultiplied(0, 0, 0, 148),
+                panel_tint: tint,
+                window_fill: Color32::from_rgba_unmultiplied(
+                    (tint[0] * 255.0).min(250.0) as u8,
+                    (tint[1] * 255.0).min(250.0) as u8,
+                    (tint[2] * 255.0).min(252.0) as u8,
+                    248,
+                ),
+                clear: color32(backdrop_mid),
+            }
+        }
+    }
+
+    /// A wash for controls on glass: white on dark themes, ink on light ones (premultiplied).
+    pub fn wash(&self, alpha: u8) -> Color32 {
+        if self.dark {
+            Color32::from_rgba_premultiplied(alpha, alpha, alpha, alpha)
+        } else {
+            Color32::from_rgba_premultiplied(0, 0, 0, alpha)
+        }
+    }
+
+    /// The strongest contrast: white on dark themes, near-black on light ones.
+    pub fn strong(&self) -> Color32 {
+        if self.dark {
+            Color32::WHITE
+        } else {
+            Color32::from_rgb(10, 10, 12)
+        }
+    }
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        AppearanceState::default().palette()
+    }
+}
+
+thread_local! {
+    static CURRENT: Cell<Option<Palette>> = const { Cell::new(None) };
+}
+
+/// The palette of the frame being drawn.
+pub fn pal() -> Palette {
+    CURRENT.with(|c| c.get()).unwrap_or_default()
+}
+
+/// Sets the palette for the frames that follow.
+pub fn set_pal(p: Palette) {
+    CURRENT.with(|c| c.set(Some(p)));
+}

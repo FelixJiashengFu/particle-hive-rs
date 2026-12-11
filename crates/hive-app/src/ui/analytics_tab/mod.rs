@@ -1,0 +1,346 @@
+mod brush;
+pub(super) use brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
+mod cache;
+mod clusters;
+mod distributions;
+mod order_msd;
+mod statistics;
+mod structure_density;
+#[cfg(test)]
+mod tests;
+mod thermo;
+
+use egui::{Color32, RichText, ScrollArea, Ui};
+
+use crate::app_state::{ActivePlotBrush, StudioState};
+use crate::ui::i18n::UiLang;
+use crate::ui::math::formula_styled;
+use crate::ui::theme::{scientific_notation, text_muted, text_secondary, wash};
+
+#[allow(unused_imports)]
+pub use cache::{AnalyticsCache, PlotBufferCache, PlotBufferId};
+pub use hive_analytics::ensemble_of;
+
+/// Particle count above which automatic heavy analytics (RDF, S(q), order parameters) are paused
+/// to avoid UI stalls; users can still trigger them manually.
+pub const HEAVY_ANALYTICS_LIMIT: usize = 12_000;
+
+/// Returns `true` when automatic heavy analytics (RDF, S(q), order parameters) are paused for the
+/// current particle count.
+pub fn heavy_analytics_paused(n_particles: usize) -> bool {
+    n_particles > HEAVY_ANALYTICS_LIMIT
+}
+
+pub(super) fn heavy_analytics_notice_text(
+    lang: UiLang,
+    metric_zh: &str,
+    metric_en: &str,
+    hint_zh: &str,
+    hint_en: &str,
+) -> String {
+    match lang {
+        UiLang::Zh => {
+            format!("粒子数超过 {HEAVY_ANALYTICS_LIMIT}，已暂停自动更新{metric_zh}；{hint_zh}")
+        }
+        UiLang::En => {
+            format!(
+                "Automatic {metric_en} updates are paused above {HEAVY_ANALYTICS_LIMIT} particles; {hint_en}"
+            )
+        }
+        UiLang::Uk => format!(
+            "Понад {HEAVY_ANALYTICS_LIMIT} частинок. Автооновлення ({}) призупинено. {}",
+            lang.tr(metric_zh, metric_en),
+            lang.tr(hint_zh, hint_en)
+        ),
+    }
+}
+
+pub(super) fn show_heavy_analytics_notice(
+    ui: &mut Ui,
+    lang: UiLang,
+    metric_zh: &str,
+    metric_en: &str,
+    hint_zh: &str,
+    hint_en: &str,
+) {
+    let text = heavy_analytics_notice_text(lang, metric_zh, metric_en, hint_zh, hint_en);
+    ui.label(
+        RichText::new(text)
+            .size(10.5)
+            .color(crate::ui::theme::amber()),
+    );
+}
+
+/// `value ± error` with as many digits as the error deserves.
+pub fn format_pm(value: f64, err: f64) -> String {
+    if !value.is_finite() {
+        return "—".into();
+    }
+    if err.is_nan() || err <= 0.0 || !err.is_finite() {
+        return format!("{value:.4}");
+    }
+    let digits = (-(err.log10().floor()) as i32 + 1).clamp(0, 6) as usize;
+    if value.abs() >= 1e5 || (value != 0.0 && value.abs() < 1e-4) {
+        format!(
+            "{} ± {}",
+            scientific_notation(value, 3),
+            scientific_notation(err, 1)
+        )
+    } else {
+        format!("{value:.digits$} ± {err:.digits$}")
+    }
+}
+
+pub(super) fn format_short(v: f64) -> String {
+    if !v.is_finite() {
+        "—".into()
+    } else if v != 0.0 && (v.abs() >= 1e5 || v.abs() < 1e-3) {
+        scientific_notation(v, 2)
+    } else {
+        format!("{v:.4}")
+    }
+}
+
+/// A y-range for plotted values that ignores rare huge spikes: the 2nd–98th percentile, padded
+/// by 8 %, used only when the full range is more than 20 times wider than that (otherwise
+/// `None`: the plot's own automatic bounds are fine).
+#[cfg(test)]
+pub fn robust_range(values: &[f64]) -> Option<(f64, f64)> {
+    let mut v: Vec<f64> = values.iter().copied().filter(|x| x.is_finite()).collect();
+    robust_range_sorted(&mut v)
+}
+
+/// The y-range of several series sampled together once the start-up transient is over: the
+/// 1st–99th percentile of everything after the first quarter of the samples, padded by 10 %,
+/// used only when the full range is more than 4 times wider (a random start relaxes violently,
+/// and its first samples can sit orders of magnitude away). `None` keeps the plot's own bounds.
+pub fn robust_range_series(series: &[Vec<f64>]) -> Option<(f64, f64)> {
+    let mut core: Vec<f64> = Vec::new();
+    let (mut amin, mut amax) = (f64::INFINITY, f64::NEG_INFINITY);
+    for s in series {
+        let skip = if s.len() >= 8 {
+            (s.len() as f64 * 0.25).ceil() as usize
+        } else {
+            0
+        };
+        for (i, &v) in s.iter().enumerate() {
+            if !v.is_finite() {
+                continue;
+            }
+            amin = amin.min(v);
+            amax = amax.max(v);
+            if i >= skip {
+                core.push(v);
+            }
+        }
+    }
+    if core.len() < 6 {
+        return None;
+    }
+    core.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f64| core[((core.len() - 1) as f64 * q).round() as usize];
+    let (lo, hi) = (at(0.01), at(0.99));
+    let scale = lo.abs().max(hi.abs()).max(1.0);
+    let range = (hi - lo).max(1e-9 * scale);
+    if amax - amin <= 4.0 * range {
+        return None;
+    }
+    let pad = range * 0.1;
+    Some((lo - pad, hi + pad))
+}
+
+#[cfg(test)]
+fn robust_range_sorted(v: &mut [f64]) -> Option<(f64, f64)> {
+    if v.len() < 8 {
+        return None;
+    }
+    v.sort_by(|a, b| a.total_cmp(b));
+    let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+    let (lo, hi) = (at(0.02), at(0.98));
+    let full = v[v.len() - 1] - v[0];
+    let core = (hi - lo).max(1e-9);
+    if full <= core * 20.0 {
+        return None;
+    }
+    let pad = core * 0.08;
+    Some((lo - pad, hi + pad))
+}
+
+/// Which distribution(s) should be recomputed on the background analytics worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DistributionTarget {
+    Velocity,
+    Rdf,
+    Density,
+    Materials,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalyticsAction {
+    None,
+    ClearThermo,
+    RefreshDistribution {
+        target: DistributionTarget,
+        debounced: bool,
+    },
+    ResetMsd,
+    ComputeOrder,
+    ComputeClusters,
+    ComputeMaterials,
+    SaveMaterialsCsv,
+    SaveThermoCsv,
+    SaveSpeedsCsv,
+    SaveRdfCsv,
+    SaveMsdCsv,
+    SaveOrderHistoryCsv,
+    SaveClustersCsv,
+    SaveStructureFactorCsv,
+    SaveDensityProfileCsv,
+}
+
+/// Section header with a right-aligned `Save CSV` button (disabled until data is available).
+pub(super) fn section_header_with_csv(
+    ui: &mut Ui,
+    title: &str,
+    equation: Option<&str>,
+    enabled: bool,
+    lang: UiLang,
+) -> bool {
+    let mut clicked = false;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(title.to_uppercase())
+                .size(10.5)
+                .strong()
+                .extra_letter_spacing(0.6)
+                .color(text_muted()),
+        );
+        if let Some(tex) = equation {
+            formula_styled(ui, tex, 13.0, text_secondary());
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::new(RichText::new(lang.tr("导出 CSV", "Save CSV")).size(11.0))
+                        .small(),
+                )
+                .clicked()
+            {
+                clicked = true;
+            }
+        });
+    });
+    ui.add_space(2.0);
+    clicked
+}
+
+pub(super) fn apply_distribution_slider_response(
+    resp: &egui::Response,
+    target: DistributionTarget,
+    action: &mut AnalyticsAction,
+) {
+    if resp.changed() {
+        *action = AnalyticsAction::RefreshDistribution {
+            target,
+            debounced: resp.dragged(),
+        };
+    } else if resp.drag_stopped() || resp.lost_focus() {
+        *action = AnalyticsAction::RefreshDistribution {
+            target,
+            debounced: false,
+        };
+    }
+}
+
+pub(super) const PAIR_PALETTE: [Color32; 6] = [
+    Color32::from_rgb(56, 189, 248),
+    Color32::from_rgb(245, 158, 11),
+    Color32::from_rgb(16, 185, 129),
+    Color32::from_rgb(244, 63, 94),
+    Color32::from_rgb(168, 85, 247),
+    Color32::from_rgb(251, 146, 60),
+];
+
+/// The sections of the tab, for the quick-jump chips.
+const SECTIONS: [(&str, &str); 9] = [
+    ("热力学", "Thermo"),
+    ("统计", "Stats"),
+    ("速率", "Speeds"),
+    ("径向分布", "RDF"),
+    ("序参量·MSD", "Order·MSD"),
+    ("聚类", "Clusters"),
+    ("结构因子", "Structure factor"),
+    ("密度", "Density"),
+    ("材料形貌", "Materials"),
+];
+const MATERIALS_SECTION: usize = SECTIONS.len() - 1;
+
+/// Scrolls this section to the top when its chip was clicked.
+fn jump_anchor(ui: &mut Ui, state: &mut StudioState, k: u8) {
+    if state.analytics.jump_to == Some(k) {
+        state.analytics.jump_to = None;
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
+}
+
+/// Renders all 5 scientific analytics plots & interactive DBSCAN controls.
+pub fn show_analytics_tab(
+    ui: &mut Ui,
+    state: &mut StudioState,
+    cache: &mut AnalyticsCache,
+) -> AnalyticsAction {
+    let mut action = AnalyticsAction::None;
+    let lang = state.chrome.lang;
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        for (k, label) in SECTIONS.iter().enumerate() {
+            let text = lang.tr(label.0, label.1);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(text).size(11.0).color(text_secondary()))
+                        .fill(wash(8))
+                        .corner_radius(9),
+                )
+                .clicked()
+            {
+                state.analytics.jump_to = Some(k as u8);
+            }
+        }
+    });
+    ui.add_space(2.0);
+    if matches!(
+        state.analytics.active_brush,
+        Some(ActivePlotBrush::Density { axis, .. })
+            if axis != state.analytics.density_axis && axis != state.analytics.materials.axis
+    ) {
+        state.analytics.active_brush = None;
+    }
+    ScrollArea::vertical()
+        .id_salt("analytics_scroll")
+        .show(ui, |ui| {
+            jump_anchor(ui, state, 0);
+            thermo::thermo_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, 1);
+            statistics::statistics_card(ui, state, cache);
+            jump_anchor(ui, state, 2);
+            distributions::velocity_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, 3);
+            distributions::rdf_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, 4);
+            order_msd::order_msd_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, 5);
+            clusters::clusters_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, 6);
+            structure_density::structure_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, 7);
+            structure_density::density_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, MATERIALS_SECTION as u8);
+            super::materials_tab::materials_section(ui, state, cache, &mut action);
+        });
+
+    action
+}

@@ -44,27 +44,34 @@ pub fn order_for(
     }
 }
 
+struct InspectorData<'a> {
+    sel_oid: u32,
+    sp_name: &'a str,
+    swatch: Color32,
+    pos: [f32; 3],
+    speed: f32,
+    fmag: f32,
+    pe: f32,
+    local_n: f32,
+    cluster_str: String,
+    order_str: String,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub fn show_inspector(
-    ctx: &egui::Context,
-    anchor: Pos2,
-    state: &StudioState,
+fn resolve_inspector_data<'a>(
+    state: &'a StudioState,
     live_particle: Option<&InspectedParticle>,
-    snapshot: Option<&ParticleSnapshot>,
+    snapshot: Option<&'a ParticleSnapshot>,
     order: Option<&OrderMetrics>,
     order_orig_ids: &[u32],
     clusters: Option<&ClusterResult>,
-) -> InspectAction {
+) -> Option<InspectorData<'a>> {
     let lang = state.chrome.lang;
-    let mut action = InspectAction::None;
-    let Some(sel_oid) = state.tool.selected_orig_id else {
-        return action;
-    };
+    let sel_oid = state.tool.selected_orig_id?;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     let (type_id, pos, vel, frc, pe, local_n) =
         if let Some(lp) = live_particle.filter(|p| p.orig_id == sel_oid) {
-            let p = &lp.particle;
-            let a = &lp.aux;
+            let (p, a) = (&lp.particle, &lp.aux);
             (
                 p.meta[0] as usize,
                 [p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]],
@@ -73,10 +80,9 @@ pub fn show_inspector(
                 p.force_pot[3],
                 a.unwrapped_local[3],
             )
-        } else if let Some(snap) = snapshot {
-            let Some(idx) = snap.orig_ids.iter().position(|&oid| oid == sel_oid) else {
-                return action;
-            };
+        } else {
+            let snap = snapshot?;
+            let idx = snap.orig_ids.iter().position(|&oid| oid == sel_oid)?;
             (
                 snap.types.get(idx).copied().unwrap_or(0) as usize,
                 snap.positions[idx],
@@ -85,8 +91,6 @@ pub fn show_inspector(
                 snap.potential_energies.get(idx).copied().unwrap_or(0.0),
                 snap.local_counts.get(idx).copied().unwrap_or(0.0),
             )
-        } else {
-            return action;
         };
     let sp_name = state
         .sim
@@ -126,6 +130,43 @@ pub fn show_inspector(
         (sp_color[1] * 255.0) as u8,
         (sp_color[2] * 255.0) as u8,
     );
+    Some(InspectorData {
+        sel_oid,
+        sp_name,
+        swatch,
+        pos,
+        speed,
+        fmag,
+        pe,
+        local_n,
+        cluster_str,
+        order_str,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_inspector(
+    ctx: &egui::Context,
+    anchor: Pos2,
+    state: &StudioState,
+    live_particle: Option<&InspectedParticle>,
+    snapshot: Option<&ParticleSnapshot>,
+    order: Option<&OrderMetrics>,
+    order_orig_ids: &[u32],
+    clusters: Option<&ClusterResult>,
+) -> InspectAction {
+    let Some(data) = resolve_inspector_data(
+        state,
+        live_particle,
+        snapshot,
+        order,
+        order_orig_ids,
+        clusters,
+    ) else {
+        return InspectAction::None;
+    };
+    let lang = state.chrome.lang;
+    let mut action = InspectAction::None;
 
     glass::floating(
         ctx,
@@ -138,92 +179,9 @@ pub fn show_inspector(
         1.0,
         |ui| {
             ui.set_width(292.0);
-            ui.horizontal(|ui| {
-                let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
-                ui.painter().circle_filled(dot.center(), 5.5, swatch);
-                let title = match lang {
-                    UiLang::Zh => format!("粒子 #{sel_oid} · {sp_name}"),
-                    UiLang::En => format!("Particle #{sel_oid} · {sp_name}"),
-                    UiLang::Uk => format!("Частинка №{sel_oid} · {sp_name}"),
-                };
-                ui.label(RichText::new(title).strong().size(13.5).color(strong()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let close_tip = lang.tr("取消选中 (Esc)", "Deselect (Esc)");
-                    if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
-                        icons::paint(p, Icon::Close, r, c)
-                    })
-                    .on_hover_text(close_tip)
-                    .clicked()
-                    {
-                        action = InspectAction::Close;
-                    }
-                    let follow_tip = lang.tr("相机跟随 (G)", "Camera follows (G)");
-                    if glass::icon_button(
-                        ui,
-                        24.0,
-                        state.chrome.follow_selected,
-                        follow_tip,
-                        |p, r, c| icons::paint(p, Icon::Follow, r, c),
-                    )
-                    .on_hover_text(follow_tip)
-                    .clicked()
-                    {
-                        action = InspectAction::ToggleFollow;
-                    }
-                    let next_tip = lang.tr("下一个粒子 (N)", "Next particle (N)");
-                    if glass::icon_button(ui, 24.0, false, next_tip, |p, r, c| {
-                        icons::paint(p, Icon::ChevronRight, r, c)
-                    })
-                    .on_hover_text(next_tip)
-                    .clicked()
-                    {
-                        action = InspectAction::NextParticle;
-                    }
-                    let prev_tip = lang.tr("上一个粒子 (Shift+N)", "Previous particle (Shift+N)");
-                    if glass::icon_button(ui, 24.0, false, prev_tip, |p, r, c| {
-                        icons::paint(p, Icon::ChevronLeft, r, c)
-                    })
-                    .on_hover_text(prev_tip)
-                    .clicked()
-                    {
-                        action = InspectAction::PrevParticle;
-                    }
-                });
-            });
+            action = inspector_header(ui, lang, state.chrome.follow_selected, &data);
             ui.add_space(4.0);
-            let key = |s: &str| RichText::new(s.to_string()).size(11.5).color(text_muted());
-            let val = |s: String| {
-                RichText::new(s)
-                    .size(11.5)
-                    .monospace()
-                    .color(text_primary())
-            };
-            egui::Grid::new("inspector_grid")
-                .num_columns(2)
-                .spacing([12.0, 3.0])
-                .show(ui, |ui| {
-                    ui.label(key(lang.tr("坐标", "Position")));
-                    ui.label(val(format!("{:.2}, {:.2}, {:.2}", pos[0], pos[1], pos[2])));
-                    ui.end_row();
-                    ui.label(key(lang.tr("速度", "Velocity")));
-                    formula_styled(ui, &format!("|v| = {speed:.3}"), 13.0, text_primary());
-                    ui.end_row();
-                    ui.label(key(lang.tr("受力", "Force")));
-                    formula_styled(ui, &format!("|F| = {fmag:.2}"), 13.0, text_primary());
-                    ui.end_row();
-                    ui.label(key(lang.tr("势能", "Potential")));
-                    ui.label(val(format!("{pe:.4}")));
-                    ui.end_row();
-                    ui.label(key(lang.tr("局部配位数", "Neighbours")));
-                    ui.label(val(format!("{local_n:.2}")));
-                    ui.end_row();
-                    ui.label(key(lang.tr("簇编号", "Cluster")));
-                    ui.label(val(cluster_str.clone()));
-                    ui.end_row();
-                    ui.label(key(lang.tr("序参量", "Order")));
-                    formula_styled(ui, &order_str, 13.0, emerald());
-                    ui.end_row();
-                });
+            inspector_grid(ui, lang, &data);
             if state.chrome.follow_selected {
                 ui.label(
                     RichText::new(lang.tr("● 相机正在跟随", "● Camera is following"))
@@ -234,6 +192,108 @@ pub fn show_inspector(
         },
     );
     action
+}
+
+fn inspector_header(
+    ui: &mut egui::Ui,
+    lang: UiLang,
+    follow_selected: bool,
+    data: &InspectorData<'_>,
+) -> InspectAction {
+    let mut action = InspectAction::None;
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 5.5, data.swatch);
+        let title = match lang {
+            UiLang::Zh => format!("粒子 #{} · {}", data.sel_oid, data.sp_name),
+            UiLang::En => format!("Particle #{} · {}", data.sel_oid, data.sp_name),
+            UiLang::Uk => format!("Частинка №{} · {}", data.sel_oid, data.sp_name),
+        };
+        ui.label(RichText::new(title).strong().size(13.5).color(strong()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let close_tip = lang.tr("取消选中 (Esc)", "Deselect (Esc)");
+            if glass::icon_button(ui, 24.0, false, close_tip, |p, r, c| {
+                icons::paint(p, Icon::Close, r, c)
+            })
+            .on_hover_text(close_tip)
+            .clicked()
+            {
+                action = InspectAction::Close;
+            }
+            let follow_tip = lang.tr("相机跟随 (G)", "Camera follows (G)");
+            if glass::icon_button(ui, 24.0, follow_selected, follow_tip, |p, r, c| {
+                icons::paint(p, Icon::Follow, r, c)
+            })
+            .on_hover_text(follow_tip)
+            .clicked()
+            {
+                action = InspectAction::ToggleFollow;
+            }
+            let next_tip = lang.tr("下一个粒子 (N)", "Next particle (N)");
+            if glass::icon_button(ui, 24.0, false, next_tip, |p, r, c| {
+                icons::paint(p, Icon::ChevronRight, r, c)
+            })
+            .on_hover_text(next_tip)
+            .clicked()
+            {
+                action = InspectAction::NextParticle;
+            }
+            let prev_tip = lang.tr("上一个粒子 (Shift+N)", "Previous particle (Shift+N)");
+            if glass::icon_button(ui, 24.0, false, prev_tip, |p, r, c| {
+                icons::paint(p, Icon::ChevronLeft, r, c)
+            })
+            .on_hover_text(prev_tip)
+            .clicked()
+            {
+                action = InspectAction::PrevParticle;
+            }
+        });
+    });
+    action
+}
+
+fn inspector_grid(ui: &mut egui::Ui, lang: UiLang, data: &InspectorData<'_>) {
+    let key = |s: &str| RichText::new(s.to_string()).size(11.5).color(text_muted());
+    let val = |s: String| {
+        RichText::new(s)
+            .size(11.5)
+            .monospace()
+            .color(text_primary())
+    };
+    egui::Grid::new("inspector_grid")
+        .num_columns(2)
+        .spacing([12.0, 3.0])
+        .show(ui, |ui| {
+            ui.label(key(lang.tr("坐标", "Position")));
+            ui.label(val(format!(
+                "{:.2}, {:.2}, {:.2}",
+                data.pos[0], data.pos[1], data.pos[2]
+            )));
+            ui.end_row();
+            ui.label(key(lang.tr("速度", "Velocity")));
+            formula_styled(
+                ui,
+                &format!("|v| = {:.3}", data.speed),
+                13.0,
+                text_primary(),
+            );
+            ui.end_row();
+            ui.label(key(lang.tr("受力", "Force")));
+            formula_styled(ui, &format!("|F| = {:.2}", data.fmag), 13.0, text_primary());
+            ui.end_row();
+            ui.label(key(lang.tr("势能", "Potential")));
+            ui.label(val(format!("{:.4}", data.pe)));
+            ui.end_row();
+            ui.label(key(lang.tr("局部配位数", "Neighbours")));
+            ui.label(val(format!("{:.2}", data.local_n)));
+            ui.end_row();
+            ui.label(key(lang.tr("簇编号", "Cluster")));
+            ui.label(val(data.cluster_str.clone()));
+            ui.end_row();
+            ui.label(key(lang.tr("序参量", "Order")));
+            formula_styled(ui, &data.order_str, 13.0, emerald());
+            ui.end_row();
+        });
 }
 
 #[cfg(test)]

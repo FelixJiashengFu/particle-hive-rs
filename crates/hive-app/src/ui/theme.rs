@@ -180,6 +180,39 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
     visuals.slider_trailing_fill = true;
     visuals.handle_shape = egui::style::HandleShape::Circle;
 
+    apply_widget_visuals(&mut visuals, p);
+    ctx.set_visuals_of(theme, visuals);
+
+    ctx.style_mut_of(theme, |style| {
+        style.spacing.item_spacing = Vec2::new(7.0, 6.0);
+        style.spacing.button_padding = Vec2::new(10.0, 4.0);
+        style.spacing.slider_width = 140.0;
+        style.spacing.interact_size.x = style.spacing.interact_size.x.max(24.0);
+        style.spacing.interact_size.y = 24.0;
+        style.spacing.menu_margin = Margin::same(8);
+        style.spacing.window_margin = Margin::same(10);
+        style.spacing.combo_width = 120.0;
+        style.text_styles.insert(
+            TextStyle::Body,
+            egui::FontId::new(13.5, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            TextStyle::Button,
+            egui::FontId::new(13.5, FontFamily::Proportional),
+        );
+        style.text_styles.insert(
+            TextStyle::Monospace,
+            egui::FontId::new(12.0, FontFamily::Monospace),
+        );
+        style.text_styles.insert(
+            TextStyle::Small,
+            egui::FontId::new(11.0, FontFamily::Proportional),
+        );
+    });
+}
+
+fn apply_widget_visuals(visuals: &mut egui::Visuals, p: &Palette) {
+    let w = |a: u8| p.wash(a);
     let radius = CornerRadius::same(9);
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
     visuals.widgets.noninteractive.weak_bg_fill = w(6);
@@ -211,35 +244,6 @@ pub fn apply_palette(ctx: &egui::Context, p: &Palette) {
     visuals.widgets.open.weak_bg_fill = w(26);
     visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.border_strong);
     visuals.widgets.open.corner_radius = radius;
-
-    ctx.set_visuals_of(theme, visuals);
-
-    ctx.style_mut_of(theme, |style| {
-        style.spacing.item_spacing = Vec2::new(7.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 4.0);
-        style.spacing.slider_width = 140.0;
-        style.spacing.interact_size.x = style.spacing.interact_size.x.max(24.0);
-        style.spacing.interact_size.y = 24.0;
-        style.spacing.menu_margin = Margin::same(8);
-        style.spacing.window_margin = Margin::same(10);
-        style.spacing.combo_width = 120.0;
-        style.text_styles.insert(
-            TextStyle::Body,
-            egui::FontId::new(13.5, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Button,
-            egui::FontId::new(13.5, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Monospace,
-            egui::FontId::new(12.0, FontFamily::Monospace),
-        );
-        style.text_styles.insert(
-            TextStyle::Small,
-            egui::FontId::new(11.0, FontFamily::Proportional),
-        );
-    });
 }
 
 /// A card inside a glass panel: a faint white wash and hairline (the accent when selected).
