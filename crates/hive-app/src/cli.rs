@@ -284,6 +284,43 @@ pub struct MaterialsCliArgs {
     pub materials_slabs: Option<usize>,
 }
 
+/// Shared sampling stride and analysis window options for headless `run` and `sweep`.
+#[derive(Debug, Clone, Args)]
+pub struct AnalysisWindowArgs {
+    /// Sample thermodynamics every K steps for CSV/JSON statistics (default: ~400 samples)
+    #[arg(long, value_name = "K")]
+    pub thermo_every: Option<u64>,
+
+    /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
+    #[arg(
+        long,
+        alias = "stats-discard",
+        value_name = "FRAC",
+        default_value_t = EXPORT_DISCARD,
+        value_parser = parse_window_fraction
+    )]
+    pub equilibration_discard: f64,
+
+    /// Fraction of MSD time span skipped before fitting diffusion slope (0.0..=0.9)
+    #[arg(
+        long,
+        value_name = "FRAC",
+        default_value_t = EXPORT_MSD_FIT_SKIP,
+        value_parser = parse_window_fraction
+    )]
+    pub msd_fit_skip: f64,
+}
+
+impl Default for AnalysisWindowArgs {
+    fn default() -> Self {
+        Self {
+            thermo_every: None,
+            equilibration_discard: EXPORT_DISCARD,
+            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Args)]
 pub struct RunArgs {
     /// Path to YAML simulation configuration file
@@ -373,28 +410,9 @@ pub struct RunArgs {
     /// Override a simulation, species, or interaction parameter (repeatable: `PATH=VALUE`)
     #[arg(long = "set", value_name = "PATH=VALUE")]
     pub set: Vec<String>,
-    /// Sample thermodynamics every K steps for CSV/JSON statistics (default: ~400 samples)
-    #[arg(long, value_name = "K")]
-    pub thermo_every: Option<u64>,
 
-    /// Fraction of thermodynamic history discarded as equilibration (0.0..=0.9)
-    #[arg(
-        long,
-        alias = "stats-discard",
-        value_name = "FRAC",
-        default_value_t = EXPORT_DISCARD,
-        value_parser = parse_window_fraction
-    )]
-    pub equilibration_discard: f64,
-
-    /// Fraction of MSD time span skipped before fitting diffusion slope (0.0..=0.9)
-    #[arg(
-        long,
-        value_name = "FRAC",
-        default_value_t = EXPORT_MSD_FIT_SKIP,
-        value_parser = parse_window_fraction
-    )]
-    pub msd_fit_skip: f64,
+    #[command(flatten)]
+    pub analysis: AnalysisWindowArgs,
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
@@ -452,6 +470,9 @@ pub struct SweepArgs {
 
     #[command(flatten)]
     pub materials: MaterialsCliArgs,
+
+    #[command(flatten)]
+    pub analysis: AnalysisWindowArgs,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -705,9 +726,9 @@ mod tests {
                 assert_eq!(r.width, 1600);
                 assert_eq!(r.height, 900);
                 assert_eq!(r.xyz_every, Some(50));
-                assert_eq!(r.thermo_every, None);
-                assert_eq!(r.equilibration_discard, 0.25);
-                assert_eq!(r.msd_fit_skip, 0.4);
+                assert_eq!(r.analysis.thermo_every, None);
+                assert_eq!(r.analysis.equilibration_discard, 0.25);
+                assert_eq!(r.analysis.msd_fit_skip, 0.4);
                 assert_eq!(r.out_dir, Some(PathBuf::from("bundle_out")));
                 assert!(r.include_curves);
             }
@@ -735,7 +756,7 @@ mod tests {
                 assert_eq!(r.preset.as_deref(), Some("18_oled_host_guest"));
                 assert_eq!(r.steps, 1000);
                 assert_eq!(r.xyz_every, Some(500));
-                assert_eq!(r.thermo_every, Some(5));
+                assert_eq!(r.analysis.thermo_every, Some(5));
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -748,8 +769,8 @@ mod tests {
                 .expect("parse default window fractions");
         match cli_default.command {
             Some(Command::Run(r)) => {
-                assert_eq!(r.equilibration_discard, EXPORT_DISCARD);
-                assert_eq!(r.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
+                assert_eq!(r.analysis.equilibration_discard, EXPORT_DISCARD);
+                assert_eq!(r.analysis.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -767,8 +788,8 @@ mod tests {
         .expect("parse boundary window fractions");
         match cli.command {
             Some(Command::Run(r)) => {
-                assert_eq!(r.equilibration_discard, 0.0);
-                assert_eq!(r.msd_fit_skip, 0.9);
+                assert_eq!(r.analysis.equilibration_discard, 0.0);
+                assert_eq!(r.analysis.msd_fit_skip, 0.9);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -786,8 +807,8 @@ mod tests {
         .expect("parse custom window fractions");
         match cli2.command {
             Some(Command::Run(r)) => {
-                assert_eq!(r.equilibration_discard, 0.35);
-                assert_eq!(r.msd_fit_skip, 0.45);
+                assert_eq!(r.analysis.equilibration_discard, 0.35);
+                assert_eq!(r.analysis.msd_fit_skip, 0.45);
             }
             other => panic!("unexpected command: {other:?}"),
         }
@@ -1012,8 +1033,64 @@ mod tests {
                 assert_eq!(s.seeds, Some(vec![1, 2, 3]));
                 assert_eq!(s.steps, 200);
                 assert_eq!(s.out_dir, PathBuf::from("results/sw_sweep"));
+                assert_eq!(s.analysis.thermo_every, None);
+                assert_eq!(s.analysis.equilibration_discard, EXPORT_DISCARD);
+                assert_eq!(s.analysis.msd_fit_skip, EXPORT_MSD_FIT_SKIP);
             }
             other => panic!("unexpected command: {other:?}"),
+        }
+
+        let cli_sweep_win = Cli::try_parse_from([
+            "particle-hive-rs",
+            "sweep",
+            "--preset",
+            "18_oled_host_guest",
+            "--out-dir",
+            "results/oled_sweep",
+            "--thermo-every",
+            "10",
+            "--stats-discard",
+            "0.25",
+            "--msd-fit-skip",
+            "0.4",
+        ])
+        .expect("parse sweep with analysis window flags");
+        match cli_sweep_win.command {
+            Some(Command::Sweep(s)) => {
+                assert_eq!(s.analysis.thermo_every, Some(10));
+                assert_eq!(s.analysis.equilibration_discard, 0.25);
+                assert_eq!(s.analysis.msd_fit_skip, 0.4);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        for bad in ["-0.1", "0.91", "1.0", "NaN", "inf", "-inf", "abc"] {
+            assert!(
+                Cli::try_parse_from([
+                    "particle-hive-rs",
+                    "sweep",
+                    "--preset",
+                    "18_oled_host_guest",
+                    "--out-dir",
+                    "results/oled_sweep",
+                    &format!("--equilibration-discard={bad}"),
+                ])
+                .is_err(),
+                "expected sweep --equilibration-discard={bad} to fail"
+            );
+            assert!(
+                Cli::try_parse_from([
+                    "particle-hive-rs",
+                    "sweep",
+                    "--preset",
+                    "18_oled_host_guest",
+                    "--out-dir",
+                    "results/oled_sweep",
+                    &format!("--msd-fit-skip={bad}"),
+                ])
+                .is_err(),
+                "expected sweep --msd-fit-skip={bad} to fail"
+            );
         }
 
         let cli_cmp = Cli::try_parse_from([

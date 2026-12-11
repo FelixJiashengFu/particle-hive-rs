@@ -1,4 +1,4 @@
-use egui::{Color32, ComboBox, DragValue, RichText, Ui};
+use egui::{Color32, DragValue, RichText, Ui};
 use egui_plot::{Legend, Line, Plot};
 use hive_analytics::MaterialMorphology;
 use hive_core::SpeciesSpec;
@@ -7,9 +7,12 @@ use super::analytics_tab::{
     apply_distribution_slider_response, brush_status_row, draw_brush_band, read_horizontal_brush,
     section_header_with_csv, AnalyticsAction, AnalyticsCache, DistributionTarget,
 };
+use super::glass;
 use super::i18n::UiLang;
 use super::math::{formula, formula_styled};
-use super::theme::{accent, amber, amber_dim, card_frame, pill_badge, rose, text_muted};
+use super::theme::{
+    accent, amber, amber_dim, card_frame, labeled_combo_box, pill_badge, rose, text_muted,
+};
 use crate::app_state::{ActivePlotBrush, StudioState};
 
 const AXES: [&str; 3] = ["x", "y", "z"];
@@ -117,7 +120,8 @@ pub(super) fn materials_section(
         *action = AnalyticsAction::ComputeMaterials;
     }
     if let Some(err) = &cache.materials_error {
-        ui.colored_label(rose(), err);
+        let err_resp = ui.colored_label(rose(), err);
+        glass::a11y_live_region(&err_resp, true, err);
     }
     let Some(result) = cache.materials.as_ref() else {
         ui.weak(lang.tr(
@@ -216,16 +220,19 @@ fn species_picker(
     species: &[SpeciesSpec],
 ) -> bool {
     let before = *choice;
-    ui.label(label);
     let selected = species.get(*choice).map_or("—", |sp| sp.name.as_str());
-    ComboBox::from_id_salt(("material_species", label))
-        .width(78.0)
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
+    labeled_combo_box(
+        ui,
+        label,
+        ("material_species", label),
+        selected,
+        Some(78.0),
+        |ui| {
             for (index, entry) in species.iter().enumerate() {
                 ui.selectable_value(choice, index, &entry.name);
             }
-        });
+        },
+    );
     *choice != before
 }
 
@@ -415,5 +422,57 @@ mod tests {
                 max: 6.0,
             })
         );
+    }
+
+    #[test]
+    fn species_pickers_and_materials_error_emit_accesskit_metadata() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let mut cache = AnalyticsCache::default();
+        cache.materials_error = Some("No snapshot available".to_string());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut action = AnalyticsAction::None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            materials_section(ui, &mut state, &cache, &mut action);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let combos: Vec<_> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .collect();
+        assert_eq!(combos.len(), 2, "expected A and B species ComboBoxes");
+        let mut combo_labels: Vec<_> = combos
+            .iter()
+            .filter_map(|(_, n)| {
+                n.labelled_by().iter().find_map(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        .map(ToOwned::to_owned)
+                })
+            })
+            .collect();
+        combo_labels.sort();
+        assert_eq!(combo_labels, vec!["A".to_string(), "B".to_string()]);
+
+        let (_, alert_node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Alert)
+            .expect("materials_error alert live region");
+        assert_eq!(alert_node.live(), Some(egui::accesskit::Live::Assertive));
+        assert!(alert_node.is_live_atomic());
+        assert_eq!(alert_node.label(), Some("No snapshot available"));
     }
 }

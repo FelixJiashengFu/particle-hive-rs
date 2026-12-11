@@ -829,6 +829,13 @@ impl AnalyticsExportPipeline {
                 "psi6_global": o.psi6_global,
                 "q4_global": o.q4_global,
                 "q6_global": o.q6_global,
+                "psi4_local_mean": o.psi4_local_mean,
+                "psi6_local_mean": o.psi6_local_mean,
+                "q4_local_mean": o.q4_local_mean,
+                "q6_local_mean": o.q6_local_mean,
+                "cutoff_used": o.cutoff_used,
+                "qualified_fraction": o.qualified_fraction,
+                "mean_neighbors": o.mean_neighbors,
             })),
             "order_history": {
                 "metric": order_metric_name,
