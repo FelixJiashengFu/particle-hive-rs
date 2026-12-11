@@ -205,3 +205,54 @@ pub fn compute_thermo(
         per_species_msqv,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::compute_thermo;
+    use hive_core::{parse_yaml_config, CpuSimulation, RuntimeOverrides};
+
+    #[test]
+    fn compute_thermo_matches_cpu_stats_after_live_mass_override() {
+        let yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.2
+  size: { width: 30, height: 30, depth: 30 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.0, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.5 }
+    A-B: { sigma: 2.0, epsilon: 0.5 }
+    B-B: { sigma: 2.0, epsilon: 0.5 }
+"#;
+        let cfg = parse_yaml_config(yaml).unwrap();
+        let mut sim = CpuSimulation::new(&cfg, 99);
+        sim.step(5);
+
+        let mut overrides = RuntimeOverrides::default();
+        overrides
+            .params
+            .insert("particles.A.mass".into(), 2_000_000.0);
+        sim.update_overrides(&overrides);
+
+        let snap = sim.snapshot();
+        let stats = sim.stats();
+        let thermo = compute_thermo(&snap, sim.config(), stats.sum_virial);
+        assert!(
+            (thermo.kinetic_energy - stats.sum_ke).abs() <= 1e-4 * thermo.kinetic_energy.max(1.0),
+            "thermo KE {} != cpu stats KE {}",
+            thermo.kinetic_energy,
+            stats.sum_ke
+        );
+    }
+}
