@@ -113,6 +113,7 @@ impl PlotBufferCache {
 
 pub struct AnalyticsCache {
     pub thermo_history: ThermoHistory,
+    pub kinetic_only_pressure_through_step: Option<u64>,
     pub velocity_hist: Option<VelocityHistogram>,
     pub rdf: Option<RdfResult>,
     pub msd_tracker: MsdTracker,
@@ -162,6 +163,7 @@ impl AnalyticsCache {
     pub fn new() -> Self {
         Self {
             thermo_history: ThermoHistory::new(2048),
+            kinetic_only_pressure_through_step: None,
             velocity_hist: None,
             rdf: None,
             msd_tracker: MsdTracker::new(),
@@ -195,7 +197,21 @@ impl AnalyticsCache {
 
     /// Appends a thermodynamic sample and invalidates derived thermo caches.
     pub fn push_thermo(&mut self, point: ThermoPoint) {
+        let restarted = self
+            .thermo_history
+            .latest()
+            .is_some_and(|p| point.step < p.step || point.time < p.time);
         self.thermo_history.push(point);
+        if restarted
+            || self.kinetic_only_pressure_through_step.is_some_and(|step| {
+                self.thermo_history
+                    .points()
+                    .first()
+                    .is_some_and(|p| p.step > step)
+            })
+        {
+            self.kinetic_only_pressure_through_step = None;
+        }
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
@@ -204,6 +220,7 @@ impl AnalyticsCache {
     /// Clears the thermodynamic history and invalidates derived thermo caches.
     pub fn clear_thermo(&mut self) {
         self.thermo_history.clear();
+        self.kinetic_only_pressure_through_step = None;
         self.energy_reference = None;
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
@@ -215,6 +232,15 @@ impl AnalyticsCache {
     /// continues the same run.
     pub fn truncate_thermo_after_step(&mut self, max_step: u64) {
         self.thermo_history.truncate_after_step(max_step);
+        self.kinetic_only_pressure_through_step =
+            self.kinetic_only_pressure_through_step.and_then(|step| {
+                self.thermo_history
+                    .points()
+                    .iter()
+                    .rev()
+                    .find(|p| p.step <= step)
+                    .map(|p| p.step)
+            });
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
@@ -781,6 +807,12 @@ fn thermo_section(
         lang,
     ) {
         *action = AnalyticsAction::SaveThermoCsv;
+    }
+    if let Some(step) = cache.kinetic_only_pressure_through_step {
+        ui.label(format!("{} {step}.", lang.tr(
+            "导入的 XYZ 帧缺少相互作用维里项，压强仅含动能项，直至步数",
+            "Imported XYZ frames omit the interaction virial. Pressure is kinetic only through step",
+        )));
     }
     ui.horizontal_wrapped(|ui| {
         for (enabled, caption, symbol) in [
@@ -1634,6 +1666,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
 fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCache) {
     let lang = state.chrome.lang;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(lang.tr("统计摘要 · 舍弃前", "Statistics · discard first"))
@@ -1733,7 +1766,7 @@ fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCa
         {
             let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
             let provenance =
-                crate::export_helpers::provenance_from_studio(state, &export_cfg, "gpu");
+                crate::export_helpers::provenance_from_studio(state, &export_cfg, "gpu", kinetic_only_pressure_through_step);
             let caveats = hive_analytics::ExportCaveats {
                 canonical_fluctuations: canonical,
                 non_canonical_reason: hive_analytics::non_canonical_reason(

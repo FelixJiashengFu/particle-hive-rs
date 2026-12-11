@@ -332,6 +332,9 @@ pub fn load_trajectory_from_path(
             .push_thermo(compute_thermo(frame, &state.sim.effective_config, 0.0));
     }
 
+    analytics.cache.kinetic_only_pressure_through_step =
+        analytics.cache.thermo_history.latest().map(|p| p.step);
+
     // Hydrate MSD series from frame 0 as the reference origin across all loaded frames.
     analytics.cache.reset_msd(&frames[0]);
     analytics.cache.sample_msd(&frames[0]);
@@ -787,6 +790,24 @@ mod tests {
 
         assert!(ok);
         assert_eq!(analytics.cache.thermo_history.len(), 6);
+        assert_eq!(analytics.cache.kinetic_only_pressure_through_step, Some(50));
+        let export_config = crate::export_helpers::export_config_from_ui(&state.analytics, false);
+        let provenance = crate::export_helpers::provenance_from_studio(
+            &state,
+            &export_config,
+            "gpu",
+            analytics.cache.kinetic_only_pressure_through_step,
+        );
+        let mut json = serde_json::to_value(&provenance).unwrap();
+        assert_eq!(json["kinetic_only_pressure_through_step"], 50);
+        json.as_object_mut()
+            .unwrap()
+            .remove("kinetic_only_pressure_through_step");
+        let legacy: hive_analytics::RunProvenance = serde_json::from_value(json).unwrap();
+        assert!(serde_json::to_value(legacy)
+            .unwrap()
+            .get("kinetic_only_pressure_through_step")
+            .is_none());
         let msd_len = analytics.cache.msd_tracker.history().len();
         assert!(
             msd_len == 5 || msd_len == 6,

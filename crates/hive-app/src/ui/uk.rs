@@ -695,6 +695,7 @@ pub(super) fn text(source: &str) -> &str {
         "Refresh the radial distribution and static structure factor" => "Оновити радіальний розподіл і статичний структурний фактор",
         "Kinetic energy" => "Кінетична енергія",
         "Potential energy" => "Потенціальна енергія",
+        "Imported XYZ frames omit the interaction virial. Pressure is kinetic only through step" => "Імпортовані кадри XYZ не містять віріалу взаємодії. Тиск враховує лише кінетичний внесок до кроку",
         "Pressure" => "Тиск",
         "Qualified sites" => "Враховані частинки",
         "MSD" => "Середньоквадратичне зміщення",

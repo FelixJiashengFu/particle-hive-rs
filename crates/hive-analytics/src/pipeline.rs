@@ -138,6 +138,9 @@ impl AnalyticsExportConfig {
 /// Full run provenance recorded in `summary.json`, `manifest.json`, and copied Markdown tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunProvenance {
+    /// Last retained imported XYZ step whose pressure excludes the interaction virial.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinetic_only_pressure_through_step: Option<u64>,
     pub schema_version: String,
     pub app_version: String,
     pub seed: u64,
@@ -164,6 +167,7 @@ impl RunProvenance {
         analytics_params: AnalyticsParams,
     ) -> Self {
         Self {
+            kinetic_only_pressure_through_step: None,
             schema_version: ANALYTICS_SCHEMA_VERSION.to_string(),
             app_version: app_version.into(),
             seed,
@@ -197,6 +201,9 @@ impl RunProvenance {
             self.analytics_params.stats_discard,
             self.analytics_params.msd_fit_skip,
         );
+        if let Some(step) = self.kinetic_only_pressure_through_step {
+            s.push_str(&format!(" kinetic_only_pressure_through_step={step}"));
+        }
         if !self.overrides.is_empty() {
             s.push_str(&format!(
                 " overrides_params={}",
