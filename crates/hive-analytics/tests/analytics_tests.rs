@@ -2367,6 +2367,24 @@ fn test_unified_pipeline_bundle_csv_roundtrip_and_particle_guard() {
         ANALYTICS_SCHEMA_VERSION
     );
     assert!(bundle.summary_json["statistics"]["diffusion"]["d"].is_number());
+    for field in [
+        "psi4_global",
+        "psi6_global",
+        "q4_global",
+        "q6_global",
+        "psi4_local_mean",
+        "psi6_local_mean",
+        "q4_local_mean",
+        "q6_local_mean",
+        "cutoff_used",
+        "qualified_fraction",
+        "mean_neighbors",
+    ] {
+        assert!(
+            bundle.summary_json["order_parameters"][field].is_number(),
+            "missing or non-numeric order_parameters.{field}"
+        );
+    }
     assert!(bundle.summary_json["curves"]["rdf"]["r_bins"].is_array());
     assert!(bundle.summary_json["curves"]["structure_factor"]["q"].is_array());
     assert!(bundle.summary_json["curves"]["velocity_histogram"]["bin_centers"].is_array());

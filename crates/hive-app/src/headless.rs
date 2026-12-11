@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{bail, Result};
@@ -7,7 +8,7 @@ use hive_analytics::{
     AnalyticsExportInput, AnalyticsExportPipeline, CachedObservables, DensityProfile, MsdTracker,
     RunProvenance, StructureFactor, ThermoHistory,
 };
-use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot};
+use hive_core::{ensure_valid_config, CpuSimulation, ParticleSnapshot, SimulationConfig};
 use hive_gpu::{Camera3D, CameraPreset, GpuSimulation, SceneRenderer};
 
 use crate::app_state::VisualSettingsState;
@@ -35,12 +36,23 @@ pub fn to_gpu_camera_preset(p: CameraPresetChoice) -> CameraPreset {
     }
 }
 
-enum SimBackend {
+pub(crate) enum SimBackend {
     Gpu(Box<GpuSimulation>),
     Cpu(Box<CpuSimulation>),
 }
 
 impl SimBackend {
+    pub(crate) fn try_new(
+        cfg: &SimulationConfig,
+        backend: BackendChoice,
+        seed: u64,
+    ) -> Result<Self> {
+        match backend {
+            BackendChoice::Gpu => Ok(Self::Gpu(Box::new(GpuSimulation::new_headless(cfg, seed)?))),
+            BackendChoice::Cpu => Ok(Self::Cpu(Box::new(CpuSimulation::try_new(cfg, seed)?))),
+        }
+    }
+
     fn step(&mut self, passes: u32) {
         match self {
             Self::Gpu(s) => s.step(passes),
@@ -62,12 +74,34 @@ impl SimBackend {
         }
     }
 
-    fn backend_label(&self) -> &'static str {
+    pub(crate) fn backend_label(&self) -> &'static str {
         match self {
             Self::Gpu(_) => "gpu",
             Self::Cpu(_) => "cpu",
         }
     }
+}
+
+/// Configuration for the shared headless simulation stepping and sampling loop.
+pub(crate) struct HeadlessDriverOptions<'a> {
+    pub steps: u64,
+    pub thermo_every: Option<u64>,
+    pub need_thermo: bool,
+    pub record_order_history: bool,
+    pub max_heavy_particles: usize,
+    pub out_xyz: Option<&'a Path>,
+    pub xyz_stride: Option<u64>,
+}
+
+/// Time-series histories and final state collected by [`drive_headless_simulation`].
+pub(crate) struct HeadlessDriverOutput {
+    pub final_snap: ParticleSnapshot,
+    pub final_virial: f32,
+    pub history: ThermoHistory,
+    pub msd: MsdTracker,
+    pub order_history: Vec<[f64; 2]>,
+    pub wall_secs: f64,
+    pub last_xyz_step: Option<u64>,
 }
 
 fn resolve_thermo_stride(steps: u64, thermo_every: Option<u64>, need_thermo: bool) -> Option<u64> {
@@ -118,6 +152,82 @@ fn record_order_sample(history: &mut Vec<[f64; 2]>, snap: &ParticleSnapshot, max
     }
 }
 
+/// Drives a headless CPU or GPU simulation while recording thermodynamics, MSD, order history,
+/// and optional periodic Extended XYZ frames.
+pub(crate) fn drive_headless_simulation(
+    sim: &mut SimBackend,
+    cfg: &SimulationConfig,
+    opts: &HeadlessDriverOptions<'_>,
+) -> Result<HeadlessDriverOutput> {
+    let thermo_stride = resolve_thermo_stride(opts.steps, opts.thermo_every, opts.need_thermo);
+    let xyz_stride = opts.out_xyz.is_some().then_some(opts.xyz_stride).flatten();
+    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(opts.steps, k));
+    let mut history = ThermoHistory::new(history_cap);
+    let mut msd = MsdTracker::new();
+    let mut order_history: Vec<[f64; 2]> = Vec::new();
+    let mut last_xyz_step: Option<u64> = None;
+
+    if thermo_stride.is_some() || xyz_stride.is_some() {
+        let snap0 = sim.snapshot()?;
+        if thermo_stride.is_some() {
+            history.push(compute_thermo(&snap0, cfg, sim.virial()?));
+            msd.sample(&snap0);
+            if opts.record_order_history {
+                record_order_sample(&mut order_history, &snap0, opts.max_heavy_particles);
+            }
+        }
+        if xyz_stride.is_some() {
+            if let Some(xyz_path) = opts.out_xyz {
+                save_xyz(xyz_path, &snap0, cfg, None, None, false)?;
+                last_xyz_step = Some(0);
+            }
+        }
+    }
+
+    let t0 = Instant::now();
+    let mut done_steps = 0u64;
+    while done_steps < opts.steps {
+        let target_step = next_scheduled_step(done_steps, opts.steps, thermo_stride, xyz_stride);
+        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
+        sim.step(chunk);
+        done_steps += chunk as u64;
+
+        let take_thermo =
+            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == opts.steps);
+        let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
+        if take_thermo || take_xyz {
+            let snap = sim.snapshot()?;
+            if take_thermo {
+                history.push(compute_thermo(&snap, cfg, sim.virial()?));
+                msd.sample(&snap);
+                if opts.record_order_history {
+                    record_order_sample(&mut order_history, &snap, opts.max_heavy_particles);
+                }
+            }
+            if take_xyz {
+                if let Some(xyz_path) = opts.out_xyz {
+                    save_xyz(xyz_path, &snap, cfg, None, None, last_xyz_step.is_some())?;
+                    last_xyz_step = Some(done_steps);
+                }
+            }
+        }
+    }
+
+    let final_snap = sim.snapshot()?;
+    let final_virial = sim.virial()?;
+    let wall_secs = t0.elapsed().as_secs_f64();
+
+    Ok(HeadlessDriverOutput {
+        final_snap,
+        final_virial,
+        history,
+        msd,
+        order_history,
+        wall_secs,
+        last_xyz_step,
+    })
+}
+
 /// Executes the `run` headless simulation subcommand.
 pub fn cmd_run(args: RunArgs) -> Result<()> {
     if args.config.is_none() && args.preset.is_none() {
@@ -132,12 +242,7 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     let cfg = loaded.config.apply_overrides(&overrides);
     ensure_valid_config(&cfg)?;
 
-    let mut sim = match args.backend {
-        BackendChoice::Gpu => {
-            SimBackend::Gpu(Box::new(GpuSimulation::new_headless(&cfg, args.seed)?))
-        }
-        BackendChoice::Cpu => SimBackend::Cpu(Box::new(CpuSimulation::try_new(&cfg, args.seed)?)),
-    };
+    let mut sim = SimBackend::try_new(&cfg, args.backend, args.seed)?;
 
     if let SimBackend::Gpu(ref gs) = sim {
         println!(
@@ -155,82 +260,40 @@ pub fn cmd_run(args: RunArgs) -> Result<()> {
     }
 
     let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
-    export_cfg.params.stats_discard = args.equilibration_discard;
-    export_cfg.params.msd_fit_skip = args.msd_fit_skip;
+    export_cfg.params.stats_discard = args.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = args.analysis.msd_fit_skip;
     export_cfg.params = export_cfg.params.sanitized();
     export_cfg.include_curves = args.include_curves;
     let need_bundle = args.out_json.is_some() || args.out_dir.is_some();
-    let mut order_history: Vec<[f64; 2]> = Vec::new();
 
     let need_thermo_series = args.out_csv.is_some() || need_bundle || args.out_msd.is_some();
-    let thermo_stride = resolve_thermo_stride(args.steps, args.thermo_every, need_thermo_series);
     let xyz_stride = args
         .out_xyz
         .is_some()
         .then(|| args.xyz_every.filter(|&k| k > 0))
         .flatten();
-    let history_cap = thermo_stride.map_or(1, |k| expected_thermo_samples(args.steps, k));
-    let mut history = ThermoHistory::new(history_cap);
-    let mut msd = MsdTracker::new();
-    let mut last_xyz_step: Option<u64> = None;
 
-    if thermo_stride.is_some() || xyz_stride.is_some() {
-        let snap0 = sim.snapshot()?;
-        if thermo_stride.is_some() {
-            history.push(compute_thermo(&snap0, &cfg, sim.virial()?));
-            msd.sample(&snap0);
-            if need_bundle {
-                record_order_sample(
-                    &mut order_history,
-                    &snap0,
-                    export_cfg.params.max_heavy_particles,
-                );
-            }
-        }
-        if xyz_stride.is_some() {
-            if let Some(xyz_path) = &args.out_xyz {
-                save_xyz(xyz_path, &snap0, &cfg, None, None, false)?;
-                last_xyz_step = Some(0);
-            }
-        }
-    }
+    let run = drive_headless_simulation(
+        &mut sim,
+        &cfg,
+        &HeadlessDriverOptions {
+            steps: args.steps,
+            thermo_every: args.analysis.thermo_every,
+            need_thermo: need_thermo_series,
+            record_order_history: need_bundle,
+            max_heavy_particles: export_cfg.params.max_heavy_particles,
+            out_xyz: args.out_xyz.as_deref(),
+            xyz_stride,
+        },
+    )?;
 
-    let t0 = Instant::now();
-    let mut done_steps = 0u64;
-    while done_steps < args.steps {
-        let target_step = next_scheduled_step(done_steps, args.steps, thermo_stride, xyz_stride);
-        let chunk = (target_step - done_steps).min(u32::MAX as u64) as u32;
-        sim.step(chunk);
-        done_steps += chunk as u64;
-
-        let take_thermo =
-            thermo_stride.is_some_and(|k| done_steps.is_multiple_of(k) || done_steps == args.steps);
-        let take_xyz = xyz_stride.is_some_and(|k| done_steps.is_multiple_of(k));
-        if take_thermo || take_xyz {
-            let snap = sim.snapshot()?;
-            if take_thermo {
-                history.push(compute_thermo(&snap, &cfg, sim.virial()?));
-                msd.sample(&snap);
-                if need_bundle {
-                    record_order_sample(
-                        &mut order_history,
-                        &snap,
-                        export_cfg.params.max_heavy_particles,
-                    );
-                }
-            }
-            if take_xyz {
-                if let Some(xyz_path) = &args.out_xyz {
-                    save_xyz(xyz_path, &snap, &cfg, None, None, last_xyz_step.is_some())?;
-                    last_xyz_step = Some(done_steps);
-                }
-            }
-        }
-    }
-
-    let final_snap = sim.snapshot()?;
-    let final_virial = sim.virial()?;
-    let wall_secs = t0.elapsed().as_secs_f64();
+    let final_snap = run.final_snap;
+    let final_virial = run.final_virial;
+    let mut history = run.history;
+    let mut msd = run.msd;
+    let order_history = run.order_history;
+    let wall_secs = run.wall_secs;
+    let last_xyz_step = run.last_xyz_step;
 
     let need_order = args.out_xyz.is_some() && xyz_stride.is_none();
     let need_rdf = args.out_rdf.is_some() || args.out_sq.is_some();
@@ -687,9 +750,7 @@ interactions:
             height: 480,
             xyz_every: None,
             set: Vec::new(),
-            thermo_every: None,
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
         }
     }
 
@@ -779,10 +840,8 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: Some(500),
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
         })
         .expect("cmd_run with --xyz-every 500");
 
@@ -842,10 +901,11 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: Some(1),
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs {
+                thermo_every: Some(1),
+                ..Default::default()
+            },
         })
         .expect("cmd_run with 4500 steps and --thermo-every 1");
 
@@ -890,10 +950,11 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: Some(0),
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs {
+                thermo_every: Some(0),
+                ..Default::default()
+            },
         })
         .expect("cmd_run with --thermo-every 0 should not stall");
 
@@ -925,10 +986,8 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
         })
         .expect("cmd_run with 0 steps should succeed");
 
@@ -1004,8 +1063,8 @@ interactions:
         fs::write(&cfg_file.0, SMALL_TEST_CONFIG_YAML).expect("write test config");
 
         let mut args = cpu_run_args(cfg_file.0.clone(), 60, json_file.0.clone());
-        args.equilibration_discard = 0.25;
-        args.msd_fit_skip = 0.4;
+        args.analysis.equilibration_discard = 0.25;
+        args.analysis.msd_fit_skip = 0.4;
         cmd_run(args).expect("headless cpu run");
 
         let raw = fs::read_to_string(&json_file.0).expect("read summary json");
@@ -1045,10 +1104,8 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: None,
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
         });
         assert!(res.is_err());
     }
@@ -1090,10 +1147,8 @@ interactions:
             width: 320,
             height: 240,
             xyz_every: Some(5),
-            thermo_every: None,
             set: Vec::new(),
-            equilibration_discard: EXPORT_DISCARD,
-            msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+            analysis: crate::cli::AnalysisWindowArgs::default(),
         })
         .expect("cmd_run cpu should succeed");
 
