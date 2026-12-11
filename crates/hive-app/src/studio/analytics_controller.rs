@@ -1417,15 +1417,13 @@ mod tests {
         let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
 
         let mut panic_count = 0usize;
-        ctrl.worker = Some(AnalyticsWorker::with_executor_for_test(
-            move |job, msd_tracker, msd_gen| {
-                if panic_count < 2 {
-                    panic_count += 1;
-                    panic!("materials boom #{panic_count}");
-                }
-                execute_job(job, msd_tracker, msd_gen)
-            },
-        ));
+        ctrl.worker = Some(AnalyticsWorker::with_executor_for_test(move |job| {
+            if panic_count < 2 {
+                panic_count += 1;
+                panic!("materials boom #{panic_count}");
+            }
+            execute_job(job)
+        }));
         ctrl.attach_generation(backend.buffer_generation().expect("generation"));
 
         // First ComputeMaterials panics in worker_loop.

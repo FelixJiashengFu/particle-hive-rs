@@ -242,9 +242,7 @@ impl AnalyticsWorker {
 
     fn try_new_with_executor<F>(exec: F) -> Result<Self>
     where
-        F: FnMut(AnalyticsJob, &mut MsdTracker, &mut Option<u64>) -> AnalyticsWorkerResult
-            + Send
-            + 'static,
+        F: FnMut(AnalyticsJob) -> AnalyticsWorkerResult + Send + 'static,
     {
         let shared = Arc::new((
             Mutex::new(MailboxState {
@@ -285,9 +283,7 @@ impl AnalyticsWorker {
     #[cfg(test)]
     pub(crate) fn with_executor_for_test<F>(exec: F) -> Self
     where
-        F: FnMut(AnalyticsJob, &mut MsdTracker, &mut Option<u64>) -> AnalyticsWorkerResult
-            + Send
-            + 'static,
+        F: FnMut(AnalyticsJob) -> AnalyticsWorkerResult + Send + 'static,
     {
         Self::try_new_with_executor(exec).expect("spawn test analytics worker")
     }
@@ -580,7 +576,7 @@ fn worker_loop<F>(
     tx: Sender<WorkerMessage>,
     mut exec: F,
 ) where
-    F: FnMut(AnalyticsJob, &mut MsdTracker, &mut Option<u64>) -> AnalyticsWorkerResult,
+    F: FnMut(AnalyticsJob) -> AnalyticsWorkerResult,
 {
     let _alive_guard = ThreadAliveGuard { alive };
     let mut msd_tracker = MsdTracker::new();
@@ -622,14 +618,18 @@ fn worker_loop<F>(
         }
         let materials_requested = job.materials_requested();
 
-        let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
-            exec(job, &mut msd_tracker, &mut msd_generation)
-        }));
-
-        if outcome.is_err() {
-            msd_tracker = MsdTracker::new();
-            msd_generation = None;
-        }
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| exec(job))).map(|mut result| {
+            // Only a completed snapshot job can advance MSD. If a computation panics,
+            // keep the reference used by the already-published samples.
+            if let Some(snapshot) = &result.snapshot {
+                if msd_generation != Some(job_generation) {
+                    msd_tracker.reset(snapshot);
+                    msd_generation = Some(job_generation);
+                }
+                result.msd_point = Some(msd_tracker.sample(snapshot));
+            }
+            result
+        });
 
         // Check validity under the same lock used to observe activity and queued messages.
         let (lock, _) = &*shared;
@@ -656,11 +656,7 @@ fn worker_loop<F>(
     }
 }
 
-pub(crate) fn execute_job(
-    job: AnalyticsJob,
-    msd_tracker: &mut MsdTracker,
-    msd_generation: &mut Option<u64>,
-) -> AnalyticsWorkerResult {
+pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
     match job {
         AnalyticsJob::FullSnapshot {
             buffer_generation,
@@ -677,11 +673,6 @@ pub(crate) fn execute_job(
                 particles, aux, &config, step, sim_time,
             ));
             let point = compute_thermo(&snap, &config, stats.sum_virial);
-            if *msd_generation != Some(buffer_generation) {
-                msd_tracker.reset(&snap);
-                *msd_generation = Some(buffer_generation);
-            }
-            let msd_point = msd_tracker.sample(&snap);
 
             let mut velocity_hist = None;
             let mut rdf = None;
@@ -736,7 +727,7 @@ pub(crate) fn execute_job(
                 }),
                 snapshot: Some(Arc::clone(&snap)),
                 thermo: Some((point, snap.step, snap.len())),
-                msd_point: Some(msd_point),
+                msd_point: None,
                 velocity_hist,
                 rdf,
                 density,
@@ -1212,9 +1203,9 @@ interactions:
     }
 
     #[test]
-    fn worker_isolates_job_panic_clears_busy_and_processes_subsequent_jobs() {
+    fn worker_isolates_job_panic_and_keeps_msd_reference_for_subsequent_jobs() {
         let cfg = test_config(32);
-        let init = init_particles(&cfg, 99);
+        let mut init = init_particles(&cfg, 99);
         let snap = Arc::new(build_particle_snapshot(
             init.particles.clone(),
             init.aux.clone(),
@@ -1224,12 +1215,12 @@ interactions:
         ));
 
         let mut panicked_once = false;
-        let worker = AnalyticsWorker::with_executor_for_test(move |job, msd_tracker, msd_gen| {
+        let worker = AnalyticsWorker::with_executor_for_test(move |job| {
             if !panicked_once {
                 panicked_once = true;
                 panic!("synthetic analytics panic");
             }
-            execute_job(job, msd_tracker, msd_gen)
+            execute_job(job)
         });
 
         worker.reset_for_generation(1, Arc::clone(&snap));
@@ -1264,7 +1255,10 @@ interactions:
         );
         assert!(!worker.is_disconnected());
 
-        // Subsequent valid job on the same worker thread must succeed (and re-seed MSD cleanly).
+        // A later frame with a known displacement must still use the pre-panic reference.
+        for aux in &mut init.aux {
+            aux.unwrapped_local[0] += 2.0;
+        }
         worker.submit(AnalyticsJob::FullSnapshot {
             buffer_generation: 1,
             step: 12,
@@ -1292,7 +1286,7 @@ interactions:
         };
         assert_eq!(res.buffer_generation, 1);
         assert!(res.thermo.is_some());
-        assert!(res.msd_point.is_some());
+        assert!((res.msd_point.unwrap().msd - 4.0).abs() < 1e-5);
         assert!(!worker.is_busy());
     }
 
