@@ -548,10 +548,7 @@ impl StudioState {
             dbscan_min_points: default_params.dbscan_min_points,
             stats_discard: default_params.stats_discard as f32,
             msd_fit_skip: default_params.msd_fit_skip as f32,
-            materials: hive_analytics::MaterialsOptions {
-                species_b: usize::from(cfg.particles.len() > 1),
-                ..Default::default()
-            },
+            materials: default_params.materials.unwrap_or_default(),
             density_axis: default_params.density_axis,
             density_bins: default_params.density_bins,
             ..Default::default()

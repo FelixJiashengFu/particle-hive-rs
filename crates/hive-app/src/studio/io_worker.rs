@@ -786,6 +786,10 @@ fn build_and_sync_export_bundle(
     if let Some(cl) = &bundle.clusters {
         cache.set_clusters(Some(cl.clone()));
     }
+    if let Some(mat) = &bundle.materials {
+        cache.materials = Some(mat.clone());
+        cache.materials_error = None;
+    }
     cache.last_heavy_step = Some(snap.step);
     bundle
 }

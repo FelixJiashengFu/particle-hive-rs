@@ -318,9 +318,33 @@ pub struct RunArgs {
     #[arg(long, value_name = "PATH")]
     pub out_density: Option<PathBuf>,
 
+    /// Export pair-resolved materials morphology CSV path
+    #[arg(long, value_name = "PATH")]
+    pub out_materials: Option<PathBuf>,
+
     /// Export complete analytics bundle directory (manifest.json, summary.json, and all curve CSVs)
     #[arg(long, value_name = "DIR")]
     pub out_dir: Option<PathBuf>,
+
+    /// Materials morphology: species A index (0-based)
+    #[arg(long, value_name = "IDX")]
+    pub materials_species_a: Option<usize>,
+
+    /// Materials morphology: species B index (0-based)
+    #[arg(long, value_name = "IDX")]
+    pub materials_species_b: Option<usize>,
+
+    /// Materials morphology: strict contact cutoff distance (reduced length)
+    #[arg(long, value_name = "R")]
+    pub materials_cutoff: Option<f32>,
+
+    /// Materials morphology: slab profile axis (0 = x, 1 = y, 2 = z)
+    #[arg(long, value_name = "AXIS")]
+    pub materials_axis: Option<usize>,
+
+    /// Materials morphology: number of slabs (2..=400)
+    #[arg(long, value_name = "N")]
+    pub materials_bins: Option<usize>,
 
     /// Embed raw curve arrays directly inside summary.json under "curves"
     #[arg(long, default_value_t = false)]
@@ -936,6 +960,40 @@ mod tests {
         match cli_r.command {
             Some(Command::Render(r)) => {
                 assert_eq!(r.set, vec!["simulation.cutoffR=3.5"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_run_materials_flags() {
+        let cli = Cli::try_parse_from([
+            "particle-hive-rs",
+            "run",
+            "--preset",
+            "18_oled_host_guest",
+            "--out-materials",
+            "materials.csv",
+            "--materials-species-a",
+            "0",
+            "--materials-species-b",
+            "1",
+            "--materials-cutoff",
+            "2.25",
+            "--materials-axis",
+            "2",
+            "--materials-bins",
+            "32",
+        ])
+        .expect("parse run materials flags");
+        match cli.command {
+            Some(Command::Run(r)) => {
+                assert_eq!(r.out_materials, Some(PathBuf::from("materials.csv")));
+                assert_eq!(r.materials_species_a, Some(0));
+                assert_eq!(r.materials_species_b, Some(1));
+                assert_eq!(r.materials_cutoff, Some(2.25));
+                assert_eq!(r.materials_axis, Some(2));
+                assert_eq!(r.materials_bins, Some(32));
             }
             other => panic!("unexpected command: {other:?}"),
         }

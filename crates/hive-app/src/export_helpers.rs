@@ -5,10 +5,11 @@ use anyhow::{bail, Result};
 use hive_analytics::{
     compute_order_metrics, compute_thermo, diffusion_fit_with_origin, number_density, rdf_shells,
     structure_factor, thermo_summary, write_clusters_csv, write_density_profile_csv,
-    write_extended_xyz, write_extended_xyz_trajectory, write_msd_csv, write_order_history_csv,
-    write_rdf_csv, write_structure_factor_csv, write_summary_json, write_thermo_csv,
-    write_velocity_csv, ClusterResult, DensityProfile, MsdPoint, OrderMetrics, RdfResult,
-    SeriesStats, StructureFactor, ThermoHistory, VelocityHistogram,
+    write_extended_xyz, write_extended_xyz_trajectory, write_materials_csv, write_msd_csv,
+    write_order_history_csv, write_rdf_csv, write_structure_factor_csv, write_summary_json,
+    write_thermo_csv, write_velocity_csv, ClusterResult, DensityProfile, MaterialMorphology,
+    MsdPoint, OrderMetrics, RdfResult, SeriesStats, StructureFactor, ThermoHistory,
+    VelocityHistogram,
 };
 use hive_analytics::{
     AnalyticsExportBundle, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
@@ -288,6 +289,7 @@ pub fn export_config_from_ui(ui: &AnalyticsUiState, include_curves: bool) -> Ana
             dbscan_min_points: ui.dbscan_min_points,
             dbscan_species_filter: ui.dbscan_species.map(|idx| vec![idx as u32]),
             max_heavy_particles: DEFAULT_MAX_HEAVY_PARTICLES,
+            materials: Some(ui.materials),
         }
         .sanitized(),
         include_curves,
@@ -338,6 +340,7 @@ pub fn build_studio_export_bundle(
         density_profile: cache.density.as_ref(),
         order: cache.order.as_ref(),
         clusters: cache.clusters.as_ref(),
+        materials: cache.materials.as_ref(),
     };
     AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &state.sim.effective_config,
@@ -409,6 +412,10 @@ pub fn save_structure_factor_csv(path: &Path, sq: &StructureFactor) -> Result<()
 
 pub fn save_density_profile_csv(path: &Path, profile: &DensityProfile) -> Result<()> {
     write_density_profile_csv(path, profile)
+}
+
+pub fn save_materials_csv(path: &Path, m: &MaterialMorphology) -> Result<()> {
+    write_materials_csv(path, m)
 }
 
 pub fn save_summary_json(path: &Path, summary: &serde_json::Value) -> Result<()> {
@@ -563,10 +570,29 @@ mod tests {
         assert!(gui_bundle.structure_factor.is_some());
         assert!(gui_bundle.density_profile.is_some());
         assert!(gui_bundle.clusters.is_some());
+        assert!(gui_bundle.materials.is_some());
         assert!(gui_bundle.diffusion.is_some());
 
         // Exact schema and value parity between GUI and headless
         assert_eq!(gui_bundle.summary_json, headless_bundle.summary_json);
+        assert!(gui_bundle.summary_json["materials"]["count_a"].is_number());
+
+        let base =
+            std::env::temp_dir().join(format!("hive_gui_headless_parity_{}", std::process::id()));
+        let gui_dir = base.join("gui");
+        let cli_dir = base.join("cli");
+        let _ = std::fs::remove_dir_all(&base);
+        gui_bundle
+            .write_bundle_dir(&gui_dir)
+            .expect("write gui bundle");
+        headless_bundle
+            .write_bundle_dir(&cli_dir)
+            .expect("write cli bundle");
+        assert_eq!(
+            std::fs::read_to_string(gui_dir.join("materials.csv")).expect("gui materials.csv"),
+            std::fs::read_to_string(cli_dir.join("materials.csv")).expect("cli materials.csv"),
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
