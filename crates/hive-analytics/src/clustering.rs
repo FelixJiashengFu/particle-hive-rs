@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use hive_core::ParticleSnapshot;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::spatial::{bounded_orig_id_len, is_finite_pos, SpatialGrid};
@@ -72,7 +73,7 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         .collect();
 
     // Sort deterministically by orig_id so cluster formation order is invariant to GPU spatial sorting.
-    selected.sort_by_key(|&i| snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
+    selected.par_sort_by_key(|&i| snapshot.orig_ids.get(i).copied().unwrap_or(i as u32));
 
     let m = selected.len();
     if m == 0 {
@@ -94,29 +95,60 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
 
     let min_pts = options.min_points.max(1);
     let radius_sq = (options.radius as f64) * (options.radius as f64);
-    let grid = SpatialGrid::build(snapshot, Some(&selected), options.radius);
+    let cell_size = if m < 256 {
+        options.radius
+    } else {
+        options.radius / 2.0
+    };
+    let grid = SpatialGrid::build(snapshot, Some(&selected), cell_size);
+
+    let core_neighbors: Vec<Vec<u32>> = (0..m)
+        .into_par_iter()
+        .map(|sel_idx| {
+            let snap_idx = selected[sel_idx];
+            let pos_i = snapshot.positions[snap_idx];
+            let mut neighbors = Vec::new();
+            grid.for_each_candidate_within(pos_i, options.radius, |j| {
+                let sel_j = snap_to_sel[j];
+                if sel_j == usize::MAX {
+                    return;
+                }
+                if j == snap_idx {
+                    neighbors.push(sel_j as u32);
+                    return;
+                }
+                let d = snapshot.min_image_delta(snapshot.positions[j], pos_i);
+                let d2 = (d[0] as f64) * (d[0] as f64)
+                    + (d[1] as f64) * (d[1] as f64)
+                    + if snapshot.is_3d {
+                        (d[2] as f64) * (d[2] as f64)
+                    } else {
+                        0.0
+                    };
+                if d2 <= radius_sq && d2.is_finite() {
+                    neighbors.push(sel_j as u32);
+                }
+            });
+            if neighbors.len() < min_pts {
+                Vec::new()
+            } else {
+                neighbors
+            }
+        })
+        .collect();
 
     const UNVISITED: i32 = -2;
     const NOISE: i32 = -1;
     let mut labels = vec![UNVISITED; m];
     let mut queued = vec![false; m];
     let mut queue = VecDeque::new();
-    let mut neighbors = Vec::new();
     let mut raw_sizes: Vec<(usize, u32)> = Vec::new(); // (size, min_orig_id)
 
     for start in 0..m {
         if labels[start] != UNVISITED {
             continue;
         }
-        collect_neighbors(
-            snapshot,
-            &grid,
-            &snap_to_sel,
-            selected[start],
-            radius_sq,
-            &mut neighbors,
-        );
-        if neighbors.len() < min_pts {
+        if core_neighbors[start].is_empty() {
             labels[start] = NOISE;
             continue;
         }
@@ -131,7 +163,8 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
             .unwrap_or(selected[start] as u32);
 
         queue.clear();
-        for &nb in &neighbors {
+        for &nb_u32 in &core_neighbors[start] {
+            let nb = nb_u32 as usize;
             if nb != start && !queued[nb] && (labels[nb] == UNVISITED || labels[nb] == NOISE) {
                 queued[nb] = true;
                 queue.push_back(nb);
@@ -162,20 +195,11 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
                 .unwrap_or(selected[q] as u32);
             min_oid = min_oid.min(oid);
 
-            collect_neighbors(
-                snapshot,
-                &grid,
-                &snap_to_sel,
-                selected[q],
-                radius_sq,
-                &mut neighbors,
-            );
-            if neighbors.len() >= min_pts {
-                for &nb in &neighbors {
-                    if !queued[nb] && (labels[nb] == UNVISITED || labels[nb] == NOISE) {
-                        queued[nb] = true;
-                        queue.push_back(nb);
-                    }
+            for &nb_u32 in &core_neighbors[q] {
+                let nb = nb_u32 as usize;
+                if !queued[nb] && (labels[nb] == UNVISITED || labels[nb] == NOISE) {
+                    queued[nb] = true;
+                    queue.push_back(nb);
                 }
             }
         }
@@ -237,37 +261,4 @@ pub fn dbscan_clusters(snapshot: &ParticleSnapshot, options: &ClusterOptions) ->
         mean_size,
         largest_cluster,
     }
-}
-
-fn collect_neighbors(
-    snapshot: &ParticleSnapshot,
-    grid: &SpatialGrid,
-    snap_to_sel: &[usize],
-    center_snap_idx: usize,
-    radius_sq: f64,
-    out: &mut Vec<usize>,
-) {
-    out.clear();
-    let pos_i = snapshot.positions[center_snap_idx];
-    grid.for_each_candidate(pos_i, |j| {
-        let sel_j = snap_to_sel[j];
-        if sel_j == usize::MAX {
-            return;
-        }
-        if j == center_snap_idx {
-            out.push(sel_j);
-            return;
-        }
-        let d = snapshot.min_image_delta(snapshot.positions[j], pos_i);
-        let d2 = (d[0] as f64) * (d[0] as f64)
-            + (d[1] as f64) * (d[1] as f64)
-            + if snapshot.is_3d {
-                (d[2] as f64) * (d[2] as f64)
-            } else {
-                0.0
-            };
-        if d2 <= radius_sq && d2.is_finite() {
-            out.push(sel_j);
-        }
-    });
 }

@@ -546,7 +546,7 @@ impl AnalyticsController {
     }
 
     /// What a single (paused) step refreshes: distributions, materials, and order / auto-DBSCAN
-    /// when shown, with RDF, order, and materials skipped above the heavy-analytics limit.
+    /// when shown, with RDF, order, auto-DBSCAN, and materials skipped above the heavy-analytics limit.
     pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
         let options = Self::build_analytics_options(state);
         let within_limit = !heavy_analytics_paused(n_particles);
@@ -555,24 +555,27 @@ impl AnalyticsController {
             rdf: options.analytics_visible && within_limit,
             density: options.analytics_visible,
             order: options.need_order && within_limit,
-            clusters: options.dbscan_auto && options.analytics_visible,
+            clusters: options.dbscan_auto && options.analytics_visible && within_limit,
             materials: (options.analytics_visible && within_limit)
                 .then_some(state.analytics.materials),
         }
     }
 
-    /// What picking a particle refreshes: order (within the limit) and auto-DBSCAN clusters,
+    /// What picking a particle refreshes: order and auto-DBSCAN clusters (within the limit),
     /// when missing or stale for the cached snapshot (always stale while paused).
     pub fn picked_targets(&self, state: &StudioState) -> TargetedFlags {
         let Some(snap) = &self.cached_snapshot else {
             return TargetedFlags::default();
         };
+        let within_limit = !heavy_analytics_paused(snap.len());
         let stale = state.sim.paused
             || self.cache.last_sample_step != snap.step
             || self.cache.order_orig_ids != snap.orig_ids;
         TargetedFlags {
-            order: !heavy_analytics_paused(snap.len()) && (self.cache.order.is_none() || stale),
-            clusters: state.analytics.dbscan_auto && (self.cache.clusters.is_none() || stale),
+            order: within_limit && (self.cache.order.is_none() || stale),
+            clusters: state.analytics.dbscan_auto
+                && within_limit
+                && (self.cache.clusters.is_none() || stale),
             ..Default::default()
         }
     }
@@ -802,8 +805,8 @@ mod tests {
         let t = AnalyticsController::step_refresh_targets(&state, 25);
         assert!(t.velocity && t.rdf && t.density && t.order && t.clusters);
         let t = AnalyticsController::step_refresh_targets(&state, HEAVY_ANALYTICS_LIMIT + 1);
-        assert!(t.velocity && t.density && t.clusters);
-        assert!(!t.rdf && !t.order);
+        assert!(t.velocity && t.density);
+        assert!(!t.rdf && !t.order && !t.clusters);
 
         state.sim.paused = true;
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 5);
@@ -812,6 +815,18 @@ mod tests {
         assert!(
             t.order && t.clusters,
             "paused picking refreshes order and clusters"
+        );
+
+        let large_snap = MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            HEAVY_ANALYTICS_LIMIT + 1,
+            5,
+        );
+        let large_ctrl = AnalyticsController::new(&state, large_snap, GpuStatsOut::default());
+        let t = large_ctrl.picked_targets(&state);
+        assert!(
+            !t.order && !t.clusters,
+            "picking above heavy analytics limit must skip order and auto-DBSCAN clusters"
         );
     }
 

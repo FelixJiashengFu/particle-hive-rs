@@ -540,7 +540,11 @@ fn execute_job(
                     .or(options.order_cutoff);
                 order = Some(compute_order_bundle(&snap, cutoff));
             }
-            if (options.dbscan_auto && options.analytics_visible) || extra_targets.clusters {
+            if (options.dbscan_auto
+                && options.analytics_visible
+                && snap.len() <= HEAVY_ANALYTICS_PARTICLE_GUARD)
+                || extra_targets.clusters
+            {
                 clusters = Some(compute_clusters_bundle(&snap, &options));
             }
 
@@ -937,7 +941,7 @@ interactions:
 
         let worker = AnalyticsWorker::new();
         let mut opts = default_options();
-        opts.dbscan_auto = false;
+        opts.dbscan_auto = true;
         worker.submit(AnalyticsJob::FullSnapshot {
             buffer_generation: 1,
             step: 5,
@@ -971,15 +975,19 @@ interactions:
             res.order.is_none(),
             "periodic poll above 12,000 particles must skip heavy order metrics"
         );
+        assert!(
+            res.clusters.is_none(),
+            "periodic poll above 12,000 particles must skip automatic DBSCAN clusters"
+        );
 
         // Now drag density_bins on that 12k+ cached snapshot: must only compute density,
         // never bypassing the 12,000-particle guard for order or DBSCAN.
         let snap = res.snapshot.expect("cached snapshot");
         worker.submit(AnalyticsJob::Targeted {
             buffer_generation: 1,
-            snapshot: snap,
-            config: cfg,
-            options: opts,
+            snapshot: Arc::clone(&snap),
+            config: cfg.clone(),
+            options: opts.clone(),
             targets: TargetedFlags::from_distribution(DistributionTarget::Density, None),
         });
         let res2 = loop {
@@ -994,5 +1002,31 @@ interactions:
         assert!(res2.rdf.is_none());
         assert!(res2.order.is_none());
         assert!(res2.clusters.is_none());
+
+        // Explicit manual Calculate (Targeted with clusters: true) must still run above 12k.
+        worker.submit(AnalyticsJob::Targeted {
+            buffer_generation: 1,
+            snapshot: snap,
+            config: cfg,
+            options: opts,
+            targets: TargetedFlags {
+                clusters: true,
+                ..Default::default()
+            },
+        });
+        let res3 = loop {
+            if let Some(r) = worker.try_recv() {
+                break r;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for targeted 12k+ DBSCAN job"
+            );
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert!(
+            res3.clusters.is_some(),
+            "explicit targeted clusters request must still run above 12,000 particles"
+        );
     }
 }
