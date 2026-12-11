@@ -3,10 +3,10 @@ use egui_plot::{PlotPoints, Polygon};
 
 use crate::app_state::ActivePlotBrush;
 use crate::ui::i18n::UiLang;
-use crate::ui::theme::{pill_badge, text_muted};
+use crate::ui::theme::{compact_button, pill_badge, text_muted};
 
 /// Renders a translucent cyan vertical selection band over `[x_min, x_max]` on an `egui_plot`.
-pub(super) fn draw_brush_band(plot_ui: &mut egui_plot::PlotUi<'_>, x_min: f64, x_max: f64) {
+pub(in crate::ui) fn draw_brush_band(plot_ui: &mut egui_plot::PlotUi<'_>, x_min: f64, x_max: f64) {
     let bounds = plot_ui.plot_bounds();
     let y_lo = bounds.min()[1];
     let y_hi = bounds.max()[1];
@@ -27,7 +27,7 @@ pub(super) fn draw_brush_band(plot_ui: &mut egui_plot::PlotUi<'_>, x_min: f64, x
 }
 
 /// Shows the active brushed range badge and a `Clear brush` action above a brushable plot.
-pub(super) fn brush_status_row(
+pub(in crate::ui) fn brush_status_row(
     ui: &mut Ui,
     lang: UiLang,
     active_label: Option<String>,
@@ -41,10 +41,7 @@ pub(super) fn brush_status_row(
                 Color32::from_rgb(64, 235, 255),
                 Color32::from_rgba_unmultiplied(64, 224, 255, 36),
             );
-            if ui
-                .small_button(lang.tr("清除刷选", "Clear brush"))
-                .clicked()
-            {
+            if compact_button(ui, lang.tr("清除刷选", "Clear brush")).clicked() {
                 *active_brush = None;
             }
         } else {
@@ -61,7 +58,7 @@ pub(super) fn brush_status_row(
 }
 
 /// Reads primary-button horizontal drag ranges or single clicks from a `PlotResponse`.
-pub(super) fn read_horizontal_brush<R>(
+pub(in crate::ui) fn read_horizontal_brush<R>(
     resp: &egui_plot::PlotResponse<R>,
     plot_id: u8,
     anchor: &mut Option<(u8, f64)>,

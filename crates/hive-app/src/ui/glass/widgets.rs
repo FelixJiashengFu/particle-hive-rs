@@ -23,6 +23,47 @@ pub fn a11y_selected(resp: &egui::Response, role: Role, selected: bool, label: i
     resp.widget_info(move || WidgetInfo::selected(role, enabled, selected, &label));
 }
 
+/// Attaches an accessible name to `resp` via AccessKit without overwriting its native widget
+/// role, value, or numeric bounds (WCAG 2.2 SC 4.1.2 / G10 / G135 / ARIA14).
+pub fn a11y_name(resp: &egui::Response, name: impl Into<String>) {
+    let name = name.into();
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_label(name);
+    });
+}
+
+/// Attaches AccessKit live-region metadata to `resp` without moving keyboard focus
+/// (WCAG 2.2 SC 4.1.3 / ARIA19 / ARIA22).
+///
+/// When `assertive` is `true`, emits `Role::Alert` with `Live::Assertive`; otherwise emits
+/// `Role::Status` with `Live::Polite`. Marks the node `live_atomic` and caches the last
+/// announced summary in `egui` temporary data keyed by `resp.id`. Returns `true` when the
+/// summary string changed since the previous frame.
+pub fn a11y_live_region(resp: &egui::Response, assertive: bool, summary: &str) -> bool {
+    let cache_id = resp.id.with("a11y_live_last_summary");
+    let (cached_label, changed) = resp.ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_default::<String>(cache_id);
+        let changed = entry.as_str() != summary;
+        if changed {
+            entry.clear();
+            entry.push_str(summary);
+        }
+        (entry.clone(), changed)
+    });
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        if assertive {
+            node.set_role(Role::Alert);
+            node.set_live(egui::accesskit::Live::Assertive);
+        } else {
+            node.set_role(Role::Status);
+            node.set_live(egui::accesskit::Live::Polite);
+        }
+        node.set_live_atomic();
+        node.set_label(cached_label);
+    });
+    changed
+}
+
 /// Returns `(core, halo)` colors for a high-contrast keyboard focus ring that stays legible on
 /// both dark and light liquid-glass themes as well as over accent borders and gradient swatches.
 pub fn focus_ring_colors() -> (Color32, Color32) {

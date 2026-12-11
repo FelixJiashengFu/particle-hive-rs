@@ -12,12 +12,13 @@ use hive_gpu::BackdropPattern;
 use crate::app_state::StudioState;
 use crate::ui::glass;
 use crate::ui::i18n::UiLang;
-use crate::ui::theme::{accent, compact_button, section_header, strong, text_secondary, wash};
+use crate::ui::theme::{
+    accent, compact_button, labeled_row, section_header, strong, text_secondary, wash,
+};
 use crate::ui::themes::{
     find_theme, Accent, AppearanceState, CustomBackdrop, ThemeGroup, ThemePreset, UiTone,
     CUSTOM_THEME_ID, THEMES,
 };
-use crate::ui::visuals_tab::row;
 
 use editors::{custom_editor, glass_editor, notifications_editor};
 use swatches::swatch_card;
@@ -159,7 +160,7 @@ fn accent_and_panels_section(ui: &mut Ui, lang: UiLang, appearance: &mut Appeara
     section_header(ui, lang.tr("强调色与面板", "Accent & panels"));
     accent_row(ui, lang, appearance);
     ui.add_space(4.0);
-    row(ui, lang.tr("面板明暗", "Panels"), |ui| {
+    labeled_row(ui, lang.tr("面板明暗", "Panels"), |ui, _| {
         for (tone, label) in [
             (UiTone::Auto, lang.tr("跟随背景", "Match")),
             (UiTone::Dark, lang.tr("深色", "Dark")),
@@ -168,15 +169,17 @@ fn accent_and_panels_section(ui: &mut Ui, lang: UiLang, appearance: &mut Appeara
             ui.selectable_value(&mut appearance.tone, tone, label);
         }
     });
-    row(ui, lang.tr("纹理强度", "Texture"), |ui| {
+    labeled_row(ui, lang.tr("纹理强度", "Texture"), |ui, label_id| {
         ui.add(Slider::new(&mut appearance.pattern_strength, 0.0..=2.0))
+            .labelled_by(label_id)
             .on_hover_text(lang.tr(
                 "纹理与氛围图案的浓淡（×）",
                 "How strongly textures and atmospheres show (×)",
             ));
     });
-    row(ui, lang.tr("柔光强度", "Glow"), |ui| {
-        ui.add(Slider::new(&mut appearance.glow_strength, 0.0..=2.0));
+    labeled_row(ui, lang.tr("柔光强度", "Glow"), |ui, label_id| {
+        ui.add(Slider::new(&mut appearance.glow_strength, 0.0..=2.0))
+            .labelled_by(label_id);
     });
 }
 

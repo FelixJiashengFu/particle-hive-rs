@@ -621,12 +621,12 @@ async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
         DialogKind::OpenYaml => rfd::AsyncFileDialog::new()
             .add_filter(
                 lang.tr("YAML 配置 / 扩展 XYZ", "YAML Config / Extended XYZ"),
-                &["yml", "yaml", "xyz", "extxyz"],
+                &["yml", "yaml", "xyz", "extxyz", "gz"],
             )
             .add_filter(lang.tr("YAML 配置", "YAML Config"), &["yml", "yaml"])
             .add_filter(
                 lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
-                &["xyz", "extxyz"],
+                &["xyz", "extxyz", "gz"],
             )
             .pick_file()
             .await
@@ -634,7 +634,7 @@ async fn run_async_dialog(kind: DialogKind, lang: UiLang) -> DialogOutcome {
         DialogKind::OpenTrajectory => rfd::AsyncFileDialog::new()
             .add_filter(
                 lang.tr("扩展 XYZ 轨迹", "Extended XYZ Trajectory"),
-                &["xyz", "extxyz"],
+                &["xyz", "extxyz", "gz"],
             )
             .pick_file()
             .await
@@ -785,6 +785,10 @@ fn build_and_sync_export_bundle(
     }
     if let Some(cl) = &bundle.clusters {
         cache.set_clusters(Some(cl.clone()));
+    }
+    if let Some(mat) = &bundle.materials {
+        cache.materials = Some(mat.clone());
+        cache.materials_error = None;
     }
     cache.last_heavy_step = Some(snap.step);
     bundle

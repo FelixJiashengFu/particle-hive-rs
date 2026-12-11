@@ -146,7 +146,15 @@ fn density_controls(
                 .clicked()
                 && state.analytics.density_axis != k
             {
+                let old_axis = state.analytics.density_axis;
                 state.analytics.density_axis = k;
+                if matches!(
+                    state.analytics.active_brush,
+                    Some(ActivePlotBrush::Density { axis, .. })
+                        if axis == old_axis && axis != state.analytics.materials.axis
+                ) {
+                    state.analytics.active_brush = None;
+                }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Density,
                     debounced: false,
@@ -213,11 +221,6 @@ fn density_plot(ui: &mut Ui, state: &mut StudioState, d: &DensityProfile) {
         })
         .collect();
     let cur_axis = state.analytics.density_axis;
-    if let Some(ActivePlotBrush::Density { axis, .. }) = state.analytics.active_brush {
-        if axis != cur_axis {
-            state.analytics.active_brush = None;
-        }
-    }
     let active_dens_brush = match state.analytics.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))

@@ -367,4 +367,5 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Pan (Shift+Arrows)", "Зсув (Shift+стрілки)"),
     ("Pan camera", "Зсунути камеру"),
     ("Pan down (Shift+Down)", "Зсунути вниз (Shift+↓)"),
+    ("Recording", "Запис"),
 ];

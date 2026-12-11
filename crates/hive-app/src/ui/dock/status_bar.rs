@@ -32,13 +32,13 @@ pub struct TimelineInfo {
 }
 
 /// Reserve the same leading column for both lines of the status capsule.
-fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) {
+fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) -> egui::Response {
     let spacing = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 6.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 3.5, dot);
     ui.spacing_mut().item_spacing.x = spacing;
-    ui.label(label);
+    ui.label(label)
 }
 
 /// The status capsule at the bottom of the viewport, with the history timeline above it.
@@ -67,7 +67,10 @@ pub fn show_status_bar(
                 if tl.frame_count > 0 {
                     timeline_row(ui, state, &tl, wide, &mut action);
                 }
-                telemetry_row(ui, state, t, &tl, wide);
+                let status_row_id = ui.make_persistent_id("status_bar_row");
+                ui.scope_builder(egui::UiBuilder::new().scope_id(status_row_id), |ui| {
+                    telemetry_row(ui, state, t, &tl, wide);
+                });
             });
         },
     )
@@ -76,34 +79,52 @@ pub fn show_status_bar(
     (action, rect)
 }
 
+fn show_playback_status(ui: &mut Ui, state: &StudioState, mode: PlaybackMode) {
+    let lang = state.chrome.lang;
+    let (dot, label, live_summary, is_alert) = if state.chrome.gpu_fault {
+        let text = lang
+            .tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
+            .to_string();
+        (rose(), text.clone(), text, true)
+    } else if let Some(rec) = &state.chrome.recording {
+        (
+            rose(),
+            format!("REC {}", rec.frames_written),
+            lang.tr("正在录制", "Recording").to_string(),
+            false,
+        )
+    } else if state.sim.paused {
+        let text = lang.tr("已暂停", "Paused");
+        let summary = if mode == PlaybackMode::Replay {
+            lang.tr("回放已暂停", "Replay paused")
+        } else {
+            text
+        };
+        (amber(), text.to_string(), summary.to_string(), false)
+    } else if mode == PlaybackMode::Replay {
+        let text = lang.tr("回放中", "Replaying").to_string();
+        (accent(), text.clone(), text, false)
+    } else {
+        let text = lang.tr("运行中", "Running").to_string();
+        (emerald(), text.clone(), text, false)
+    };
+    let indicator_resp = status_indicator(
+        ui,
+        dot,
+        RichText::new(label)
+            .size(12.0)
+            .strong()
+            .color(text_primary()),
+    );
+    glass::a11y_live_region(&indicator_resp, is_alert, &live_summary);
+}
+
 fn telemetry_row(ui: &mut Ui, state: &StudioState, t: Telemetry, tl: &TimelineInfo, wide: bool) {
     let lang = state.chrome.lang;
     ui.horizontal(|ui| {
         ui.set_height(22.0);
         ui.spacing_mut().item_spacing.x = 10.0;
-        let (dot, label) = if state.chrome.gpu_fault {
-            (
-                rose(),
-                lang.tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
-                    .to_string(),
-            )
-        } else if let Some(rec) = &state.chrome.recording {
-            (rose(), format!("REC {}", rec.frames_written))
-        } else if state.sim.paused {
-            (amber(), lang.tr("已暂停", "Paused").to_string())
-        } else if tl.mode == PlaybackMode::Replay {
-            (accent(), lang.tr("回放中", "Replaying").to_string())
-        } else {
-            (emerald(), lang.tr("运行中", "Running").to_string())
-        };
-        status_indicator(
-            ui,
-            dot,
-            RichText::new(label)
-                .size(12.0)
-                .strong()
-                .color(text_primary()),
-        );
+        show_playback_status(ui, state, tl.mode);
         let mono = |s: String| {
             RichText::new(s)
                 .size(12.0)
@@ -247,6 +268,7 @@ fn timeline_row(
                 "拖动时间轴查看历史帧",
                 "Scrub timeline across buffered frames",
             ));
+        glass::a11y_name(&slider_resp, lang.tr("时间轴进度", "Timeline frame"));
         if slider_resp.changed() {
             *action = StudioAction::SeekFrame(frame_1based.saturating_sub(1));
         }

@@ -5,7 +5,8 @@ use crate::ui::i18n::UiLang;
 use crate::ui::themes::{Accent, AppearanceState, CustomBackdrop, THEMES};
 
 use super::swatches::{gradient_rounded_rect, swatch_card};
-use super::{accent_row, pattern_label};
+use super::{accent_row, pattern_label, show_appearance_tab};
+use crate::app_state::StudioState;
 
 #[test]
 fn every_pattern_has_a_label_and_every_card_paints() {
@@ -129,4 +130,56 @@ fn swatch_card_and_accent_row_emit_accesskit_metadata() {
             && n.label() == Some("翡翠")
             && n.toggled() == Some(egui::accesskit::Toggled::True)
     }));
+}
+
+#[test]
+fn custom_pattern_combo_and_sliders_link_accesskit_labels() {
+    let preset = &hive_core::builtin_presets()[0];
+    let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        show_appearance_tab(ui, &mut state);
+    });
+    out.textures_delta.clear();
+    let update = out
+        .platform_output
+        .accesskit_update
+        .expect("accesskit update");
+
+    let label_for = |node: &egui::accesskit::Node| -> Option<String> {
+        node.labelled_by().iter().find_map(|id| {
+            update
+                .nodes
+                .iter()
+                .find(|(nid, _)| nid == id)
+                .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                .map(ToOwned::to_owned)
+        })
+    };
+
+    let combo_labels: Vec<String> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+        .filter_map(|(_, n)| label_for(n))
+        .collect();
+    assert!(
+        combo_labels.iter().any(|l| l == "Pattern"),
+        "missing custom_pattern ComboBox label in {combo_labels:?}"
+    );
+
+    let slider_labels: Vec<String> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::Role::Slider)
+        .filter_map(|(_, n)| label_for(n))
+        .collect();
+    for expected in ["Texture", "Glow", "Frost", "Duration"] {
+        assert!(
+            slider_labels.iter().any(|l| l == expected),
+            "missing appearance Slider label `{expected}` in {slider_labels:?}"
+        );
+    }
 }

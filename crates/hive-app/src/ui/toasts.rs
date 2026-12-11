@@ -255,20 +255,7 @@ fn render_toast_pill(
                 )
                 .on_hover_text(&toast.text);
 
-            ctx.accesskit_node_builder(label_resp.id, |node| {
-                match toast.kind {
-                    ToastKind::Error => {
-                        node.set_role(egui::accesskit::Role::Alert);
-                        node.set_live(egui::accesskit::Live::Assertive);
-                    }
-                    ToastKind::Info | ToastKind::Success => {
-                        node.set_role(egui::accesskit::Role::Status);
-                        node.set_live(egui::accesskit::Live::Polite);
-                    }
-                }
-                node.set_live_atomic();
-                node.set_label(toast.text.clone());
-            });
+            glass::a11y_live_region(&label_resp, toast.kind == ToastKind::Error, &toast.text);
 
             let close_resp = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(close_rect), |ui| {

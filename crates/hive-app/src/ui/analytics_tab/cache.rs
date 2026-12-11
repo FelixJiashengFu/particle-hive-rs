@@ -62,6 +62,7 @@ impl PlotBufferCache {
 
 pub struct AnalyticsCache {
     pub thermo_history: ThermoHistory,
+    pub kinetic_only_pressure_through_step: Option<u64>,
     pub velocity_hist: Option<VelocityHistogram>,
     pub rdf: Option<RdfResult>,
     pub msd_tracker: MsdTracker,
@@ -111,6 +112,7 @@ impl AnalyticsCache {
     pub fn new() -> Self {
         Self {
             thermo_history: ThermoHistory::new(2048),
+            kinetic_only_pressure_through_step: None,
             velocity_hist: None,
             rdf: None,
             msd_tracker: MsdTracker::new(),
@@ -144,7 +146,21 @@ impl AnalyticsCache {
 
     /// Appends a thermodynamic sample and invalidates derived thermo caches.
     pub fn push_thermo(&mut self, point: ThermoPoint) {
+        let restarted = self
+            .thermo_history
+            .latest()
+            .is_some_and(|p| point.step < p.step || point.time < p.time);
         self.thermo_history.push(point);
+        if restarted
+            || self.kinetic_only_pressure_through_step.is_some_and(|step| {
+                self.thermo_history
+                    .points()
+                    .first()
+                    .is_some_and(|p| p.step > step)
+            })
+        {
+            self.kinetic_only_pressure_through_step = None;
+        }
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
@@ -153,6 +169,7 @@ impl AnalyticsCache {
     /// Clears the thermodynamic history and invalidates derived thermo caches.
     pub fn clear_thermo(&mut self) {
         self.thermo_history.clear();
+        self.kinetic_only_pressure_through_step = None;
         self.energy_reference = None;
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
@@ -164,6 +181,15 @@ impl AnalyticsCache {
     /// continues the same run.
     pub fn truncate_thermo_after_step(&mut self, max_step: u64) {
         self.thermo_history.truncate_after_step(max_step);
+        self.kinetic_only_pressure_through_step =
+            self.kinetic_only_pressure_through_step.and_then(|step| {
+                self.thermo_history
+                    .points()
+                    .iter()
+                    .rev()
+                    .find(|p| p.step <= step)
+                    .map(|p| p.step)
+            });
         self.thermo_gen = self.thermo_gen.wrapping_add(1);
         self.cached_robust_range = None;
         self.cached_thermo_summary = None;
@@ -280,6 +306,7 @@ impl AnalyticsCache {
             snapshot.orig_ids.clone(),
             snapshot.sim_time,
             snapshot.is_3d,
+            true,
         );
     }
 
@@ -290,23 +317,34 @@ impl AnalyticsCache {
         orig_ids: Vec<u32>,
         sim_time: f64,
         is_3d: bool,
+        record_history: bool,
     ) {
-        let value = if is_3d {
-            order.q6_global
-        } else {
-            order.psi6_global
-        } as f64;
-        if self.order_history.last().is_some_and(|p| sim_time < p[0]) {
-            self.order_history.clear();
-        }
-        if value.is_finite() && self.order_history.last().is_none_or(|p| sim_time > p[0]) {
-            self.order_history.push([sim_time, value]);
-            if self.order_history.len() > 1024 {
-                self.order_history.drain(0..self.order_history.len() - 1024);
+        if record_history {
+            let value = if is_3d {
+                order.q6_global
+            } else {
+                order.psi6_global
+            } as f64;
+            if self.order_history.last().is_some_and(|p| sim_time < p[0]) {
+                // Time went back: a reset or a new preset.
+                self.order_history.clear();
+            }
+            if value.is_finite() && self.order_history.last().is_none_or(|p| sim_time > p[0]) {
+                self.order_history.push([sim_time, value]);
+                if self.order_history.len() > 1024 {
+                    self.order_history.drain(0..self.order_history.len() - 1024);
+                }
             }
         }
         self.order = Some(order);
         self.order_orig_ids = orig_ids;
+        self.order_gen = self.order_gen.wrapping_add(1);
+    }
+
+    /// Drops order-history samples strictly after `max_time` (used when resuming live from a
+    /// historical frame).
+    pub fn truncate_order_after_time(&mut self, max_time: f64) {
+        self.order_history.retain(|p| p[0] <= max_time);
         self.order_gen = self.order_gen.wrapping_add(1);
     }
 
@@ -374,6 +412,7 @@ impl AnalyticsCache {
 
     pub fn clear_all(&mut self) {
         self.thermo_history.clear();
+        self.kinetic_only_pressure_through_step = None;
         self.velocity_hist = None;
         self.rdf = None;
         self.msd_tracker.clear();

@@ -17,6 +17,7 @@ use super::{ensemble_of, format_pm, format_short};
 pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut AnalyticsCache) {
     let lang = state.chrome.lang;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
+    let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(lang.tr("统计摘要 · 舍弃前", "Statistics · discard first"))
@@ -57,7 +58,14 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
         statistics_grid(ui, lang, sum);
         ui.add_space(3.0);
         statistics_cv_row(ui, lang, ensemble, canonical, sum);
-        statistics_samples_and_copy(ui, state, lang, canonical, sum);
+        statistics_samples_and_copy(
+            ui,
+            state,
+            lang,
+            canonical,
+            sum,
+            kinetic_only_pressure_through_step,
+        );
     });
 }
 
@@ -125,6 +133,7 @@ fn statistics_samples_and_copy(
     lang: UiLang,
     canonical: bool,
     sum: &ThermoSummary,
+    kinetic_only_pressure_through_step: Option<u64>,
 ) {
     let g = sum.temperature.inefficiency.max(1.0);
     ui.horizontal_wrapped(|ui| {
@@ -159,7 +168,12 @@ fn statistics_samples_and_copy(
         .clicked()
     {
         let export_cfg = crate::export_helpers::export_config_from_ui(&state.analytics, false);
-        let provenance = crate::export_helpers::provenance_from_studio(state, &export_cfg, "gpu");
+        let provenance = crate::export_helpers::provenance_from_studio(
+            state,
+            &export_cfg,
+            "gpu",
+            kinetic_only_pressure_through_step,
+        );
         let caveats = hive_analytics::ExportCaveats {
             canonical_fluctuations: canonical,
             non_canonical_reason: hive_analytics::non_canonical_reason(

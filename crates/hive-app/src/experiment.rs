@@ -6,20 +6,28 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, dbscan_clusters, ensemble_stats,
-    EnsembleStats, ThermoHistory,
+    ensemble_stats, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    CachedObservables, EnsembleStats, MaterialsOptions, RunProvenance,
 };
-use hive_core::{canonicalize_param_path, CpuSimulation, RuntimeOverrides, SimulationConfig};
-use hive_gpu::GpuSimulation;
+use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
-use crate::cli::{BackendChoice, CompareArgs, SweepArgs};
+use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
 use crate::export_helpers::{
-    build_summary_json, save_summary_json, SummaryContext, EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP,
+    resolve_materials_options, save_materials_csv, save_summary_json, APP_VERSION,
 };
-use crate::orchestration::{default_cluster_options, rdf_first_shell_cutoff};
+use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
+
+/// Maximum number of discrete values allowed on a single sweep axis (`--param` or `--linspace`).
+pub const MAX_SWEEP_AXIS_VALUES: usize = 10_000;
+
+/// Maximum number of seeds allowed in a single sweep (`--seeds` or `--seed-count`).
+pub const MAX_SWEEP_SEEDS: usize = 10_000;
+
+/// Maximum total number of sweep jobs (Cartesian grid conditions × seeds) allowed in one sweep.
+pub const MAX_SWEEP_JOBS: usize = 100_000;
 
 /// One validated parameter sweep axis with its canonical path and ordered values.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,16 +93,25 @@ pub fn parse_param_axis(spec: &str, base_cfg: &SimulationConfig) -> Result<Sweep
         bail!("Invalid `--param` argument `{spec}`: expected `PATH=V1,V2,...`.");
     };
     let flag_desc = format!("--param {spec}");
-    let mut values = Vec::new();
+    let count = raw_vals
+        .split(',')
+        .filter(|item| !item.trim().is_empty())
+        .count();
+    if count == 0 {
+        bail!("No numeric values provided in `{flag_desc}`.");
+    }
+    if count > MAX_SWEEP_AXIS_VALUES {
+        bail!(
+            "`--param` value count ({count}) exceeds maximum allowed per axis ({MAX_SWEEP_AXIS_VALUES}) in `{flag_desc}`."
+        );
+    }
+    let mut values = Vec::with_capacity(count);
     for item in raw_vals.split(',') {
         let trimmed = item.trim();
         if trimmed.is_empty() {
             continue;
         }
         values.push(parse_finite_f32(trimmed, &flag_desc)?);
-    }
-    if values.is_empty() {
-        bail!("No numeric values provided in `{flag_desc}`.");
     }
     let path = validate_and_canonicalize_path(raw_path, values[0], base_cfg, &flag_desc)?;
     Ok(SweepAxis { path, values })
@@ -119,6 +136,11 @@ pub fn parse_linspace_axis(spec: &str, base_cfg: &SimulationConfig) -> Result<Sw
     if count == 0 {
         bail!("`--linspace` count N must be >= 1 in `{flag_desc}`.");
     }
+    if count > MAX_SWEEP_AXIS_VALUES {
+        bail!(
+            "`--linspace` count ({count}) exceeds maximum allowed per axis ({MAX_SWEEP_AXIS_VALUES}) in `{flag_desc}`."
+        );
+    }
     let path = validate_and_canonicalize_path(raw_path, start, base_cfg, &flag_desc)?;
     let values = if count == 1 {
         vec![start]
@@ -141,6 +163,12 @@ pub fn resolve_seeds(
         if list.is_empty() {
             bail!("`--seeds` must contain at least one seed.");
         }
+        if list.len() > MAX_SWEEP_SEEDS {
+            bail!(
+                "`--seeds` count ({}) exceeds maximum allowed seeds ({MAX_SWEEP_SEEDS}).",
+                list.len()
+            );
+        }
         let unique: BTreeSet<_> = list.iter().copied().collect();
         if unique.len() != list.len() {
             bail!(
@@ -153,6 +181,9 @@ pub fn resolve_seeds(
         if n == 0 {
             bail!("`--seed-count` must be >= 1.");
         }
+        if n > MAX_SWEEP_SEEDS {
+            bail!("`--seed-count` ({n}) exceeds maximum allowed seeds ({MAX_SWEEP_SEEDS}).");
+        }
         let last_offset =
             u64::try_from(n - 1).context("`--seed-count` exceeds the supported seed range")?;
         seed_start
@@ -163,11 +194,67 @@ pub fn resolve_seeds(
     Ok(vec![42])
 }
 
+/// Computes the Cartesian grid cardinality using checked arithmetic and enforces `MAX_SWEEP_JOBS`.
+fn checked_grid_len(axes: &[SweepAxis]) -> Result<usize> {
+    let mut total: usize = 1;
+    for axis in axes {
+        if axis.values.len() > MAX_SWEEP_AXIS_VALUES {
+            bail!(
+                "Sweep axis `{}` has {} values, exceeding maximum allowed per axis ({MAX_SWEEP_AXIS_VALUES}).",
+                axis.path,
+                axis.values.len()
+            );
+        }
+        let Some(next) = total.checked_mul(axis.values.len()) else {
+            bail!(
+                "Sweep grid size overflows usize while expanding axis `{}` ({} * {}); maximum allowed jobs is {MAX_SWEEP_JOBS}.",
+                axis.path,
+                total,
+                axis.values.len()
+            );
+        };
+        if next > MAX_SWEEP_JOBS {
+            bail!(
+                "Sweep grid has {next} conditions (at axis `{}`), exceeding maximum allowed jobs ({MAX_SWEEP_JOBS}).",
+                axis.path
+            );
+        }
+        total = next;
+    }
+    Ok(total)
+}
+
+/// Computes total sweep jobs (`conditions * seeds`) using checked arithmetic and enforces `MAX_SWEEP_JOBS`.
+fn checked_total_jobs(condition_count: usize, seed_count: usize) -> Result<usize> {
+    let Some(total) = condition_count.checked_mul(seed_count) else {
+        bail!(
+            "Total sweep jobs ({condition_count} conditions x {seed_count} seeds) overflows usize; maximum allowed jobs is {MAX_SWEEP_JOBS}."
+        );
+    };
+    if total > MAX_SWEEP_JOBS {
+        bail!(
+            "Total sweep jobs ({condition_count} conditions x {seed_count} seeds = {total}) exceeds maximum allowed jobs ({MAX_SWEEP_JOBS})."
+        );
+    }
+    Ok(total)
+}
+
 /// Expands the deterministic Cartesian product of sweep axes.
-pub fn expand_cartesian_grid(axes: &[SweepAxis]) -> Vec<BTreeMap<String, f32>> {
+pub fn expand_cartesian_grid(axes: &[SweepAxis]) -> Result<Vec<BTreeMap<String, f32>>> {
+    checked_grid_len(axes)?;
     let mut grid: Vec<BTreeMap<String, f32>> = vec![BTreeMap::new()];
     for axis in axes {
-        let mut next = Vec::with_capacity(grid.len() * axis.values.len());
+        let next_len = grid
+            .len()
+            .checked_mul(axis.values.len())
+            .filter(|&n| n <= MAX_SWEEP_JOBS)
+            .with_context(|| {
+                format!(
+                    "Sweep grid size at axis `{}` exceeds maximum allowed jobs ({MAX_SWEEP_JOBS}).",
+                    axis.path
+                )
+            })?;
+        let mut next = Vec::with_capacity(next_len);
         for existing in &grid {
             for &val in &axis.values {
                 let mut point = existing.clone();
@@ -177,7 +264,7 @@ pub fn expand_cartesian_grid(axes: &[SweepAxis]) -> Vec<BTreeMap<String, f32>> {
         }
         grid = next;
     }
-    grid
+    Ok(grid)
 }
 
 fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, f64>) {
@@ -191,14 +278,26 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
         }
         Value::Object(map) => {
             for (k, v) in map {
-                // Skip non-observable metadata keys inside statistics/thermo/clusters
+                // Skip non-observable metadata keys across summary sections
                 if matches!(
                     k.as_str(),
                     "equilibration_discard"
+                        | "msd_fit_skip"
                         | "samples_recorded"
                         | "n"
                         | "per_species_msqv"
                         | "size_histogram"
+                        | "species_a"
+                        | "species_b"
+                        | "axis_min"
+                        | "axis_length"
+                        | "species_a_id"
+                        | "species_b_id"
+                        | "cutoff"
+                        | "axis"
+                        | "bins"
+                        | "species_count"
+                        | "time"
                 ) {
                     continue;
                 }
@@ -211,7 +310,8 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
 }
 
 /// Extracts flat numeric observables from `thermodynamics`, `order_parameters`, `statistics`,
-/// and `clusters` sections of a summary JSON produced by `build_summary_json`.
+/// `clusters`, `materials`, `density_profile`, `velocity_histogram`, and `order_history` sections
+/// of a summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
 pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for section in [
@@ -219,6 +319,10 @@ pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
         "order_parameters",
         "statistics",
         "clusters",
+        "materials",
+        "density_profile",
+        "velocity_histogram",
+        "order_history",
     ] {
         if let Some(val) = summary.get(section) {
             collect_numeric_leaves(section, val, &mut out);
@@ -232,6 +336,7 @@ struct SweepJob {
     seed: u64,
     applied_overrides: BTreeMap<String, f32>,
     out_path: PathBuf,
+    materials_csv_path: Option<PathBuf>,
 }
 
 struct SweepRunOutcome {
@@ -242,107 +347,96 @@ struct SweepRunOutcome {
     observables: BTreeMap<String, f64>,
 }
 
-fn execute_sweep_job(
-    base_cfg: &SimulationConfig,
-    preset_id: Option<&str>,
-    config_path: Option<&str>,
+fn format_overrides_for_error(overrides: &BTreeMap<String, f32>) -> String {
+    if overrides.is_empty() {
+        return "no overrides".to_string();
+    }
+    overrides
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct SweepExecContext<'a> {
+    base_cfg: &'a SimulationConfig,
+    preset_id: Option<&'a str>,
+    config_path: Option<&'a str>,
     backend: BackendChoice,
     steps: u64,
-    job: &SweepJob,
-) -> Result<SweepRunOutcome> {
+    materials_opts: Option<MaterialsOptions>,
+    analysis: &'a AnalysisWindowArgs,
+}
+
+fn execute_sweep_job(ctx: &SweepExecContext<'_>, job: &SweepJob) -> Result<SweepRunOutcome> {
     let overrides = RuntimeOverrides {
         params: job.applied_overrides.clone(),
         ..Default::default()
     };
-    let cfg = base_cfg.apply_overrides(&overrides);
-
-    let mut history = ThermoHistory::new(4096);
-    let sample_stride = (steps / 50).clamp(1, 100);
-    let t0 = Instant::now();
-
-    let (final_snap, final_virial, backend_label) = match backend {
-        BackendChoice::Cpu => {
-            let mut sim = CpuSimulation::new(&cfg, job.seed);
-            let snap0 = sim.snapshot();
-            history.push(compute_thermo(&snap0, &cfg, sim.stats().sum_virial));
-
-            let mut done = 0u64;
-            while done < steps {
-                let chunk = (steps - done).min(sample_stride).min(u32::MAX as u64) as u32;
-                sim.step(chunk);
-                done += chunk as u64;
-                let snap = sim.snapshot();
-                history.push(compute_thermo(&snap, &cfg, sim.stats().sum_virial));
-            }
-            let final_snap = sim.snapshot();
-            let final_virial = sim.stats().sum_virial;
-            (final_snap, final_virial, "cpu")
-        }
-        BackendChoice::Gpu => {
-            let mut sim = GpuSimulation::new_headless(&cfg, job.seed)?;
-            let snap0 = sim.readback_snapshot()?;
-            history.push(compute_thermo(
-                &snap0,
-                &cfg,
-                sim.readback_stats()?.sum_virial,
-            ));
-
-            let mut done = 0u64;
-            while done < steps {
-                let chunk = (steps - done).min(sample_stride).min(u32::MAX as u64) as u32;
-                sim.step(chunk);
-                done += chunk as u64;
-                let snap = sim.readback_snapshot()?;
-                history.push(compute_thermo(
-                    &snap,
-                    &cfg,
-                    sim.readback_stats()?.sum_virial,
-                ));
-            }
-            let final_snap = sim.readback_snapshot()?;
-            let final_virial = sim.readback_stats()?.sum_virial;
-            (final_snap, final_virial, "gpu")
-        }
-    };
-
-    let wall_secs = t0.elapsed().as_secs_f64();
-    let cl = dbscan_clusters(&final_snap, &default_cluster_options(&cfg));
-    let rdf = (final_snap.len() <= 20_000).then(|| {
-        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-            .iter()
-            .cloned()
-            .fold(f32::INFINITY, f32::min);
-        compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
-    });
-    let ord = compute_order_metrics(
-        &final_snap,
-        rdf_first_shell_cutoff(&final_snap, &cfg, rdf.as_ref()),
-    );
-
-    let summary = build_summary_json(&SummaryContext {
-        config: &cfg,
-        snapshot: &final_snap,
-        history: &history,
-        virial: final_virial,
-        order: Some(&ord),
-        clusters: Some(&cl),
-        backend: backend_label,
-        wall_secs: Some(wall_secs),
-        msd: None,
-        msd_origin_time: None,
-        rdf: rdf.as_ref(),
-        annealing: !cfg.annealing.is_empty(),
-        seed: Some(job.seed),
-        preset: preset_id,
-        config_path,
-        overrides: Some(&job.applied_overrides),
-        equilibration_discard: EXPORT_DISCARD,
-        msd_fit_skip: EXPORT_MSD_FIT_SKIP,
+    let cfg = ctx.base_cfg.apply_overrides(&overrides);
+    ensure_valid_config(&cfg).with_context(|| {
+        let overrides_desc = format_overrides_for_error(&job.applied_overrides);
+        format!(
+            "Invalid configuration for sweep condition {} ({overrides_desc})",
+            job.condition_index
+        )
     })?;
 
+    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    export_cfg.params.stats_discard = ctx.analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = ctx.analysis.msd_fit_skip;
+    export_cfg.params.materials = ctx.materials_opts;
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = false;
+
+    let mut sim = SimBackend::try_new(&cfg, ctx.backend, job.seed, &overrides)?;
+    let backend_label = sim.backend_label();
+    let run = drive_headless_simulation(
+        &mut sim,
+        &cfg,
+        &HeadlessDriverOptions {
+            steps: ctx.steps,
+            thermo_every: ctx.analysis.thermo_every,
+            need_thermo: true,
+            record_order_history: true,
+            max_heavy_particles: export_cfg.params.max_heavy_particles,
+            out_xyz: None,
+            xyz_stride: None,
+        },
+    )?;
+
+    let provenance = RunProvenance::new(
+        APP_VERSION,
+        job.seed,
+        ctx.preset_id.map(str::to_string),
+        ctx.config_path.map(str::to_string),
+        cfg.simulation.dt,
+        backend_label,
+        !cfg.annealing.is_empty(),
+        overrides,
+        export_cfg.params.clone(),
+    );
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+        config: &cfg,
+        snapshot: &run.final_snap,
+        thermo_history: &run.history,
+        virial: run.final_virial,
+        msd_history: Some(run.msd.history()),
+        msd_origin_time: Some(run.msd.origin_time()),
+        order_history: Some(&run.order_history),
+        wall_secs: Some(run.wall_secs),
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
+
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
-    save_summary_json(&job.out_path, &summary)?;
-    let observables = extract_numeric_observables(&summary);
+    bundle.write_summary_json(&job.out_path)?;
+    if let (Some(mat_path), Some(ref mat)) = (&job.materials_csv_path, &bundle.materials) {
+        save_materials_csv(mat_path, mat)?;
+    }
+    let observables = extract_numeric_observables(&bundle.summary_json);
     let file_name = job
         .out_path
         .file_name()
@@ -354,7 +448,7 @@ fn execute_sweep_job(
         condition_index: job.condition_index,
         seed: job.seed,
         file_name,
-        wall_secs,
+        wall_secs: run.wall_secs,
         observables,
     })
 }
@@ -451,26 +545,50 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
         axes.push(axis);
     }
     let seeds = resolve_seeds(args.seeds.as_deref(), args.seed_count, args.seed_start)?;
+    let materials_opts = resolve_materials_options(&base_cfg, &args.materials)?;
 
-    let conditions = expand_cartesian_grid(&axes);
+    let condition_count = checked_grid_len(&axes)?;
+    let total_jobs = checked_total_jobs(condition_count, seeds.len())?;
+    let conditions = expand_cartesian_grid(&axes)?;
+
+    // Validate every condition's overridden configuration upfront before creating --out-dir or launching jobs.
+    let mut condition_overrides = Vec::with_capacity(conditions.len());
+    for (cond_idx, cond_params) in conditions.iter().enumerate() {
+        let mut applied = fixed_overrides.params.clone();
+        for (k, &v) in cond_params {
+            applied.insert(k.clone(), v);
+        }
+        let overrides = RuntimeOverrides {
+            params: applied.clone(),
+            ..Default::default()
+        };
+        let cfg = base_cfg.apply_overrides(&overrides);
+        ensure_valid_config(&cfg).with_context(|| {
+            let overrides_desc = format_overrides_for_error(&applied);
+            format!("Invalid configuration for sweep condition {cond_idx} ({overrides_desc})")
+        })?;
+        condition_overrides.push(applied);
+    }
+
     fs::create_dir_all(&args.out_dir)
         .with_context(|| format!("failed to create output dir {}", args.out_dir.display()))?;
 
-    let mut jobs = Vec::with_capacity(conditions.len() * seeds.len());
-    for (cond_idx, cond_params) in conditions.iter().enumerate() {
+    let mut jobs = Vec::with_capacity(total_jobs);
+    for (cond_idx, applied) in condition_overrides.into_iter().enumerate() {
         for &seed in &seeds {
-            let mut applied = fixed_overrides.params.clone();
-            for (k, &v) in cond_params {
-                applied.insert(k.clone(), v);
-            }
             let out_path = args
                 .out_dir
                 .join(format!("run_c{cond_idx:03}_s{seed}.json"));
+            let materials_csv_path = args.out_materials.then(|| {
+                args.out_dir
+                    .join(format!("run_c{cond_idx:03}_s{seed}_materials.csv"))
+            });
             jobs.push(SweepJob {
                 condition_index: cond_idx,
                 seed,
-                applied_overrides: applied,
+                applied_overrides: applied.clone(),
                 out_path,
+                materials_csv_path,
             });
         }
     }
@@ -487,34 +605,25 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
 
     let preset_id = loaded.preset_id.as_deref();
     let config_path = loaded.file_path.as_deref().and_then(|p| p.to_str());
+    let exec_ctx = SweepExecContext {
+        base_cfg: &base_cfg,
+        preset_id,
+        config_path,
+        backend: args.backend,
+        steps: args.steps,
+        materials_opts,
+        analysis: &args.analysis,
+    };
     let t_all = Instant::now();
 
     let outcomes: Vec<SweepRunOutcome> = match args.backend {
         BackendChoice::Cpu => jobs
             .par_iter()
-            .map(|job| {
-                execute_sweep_job(
-                    &base_cfg,
-                    preset_id,
-                    config_path,
-                    args.backend,
-                    args.steps,
-                    job,
-                )
-            })
+            .map(|job| execute_sweep_job(&exec_ctx, job))
             .collect::<Result<Vec<_>>>()?,
         BackendChoice::Gpu => jobs
             .iter()
-            .map(|job| {
-                execute_sweep_job(
-                    &base_cfg,
-                    preset_id,
-                    config_path,
-                    args.backend,
-                    args.steps,
-                    job,
-                )
-            })
+            .map(|job| execute_sweep_job(&exec_ctx, job))
             .collect::<Result<Vec<_>>>()?,
     };
 
@@ -628,7 +737,10 @@ fn resolve_summary_json_files(inputs: &[PathBuf], label: &str) -> Result<Vec<Pat
                 let p = entry.path();
                 if p.is_file()
                     && p.extension().and_then(|e| e.to_str()) == Some("json")
-                    && p.file_name().and_then(|n| n.to_str()) != Some("sweep_summary.json")
+                    && !matches!(
+                        p.file_name().and_then(|n| n.to_str()),
+                        Some("sweep_summary.json" | "manifest.json")
+                    )
                 {
                     dir_files.push(p);
                 }
@@ -645,26 +757,34 @@ fn resolve_summary_json_files(inputs: &[PathBuf], label: &str) -> Result<Vec<Pat
     Ok(files)
 }
 
-fn load_ensemble_observables(files: &[PathBuf], label: &str) -> Result<BTreeMap<String, Vec<f64>>> {
+struct EnsembleInput {
+    files: Vec<PathBuf>,
+    observables: BTreeMap<String, Vec<f64>>,
+}
+
+fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<EnsembleInput> {
     let mut acc: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    let mut valid_count = 0usize;
+    let mut valid_files = Vec::new();
     for path in files {
-        let text = fs::read_to_string(path)
+        let text = fs::read_to_string(&path)
             .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
         if val.get("thermodynamics").is_none() {
             continue;
         }
-        valid_count += 1;
+        valid_files.push(path);
         for (k, v) in extract_numeric_observables(&val) {
             acc.entry(k).or_default().push(v);
         }
     }
-    if valid_count == 0 {
+    if valid_files.is_empty() {
         bail!("No valid run summary JSON files (containing `thermodynamics`) found for {label}.");
     }
-    Ok(acc)
+    Ok(EnsembleInput {
+        files: valid_files,
+        observables: acc,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -717,8 +837,14 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     let base_files = resolve_summary_json_files(&args.baseline, "baseline")?;
     let cand_files = resolve_summary_json_files(&args.against, "candidate")?;
 
-    let base_obs = load_ensemble_observables(&base_files, "baseline")?;
-    let cand_obs = load_ensemble_observables(&cand_files, "candidate")?;
+    let EnsembleInput {
+        files: base_files,
+        observables: base_obs,
+    } = load_ensemble_observables(base_files, "baseline")?;
+    let EnsembleInput {
+        files: cand_files,
+        observables: cand_obs,
+    } = load_ensemble_observables(cand_files, "candidate")?;
 
     let mut rows = Vec::new();
     for (key, b_vals) in &base_obs {
@@ -877,7 +1003,7 @@ mod tests {
         .expect("linspace");
         assert_eq!(a1.values, vec![10.0, 20.0, 30.0]);
         let a2 = parse_param_axis("simulation.targetVelocity=0.5,1.5", &cfg).expect("param");
-        let grid = expand_cartesian_grid(&[a1, a2]);
+        let grid = expand_cartesian_grid(&[a1, a2]).expect("cartesian grid");
         assert_eq!(grid.len(), 6);
         assert_eq!(
             grid[0].get("interactions.stillinger_weber.Si-Si-Si.lambda"),
@@ -917,6 +1043,9 @@ mod tests {
             steps: 20,
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
         })
         .expect("cmd_sweep");
 
@@ -933,9 +1062,47 @@ mod tests {
         .unwrap();
         assert_eq!(summary_val["total_runs"], 4);
         assert_eq!(summary_val["conditions"].as_array().unwrap().len(), 2);
+        let cond0_obs = summary_val["conditions"][0]["observables"]
+            .as_object()
+            .unwrap();
+        for expected_obs in [
+            "statistics.diffusion.d",
+            "statistics.diffusion.alpha",
+            "density_profile.segregation",
+            "velocity_histogram.mean_speed",
+            "velocity_histogram.rms_speed",
+            "order_history.latest.value",
+            "order_parameters.psi6_local_mean",
+            "order_parameters.mean_neighbors",
+        ] {
+            assert!(
+                cond0_obs.contains_key(expected_obs),
+                "sweep_summary.json missing observable `{expected_obs}`"
+            );
+        }
 
         let csv_text = fs::read_to_string(sweep_dir.join("sweep_table.csv")).unwrap();
-        assert_eq!(csv_text.lines().count(), 3); // header + 2 conditions
+        let csv_lines: Vec<&str> = csv_text.lines().collect();
+        assert_eq!(csv_lines.len(), 3); // header + 2 conditions
+        let header_cols: Vec<&str> = csv_lines[0].split(',').collect();
+        let row0_cols: Vec<&str> = csv_lines[1].split(',').collect();
+        for expected_col in [
+            "statistics.diffusion.d_mean",
+            "statistics.diffusion.alpha_mean",
+            "density_profile.segregation_mean",
+            "velocity_histogram.mean_speed_mean",
+            "velocity_histogram.rms_speed_mean",
+            "order_history.latest.value_mean",
+        ] {
+            let col_idx = header_cols
+                .iter()
+                .position(|&h| h == expected_col)
+                .unwrap_or_else(|| panic!("sweep_table.csv missing column `{expected_col}`"));
+            assert!(
+                !row0_cols[col_idx].is_empty(),
+                "sweep_table.csv column `{expected_col}` should be non-empty"
+            );
+        }
 
         // Copy condition 0 runs to base_dir and condition 1 runs to cand_dir, then run compare
         fs::create_dir_all(&base_dir).unwrap();
@@ -974,13 +1141,617 @@ mod tests {
         assert_eq!(cmp_val["baseline_count"], 2);
         assert_eq!(cmp_val["candidate_count"], 2);
         let obs = cmp_val["observables"].as_array().unwrap();
-        assert!(obs
+        let obs_names: BTreeSet<&str> = obs
             .iter()
-            .any(|o| o["observable"] == "thermodynamics.temperature"));
-        assert!(obs
-            .iter()
-            .any(|o| o["observable"] == "order_parameters.psi6_global"));
+            .filter_map(|o| o["observable"].as_str())
+            .collect();
+        for required in [
+            "thermodynamics.temperature",
+            "statistics.diffusion.d",
+            "density_profile.segregation",
+            "velocity_histogram.mean_speed",
+            "velocity_histogram.rms_speed",
+            "order_history.latest.value",
+            "order_parameters.psi4_global",
+            "order_parameters.psi6_global",
+            "order_parameters.q4_global",
+            "order_parameters.q6_global",
+            "order_parameters.psi4_local_mean",
+            "order_parameters.psi6_local_mean",
+            "order_parameters.q4_local_mean",
+            "order_parameters.q6_local_mean",
+            "order_parameters.cutoff_used",
+            "order_parameters.qualified_fraction",
+            "order_parameters.mean_neighbors",
+            "materials.pair_count",
+        ] {
+            assert!(
+                obs_names.contains(required),
+                "compare missing observable `{required}`"
+            );
+        }
+        for forbidden in [
+            "density_profile.axis",
+            "density_profile.bins",
+            "density_profile.species_count",
+            "velocity_histogram.bins",
+            "order_history.latest.time",
+            "statistics.msd_fit_skip",
+            "statistics.equilibration_discard",
+            "materials.species_a",
+            "materials.species_b",
+            "materials.axis_min",
+            "materials.axis_length",
+            "materials.species_a_id",
+            "materials.species_b_id",
+            "materials.cutoff",
+            "materials.bins",
+        ] {
+            assert!(
+                !obs_names.contains(forbidden),
+                "compare should exclude non-observable metadata `{forbidden}`"
+            );
+        }
         assert!(diff_csv.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_oled_populates_materials_columns_and_per_run_csv() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_oled_materials_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let sweep_dir = tmp_root.join("sweep");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=64".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 20,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: true,
+            materials: Default::default(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .expect("oled sweep");
+
+        assert!(sweep_dir.join("run_c000_s1_materials.csv").is_file());
+        assert!(sweep_dir.join("run_c000_s2_materials.csv").is_file());
+
+        let csv_text = fs::read_to_string(sweep_dir.join("sweep_table.csv")).unwrap();
+        let header = csv_text.lines().next().unwrap();
+        assert!(
+            header.contains("materials.pair_count_mean"),
+            "expected materials.pair_count_mean in sweep_table.csv header: {header}"
+        );
+        assert!(
+            header.contains("materials.coordination_a_mean"),
+            "expected materials.coordination_a_mean in sweep_table.csv header: {header}"
+        );
+        assert!(
+            header.contains("materials.overlap_mean"),
+            "expected materials.overlap_mean in sweep_table.csv header: {header}"
+        );
+
+        let summary_val: Value = serde_json::from_str(
+            &fs::read_to_string(sweep_dir.join("sweep_summary.json")).unwrap(),
+        )
+        .unwrap();
+        let obs = &summary_val["conditions"][0]["observables"];
+        assert!(obs["materials.pair_count"]["mean"].is_number());
+        assert!(obs["materials.coordination_a"]["mean"].is_number());
+        assert!(obs["materials.overlap"]["mean"].is_number());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
+        use crate::cli::RunArgs;
+        use crate::headless::cmd_run;
+        use hive_analytics::ANALYTICS_SCHEMA_VERSION;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_run_vs_sweep_parity_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let run_dir = tmp_root.join("run_bundle");
+        let sweep_dir = tmp_root.join("sweep_out");
+        let cmp_json = tmp_root.join("cmp.json");
+
+        let analysis = AnalysisWindowArgs {
+            thermo_every: Some(2),
+            equilibration_discard: 0.25,
+            msd_fit_skip: 0.35,
+        };
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_materials: None,
+            out_dir: Some(run_dir.clone()),
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            set: vec!["simulation.count=48".to_string()],
+            analysis: analysis.clone(),
+            materials: Default::default(),
+        })
+        .expect("cmd_run");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=48".to_string()],
+            seeds: Some(vec![42]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+            analysis,
+        })
+        .expect("cmd_sweep");
+
+        let mut run_val: Value =
+            serde_json::from_str(&fs::read_to_string(run_dir.join("summary.json")).unwrap())
+                .unwrap();
+        let mut sweep_val: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s42.json")).unwrap())
+                .unwrap();
+
+        assert_eq!(run_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
+        assert_eq!(sweep_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
+        assert_eq!(
+            sweep_val["provenance"]["analytics_params"]["stats_discard"],
+            0.25
+        );
+        assert_eq!(
+            sweep_val["provenance"]["analytics_params"]["msd_fit_skip"],
+            0.35
+        );
+        assert_eq!(
+            run_val["statistics"]["diffusion"],
+            sweep_val["statistics"]["diffusion"]
+        );
+        assert_eq!(
+            run_val["density_profile"]["segregation"],
+            sweep_val["density_profile"]["segregation"]
+        );
+        assert_eq!(
+            run_val["statistics"]["thermo"]["temperature"]["sem"],
+            sweep_val["statistics"]["thermo"]["temperature"]["sem"]
+        );
+        assert_eq!(run_val["order_parameters"], sweep_val["order_parameters"]);
+        assert_eq!(sweep_val["order_parameters"].as_object().unwrap().len(), 11);
+
+        // Aside from wall_seconds timing, the entire v2.0.0 summary JSON matches identically.
+        run_val["wall_seconds"] = Value::Null;
+        sweep_val["wall_seconds"] = Value::Null;
+        assert_eq!(run_val, sweep_val);
+
+        fs::write(run_dir.join("metadata.json"), "{}").unwrap();
+        // Comparing a `run --out-dir` bundle directory (which contains manifest.json) against
+        // a `sweep` directory (which contains sweep_summary.json) must count 1 run each.
+        cmd_compare(CompareArgs {
+            baseline: vec![run_dir],
+            against: vec![sweep_dir],
+            out_json: Some(cmp_json.clone()),
+            out_csv: None,
+        })
+        .expect("cmd_compare bundle vs sweep");
+        let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&cmp_json).unwrap()).unwrap();
+        assert_eq!(cmp_val["baseline_count"], 1);
+        assert_eq!(cmp_val["baseline_files"].as_array().unwrap().len(), 1);
+        assert_eq!(cmp_val["candidate_count"], 1);
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn compare_maintains_backward_compatibility_with_legacy_summary_json() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_legacy_compare_compat_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let legacy_path = tmp_root.join("legacy.json");
+        let v2_path = tmp_root.join("v2.json");
+        let out_json = tmp_root.join("diff.json");
+
+        let legacy = json!({
+            "name": "legacy_run",
+            "thermodynamics": { "temperature": 1.0, "pressure": 0.5 },
+            "order_parameters": { "psi6_global": 0.25 },
+            "statistics": { "number_density": 0.4, "equilibration_discard": 0.2, "msd_fit_skip": 0.3 },
+            "clusters": { "num_clusters": 2 }
+        });
+        let v2 = json!({
+            "schema_version": "2.0.0",
+            "name": "v2_run",
+            "thermodynamics": { "temperature": 1.5, "pressure": 0.7 },
+            "order_parameters": { "psi6_global": 0.35, "psi6_local_mean": 0.4 },
+            "density_profile": { "axis": 0, "bins": 40, "segregation": 0.2, "species_count": 2 },
+            "velocity_histogram": { "mean_speed": 1.2, "rms_speed": 1.4, "bins": 32 },
+            "order_history": { "metric": "psi6", "samples_recorded": 5, "latest": { "time": 1.0, "value": 0.35 } },
+            "statistics": { "number_density": 0.4, "equilibration_discard": 0.2, "msd_fit_skip": 0.3 },
+            "clusters": { "num_clusters": 3 }
+        });
+
+        fs::write(&legacy_path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        fs::write(&v2_path, serde_json::to_string_pretty(&v2).unwrap()).unwrap();
+
+        cmd_compare(CompareArgs {
+            baseline: vec![legacy_path],
+            against: vec![v2_path],
+            out_json: Some(out_json.clone()),
+            out_csv: None,
+        })
+        .expect("compare legacy vs v2");
+
+        let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        let obs_names: BTreeSet<&str> = cmp_val["observables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["observable"].as_str())
+            .collect();
+        assert!(obs_names.contains("thermodynamics.temperature"));
+        assert!(obs_names.contains("order_parameters.psi6_global"));
+        assert!(obs_names.contains("clusters.num_clusters"));
+        assert!(!obs_names.contains("statistics.msd_fit_skip"));
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_rejects_invalid_set_and_param_overrides_without_panicking() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_sweep_invalid_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+
+        // 1. --set simulation.count above MAX_PARTICLE_COUNT
+        let count_dir = tmp_root.join("invalid_count");
+        let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=1000001".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: count_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 0") && err_chain.contains("simulation.count=1000001"),
+            "unexpected error for invalid count: {err_chain}"
+        );
+        assert!(
+            !count_dir.exists(),
+            "output directory should not be created when upfront validation fails"
+        );
+
+        // 2. --set simulation.dT=-1
+        let dt_dir = tmp_root.join("invalid_dt");
+        let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.dT=-1".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: dt_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 0") && err_chain.contains("simulation.dT=-1"),
+            "unexpected error for invalid dT: {err_chain}"
+        );
+        assert!(
+            !dt_dir.exists(),
+            "output directory should not be created when upfront validation fails"
+        );
+
+        // 3. --param simulation.dT=0.01,-1 (valid first value, invalid second value)
+        let param_dir = tmp_root.join("invalid_param_dt");
+        let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec!["simulation.dT=0.01,-1".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=32".to_string()],
+            seeds: Some(vec![1, 2]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: param_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+        let err_chain = format!("{err:#}");
+        assert!(
+            err_chain.contains("condition 1") && err_chain.contains("simulation.dT=-1"),
+            "unexpected error for invalid param sweep: {err_chain}"
+        );
+        assert!(
+            !param_dir.exists(),
+            "output directory should not be created or partially populated when a later condition fails"
+        );
+
+        // 4. Defense in depth: execute_sweep_job directly rejects invalid config without panicking
+        let base_cfg = parse_yaml_config(find_preset("01_morse_liquids").unwrap().yaml).unwrap();
+        let mut bad_overrides = BTreeMap::new();
+        bad_overrides.insert("simulation.count".to_string(), 1_000_001.0);
+        let job = SweepJob {
+            materials_csv_path: None,
+
+            condition_index: 0,
+            seed: 1,
+            applied_overrides: bad_overrides,
+            out_path: tmp_root.join("direct_job.json"),
+        };
+        let job_err = execute_sweep_job(
+            &SweepExecContext {
+                base_cfg: &base_cfg,
+                preset_id: Some("01_morse_liquids"),
+                config_path: None,
+                backend: BackendChoice::Cpu,
+                steps: 1,
+                materials_opts: None,
+                analysis: &AnalysisWindowArgs::default(),
+            },
+            &job,
+        )
+        .err()
+        .expect("execute_sweep_job should reject invalid config");
+        let job_err_chain = format!("{job_err:#}");
+        assert!(
+            job_err_chain.contains("condition 0")
+                && job_err_chain.contains("simulation.count=1000001"),
+            "unexpected execute_sweep_job error: {job_err_chain}"
+        );
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn oversized_axis_and_seed_counts_are_rejected_before_allocation() {
+        let cfg = parse_yaml_config(find_preset("01_morse_liquids").unwrap().yaml).unwrap();
+
+        let over_axis = MAX_SWEEP_AXIS_VALUES + 1;
+        let linspace_err =
+            parse_linspace_axis(&format!("simulation.targetVelocity=1:2:{over_axis}"), &cfg)
+                .unwrap_err();
+        assert!(linspace_err.to_string().contains(&over_axis.to_string()));
+        assert!(linspace_err
+            .to_string()
+            .contains(&MAX_SWEEP_AXIS_VALUES.to_string()));
+
+        let max_usize_err = parse_linspace_axis(
+            &format!("simulation.targetVelocity=1:2:{}", usize::MAX),
+            &cfg,
+        )
+        .unwrap_err();
+        assert!(max_usize_err
+            .to_string()
+            .contains(&MAX_SWEEP_AXIS_VALUES.to_string()));
+
+        let oversized_param_vals = std::iter::repeat_n("1.0", over_axis)
+            .collect::<Vec<_>>()
+            .join(",");
+        let param_err = parse_param_axis(
+            &format!("simulation.targetVelocity={oversized_param_vals}"),
+            &cfg,
+        )
+        .unwrap_err();
+        assert!(param_err.to_string().contains(&over_axis.to_string()));
+        assert!(param_err
+            .to_string()
+            .contains(&MAX_SWEEP_AXIS_VALUES.to_string()));
+
+        let over_seeds = MAX_SWEEP_SEEDS + 1;
+        let seed_count_err = resolve_seeds(None, Some(over_seeds), 1).unwrap_err();
+        assert!(seed_count_err.to_string().contains(&over_seeds.to_string()));
+        assert!(seed_count_err
+            .to_string()
+            .contains(&MAX_SWEEP_SEEDS.to_string()));
+
+        let seed_max_err = resolve_seeds(None, Some(usize::MAX), 1).unwrap_err();
+        assert!(seed_max_err
+            .to_string()
+            .contains(&MAX_SWEEP_SEEDS.to_string()));
+
+        let oversized_seed_list: Vec<u64> = (0..over_seeds as u64).collect();
+        let seeds_list_err = resolve_seeds(Some(&oversized_seed_list), None, 1).unwrap_err();
+        assert!(seeds_list_err.to_string().contains(&over_seeds.to_string()));
+        assert!(seeds_list_err
+            .to_string()
+            .contains(&MAX_SWEEP_SEEDS.to_string()));
+    }
+
+    #[test]
+    fn cartesian_grid_and_total_jobs_enforce_checked_limits() {
+        let a1 = SweepAxis {
+            path: "simulation.targetVelocity".to_string(),
+            values: vec![1.0; 1_000],
+        };
+        let a2 = SweepAxis {
+            path: "simulation.dT".to_string(),
+            values: vec![0.001; 1_000],
+        };
+        let a3 = SweepAxis {
+            path: "simulation.size.x".to_string(),
+            values: vec![10.0; 1_000],
+        };
+        let grid_err = expand_cartesian_grid(&[a1, a2, a3]).unwrap_err();
+        assert!(grid_err.to_string().contains(&MAX_SWEEP_JOBS.to_string()));
+
+        let overflow_err = checked_total_jobs(usize::MAX, 2).unwrap_err();
+        assert!(overflow_err.to_string().contains("overflows usize"));
+
+        let over_jobs_err = checked_total_jobs(1_000, 101).unwrap_err();
+        assert!(over_jobs_err.to_string().contains("101000"));
+        assert!(over_jobs_err
+            .to_string()
+            .contains(&MAX_SWEEP_JOBS.to_string()));
+    }
+
+    #[test]
+    fn cmd_sweep_rejects_oversized_jobs_without_creating_out_dir() {
+        let out_dir = std::env::temp_dir().join(format!(
+            "hive_app_oversized_sweep_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&out_dir);
+
+        // 1_000 conditions x 101 seeds = 101_000 > MAX_SWEEP_JOBS (100_000)
+        let err = cmd_sweep(SweepArgs {
+            materials: Default::default(),
+            out_materials: false,
+
+            config: None,
+            preset: Some("01_morse_liquids".to_string()),
+            params: vec![],
+            linspace: vec!["simulation.targetVelocity=1:2:1000".to_string()],
+            set: vec![],
+            seeds: None,
+            seed_count: Some(101),
+            seed_start: 1,
+            steps: 1,
+            backend: BackendChoice::Cpu,
+            out_dir: out_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
+        })
+        .unwrap_err();
+
+        assert!(err.to_string().contains(&MAX_SWEEP_JOBS.to_string()));
+        assert!(
+            !out_dir.exists(),
+            "rejected sweep must not create output directory"
+        );
+    }
+
+    #[test]
+    fn sweep_overrides_persist_over_annealing_schedule() {
+        let tmp_root =
+            std::env::temp_dir().join(format!("hive_app_sweep_anneal_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+        let cfg_path = tmp_root.join("anneal.yml");
+        let sweep_dir = tmp_root.join("sweep");
+        let yaml = r#"
+simulation:
+  count: 48
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  targetVelocity: 0.5
+  targetVelocityStrength: 0.0
+  initTemperature: 0.5
+  size: { width: 32, height: 32 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+annealing:
+  - name: quench
+    durationSteps: 200
+    startTargetV2: 0.1
+    endTargetV2: 0.05
+    strength: 10.0
+    enabled: true
+"#;
+        fs::write(&cfg_path, yaml).unwrap();
+
+        cmd_sweep(SweepArgs {
+            config: Some(cfg_path),
+            preset: None,
+            params: vec!["simulation.target_velocity=0.2,6.0".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=24".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            analysis: AnalysisWindowArgs::default(),
+            steps: 80,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            out_materials: false,
+            materials: Default::default(),
+        })
+        .expect("cmd_sweep with annealing overrides");
+
+        let cold: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s1.json")).unwrap())
+                .unwrap();
+        let hot: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c001_s1.json")).unwrap())
+                .unwrap();
+        assert_eq!(cold["particle_count"], 24);
+        assert_eq!(hot["particle_count"], 24);
+        let t_cold = cold["thermodynamics"]["temperature"].as_f64().unwrap();
+        let t_hot = hot["thermodynamics"]["temperature"].as_f64().unwrap();
+        assert!(
+            t_hot > t_cold + 1.5,
+            "expected sweep target_velocity override to persist over annealing: t_cold={t_cold}, t_hot={t_hot}"
+        );
 
         let _ = fs::remove_dir_all(&tmp_root);
     }

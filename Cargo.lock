@@ -1668,6 +1668,7 @@ name = "hive-analytics"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "hive-core",
  "rayon",
  "serde",

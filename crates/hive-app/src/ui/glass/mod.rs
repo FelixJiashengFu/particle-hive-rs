@@ -28,9 +28,9 @@ pub use spring::{
 };
 #[allow(unused_imports)]
 pub use widgets::{
-    a11y_label, a11y_selected, card, floating, focus_ring_colors, hairline_v, icon_button,
-    icon_button_labeled, lens_rail, lens_tabs, lerp_color, paint_focus_ring_circle,
-    paint_focus_ring_rect,
+    a11y_label, a11y_live_region, a11y_name, a11y_selected, card, floating, focus_ring_colors,
+    hairline_v, icon_button, icon_button_labeled, lens_rail, lens_tabs, lerp_color,
+    paint_focus_ring_circle, paint_focus_ring_rect,
 };
 
 /// How the studio's glass looks (persisted between sessions).

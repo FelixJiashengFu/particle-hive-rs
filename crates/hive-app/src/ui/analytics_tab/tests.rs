@@ -7,6 +7,7 @@ use hive_core::{IntegratorMode, ParticleSnapshot, ThermostatMode};
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::UiLang;
 
+use super::clusters::clusters_section;
 use super::statistics::statistics_grid;
 use super::*;
 
@@ -281,6 +282,7 @@ fn analytics_cache_hits_and_invalidates_msd_and_order() {
         snap0.orig_ids.clone(),
         snap0.sim_time + 1.0,
         snap0.is_3d,
+        true,
     );
     assert_eq!(cache.order_gen, ord_gen0 + 2);
 
@@ -320,7 +322,7 @@ fn populated_analytics_cache() -> AnalyticsCache {
     }
     let ord = hive_analytics::compute_order_metrics(&snap0, None);
     cache.set_order(ord.clone(), &snap0);
-    cache.set_order_precomputed(ord, snap0.orig_ids.clone(), 1.0, snap0.is_3d);
+    cache.set_order_precomputed(ord, snap0.orig_ids.clone(), 1.0, snap0.is_3d, true);
     cache.set_clusters(Some(ClusterResult {
         assignments_by_orig_id: vec![0, 0, 1, -1],
         num_clusters: 2,
@@ -378,6 +380,7 @@ fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() 
     let mut state =
         StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, UiLang::En).unwrap();
     state.analytics.density_axis = 1;
+    state.analytics.materials.axis = 1;
     state.analytics.active_brush = Some(ActivePlotBrush::Density {
         axis: 0,
         min: 1.0,
@@ -402,4 +405,40 @@ fn headless_density_axis_mismatch_clears_stale_brush_and_heavy_notice_renders() 
         state.analytics.active_brush.is_none(),
         "stale density brush from another axis should clear on render"
     );
+}
+
+#[test]
+fn dbscan_species_combo_links_accesskit_label() {
+    let preset = &hive_core::builtin_presets()[0];
+    let mut state = StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+    let cache = AnalyticsCache::default();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+
+    let mut action = AnalyticsAction::None;
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        clusters_section(ui, &mut state, &cache, &mut action);
+    });
+    out.textures_delta.clear();
+    let update = out
+        .platform_output
+        .accesskit_update
+        .expect("accesskit update");
+
+    let combo_labels: Vec<String> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+        .filter_map(|(_, n)| {
+            n.labelled_by().iter().find_map(|id| {
+                update
+                    .nodes
+                    .iter()
+                    .find(|(nid, _)| nid == id)
+                    .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                    .map(ToOwned::to_owned)
+            })
+        })
+        .collect();
+    assert_eq!(combo_labels, vec!["Species".to_string()]);
 }

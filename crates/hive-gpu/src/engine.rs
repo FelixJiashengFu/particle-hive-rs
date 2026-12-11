@@ -395,24 +395,11 @@ impl GpuSimulation {
             .effective_config
             .to_gpu_uniforms(step_idx, self.rng_seed);
         u.counts[0] = self.particle_count;
-        if let Some((v2, strength, _, _)) = self.effective_config.anneal_target_at_step(step_idx) {
-            let v2_overridden = self.overrides.sim.target_velocity.is_some()
-                || self
-                    .overrides
-                    .params
-                    .contains_key("simulation.targetVelocity");
-            let str_overridden = self.overrides.sim.target_velocity_strength.is_some()
-                || self
-                    .overrides
-                    .params
-                    .contains_key("simulation.targetVelocityStrength");
-            if !v2_overridden {
-                u.thermo_params[0] = v2;
-            }
-            if !str_overridden {
-                u.thermo_params[1] = strength;
-            }
-        }
+        let (target_v2, target_strength) = self
+            .effective_config
+            .resolve_thermostat_targets(step_idx, &self.overrides);
+        u.thermo_params[0] = target_v2;
+        u.thermo_params[1] = target_strength;
         u.flags[0] = self.brush.mode.as_u32();
         u.brush_pos = [
             self.brush.position[0],
@@ -577,7 +564,6 @@ impl GpuSimulation {
                 thermostat,
                 ThermostatMode::Berendsen | ThermostatMode::NoseHoover
             );
-        let conv_rate = self.effective_config.simulation.conversion_rate.max(1) as u64;
         let has_rxns = !self.effective_config.reactions.is_empty();
         let can_mutate_species = has_rxns || self.has_convert_to;
 
@@ -607,7 +593,10 @@ impl GpuSimulation {
                 let dyn_off = i * (stride as u32);
                 let cur_step = self.step_count + i as u64;
                 let final_substep = is_final_substep(remaining, chunk, i);
-                let reaction_step = can_mutate_species && (cur_step + 1).is_multiple_of(conv_rate);
+                let reaction_step = can_mutate_species
+                    && self
+                        .effective_config
+                        .should_run_reactions_at_step(cur_step.saturating_add(1));
                 let stats_schedule = substep_stats_schedule(
                     need_thermostat,
                     need_thermostat_stats,

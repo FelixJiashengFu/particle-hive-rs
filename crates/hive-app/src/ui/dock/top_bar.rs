@@ -140,7 +140,7 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
         .map(|p| preset_text(lang, p.id, p.name, p.summary).0)
         .unwrap_or_else(|| lang.tr("自定义 YAML", "Custom YAML"));
     ui.add_space(4.0);
-    ComboBox::from_id_salt("dock_preset_combo")
+    let preset_combo_resp = ComboBox::from_id_salt("dock_preset_combo")
         .selected_text(RichText::new(current).strong().size(13.0))
         .width(250.0)
         .height(420.0)
@@ -156,7 +156,12 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
                     *action = StudioAction::SelectPreset(p);
                 }
             }
-        });
+        })
+        .response;
+    glass::a11y_name(
+        &preset_combo_resp,
+        format!("{}: {current}", lang.tr("预设", "Preset")),
+    );
     glass::hairline_v(ui, 30.0);
     if text_button(
         ui,

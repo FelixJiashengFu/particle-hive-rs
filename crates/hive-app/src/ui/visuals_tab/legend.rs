@@ -1,7 +1,7 @@
 use egui::{Color32, CornerRadius, RichText, Stroke, Ui, Vec2};
 
 use crate::app_state::StudioState;
-use crate::ui::theme::{accent, accent_dim, text_muted, text_primary, wash};
+use crate::ui::theme::{accent, accent_dim, compact_button, text_muted, text_primary, wash};
 
 /// Interactive species visibility toggle chips (click to hide/show, Alt-click to isolate).
 pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
@@ -82,7 +82,7 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
             }
         }
         if state.visuals.any_species_hidden(num_species)
-            && ui.small_button(lang.tr("显示全部", "Show all")).clicked()
+            && compact_button(ui, lang.tr("显示全部", "Show all")).clicked()
         {
             state.visuals.reset_species_visibility();
         }

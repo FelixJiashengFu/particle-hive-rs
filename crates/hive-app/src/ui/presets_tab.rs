@@ -143,14 +143,16 @@ pub fn show_presets_tab(
         .ctx()
         .data_mut(|data| data.get_temp::<String>(search_id).unwrap_or_default());
     let width = ui.available_width();
+    let search_label = lang.tr(
+        "搜索预设（ID、名称或力场）",
+        "Search presets (ID, name or force)",
+    );
     let search = ui.add(
         egui::TextEdit::singleline(&mut query)
-            .hint_text(lang.tr(
-                "搜索预设（ID、名称或力场）",
-                "Search presets (ID, name or force)",
-            ))
+            .hint_text(search_label)
             .desired_width(width),
     );
+    glass::a11y_name(&search, search_label);
     if search.changed() {
         ui.ctx()
             .data_mut(|data| data.insert_temp(search_id, query.clone()));
@@ -421,5 +423,31 @@ mod tests {
         assert!(buttons
             .iter()
             .all(|(_, n)| n.label().is_some_and(|l| !l.is_empty())));
+    }
+
+    #[test]
+    fn preset_search_input_emits_localized_accesskit_name() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        for (lang, expected) in [
+            (UiLang::En, "Search presets (ID, name or force)"),
+            (UiLang::Zh, "搜索预设（ID、名称或力场）"),
+        ] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_presets_tab(ui, lang, None);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+            let (_, search_node) = update
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == egui::Role::TextInput)
+                .expect("preset search TextInput node");
+            assert_eq!(search_node.label(), Some(expected));
+        }
     }
 }

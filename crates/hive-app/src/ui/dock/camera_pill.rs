@@ -180,9 +180,7 @@ fn camera_action_buttons(
 }
 
 fn step_btn(ui: &mut Ui, label: &str, tip: &str) -> bool {
-    ui.add(egui::Button::new(RichText::new(label).size(12.5)).min_size(Vec2::new(34.0, 26.0)))
-        .on_hover_text(tip)
-        .clicked()
+    crate::ui::theme::labeled_compact_button(ui, label, tip, Vec2::new(34.0, 26.0)).clicked()
 }
 
 fn camera_nav_popup(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {

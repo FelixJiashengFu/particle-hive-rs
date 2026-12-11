@@ -1,4 +1,4 @@
-use egui::{Align2, ComboBox, Id, Pos2, Rect, RichText, Slider};
+use egui::{Align2, Id, Pos2, Rect, RichText, Slider};
 
 use crate::actions::StudioAction;
 use crate::app_state::{InteractiveTool, StudioState};
@@ -6,7 +6,7 @@ use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
 use crate::ui::i18n::tool_label;
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::RailSide;
-use crate::ui::theme::{strong, text_muted, text_secondary};
+use crate::ui::theme::{labeled_combo_box, strong, text_muted, text_secondary};
 
 use super::{StudioLayout, GAP, RAIL_CELL};
 
@@ -129,11 +129,6 @@ fn show_brush_popover(
             });
             if state.tool.active_tool == InteractiveTool::Spawn {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(lang.tr("物种", "Species"))
-                            .size(12.0)
-                            .color(text_secondary()),
-                    );
                     let name = state
                         .sim
                         .effective_config
@@ -141,10 +136,15 @@ fn show_brush_popover(
                         .get(state.tool.spawn_species_idx)
                         .map(|s| s.name.clone())
                         .unwrap_or_else(|| "default".into());
-                    ComboBox::from_id_salt("spawn_species_combo")
-                        .selected_text(name)
-                        .width(110.0)
-                        .show_ui(ui, |ui| {
+                    labeled_combo_box(
+                        ui,
+                        RichText::new(lang.tr("物种", "Species"))
+                            .size(12.0)
+                            .color(text_secondary()),
+                        "spawn_species_combo",
+                        name,
+                        Some(110.0),
+                        |ui| {
                             for (idx, sp) in state.sim.effective_config.particles.iter().enumerate()
                             {
                                 ui.selectable_value(
@@ -153,7 +153,8 @@ fn show_brush_popover(
                                     &sp.name,
                                 );
                             }
-                        });
+                        },
+                    );
                 });
             } else {
                 ui.horizontal(|ui| {

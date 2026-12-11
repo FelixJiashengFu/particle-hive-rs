@@ -69,3 +69,6 @@ pub(super) fn text_button(ui: &mut Ui, text: &str, tip: &str) -> bool {
         .on_hover_text(tip)
         .clicked()
 }
+
+#[cfg(test)]
+mod accesskit_tests;

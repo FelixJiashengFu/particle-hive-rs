@@ -55,6 +55,42 @@ impl RuntimeOverrides {
         self.sim = SimSettingsOverrides::default();
         self.params.clear();
     }
+
+    fn sim_field_param_value(&self, target: SimField) -> Option<f32> {
+        // Iterate in reverse to match `apply_overrides`, where later entries in `BTreeMap` win.
+        self.params.iter().rev().find_map(|(path, &val)| {
+            let mut parts = path.split('.');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some("simulation"), Some(field), None)
+                    if parse_sim_field(field) == Some(target) =>
+                {
+                    Some(val)
+                }
+                _ => None,
+            }
+        })
+    }
+}
+
+fn parse_sim_field(name: &str) -> Option<SimField> {
+    match normalize_ident(name).as_str() {
+        "count" => Some(SimField::Count),
+        "inittemperature" => Some(SimField::InitTemperature),
+        "dt" => Some(SimField::Dt),
+        "maxvelocity" => Some(SimField::MaxVelocity),
+        "maxforce" => Some(SimField::MaxForce),
+        "targetvelocity" => Some(SimField::TargetVelocity),
+        "targetvelocitystrength" => Some(SimField::TargetVelocityStrength),
+        "langevingamma" => Some(SimField::LangevinGamma),
+        "wallsigma" => Some(SimField::WallSigma),
+        "wallepsilon" => Some(SimField::WallEpsilon),
+        "cutoffr" => Some(SimField::CutoffR),
+        "cutoffd" => Some(SimField::CutoffD),
+        "mingridsize" => Some(SimField::MinGridSize),
+        "passesperframe" => Some(SimField::PassesPerFrame),
+        "conversionrate" => Some(SimField::ConversionRate),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +204,34 @@ impl SimulationConfig {
         cfg
     }
 
+    /// Resolves effective `(target_velocity, target_velocity_strength)` at `step`,
+    /// combining any active annealing stage with `RuntimeOverrides`.
+    ///
+    /// Overrides on `target_velocity` and `target_velocity_strength` are resolved
+    /// independently across `overrides.params` (matching normalized `simulation.*` keys)
+    /// and `overrides.sim`.
+    pub fn resolve_thermostat_targets(
+        &self,
+        step: u64,
+        overrides: &RuntimeOverrides,
+    ) -> (f32, f32) {
+        let override_v2 = overrides
+            .sim_field_param_value(SimField::TargetVelocity)
+            .or(overrides.sim.target_velocity);
+        let override_strength = overrides
+            .sim_field_param_value(SimField::TargetVelocityStrength)
+            .or(overrides.sim.target_velocity_strength);
+
+        let anneal = self.anneal_target_at_step(step);
+        let target_v2 = override_v2
+            .or_else(|| anneal.map(|(v2, _, _, _)| v2))
+            .unwrap_or(self.simulation.target_velocity);
+        let strength = override_strength
+            .or_else(|| anneal.map(|(_, s, _, _)| s))
+            .unwrap_or(self.simulation.target_velocity_strength);
+        (target_v2, strength)
+    }
+
     pub fn canonical_pair_param_path(pair: &[String; 2], kind: ForceKind, param: &str) -> String {
         format!(
             "interactions.{}.{}-{}.{}",
@@ -210,25 +274,7 @@ impl SimulationConfig {
             return None;
         }
         if parts[0] == "simulation" && parts.len() == 2 {
-            let field = match normalize_ident(parts[1]).as_str() {
-                "count" => SimField::Count,
-                "inittemperature" => SimField::InitTemperature,
-                "dt" => SimField::Dt,
-                "maxvelocity" => SimField::MaxVelocity,
-                "maxforce" => SimField::MaxForce,
-                "targetvelocity" => SimField::TargetVelocity,
-                "targetvelocitystrength" => SimField::TargetVelocityStrength,
-                "langevingamma" => SimField::LangevinGamma,
-                "wallsigma" => SimField::WallSigma,
-                "wallepsilon" => SimField::WallEpsilon,
-                "cutoffr" => SimField::CutoffR,
-                "cutoffd" => SimField::CutoffD,
-                "mingridsize" => SimField::MinGridSize,
-                "passesperframe" => SimField::PassesPerFrame,
-                "conversionrate" => SimField::ConversionRate,
-                _ => return None,
-            };
-            return Some(ParamTarget::Simulation(field));
+            return parse_sim_field(parts[1]).map(ParamTarget::Simulation);
         }
         if parts[0] == "simulation" && parts.len() == 3 && normalize_ident(parts[1]) == "size" {
             let field = match normalize_ident(parts[2]).as_str() {
@@ -344,7 +390,7 @@ impl SimulationConfig {
                     };
                     self.simulation.passes_per_frame = clamped.clamp(1, MAX_PASSES_PER_FRAME);
                 }
-                SimField::ConversionRate => self.simulation.conversion_rate = value.max(1.0) as u32,
+                SimField::ConversionRate => self.simulation.conversion_rate = value.max(0.0) as u32,
             },
             ParamTarget::Particle { index, field } => {
                 let sp = &mut self.particles[index];

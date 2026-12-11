@@ -1,4 +1,5 @@
 mod brush;
+pub(super) use brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
 mod cache;
 mod clusters;
 mod distributions;
@@ -11,10 +12,10 @@ mod thermo;
 
 use egui::{Color32, RichText, ScrollArea, Ui};
 
-use crate::app_state::StudioState;
+use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::UiLang;
 use crate::ui::math::formula_styled;
-use crate::ui::theme::{accent_dim, scientific_notation, text_muted, text_secondary, wash};
+use crate::ui::theme::{scientific_notation, text_muted, text_secondary, wash};
 
 #[allow(unused_imports)]
 pub use cache::{AnalyticsCache, PlotBufferCache, PlotBufferId};
@@ -171,6 +172,7 @@ pub enum DistributionTarget {
     Velocity,
     Rdf,
     Density,
+    Materials,
     All,
 }
 
@@ -300,30 +302,22 @@ pub fn show_analytics_tab(
             if ui
                 .add(
                     egui::Button::new(RichText::new(text).size(11.0).color(text_secondary()))
-                        .fill(
-                            if k == MATERIALS_SECTION && state.analytics.show_materials {
-                                accent_dim()
-                            } else {
-                                wash(8)
-                            },
-                        )
+                        .fill(wash(8))
                         .corner_radius(9),
                 )
                 .clicked()
             {
-                state.analytics.show_materials = k == MATERIALS_SECTION;
-                state.analytics.jump_to = (!state.analytics.show_materials).then_some(k as u8);
+                state.analytics.jump_to = Some(k as u8);
             }
         }
     });
     ui.add_space(2.0);
-    if state.analytics.show_materials {
-        ScrollArea::vertical()
-            .id_salt("materials_scroll")
-            .show(ui, |ui| {
-                super::materials_tab::materials_section(ui, state, cache, &mut action);
-            });
-        return action;
+    if matches!(
+        state.analytics.active_brush,
+        Some(ActivePlotBrush::Density { axis, .. })
+            if axis != state.analytics.density_axis && axis != state.analytics.materials.axis
+    ) {
+        state.analytics.active_brush = None;
     }
     ScrollArea::vertical()
         .id_salt("analytics_scroll")
@@ -344,6 +338,8 @@ pub fn show_analytics_tab(
             structure_density::structure_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 7);
             structure_density::density_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, MATERIALS_SECTION as u8);
+            super::materials_tab::materials_section(ui, state, cache, &mut action);
         });
 
     action

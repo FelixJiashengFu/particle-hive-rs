@@ -1,12 +1,12 @@
-use egui::{ComboBox, RichText, Slider, Ui};
+use egui::{RichText, Slider, Ui};
 use egui_plot::{Bar, BarChart, Plot};
 use hive_analytics::ClusterResult;
 
 use crate::app_state::{ActivePlotBrush, StudioState};
 use crate::ui::i18n::UiLang;
 use crate::ui::theme::{
-    accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, pill_badge,
-    section_header, text_primary,
+    accent, accent_dim, amber, amber_dim, card_frame, emerald, emerald_dim, labeled_combo_box,
+    pill_badge, section_header, text_primary,
 };
 
 use super::brush::{brush_status_row, draw_brush_band, read_horizontal_brush};
@@ -36,10 +36,13 @@ pub(super) fn clusters_section(
     };
 
     ui.horizontal(|ui| {
-        ui.label(lang.tr("物种筛选", "Species"));
-        ComboBox::from_id_salt("dbscan_species_combo")
-            .selected_text(selected_label)
-            .show_ui(ui, |ui| {
+        labeled_combo_box(
+            ui,
+            lang.tr("物种筛选", "Species"),
+            "dbscan_species_combo",
+            selected_label,
+            None,
+            |ui| {
                 ui.selectable_value(
                     &mut state.analytics.dbscan_species,
                     None,
@@ -48,7 +51,8 @@ pub(super) fn clusters_section(
                 for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
                     ui.selectable_value(&mut state.analytics.dbscan_species, Some(idx), &sp.name);
                 }
-            });
+            },
+        );
     });
 
     ui.horizontal(|ui| {

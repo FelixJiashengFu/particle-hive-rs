@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
-use egui::{CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
+use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRAME};
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    amber, amber_dim, compact_button, pill_badge, section_header, text_muted, text_primary,
-    text_secondary,
+    amber, amber_dim, compact_button, labeled_combo_box, pill_badge, section_header, text_muted,
+    text_primary, text_secondary,
 };
 
 /// Canonical force coefficients get their conventional printed symbols. The YAML key
@@ -311,20 +311,17 @@ fn sim_combo_row<T: Copy + PartialEq>(
     let is_ov = slot.is_some();
     let mut val = eff;
     ui.horizontal(|ui| {
-        ui.label(label);
-        ComboBox::from_id_salt(id_salt)
-            .selected_text(label_fn(lang, val))
-            .show_ui(ui, |ui| {
-                for &mode in modes {
-                    if ui
-                        .selectable_value(&mut val, mode, label_fn(lang, mode))
-                        .changed()
-                    {
-                        *slot = Some(val);
-                        changed = true;
-                    }
+        labeled_combo_box(ui, label, id_salt, label_fn(lang, val), None, |ui| {
+            for &mode in modes {
+                if ui
+                    .selectable_value(&mut val, mode, label_fn(lang, mode))
+                    .changed()
+                {
+                    *slot = Some(val);
+                    changed = true;
                 }
-            });
+            }
+        });
         changed |= override_badge_and_reset(ui, lang, is_ov, || *slot = None);
     });
     changed
@@ -623,5 +620,46 @@ particles:
         assert!(!state.has_param_override(&param_path));
         // Unrelated sim override must remain intact.
         assert_eq!(state.sim.overrides.sim.max_velocity, Some(42.0));
+    }
+
+    #[test]
+    fn params_combo_boxes_link_accesskit_labels() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_params_tab(ui, &mut state);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let combo_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .filter_map(|(_, n)| {
+                n.labelled_by().iter().find_map(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        .map(ToOwned::to_owned)
+                })
+            })
+            .collect();
+
+        for expected in ["Boundary", "Integrator", "Thermostat"] {
+            assert!(
+                combo_labels.iter().any(|l| l == expected),
+                "missing labelled_by `{expected}` in {combo_labels:?}"
+            );
+        }
     }
 }

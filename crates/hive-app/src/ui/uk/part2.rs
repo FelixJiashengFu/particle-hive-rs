@@ -367,4 +367,7 @@ pub(super) const ENTRIES: &[(&str, &str)] = &[
     ("Temp.", "Темп."),
     ("Kinetic", "Кінет."),
     ("Press.", "Тиск"),
+    ("Timeline frame", "Кадр шкали часу"),
+    ("Replay paused", "Відтворення призупинено"),
+    ("Imported XYZ frames omit the interaction virial. Pressure is kinetic only through step", "Імпортовані кадри XYZ не містять віріалу взаємодії. Тиск враховує лише кінетичний внесок до кроку"),
 ];

@@ -60,6 +60,12 @@ pub(super) fn thermo_section(
     ) {
         *action = AnalyticsAction::SaveThermoCsv;
     }
+    if let Some(step) = cache.kinetic_only_pressure_through_step {
+        ui.label(format!("{} {step}.", state.chrome.lang.tr(
+            "导入的 XYZ 帧缺少相互作用维里项，压强仅含动能项，直至步数",
+            "Imported XYZ frames omit the interaction virial. Pressure is kinetic only through step",
+        )));
+    }
     thermo_toggles_row(ui, state, action);
     if let Some(latest) = cache.thermo_history.latest() {
         ui.horizontal_wrapped(|ui| {

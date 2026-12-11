@@ -1,4 +1,4 @@
-use egui::{RichText, Ui};
+use egui::{RichText, Ui, Vec2};
 
 use crate::actions::StudioAction;
 use crate::app_state::StudioState;
@@ -6,7 +6,32 @@ use crate::ui::glass;
 use crate::ui::i18n::UiLang;
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockSide, LayoutPreset, PanelId, PanelPlacement, RailSide};
-use crate::ui::theme::{text_muted, text_secondary};
+use crate::ui::theme::{labeled_compact_button, text_muted, text_secondary};
+
+fn panel_action_label(id: PanelId, lang: UiLang, zh: &str, en: &str) -> String {
+    format!("{}: {}", id.label(lang), lang.tr(zh, en))
+}
+
+fn panel_reset_label(id: PanelId, lang: UiLang, kind: DockSide) -> String {
+    let panel = id.label(lang);
+    match (lang, kind) {
+        (UiLang::En, DockSide::Left | DockSide::Right) => format!("Reset {panel} width"),
+        (UiLang::En, DockSide::Top | DockSide::Bottom) => format!("Reset {panel} height"),
+        (UiLang::En, DockSide::Float) => format!("Reset {panel} floating size"),
+        (UiLang::Zh, DockSide::Left | DockSide::Right) => format!("重置{panel}宽度"),
+        (UiLang::Zh, DockSide::Top | DockSide::Bottom) => format!("重置{panel}高度"),
+        (UiLang::Zh, DockSide::Float) => format!("重置{panel}浮动尺寸"),
+        (UiLang::Uk, DockSide::Left | DockSide::Right) => {
+            panel_action_label(id, lang, "重置面板宽度", "Reset panel width")
+        }
+        (UiLang::Uk, DockSide::Top | DockSide::Bottom) => {
+            panel_action_label(id, lang, "重置面板高度", "Reset panel height")
+        }
+        (UiLang::Uk, DockSide::Float) => {
+            panel_action_label(id, lang, "重置浮动尺寸", "Reset floating size")
+        }
+    }
+}
 
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
 pub(super) fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
@@ -104,13 +129,7 @@ fn panel_size_row(
         match place.side {
             DockSide::Left | DockSide::Right => {
                 width_stepper(ui, id, lang.tr("宽度", "Width"), place.width, lang, action);
-                reset_size_btn(
-                    ui,
-                    id,
-                    lang.tr("重置面板宽度", "Reset panel width"),
-                    lang,
-                    action,
-                );
+                reset_size_btn(ui, id, place.side, lang, action);
             }
             DockSide::Top | DockSide::Bottom => {
                 height_stepper(
@@ -121,13 +140,7 @@ fn panel_size_row(
                     lang,
                     action,
                 );
-                reset_size_btn(
-                    ui,
-                    id,
-                    lang.tr("重置面板高度", "Reset panel height"),
-                    lang,
-                    action,
-                );
+                reset_size_btn(ui, id, place.side, lang, action);
             }
             DockSide::Float => {
                 width_stepper(
@@ -146,13 +159,7 @@ fn panel_size_row(
                     lang,
                     action,
                 );
-                reset_size_btn(
-                    ui,
-                    id,
-                    lang.tr("重置浮动尺寸", "Reset floating size"),
-                    lang,
-                    action,
-                );
+                reset_size_btn(ui, id, place.side, lang, action);
             }
         }
     });
@@ -171,17 +178,23 @@ fn width_stepper(
             .size(11.0)
             .color(text_secondary()),
     );
-    if ui
-        .small_button("−")
-        .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
-        .clicked()
+    if labeled_compact_button(
+        ui,
+        "−",
+        &panel_action_label(id, lang, "变窄 (Alt+←)", "Narrower (Alt+Left)"),
+        Vec2::splat(24.0),
+    )
+    .clicked()
     {
         *action = StudioAction::ResizePanel(id, -1, 0);
     }
-    if ui
-        .small_button("+")
-        .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
-        .clicked()
+    if labeled_compact_button(
+        ui,
+        "+",
+        &panel_action_label(id, lang, "加宽 (Alt+→)", "Wider (Alt+Right)"),
+        Vec2::splat(24.0),
+    )
+    .clicked()
     {
         *action = StudioAction::ResizePanel(id, 1, 0);
     }
@@ -200,27 +213,42 @@ fn height_stepper(
             .size(11.0)
             .color(text_secondary()),
     );
-    if ui
-        .small_button("−")
-        .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
-        .clicked()
+    if labeled_compact_button(
+        ui,
+        "−",
+        &panel_action_label(id, lang, "变矮 (Alt+↓)", "Shorter (Alt+Down)"),
+        Vec2::splat(24.0),
+    )
+    .clicked()
     {
         *action = StudioAction::ResizePanel(id, 0, -1);
     }
-    if ui
-        .small_button("+")
-        .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
-        .clicked()
+    if labeled_compact_button(
+        ui,
+        "+",
+        &panel_action_label(id, lang, "加高 (Alt+↑)", "Taller (Alt+Up)"),
+        Vec2::splat(24.0),
+    )
+    .clicked()
     {
         *action = StudioAction::ResizePanel(id, 0, 1);
     }
 }
 
-fn reset_size_btn(ui: &mut Ui, id: PanelId, tip: &str, lang: UiLang, action: &mut StudioAction) {
-    if ui
-        .small_button(lang.tr("重置", "Reset"))
-        .on_hover_text(tip)
-        .clicked()
+fn reset_size_btn(
+    ui: &mut Ui,
+    id: PanelId,
+    side: DockSide,
+    lang: UiLang,
+    action: &mut StudioAction,
+) {
+    if labeled_compact_button(
+        ui,
+        lang.tr("重置", "Reset"),
+        &panel_reset_label(id, lang, side),
+        Vec2::splat(24.0),
+    )
+    .clicked()
     {
         *action = StudioAction::ResetPanelSize(id);
     }
@@ -238,24 +266,33 @@ fn split_controls_row(ui: &mut Ui, split: f32, lang: UiLang, action: &mut Studio
             .size(11.5)
             .color(text_muted()),
         );
-        if ui
-            .small_button("−")
-            .on_hover_text(lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "−",
+            lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             *action = StudioAction::AdjustSplit(-1);
         }
-        if ui
-            .small_button("+")
-            .on_hover_text(lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            "+",
+            lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             *action = StudioAction::AdjustSplit(1);
         }
-        if ui
-            .small_button(lang.tr("重置", "Reset"))
-            .on_hover_text(lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"))
-            .clicked()
+        if labeled_compact_button(
+            ui,
+            lang.tr("重置", "Reset"),
+            lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"),
+            Vec2::splat(24.0),
+        )
+        .clicked()
         {
             *action = StudioAction::ResetSplit;
         }
