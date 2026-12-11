@@ -1,10 +1,24 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
+use flate2::read::MultiGzDecoder;
 use hive_core::{BoundaryMode, ParticleSnapshot, SimulationConfig, MAX_PARTICLE_COUNT};
+
+/// Largest trajectory payload (in uncompressed bytes) `read_extended_xyz` will read.
+pub const MAX_TRAJECTORY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A single Extended XYZ trajectory frame with optional per-particle order metrics parsed from
+/// embedded `psi4`/`psi6`/`q4`/`q6` columns.
+#[derive(Debug, Clone)]
+pub struct ExtendedXyzFrame {
+    pub snapshot: ParticleSnapshot,
+    pub order: Option<OrderMetrics>,
+    /// All scalar metadata and dimension-appropriate local vectors came from this frame.
+    pub order_complete: bool,
+}
 
 use crate::clustering::ClusterResult;
 use crate::msd::MsdPoint;
@@ -301,11 +315,73 @@ pub fn write_extended_xyz(
         props.push_str(":q6:R:1");
     }
 
-    writeln!(
+    let num_species = snapshot
+        .species_names
+        .len()
+        .max(snapshot.species_masses.len())
+        .max(snapshot.species_radii.len())
+        .max(config.particles.len());
+    let mut species_masses_tokens = Vec::with_capacity(num_species);
+    let mut species_radii_tokens = Vec::with_capacity(num_species);
+    for type_id in 0..num_species {
+        let raw_name = snapshot
+            .species_names
+            .get(type_id)
+            .or_else(|| config.particles.get(type_id).map(|s| &s.name))
+            .map(String::as_str)
+            .unwrap_or("X");
+        let fallback = format!("S{type_id}");
+        let sp_name = sanitize_xyz_token(raw_name, &fallback);
+        if let Some(m) = snapshot
+            .species_masses
+            .get(type_id)
+            .copied()
+            .or_else(|| config.particles.get(type_id).map(|s| s.def.mass))
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            species_masses_tokens.push(format!("{sp_name}:{m:.6}"));
+        }
+        if let Some(r) = snapshot
+            .species_radii
+            .get(type_id)
+            .copied()
+            .or_else(|| config.particles.get(type_id).map(|s| s.def.radius))
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            species_radii_tokens.push(format!("{sp_name}:{r:.6}"));
+        }
+    }
+
+    write!(
         w,
         "Lattice=\"{lx:.6} 0.0 0.0 0.0 {ly:.6} 0.0 0.0 0.0 {lz:.6}\" pbc=\"{pbc}\" Properties={props} Step={} Time={:.8}",
         snapshot.step, snapshot.sim_time
     )?;
+    if !species_masses_tokens.is_empty() {
+        write!(w, " SpeciesMasses=\"{}\"", species_masses_tokens.join(" "))?;
+    }
+    if !species_radii_tokens.is_empty() {
+        write!(w, " SpeciesRadii=\"{}\"", species_radii_tokens.join(" "))?;
+    }
+    if let Some(ord) = order {
+        for (key, value) in [
+            ("Psi4Global", ord.psi4_global),
+            ("Psi6Global", ord.psi6_global),
+            ("Q4Global", ord.q4_global),
+            ("Q6Global", ord.q6_global),
+            ("Psi4LocalMean", ord.psi4_local_mean),
+            ("Psi6LocalMean", ord.psi6_local_mean),
+            ("Q4LocalMean", ord.q4_local_mean),
+            ("Q6LocalMean", ord.q6_local_mean),
+            ("OrderCutoff", ord.cutoff_used),
+            ("OrderQualifiedFraction", ord.qualified_fraction),
+            ("OrderMeanNeighbors", ord.mean_neighbors),
+        ] {
+            ensure_finite_f32(value, key)?;
+            write!(w, " {key}={value}")?;
+        }
+    }
+    writeln!(w)?;
 
     for &i in &indices {
         let type_id = snapshot.types.get(i).copied().unwrap_or(0) as usize;
@@ -405,6 +481,15 @@ enum PropKind {
     Force,
     Id,
     PotentialEnergy,
+    UnwrappedPos,
+    LocalCount,
+    ClusterId,
+    Mass,
+    Radius,
+    Psi4,
+    Psi6,
+    Q4,
+    Q6,
     Other,
 }
 
@@ -501,6 +586,20 @@ fn parse_properties_spec(raw: &str) -> Result<Vec<PropSpec>> {
             }
             "id" | "orig_id" => PropKind::Id,
             "pe" | "potential_energy" | "energy" => PropKind::PotentialEnergy,
+            "unwrapped_pos" | "unwrapped_position" | "unwrapped_positions" => {
+                if cols != 3 {
+                    bail!("expected 3 columns for `{}` property, got {cols}", chunk[0]);
+                }
+                PropKind::UnwrappedPos
+            }
+            "local_count" => PropKind::LocalCount,
+            "cluster_id" => PropKind::ClusterId,
+            "mass" => PropKind::Mass,
+            "radius" => PropKind::Radius,
+            "psi4" => PropKind::Psi4,
+            "psi6" => PropKind::Psi6,
+            "q4" => PropKind::Q4,
+            "q6" => PropKind::Q6,
             _ => PropKind::Other,
         };
         specs.push(PropSpec { kind, cols });
@@ -526,11 +625,44 @@ fn parse_pbc_token(tok: &str) -> Option<bool> {
     }
 }
 
-/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into `Vec<ParticleSnapshot>`.
-pub fn read_extended_xyz_from_reader<R: BufRead>(mut reader: R) -> Result<Vec<ParticleSnapshot>> {
+fn parse_species_metadata(
+    raw: &str,
+    by_name: &mut HashMap<String, f32>,
+    positional: &mut Vec<f32>,
+) {
+    let mut parsed_positional = Vec::new();
+    for tok in raw.split_whitespace() {
+        if let Some((name, val_str)) = tok.rsplit_once(':') {
+            if !name.is_empty() {
+                if let Ok(v) = val_str.parse::<f32>() {
+                    if v.is_finite() && v > 0.0 {
+                        by_name.insert(name.to_string(), v);
+                    }
+                }
+            }
+        } else if let Ok(v) = tok.parse::<f32>() {
+            if v.is_finite() && v > 0.0 {
+                parsed_positional.push(v);
+            }
+        }
+    }
+    if positional.is_empty() && !parsed_positional.is_empty() {
+        *positional = parsed_positional;
+    }
+}
+
+/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into
+/// `Vec<ExtendedXyzFrame>`, preserving embedded per-particle order columns when present.
+pub fn read_extended_xyz_frames_from_reader<R: BufRead>(
+    mut reader: R,
+) -> Result<Vec<ExtendedXyzFrame>> {
     let mut frames = Vec::new();
     let mut species_map: HashMap<String, u32> = HashMap::new();
     let mut species_names: Vec<String> = Vec::new();
+    let mut species_masses_by_name: HashMap<String, f32> = HashMap::new();
+    let mut species_radii_by_name: HashMap<String, f32> = HashMap::new();
+    let mut positional_masses: Vec<f32> = Vec::new();
+    let mut positional_radii: Vec<f32> = Vec::new();
     let mut line_buf = String::new();
     let mut line_no = 0usize;
 
@@ -628,6 +760,12 @@ pub fn read_extended_xyz_from_reader<R: BufRead>(mut reader: R) -> Result<Vec<Pa
                 "properties" => {
                     props = Some(parse_properties_spec(v)?);
                 }
+                "speciesmasses" => {
+                    parse_species_metadata(v, &mut species_masses_by_name, &mut positional_masses);
+                }
+                "speciesradii" => {
+                    parse_species_metadata(v, &mut species_radii_by_name, &mut positional_radii);
+                }
                 _ => {}
             }
         }
@@ -646,10 +784,53 @@ pub fn read_extended_xyz_from_reader<R: BufRead>(mut reader: R) -> Result<Vec<Pa
         });
         let required_cols: usize = prop_specs.iter().map(|s| s.cols).sum();
 
+        let has_unwrapped_col = prop_specs.iter().any(|s| s.kind == PropKind::UnwrappedPos);
+        let has_local_count_col = prop_specs.iter().any(|s| s.kind == PropKind::LocalCount);
+        let has_cluster_id_col = prop_specs.iter().any(|s| s.kind == PropKind::ClusterId);
+        let has_psi4_col = prop_specs.iter().any(|s| s.kind == PropKind::Psi4);
+        let has_psi6_col = prop_specs.iter().any(|s| s.kind == PropKind::Psi6);
+        let has_q4_col = prop_specs.iter().any(|s| s.kind == PropKind::Q4);
+        let has_q6_col = prop_specs.iter().any(|s| s.kind == PropKind::Q6);
+
         let mut positions = Vec::with_capacity(n_particles);
         let mut velocities = Vec::with_capacity(n_particles);
         let mut forces = Vec::with_capacity(n_particles);
         let mut potential_energies = Vec::with_capacity(n_particles);
+        let mut unwrapped_positions = if has_unwrapped_col {
+            Vec::with_capacity(n_particles)
+        } else {
+            Vec::new()
+        };
+        let mut local_counts = if has_local_count_col {
+            Vec::with_capacity(n_particles)
+        } else {
+            Vec::new()
+        };
+        let mut cluster_ids = if has_cluster_id_col {
+            Some(Vec::with_capacity(n_particles))
+        } else {
+            None
+        };
+        let mut psi4_vals = if has_psi4_col {
+            Vec::with_capacity(n_particles)
+        } else {
+            Vec::new()
+        };
+        let mut psi6_vals = if has_psi6_col {
+            Vec::with_capacity(n_particles)
+        } else {
+            Vec::new()
+        };
+        let mut q4_vals = if has_q4_col {
+            Vec::with_capacity(n_particles)
+        } else {
+            Vec::new()
+        };
+        let mut q6_vals = if has_q6_col {
+            Vec::with_capacity(n_particles)
+        } else {
+            Vec::new()
+        };
         let mut types = Vec::with_capacity(n_particles);
         let mut orig_ids = Vec::with_capacity(n_particles);
         let mut has_nonzero_z = false;
@@ -674,16 +855,27 @@ pub fn read_extended_xyz_from_reader<R: BufRead>(mut reader: R) -> Result<Vec<Pa
 
             let mut col = 0usize;
             let mut sp_id = 0u32;
+            let mut sp_name_for_row: Option<&str> = None;
             let mut pos = [0.0f32; 3];
             let mut vel = [0.0f32; 3];
             let mut frc = [0.0f32; 3];
             let mut pe = 0.0f32;
             let mut oid = idx as u32;
+            let mut unwrapped = [0.0f32; 3];
+            let mut local_count = 0.0f32;
+            let mut cluster_id = u32::MAX;
+            let mut row_mass: Option<f32> = None;
+            let mut row_radius: Option<f32> = None;
+            let mut psi4 = 0.0f32;
+            let mut psi6 = 0.0f32;
+            let mut q4 = 0.0f32;
+            let mut q6 = 0.0f32;
 
             for spec in &prop_specs {
                 match spec.kind {
                     PropKind::Species => {
                         let sp_name = tokens[col];
+                        sp_name_for_row = Some(sp_name);
                         sp_id = if let Some(&existing) = species_map.get(sp_name) {
                             existing
                         } else {
@@ -722,15 +914,89 @@ pub fn read_extended_xyz_from_reader<R: BufRead>(mut reader: R) -> Result<Vec<Pa
                     PropKind::PotentialEnergy => {
                         pe = parse_f32_finite(tokens[col], "pe", line_no)?;
                     }
+                    PropKind::UnwrappedPos => {
+                        unwrapped[0] = parse_f32_finite(tokens[col], "unwrapped_pos.x", line_no)?;
+                        unwrapped[1] =
+                            parse_f32_finite(tokens[col + 1], "unwrapped_pos.y", line_no)?;
+                        unwrapped[2] =
+                            parse_f32_finite(tokens[col + 2], "unwrapped_pos.z", line_no)?;
+                    }
+                    PropKind::LocalCount => {
+                        local_count = parse_f32_finite(tokens[col], "local_count", line_no)?;
+                    }
+                    PropKind::ClusterId => {
+                        let raw_cid = tokens[col].parse::<i32>().with_context(|| {
+                            format!("line {line_no}: invalid cluster_id `{}`", tokens[col])
+                        })?;
+                        cluster_id = if raw_cid < 0 {
+                            u32::MAX
+                        } else {
+                            raw_cid as u32
+                        };
+                    }
+                    PropKind::Mass => {
+                        let m = parse_f32_finite(tokens[col], "mass", line_no)?;
+                        if m > 0.0 {
+                            row_mass = Some(m);
+                        }
+                    }
+                    PropKind::Radius => {
+                        let r = parse_f32_finite(tokens[col], "radius", line_no)?;
+                        if r > 0.0 {
+                            row_radius = Some(r);
+                        }
+                    }
+                    PropKind::Psi4 => {
+                        psi4 = parse_f32_finite(tokens[col], "psi4", line_no)?;
+                    }
+                    PropKind::Psi6 => {
+                        psi6 = parse_f32_finite(tokens[col], "psi6", line_no)?;
+                    }
+                    PropKind::Q4 => {
+                        q4 = parse_f32_finite(tokens[col], "q4", line_no)?;
+                    }
+                    PropKind::Q6 => {
+                        q6 = parse_f32_finite(tokens[col], "q6", line_no)?;
+                    }
                     PropKind::Other => {}
                 }
                 col += spec.cols;
+            }
+
+            if let Some(m) = row_mass {
+                let key = sp_name_for_row.unwrap_or("A");
+                species_masses_by_name.entry(key.to_string()).or_insert(m);
+            }
+            if let Some(r) = row_radius {
+                let key = sp_name_for_row.unwrap_or("A");
+                species_radii_by_name.entry(key.to_string()).or_insert(r);
             }
 
             positions.push(pos);
             velocities.push(vel);
             forces.push(frc);
             potential_energies.push(pe);
+            if has_unwrapped_col {
+                unwrapped_positions.push(unwrapped);
+            }
+            if has_local_count_col {
+                local_counts.push(local_count);
+            }
+            if let Some(cids) = &mut cluster_ids {
+                cids.push(cluster_id);
+            }
+            if has_psi4_col {
+                psi4_vals.push(psi4);
+            }
+            if has_psi6_col {
+                psi6_vals.push(psi6);
+            }
+            if has_q4_col {
+                q4_vals.push(q4);
+            }
+            if has_q6_col {
+                q6_vals.push(q6);
+            }
             types.push(sp_id);
             orig_ids.push(oid);
         }
@@ -764,29 +1030,115 @@ pub fn read_extended_xyz_from_reader<R: BufRead>(mut reader: R) -> Result<Vec<Pa
             [100.0, 100.0, if is_3d { 100.0 } else { 0.0 }]
         };
 
-        let unwrapped_positions = positions.clone();
+        if !has_unwrapped_col {
+            unwrapped_positions = positions.clone();
+        }
+        if !has_local_count_col {
+            local_counts = vec![0.0; n_particles];
+        }
         let step = step_val.unwrap_or(frames.len() as u64);
         let sim_time = time_val.unwrap_or(0.0);
 
-        frames.push(ParticleSnapshot {
-            positions,
-            velocities,
-            forces,
-            potential_energies,
-            unwrapped_positions,
-            types,
-            orig_ids,
-            local_counts: vec![0.0; n_particles],
-            cluster_ids: None,
-            step,
-            sim_time,
-            box_size,
-            is_3d,
-            boundary,
-            species_names: Vec::new(),
-            species_masses: Vec::new(),
-            species_radii: Vec::new(),
-        });
+        let order = if has_psi4_col || has_psi6_col || has_q4_col || has_q6_col {
+            Some(OrderMetrics {
+                per_particle_psi4: psi4_vals,
+                per_particle_psi6: psi6_vals,
+                per_particle_q4: q4_vals,
+                per_particle_q6: q6_vals,
+                ..OrderMetrics::default()
+            })
+        } else {
+            None
+        };
+
+        let mut frame = ExtendedXyzFrame {
+            snapshot: ParticleSnapshot {
+                positions,
+                velocities,
+                forces,
+                potential_energies,
+                unwrapped_positions,
+                types,
+                orig_ids,
+                local_counts,
+                cluster_ids,
+                step,
+                sim_time,
+                box_size,
+                is_3d,
+                boundary,
+                species_names: Vec::new(),
+                species_masses: Vec::new(),
+                species_radii: Vec::new(),
+            },
+            order,
+            order_complete: false,
+        };
+        if let Some(ref mut ord) = frame.order {
+            // Local magnitudes cannot reconstruct global phases. Read complete
+            // metadata when present, otherwise recompute bounded legacy geometry.
+            let mut scalars = [None; 11];
+            for (key, value) in &kvs {
+                if let Some(i) = [
+                    "Psi4Global",
+                    "Psi6Global",
+                    "Q4Global",
+                    "Q6Global",
+                    "Psi4LocalMean",
+                    "Psi6LocalMean",
+                    "Q4LocalMean",
+                    "Q6LocalMean",
+                    "OrderCutoff",
+                    "OrderQualifiedFraction",
+                    "OrderMeanNeighbors",
+                ]
+                .iter()
+                .position(|name| key.eq_ignore_ascii_case(name))
+                {
+                    scalars[i] = Some(parse_f32_finite(value, key, line_no)?);
+                }
+            }
+            let all_scalars = scalars.iter().all(Option::is_some);
+            frame.order_complete = all_scalars
+                && if frame.snapshot.is_3d {
+                    has_q4_col && has_q6_col
+                } else {
+                    has_psi4_col && has_psi6_col
+                };
+            let fallback = if all_scalars {
+                OrderMetrics::default()
+            } else if frame.snapshot.len() <= crate::pipeline::DEFAULT_MAX_HEAVY_PARTICLES {
+                crate::order::compute_order_metrics(&frame.snapshot, None)
+            } else {
+                // Unknown values are excluded from replay histories and trusted caches.
+                OrderMetrics {
+                    psi4_global: f32::NAN,
+                    psi6_global: f32::NAN,
+                    q4_global: f32::NAN,
+                    q6_global: f32::NAN,
+                    psi4_local_mean: f32::NAN,
+                    psi6_local_mean: f32::NAN,
+                    q4_local_mean: f32::NAN,
+                    q6_local_mean: f32::NAN,
+                    cutoff_used: f32::NAN,
+                    qualified_fraction: f32::NAN,
+                    mean_neighbors: f32::NAN,
+                    ..Default::default()
+                }
+            };
+            ord.psi4_global = scalars[0].unwrap_or(fallback.psi4_global);
+            ord.psi6_global = scalars[1].unwrap_or(fallback.psi6_global);
+            ord.q4_global = scalars[2].unwrap_or(fallback.q4_global);
+            ord.q6_global = scalars[3].unwrap_or(fallback.q6_global);
+            ord.psi4_local_mean = scalars[4].unwrap_or(fallback.psi4_local_mean);
+            ord.psi6_local_mean = scalars[5].unwrap_or(fallback.psi6_local_mean);
+            ord.q4_local_mean = scalars[6].unwrap_or(fallback.q4_local_mean);
+            ord.q6_local_mean = scalars[7].unwrap_or(fallback.q6_local_mean);
+            ord.cutoff_used = scalars[8].unwrap_or(fallback.cutoff_used);
+            ord.qualified_fraction = scalars[9].unwrap_or(fallback.qualified_fraction);
+            ord.mean_neighbors = scalars[10].unwrap_or(fallback.mean_neighbors);
+        }
+        frames.push(frame);
     }
 
     if frames.is_empty() {
@@ -796,23 +1148,118 @@ pub fn read_extended_xyz_from_reader<R: BufRead>(mut reader: R) -> Result<Vec<Pa
     if species_names.is_empty() {
         species_names.push("A".to_string());
     }
-    let num_species = species_names.len();
-    let masses = vec![1.0f32; num_species];
-    let radii = vec![1.5f32; num_species];
+    let masses: Vec<f32> = species_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            species_masses_by_name
+                .get(name)
+                .copied()
+                .or_else(|| positional_masses.get(i).copied())
+                .unwrap_or(1.0)
+        })
+        .collect();
+    let radii: Vec<f32> = species_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            species_radii_by_name
+                .get(name)
+                .copied()
+                .or_else(|| positional_radii.get(i).copied())
+                .unwrap_or(1.5)
+        })
+        .collect();
     for frame in &mut frames {
-        frame.species_names = species_names.clone();
-        frame.species_masses = masses.clone();
-        frame.species_radii = radii.clone();
+        frame.snapshot.species_names = species_names.clone();
+        frame.snapshot.species_masses = masses.clone();
+        frame.snapshot.species_radii = radii.clone();
     }
 
     Ok(frames)
 }
 
-/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory from `path`.
-pub fn read_extended_xyz(path: &Path) -> Result<Vec<ParticleSnapshot>> {
+/// Reads a multi-frame Extended XYZ trajectory from a `BufRead` stream into `Vec<ParticleSnapshot>`.
+pub fn read_extended_xyz_from_reader<R: BufRead>(reader: R) -> Result<Vec<ParticleSnapshot>> {
+    read_extended_xyz_frames_from_reader(reader)
+        .map(|frames| frames.into_iter().map(|f| f.snapshot).collect())
+}
+
+struct CappedReader<R> {
+    inner: R,
+    bytes_read: u64,
+    max_bytes: u64,
+}
+
+impl<R> CappedReader<R> {
+    fn new(inner: R, max_bytes: u64) -> Self {
+        Self {
+            inner,
+            bytes_read: 0,
+            max_bytes,
+        }
+    }
+}
+
+impl<R: Read> Read for CappedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.max_bytes.saturating_sub(self.bytes_read);
+        let to_read = (buf.len() as u64).min(remaining.saturating_add(1)) as usize;
+        let n = self.inner.read(&mut buf[..to_read])?;
+        self.bytes_read = self.bytes_read.saturating_add(n as u64);
+        if self.bytes_read > self.max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "trajectory stream exceeds maximum allowed size of {} bytes",
+                    self.max_bytes
+                ),
+            ));
+        }
+        Ok(n)
+    }
+}
+
+fn read_extended_xyz_frames_with_limit(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<ExtendedXyzFrame>> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    read_extended_xyz_from_reader(BufReader::new(file))
-        .with_context(|| format!("failed to parse Extended XYZ file {}", path.display()))
+    let mut buffered = BufReader::new(file);
+    let head = buffered
+        .fill_buf()
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    let has_gzip_magic = head.len() >= 2 && head[0] == 0x1f && head[1] == 0x8b;
+    let has_gz_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz"));
+
+    if has_gzip_magic || has_gz_ext {
+        let decoder = MultiGzDecoder::new(buffered);
+        let capped = CappedReader::new(decoder, max_bytes);
+        read_extended_xyz_frames_from_reader(BufReader::new(capped)).with_context(|| {
+            format!(
+                "failed to parse gzipped Extended XYZ file {}",
+                path.display()
+            )
+        })
+    } else {
+        let capped = CappedReader::new(buffered, max_bytes);
+        read_extended_xyz_frames_from_reader(BufReader::new(capped))
+            .with_context(|| format!("failed to parse Extended XYZ file {}", path.display()))
+    }
+}
+
+/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`,
+/// returning both `ParticleSnapshot`s and any parsed per-frame `OrderMetrics`.
+pub fn read_extended_xyz_frames(path: &Path) -> Result<Vec<ExtendedXyzFrame>> {
+    read_extended_xyz_frames_with_limit(path, MAX_TRAJECTORY_BYTES)
+}
+
+/// Reads a multi-frame OVITO-compatible Extended XYZ trajectory (plain or `.gz`) from `path`.
+pub fn read_extended_xyz(path: &Path) -> Result<Vec<ParticleSnapshot>> {
+    read_extended_xyz_frames(path).map(|frames| frames.into_iter().map(|f| f.snapshot).collect())
 }
 
 /// Writes thermodynamic time-series history to a CSV file.
@@ -1344,5 +1791,210 @@ Properties=species:S:1:pos:R:3
 A 1.0 NaN 3.0
 ";
         assert!(read_extended_xyz_from_reader(Cursor::new(bad_float)).is_err());
+    }
+
+    #[test]
+    fn round_trip_oled_host_guest_preserves_unwrapped_counts_clusters_and_temperature() {
+        let yaml = include_str!("../../../presets/18_oled_host_guest.yml");
+        let cfg = hive_core::parse_yaml_config(yaml).expect("parse 18_oled_host_guest.yml");
+        assert_eq!(cfg.particles.len(), 2);
+        assert_eq!(cfg.particles[0].name, "Host");
+        assert!((cfg.particles[0].def.mass - 1.0).abs() < 1e-6);
+        assert_eq!(cfg.particles[1].name, "Guest");
+        assert!((cfg.particles[1].def.mass - 1.2).abs() < 1e-6);
+
+        let make_frame = |step: u64, sim_time: f64, shift: f32| ParticleSnapshot {
+            positions: vec![
+                [0.5, 1.0, 2.0],
+                [9.5, 8.5, 7.5],
+                [3.0, 4.0, 5.0],
+                [6.0, 7.0, 8.0],
+            ],
+            velocities: vec![
+                [0.8, -0.4, 0.2],
+                [-1.1, 0.9, -0.6],
+                [0.3, 0.7, -0.5],
+                [-0.6, -0.3, 1.2],
+            ],
+            forces: vec![[0.1, 0.0, -0.1]; 4],
+            potential_energies: vec![-1.2, -0.8, -1.5, -0.9],
+            // Deliberately cross periodic boundaries (box = 10x10x10).
+            unwrapped_positions: vec![
+                [10.5 + shift, -9.0, 22.0],
+                [-10.5, 18.5 + shift, -2.5],
+                [3.0, 14.0 + shift, 5.0],
+                [16.0, 7.0, 18.0 + shift],
+            ],
+            // Put Guest (type 1) first to verify name-based metadata mapping is order-independent.
+            types: vec![1, 0, 1, 0],
+            orig_ids: vec![0, 1, 2, 3],
+            local_counts: vec![5.0, 8.0, 4.0, 7.0],
+            cluster_ids: Some(vec![0, 1, 0, u32::MAX]),
+            step,
+            sim_time,
+            box_size: [10.0, 10.0, 10.0],
+            is_3d: true,
+            boundary: BoundaryMode::Periodic,
+            species_names: vec!["Host".to_string(), "Guest".to_string()],
+            species_masses: vec![1.0, 1.2],
+            species_radii: vec![0.53, 0.60],
+        };
+
+        let frames = vec![make_frame(0, 0.0, 0.0), make_frame(50, 0.2, 1.5)];
+        let tmp = std::env::temp_dir().join(format!(
+            "hive_analytics_oled_rt_{}_{}.xyz",
+            std::process::id(),
+            line!()
+        ));
+        write_extended_xyz_trajectory(&tmp, &frames, &cfg).expect("write oled trajectory");
+        let parsed = read_extended_xyz(&tmp).expect("read oled trajectory");
+        let _ = fs::remove_file(&tmp);
+
+        assert_eq!(parsed.len(), 2);
+        let fallback_cfg = SimulationConfig::default();
+        for (orig, rt) in frames.iter().zip(&parsed) {
+            for i in 0..orig.len() {
+                for k in 0..3 {
+                    assert!(
+                        (rt.unwrapped_positions[i][k] - orig.unwrapped_positions[i][k]).abs()
+                            < 1e-4,
+                        "unwrapped_pos mismatch at particle {i} axis {k}"
+                    );
+                }
+                assert!(
+                    (rt.local_counts[i] - orig.local_counts[i]).abs() < 1e-4,
+                    "local_count mismatch at particle {i}"
+                );
+            }
+            assert_eq!(rt.cluster_ids, orig.cluster_ids);
+
+            // Verify species masses & radii are mapped by species name accurately.
+            let guest_idx = rt
+                .species_names
+                .iter()
+                .position(|n| n == "Guest")
+                .expect("Guest species");
+            let host_idx = rt
+                .species_names
+                .iter()
+                .position(|n| n == "Host")
+                .expect("Host species");
+            assert!((rt.species_masses[guest_idx] - 1.2).abs() < 1e-5);
+            assert!((rt.species_masses[host_idx] - 1.0).abs() < 1e-5);
+            assert!((rt.species_radii[guest_idx] - 0.60).abs() < 1e-5);
+            assert!((rt.species_radii[host_idx] - 0.53).abs() < 1e-5);
+
+            // Per-frame temperature must match without needing the original YAML config.
+            let orig_t = crate::thermo::compute_thermo(orig, &cfg, 0.0).temperature;
+            let rt_t = crate::thermo::compute_thermo(rt, &fallback_cfg, 0.0).temperature;
+            assert!(
+                (rt_t - orig_t).abs() < 1e-4,
+                "temperature mismatch: orig={orig_t}, rt={rt_t}"
+            );
+        }
+    }
+
+    #[test]
+    fn global_order_roundtrips_independently_of_local_magnitudes_and_row_order() {
+        let mut snap = sample_snapshot(0, 0.0, true, BoundaryMode::Periodic);
+        let cfg = SimulationConfig::default();
+        snap.orig_ids = vec![20, 10];
+        let ord = OrderMetrics {
+            cutoff_used: 1.7,
+            qualified_fraction: 0.8,
+            mean_neighbors: 5.5,
+            q4_local_mean: 0.75,
+            q6_local_mean: 0.95,
+            q4_global: 0.12,
+            q6_global: 0.23,
+            per_particle_q4: vec![0.7, 0.8],
+            per_particle_q6: vec![0.9, 1.0],
+            ..Default::default()
+        };
+        let path =
+            std::env::temp_dir().join(format!("hive_global_order_{}.xyz", std::process::id()));
+        write_extended_xyz(&path, &snap, &cfg, Some(&ord), None, false).unwrap();
+        let parsed = read_extended_xyz_frames(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let got = parsed[0].order.as_ref().unwrap();
+        assert_eq!(parsed[0].snapshot.orig_ids, vec![10, 20]);
+        assert_eq!(got.per_particle_q6, vec![1.0, 0.9]);
+        assert!(parsed[0].order_complete);
+        assert_eq!(got.cutoff_used, ord.cutoff_used);
+        assert_eq!(got.qualified_fraction, ord.qualified_fraction);
+        assert_eq!(got.mean_neighbors, ord.mean_neighbors);
+        assert_eq!(got.q6_local_mean, ord.q6_local_mean);
+        assert_eq!(got.q4_global, ord.q4_global);
+        assert_eq!(got.q6_global, ord.q6_global);
+    }
+
+    #[test]
+    fn parses_order_mass_and_radius_columns() {
+        let data = "\
+2
+Lattice=\"10 0 0 0 10 0 0 0 1\" pbc=\"T T F\" Properties=species:S:1:pos:R:3:mass:R:1:radius:R:1:psi4:R:1:psi6:R:1 Step=10 Time=0.25
+A 1.0 2.0 0.0 2.5 0.75 0.40 0.80
+B 4.0 5.0 0.0 3.5 1.25 0.60 0.90
+";
+        let frames =
+            read_extended_xyz_frames_from_reader(Cursor::new(data)).expect("parse order/mass xyz");
+        assert_eq!(frames.len(), 1);
+        let f = &frames[0];
+        assert_eq!(f.snapshot.species_names, vec!["A", "B"]);
+        assert!((f.snapshot.species_masses[0] - 2.5).abs() < 1e-5);
+        assert!((f.snapshot.species_masses[1] - 3.5).abs() < 1e-5);
+        assert!((f.snapshot.species_radii[0] - 0.75).abs() < 1e-5);
+        assert!((f.snapshot.species_radii[1] - 1.25).abs() < 1e-5);
+        let ord = f.order.as_ref().expect("parsed order metrics");
+        assert_eq!(ord.per_particle_psi4, vec![0.40, 0.60]);
+        assert_eq!(ord.per_particle_psi6, vec![0.80, 0.90]);
+        assert!(!f.order_complete);
+        assert_eq!(ord.psi4_global, 0.0);
+
+        assert_eq!(ord.psi6_global, 0.0);
+    }
+
+    #[test]
+    fn reads_all_gallery_gzipped_trajectories_and_rejects_oversized_gzip() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let frames_dir = manifest_dir.join("../../docs/phase-gallery/frames");
+        for name in [
+            "argon-film.xyz.gz",
+            "colloid-demixing.xyz.gz",
+            "ionic-film.xyz.gz",
+            "silicon-cycle.xyz.gz",
+        ] {
+            let path = frames_dir.join(name);
+            let frames = read_extended_xyz(&path)
+                .unwrap_or_else(|e| panic!("failed to load gallery trajectory {name}: {e:#}"));
+            assert!(!frames.is_empty(), "{name} should have at least one frame");
+            assert!(
+                !frames[0].is_empty(),
+                "{name} frame 0 should have particles"
+            );
+        }
+
+        // Write a gzipped payload whose decompressed size exceeds MAX_TRAJECTORY_BYTES.
+        let bomb_path = std::env::temp_dir().join(format!(
+            "hive_analytics_gz_bomb_{}_{}.xyz.gz",
+            std::process::id(),
+            line!()
+        ));
+        {
+            let file = File::create(&bomb_path).expect("create gz bomb");
+            let mut enc = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let chunk = vec![b' '; 1024 * 1024];
+            let mib_count = (MAX_TRAJECTORY_BYTES / (1024 * 1024)) + 2;
+            for _ in 0..mib_count {
+                enc.write_all(&chunk).expect("write bomb chunk");
+            }
+            enc.finish().expect("finish gz bomb");
+        }
+        let err = read_extended_xyz(&bomb_path).expect_err("oversized gzip must be rejected");
+        let _ = fs::remove_file(&bomb_path);
+        assert!(
+            format!("{err:#}").contains("exceeds maximum allowed size"),
+            "unexpected error: {err:#}"
+        );
     }
 }
