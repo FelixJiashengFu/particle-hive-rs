@@ -18,7 +18,7 @@ pub(super) fn statistics_card(ui: &mut Ui, state: &mut StudioState, cache: &mut 
     let lang = state.chrome.lang;
     let is_3d = state.sim.effective_config.simulation.three_dimensions;
     let kinetic_only_pressure_through_step = cache.kinetic_only_pressure_through_step;
-    ui.horizontal(|ui| {
+    ui.vertical(|ui| {
         ui.label(
             RichText::new(lang.tr(Msg::StatisticsDiscardFirst))
                 .size(11.5)

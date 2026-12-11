@@ -30,7 +30,7 @@ pub(super) fn velocity_section(
     ) {
         *action = AnalyticsAction::SaveSpeedsCsv;
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut bins = state.analytics.velocity_bins as u32;
         ui.label(lang.tr(Msg::Bins));
         let resp = ui.add(Slider::new(&mut bins, 12..=64));
@@ -161,13 +161,13 @@ fn rdf_controls(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    ui.horizontal(|ui| {
+    ui.vertical(|ui| {
         ui.label(lang.tr(Msg::CutoffRadius));
         formula(ui, r"r_{\mathrm{max}}");
         let resp = ui.add(Slider::new(&mut state.analytics.rdf_r_max, 4.0..=40.0));
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
     });
-    ui.horizontal(|ui| {
+    ui.vertical(|ui| {
         let mut bins = state.analytics.rdf_bins as u32;
         ui.label(lang.tr(Msg::Bins));
         let resp = ui.add(Slider::new(&mut bins, 24..=160));
@@ -177,7 +177,7 @@ fn rdf_controls(
         apply_distribution_slider_response(&resp, DistributionTarget::Rdf, action);
         ui.checkbox(&mut state.analytics.rdf_show_pairs, lang.tr(Msg::PerPair));
     });
-    ui.horizontal(|ui| {
+    ui.vertical(|ui| {
         if compact_button(ui, lang.tr(Msg::ComputeRdf))
             .on_hover_text(lang.tr(Msg::RefreshTheRadialDistributionAndStatic))
             .clicked()

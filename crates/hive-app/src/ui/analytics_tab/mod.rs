@@ -194,29 +194,32 @@ pub(super) fn section_header_with_csv(
 ) -> bool {
     let mut clicked = false;
     ui.add_space(8.0);
+    // Reserve the action first; long translated titles wrap in the remaining width.
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(title.to_uppercase())
-                .size(10.5)
-                .strong()
-                .extra_letter_spacing(0.6)
-                .color(text_muted()),
-        );
-        if let Some(tex) = equation {
-            formula_styled(ui, tex, 13.0, text_secondary());
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
+            clicked = ui
                 .add_enabled(
                     enabled,
                     egui::Button::new(RichText::new(lang.tr(Msg::SaveCsv)).size(11.0)).small(),
                 )
-                .clicked()
-            {
-                clicked = true;
-            }
+                .clicked();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title.to_uppercase())
+                            .size(10.5)
+                            .strong()
+                            .extra_letter_spacing(0.6)
+                            .color(text_muted()),
+                    )
+                    .wrap(),
+                );
+            });
         });
     });
+    if let Some(tex) = equation {
+        formula_styled(ui, tex, 13.0, text_secondary());
+    }
     ui.add_space(2.0);
     clicked
 }
@@ -306,6 +309,12 @@ pub fn show_analytics_tab(
     ScrollArea::vertical()
         .id_salt("analytics_scroll")
         .show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            // Leave room for numeric editors and translated control labels.
+            ui.spacing_mut().slider_width = ui
+                .spacing()
+                .slider_width
+                .min((ui.available_width() - 160.0).clamp(80.0, 140.0));
             jump_anchor(ui, state, 0);
             thermo::thermo_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 1);
@@ -324,6 +333,13 @@ pub fn show_analytics_tab(
             structure_density::density_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, MATERIALS_SECTION as u8);
             super::materials_tab::materials_section(ui, state, cache, &mut action);
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("analytics_layout_bounds"),
+                    (ui.min_rect(), ui.clip_rect()),
+                )
+            });
         });
 
     action

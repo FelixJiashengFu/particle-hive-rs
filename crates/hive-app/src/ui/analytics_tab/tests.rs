@@ -438,3 +438,66 @@ fn dbscan_species_combo_links_accesskit_label() {
         .collect();
     assert_eq!(combo_labels, vec!["Species".to_string()]);
 }
+
+#[test]
+fn analytics_content_stays_inside_narrow_viewports_in_all_languages() {
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for width in [260.0, 280.0, 320.0, 420.0] {
+            let preset = hive_core::find_preset("18_oled_host_guest").unwrap();
+            let mut state =
+                StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang).unwrap();
+            let mut cache = populated_analytics_cache();
+            let snapshot =
+                hive_core::CpuSimulation::new(&state.sim.effective_config, 42).snapshot();
+            cache.materials = Some(
+                hive_analytics::materials_morphology(&snapshot, state.analytics.materials).unwrap(),
+            );
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut csv_buttons = 0;
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(width, 2400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show_analytics_tab(ui, &mut state, &mut cache);
+                    },
+                );
+                if let Some(update) = &out.platform_output.accesskit_update {
+                    for (_, node) in &update.nodes {
+                        if node.role() == egui::Role::Button
+                            && node.label() == Some(lang.tr(crate::ui::i18n::Msg::SaveCsv))
+                        {
+                            csv_buttons += 1;
+                            let bounds = node.bounds().expect("CSV action bounds");
+                            assert!(
+                                bounds.x0 >= 0.0 && bounds.x1 <= width as f64 + 1.0,
+                                "CSV clipped: {bounds:?} at {width}"
+                            );
+                        }
+                    }
+                }
+                let (content, viewport) = ctx.data(|data| {
+                    data.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique(
+                        "analytics_layout_bounds",
+                    ))
+                    .unwrap()
+                });
+                assert!(
+                    content.width() <= viewport.width() + 1.0,
+                    "{lang:?}/{width}: content {content:?} exceeds viewport {viewport:?}"
+                );
+                out.textures_delta.clear();
+            }
+            assert!(
+                csv_buttons >= 2,
+                "CSV controls must be exposed for layout checks"
+            );
+        }
+    }
+}

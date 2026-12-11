@@ -31,14 +31,13 @@ pub(super) fn clusters_section(
             .map(|s| s.name.clone())
             .unwrap_or_else(|| format!("{} {idx}", lang.tr(Msg::Species))),
     };
-
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         labeled_combo_box(
             ui,
             lang.tr(Msg::SpeciesFilter),
             "dbscan_species_combo",
             selected_label,
-            None,
+            Some(100.0),
             |ui| {
                 ui.selectable_value(
                     &mut state.analytics.dbscan_species,
@@ -51,23 +50,21 @@ pub(super) fn clusters_section(
             },
         );
     });
-
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(lang.tr(Msg::ClusterRadius));
         ui.add(
             Slider::new(&mut state.analytics.dbscan_radius, 0.5..=20.0)
                 .clamping(egui::SliderClamping::Never),
         );
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let mut mp = state.analytics.dbscan_min_points as u32;
         ui.label(lang.tr(Msg::MinPoints));
         if ui.add(Slider::new(&mut mp, 2..=20)).changed() {
             state.analytics.dbscan_min_points = mp as usize;
         }
     });
-
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui
             .button(RichText::new(lang.tr(Msg::Calculate)).color(accent()))
             .clicked()
@@ -95,7 +92,7 @@ fn cluster_summary_and_plot(ui: &mut Ui, state: &mut StudioState, cl: &ClusterRe
     let lang = state.chrome.lang;
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
+        ui.vertical(|ui| {
             let cl_txt = match lang {
                 UiLang::Zh => format!("{} 个簇", cl.num_clusters),
                 UiLang::En => format!("{} clusters", cl.num_clusters),
