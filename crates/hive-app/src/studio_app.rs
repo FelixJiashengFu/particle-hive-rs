@@ -423,8 +423,6 @@ impl eframe::App for StudioApp {
         self.analytics
             .poll_async_readbacks_and_worker(&mut self.state, &self.sim);
         let counters = self.step_simulation(&ctx);
-        self.analytics
-            .poll_if_needed(&ctx, &mut self.state, &self.sim, counters.2);
 
         let screen = ui.max_rect();
         let layout = self.panels.compute_layout(&ctx, &self.state, screen);
@@ -455,6 +453,8 @@ impl eframe::App for StudioApp {
                 &mut self.analytics,
             );
         });
+        self.analytics
+            .poll_if_needed(&ctx, &mut self.state, &self.sim, counters.2);
         self.finish_frame(&ctx, screen);
     }
 }

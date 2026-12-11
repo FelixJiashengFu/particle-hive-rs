@@ -16,6 +16,8 @@
   "ambient_light": "环境光",
   "analytics": "分析",
   "analytics_bundle_folder": "完整分析包（目录）",
+  "analytics_worker_job_failed": "后台分析任务失败",
+  "analytics_worker_unavailable_reset_to_retry": "后台分析线程不可用；请重置模拟以重试",
   "analyze_latest_snapshot": "分析最近快照",
   "anneal": "退火",
   "anneal_badge": "退火",

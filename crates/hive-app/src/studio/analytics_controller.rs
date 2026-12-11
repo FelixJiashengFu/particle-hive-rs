@@ -9,8 +9,8 @@ use hive_core::{IntegratorMode, ParticleSnapshot, ThermostatMode};
 use hive_gpu::{GpuStatsOut, InspectedParticle};
 
 use crate::analytics_worker::{
-    AnalyticsJob, AnalyticsJobOptions, AnalyticsWorker, DistributionDebouncer, TargetedFlags,
-    SLIDER_DEBOUNCE_WINDOW,
+    AnalyticsJob, AnalyticsJobOptions, AnalyticsWorker, AnalyticsWorkerPoll, DistributionDebouncer,
+    TargetedFlags, SLIDER_DEBOUNCE_WINDOW,
 };
 use crate::ui::i18n::Msg;
 
@@ -56,11 +56,19 @@ pub fn periodic_readback_plan(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerFaultNotice {
+    JobPanicked,
+    Unavailable,
+}
+
 /// Owns cached simulation snapshots, thermo/MSD/RDF/order/DBSCAN analytics, the background
 /// analytics worker, the slider debouncer, the live inspected particle, and poll timers.
 pub struct AnalyticsController {
     pub cache: AnalyticsCache,
-    worker: AnalyticsWorker,
+    worker: Option<AnalyticsWorker>,
+    worker_fault_notified: Option<WorkerFaultNotice>,
+    worker_fault_detail: Option<String>,
     distribution_debouncer: DistributionDebouncer,
     pub cached_snapshot: Option<Arc<ParticleSnapshot>>,
     /// Bumped whenever `cached_snapshot` changes; keys the cached legend range.
@@ -85,9 +93,19 @@ impl AnalyticsController {
         populate_initial_analytics(&mut cache, state, &snap, stats);
         let mut history = SnapshotHistory::default();
         history.push(snap.clone());
+        let (worker, worker_fault_detail) = match AnalyticsWorker::try_new() {
+            Ok(worker) => (Some(worker), None),
+            Err(err) => {
+                let detail = format!("{err:#}");
+                log::error!("Failed to spawn background analytics worker: {detail}");
+                (None, Some(detail))
+            }
+        };
         Self {
             cache,
-            worker: AnalyticsWorker::new(),
+            worker,
+            worker_fault_notified: None,
+            worker_fault_detail,
             distribution_debouncer: DistributionDebouncer::new(SLIDER_DEBOUNCE_WINDOW),
             cached_snapshot: Some(Arc::new(snap)),
             snapshot_gen: 1,
@@ -102,11 +120,58 @@ impl AnalyticsController {
         }
     }
 
+    fn unavailable_message(&self, state: &StudioState) -> String {
+        let prefix = state
+            .chrome
+            .lang
+            .tr(Msg::AnalyticsWorkerUnavailableResetToRetry);
+        match self.worker_fault_detail.as_deref() {
+            Some(detail) if !detail.is_empty() => format!("{prefix} ({detail})"),
+            _ => prefix.to_string(),
+        }
+    }
+
+    /// Emits a localized error toast and logs once per fault incident so repeated faults
+    /// never flood the status banner every frame.
+    fn report_worker_fault(
+        &mut self,
+        state: &mut StudioState,
+        detail: Option<&str>,
+        unavailable: bool,
+    ) {
+        let notice = if unavailable {
+            WorkerFaultNotice::Unavailable
+        } else {
+            WorkerFaultNotice::JobPanicked
+        };
+        if self.worker_fault_notified == Some(notice) {
+            return;
+        }
+        self.worker_fault_notified = Some(notice);
+        let msg = if unavailable {
+            let prefix = state
+                .chrome
+                .lang
+                .tr(Msg::AnalyticsWorkerUnavailableResetToRetry);
+            match detail.filter(|s| !s.is_empty()) {
+                Some(d) => format!("{prefix} ({d})"),
+                None => prefix.to_string(),
+            }
+        } else {
+            let prefix = state.chrome.lang.tr(Msg::AnalyticsWorkerJobFailed);
+            match detail.filter(|s| !s.is_empty()) {
+                Some(d) => format!("{prefix}: {d}"),
+                None => prefix.to_string(),
+            }
+        };
+        log::error!("Background analytics worker fault: {msg}");
+        state.set_status(msg, true);
+    }
+
     /// Points the worker at `generation`, using the cached snapshot as the MSD origin.
     pub fn attach_generation(&self, generation: u64) {
-        if let Some(snap) = &self.cached_snapshot {
-            self.worker
-                .reset_for_generation(generation, Arc::clone(snap));
+        if let (Some(worker), Some(snap)) = (&self.worker, &self.cached_snapshot) {
+            worker.reset_for_generation(generation, Arc::clone(snap));
         }
     }
 
@@ -124,8 +189,32 @@ impl AnalyticsController {
         self.distribution_debouncer.clear();
         populate_initial_analytics(&mut self.cache, state, &snap, stats);
         self.last_stats = stats;
-        self.worker
-            .reset_for_generation(generation, Arc::clone(&snap));
+        if self
+            .worker
+            .as_ref()
+            .is_none_or(AnalyticsWorker::is_disconnected)
+        {
+            match AnalyticsWorker::try_new() {
+                Ok(worker) => {
+                    self.worker = Some(worker);
+                    self.worker_fault_notified = None;
+                    self.worker_fault_detail = None;
+                }
+                Err(err) => {
+                    let detail = format!("{err:#}");
+                    log::error!("Failed to respawn background analytics worker: {detail}");
+                    self.worker = None;
+                    self.worker_fault_detail = Some(detail);
+                    self.worker_fault_notified = None;
+                }
+            }
+        } else {
+            self.worker_fault_notified = None;
+            self.worker_fault_detail = None;
+        }
+        if let Some(worker) = &self.worker {
+            worker.reset_for_generation(generation, Arc::clone(&snap));
+        }
         // A fresh run starts a fresh timeline.
         self.history.clear();
         self.history.push((*snap).clone());
@@ -250,9 +339,10 @@ impl AnalyticsController {
         if targets.is_empty() {
             return None;
         }
+        let worker = self.worker.as_ref().filter(|w| !w.is_disconnected())?;
         let snapshot = self.cached_snapshot.clone()?;
         let buffer_generation = Self::current_generation(state, sim)?;
-        self.worker.submit(AnalyticsJob::Targeted {
+        worker.submit(AnalyticsJob::Targeted {
             buffer_generation,
             snapshot,
             config: state.sim.effective_config.clone(),
@@ -299,100 +389,146 @@ impl AnalyticsController {
         if let Some(raw) = polled.snapshot {
             if raw.buffer_generation == current_gen {
                 self.last_stats = raw.stats;
-                let job_options = AnalyticsJobOptions {
-                    order_cutoff: self.cache.rdf_order_cutoff(),
-                    ..Self::build_analytics_options(state)
-                };
-                let extra_targets = TargetedFlags {
-                    materials: (job_options.analytics_visible
-                        && !heavy_analytics_paused(raw.particles.len()))
-                    .then_some(state.analytics.materials),
-                    ..Default::default()
-                };
-                self.worker.submit(AnalyticsJob::FullSnapshot {
-                    buffer_generation: raw.buffer_generation,
-                    step: raw.step,
-                    sim_time: raw.sim_time,
-                    stats: raw.stats,
-                    particles: raw.particles,
-                    aux: raw.aux,
-                    config: state.sim.effective_config.clone(),
-                    options: job_options,
-                    extra_targets,
-                });
+                if let Some(worker) = self.worker.as_ref().filter(|w| !w.is_disconnected()) {
+                    let job_options = AnalyticsJobOptions {
+                        order_cutoff: self.cache.rdf_order_cutoff(),
+                        ..Self::build_analytics_options(state)
+                    };
+                    let extra_targets = TargetedFlags {
+                        materials: (job_options.analytics_visible
+                            && !heavy_analytics_paused(raw.particles.len()))
+                        .then_some(state.analytics.materials),
+                        ..Default::default()
+                    };
+                    worker.submit(AnalyticsJob::FullSnapshot {
+                        buffer_generation: raw.buffer_generation,
+                        step: raw.step,
+                        sim_time: raw.sim_time,
+                        stats: raw.stats,
+                        particles: raw.particles,
+                        aux: raw.aux,
+                        config: state.sim.effective_config.clone(),
+                        options: job_options,
+                        extra_targets,
+                    });
+                }
             }
         }
 
-        while let Some(res) = self.worker.try_recv() {
-            if res.buffer_generation != current_gen {
-                continue;
-            }
-            if let Some(snap) = res.snapshot {
-                self.capture_for_history(state, &snap);
-                self.set_cached_snapshot(snap);
-            }
-            if let Some((point, step, n_particles)) = res.thermo {
-                // Random starts overlap and relax violently (forces are clipped, so energy is not
-                // conserved then): the NVE drift is measured from the first sample after that.
-                if self.cache.energy_reference.is_none() && step >= ENERGY_REFERENCE_STEP {
-                    self.cache.energy_reference = Some(point.total_energy as f64);
-                }
-                self.cache.push_thermo(point);
-                self.cache.last_sample_step = step;
-                self.cache.n_particles = n_particles;
-            }
-            if let Some(msd_pt) = res.msd_point {
-                self.cache.push_msd_sample(msd_pt);
-            }
-            if let Some(vh) = res.velocity_hist {
-                self.cache.set_velocity_hist(Some(vh));
-            }
-            if let Some(bundle) = res.rdf {
-                self.cache
-                    .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
-            }
-            if let Some(materials) = res.materials {
+        if self.worker.is_none() {
+            if self.cache.materials_pending.is_some() {
                 self.cache.materials_pending = None;
-                match materials {
-                    Ok(result) => {
-                        self.cache.materials = Some(result);
-                        self.cache.materials_error = None;
+                self.cache.materials_error = Some(self.unavailable_message(state));
+            }
+            self.distribution_debouncer.clear();
+            let detail = self.worker_fault_detail.clone();
+            self.report_worker_fault(state, detail.as_deref(), true);
+            return;
+        }
+
+        let mut worker_disconnected = false;
+        while let Some(poll) = self.worker.as_ref().map(AnalyticsWorker::try_recv) {
+            match poll {
+                AnalyticsWorkerPoll::Empty => break,
+                AnalyticsWorkerPoll::Disconnected => {
+                    worker_disconnected = true;
+                    break;
+                }
+                AnalyticsWorkerPoll::JobPanicked(fault) => {
+                    if fault.buffer_generation != current_gen {
+                        continue;
                     }
-                    Err(error) => {
-                        self.cache.materials = None;
-                        self.cache.materials_error = Some(error);
+                    if fault.materials_requested {
+                        self.cache.materials_pending = None;
+                        let prefix = state.chrome.lang.tr(Msg::AnalyticsWorkerJobFailed);
+                        self.cache.materials_error =
+                            Some(format!("{prefix}: {}", fault.panic_summary));
+                    }
+                    self.report_worker_fault(state, Some(&fault.panic_summary), false);
+                }
+                AnalyticsWorkerPoll::Result(res) => {
+                    let res = *res;
+                    if res.buffer_generation != current_gen {
+                        continue;
+                    }
+                    if let Some(snap) = res.snapshot {
+                        self.capture_for_history(state, &snap);
+                        self.set_cached_snapshot(snap);
+                    }
+                    if let Some((point, step, n_particles)) = res.thermo {
+                        // Random starts overlap and relax violently (forces are clipped, so energy is not
+                        // conserved then): the NVE drift is measured from the first sample after that.
+                        if self.cache.energy_reference.is_none() && step >= ENERGY_REFERENCE_STEP {
+                            self.cache.energy_reference = Some(point.total_energy as f64);
+                        }
+                        self.cache.push_thermo(point);
+                        self.cache.last_sample_step = step;
+                        self.cache.n_particles = n_particles;
+                    }
+                    if let Some(msd_pt) = res.msd_point {
+                        self.cache.push_msd_sample(msd_pt);
+                    }
+                    if let Some(vh) = res.velocity_hist {
+                        self.cache.set_velocity_hist(Some(vh));
+                    }
+                    if let Some(bundle) = res.rdf {
+                        self.cache
+                            .set_rdf_precomputed(bundle.rdf, bundle.shells, bundle.structure);
+                    }
+                    if let Some(materials) = res.materials {
+                        self.cache.materials_pending = None;
+                        match materials {
+                            Ok(result) => {
+                                self.cache.materials = Some(result);
+                                self.cache.materials_error = None;
+                            }
+                            Err(error) => {
+                                self.cache.materials = None;
+                                self.cache.materials_error = Some(error);
+                            }
+                        }
+                    }
+                    if let Some(density) = res.density {
+                        self.cache.set_density_profile(density);
+                    }
+                    let still_current = || {
+                        sim.buffer_generation()
+                            .is_ok_and(|g| g == res.buffer_generation)
+                    };
+                    if let Some(ord_res) = res.order {
+                        if still_current() {
+                            if let Err(err) = sim.upload_order_params(&ord_res.primary_by_orig_id) {
+                                sim.report_lock_error(state, &err);
+                            }
+                        }
+                        self.cache.set_order_precomputed(
+                            ord_res.order,
+                            ord_res.orig_ids,
+                            ord_res.sim_time,
+                            ord_res.is_3d,
+                            Self::is_live(state),
+                        );
+                    }
+                    if let Some(clusters) = res.clusters {
+                        if still_current() {
+                            if let Err(err) = sim.upload_clusters(&clusters.assignments_by_orig_id)
+                            {
+                                sim.report_lock_error(state, &err);
+                            }
+                        }
+                        self.cache.set_clusters(Some(clusters));
                     }
                 }
             }
-            if let Some(density) = res.density {
-                self.cache.set_density_profile(density);
-            }
-            let still_current = || {
-                sim.buffer_generation()
-                    .is_ok_and(|g| g == res.buffer_generation)
-            };
-            if let Some(ord_res) = res.order {
-                if still_current() {
-                    if let Err(err) = sim.upload_order_params(&ord_res.primary_by_orig_id) {
-                        sim.report_lock_error(state, &err);
-                    }
-                }
-                self.cache.set_order_precomputed(
-                    ord_res.order,
-                    ord_res.orig_ids,
-                    ord_res.sim_time,
-                    ord_res.is_3d,
-                    Self::is_live(state),
-                );
-            }
-            if let Some(clusters) = res.clusters {
-                if still_current() {
-                    if let Err(err) = sim.upload_clusters(&clusters.assignments_by_orig_id) {
-                        sim.report_lock_error(state, &err);
-                    }
-                }
-                self.cache.set_clusters(Some(clusters));
-            }
+        }
+
+        if worker_disconnected {
+            self.worker = None;
+            self.cache.materials_pending = None;
+            self.cache.materials_error = Some(self.unavailable_message(state));
+            self.distribution_debouncer.clear();
+            self.report_worker_fault(state, None, true);
+            return;
         }
 
         if let Some(targets) = self.distribution_debouncer.poll_ready(Instant::now()) {
@@ -414,12 +550,17 @@ impl AnalyticsController {
             ColorModeChoice::Cluster => self.dispatch_targeted(
                 state,
                 sim,
-                TargetedFlags {
-                    clusters: true,
-                    ..Default::default()
-                },
+                Self::cluster_color_targets(self.cached_snapshot.as_ref().map_or(0, |s| s.len())),
             ),
             _ => {}
+        }
+    }
+
+    /// Color refreshes are automatic; explicit Calculate remains unrestricted.
+    pub fn cluster_color_targets(n_particles: usize) -> TargetedFlags {
+        TargetedFlags {
+            clusters: !heavy_analytics_paused(n_particles),
+            ..Default::default()
         }
     }
 
@@ -450,7 +591,9 @@ impl AnalyticsController {
                 if let Some(snap) = self.cached_snapshot.clone() {
                     if let Some(gen_id) = Self::current_generation(state, sim) {
                         self.cache.reset_msd(&snap);
-                        self.worker.reset_msd(gen_id, snap);
+                        if let Some(worker) = &self.worker {
+                            worker.reset_msd(gen_id, snap);
+                        }
                     }
                 }
             }
@@ -473,22 +616,32 @@ impl AnalyticsController {
             AnalyticsAction::ComputeMaterials => {
                 if self.cache.materials_pending.is_none() {
                     self.cache.materials_error = None;
-                    self.cache.materials_pending = self.try_submit_targeted(
-                        state,
-                        sim,
-                        TargetedFlags {
-                            materials: Some(state.analytics.materials),
-                            ..Default::default()
-                        },
-                    );
-                    if self.cache.materials_pending.is_none() {
-                        self.cache.materials_error = Some(
-                            state
-                                .chrome
-                                .lang
-                                .tr(Msg::WaitingForAParticleSnapshot)
-                                .to_string(),
+                    if self
+                        .worker
+                        .as_ref()
+                        .is_none_or(AnalyticsWorker::is_disconnected)
+                    {
+                        self.cache.materials_error = Some(self.unavailable_message(state));
+                        let detail = self.worker_fault_detail.clone();
+                        self.report_worker_fault(state, detail.as_deref(), true);
+                    } else {
+                        self.cache.materials_pending = self.try_submit_targeted(
+                            state,
+                            sim,
+                            TargetedFlags {
+                                materials: Some(state.analytics.materials),
+                                ..Default::default()
+                            },
                         );
+                        if self.cache.materials_pending.is_none() {
+                            self.cache.materials_error = Some(
+                                state
+                                    .chrome
+                                    .lang
+                                    .tr(Msg::WaitingForAParticleSnapshot)
+                                    .to_string(),
+                            );
+                        }
                     }
                 }
             }
@@ -547,7 +700,7 @@ impl AnalyticsController {
     }
 
     /// What a single (paused) step refreshes: distributions, materials, and order / auto-DBSCAN
-    /// when shown, with RDF, order, and materials skipped above the heavy-analytics limit.
+    /// when shown, with RDF, order, auto-DBSCAN, and materials skipped above the heavy-analytics limit.
     pub fn step_refresh_targets(state: &StudioState, n_particles: usize) -> TargetedFlags {
         let options = Self::build_analytics_options(state);
         let within_limit = !heavy_analytics_paused(n_particles);
@@ -556,24 +709,27 @@ impl AnalyticsController {
             rdf: options.analytics_visible && within_limit,
             density: options.analytics_visible,
             order: options.need_order && within_limit,
-            clusters: options.dbscan_auto && options.analytics_visible,
+            clusters: options.dbscan_auto && options.analytics_visible && within_limit,
             materials: (options.analytics_visible && within_limit)
                 .then_some(state.analytics.materials),
         }
     }
 
-    /// What picking a particle refreshes: order (within the limit) and auto-DBSCAN clusters,
+    /// What picking a particle refreshes: order and auto-DBSCAN clusters (within the limit),
     /// when missing or stale for the cached snapshot (always stale while paused).
     pub fn picked_targets(&self, state: &StudioState) -> TargetedFlags {
         let Some(snap) = &self.cached_snapshot else {
             return TargetedFlags::default();
         };
+        let within_limit = !heavy_analytics_paused(snap.len());
         let stale = state.sim.paused
             || self.cache.last_sample_step != snap.step
             || self.cache.order_orig_ids != snap.orig_ids;
         TargetedFlags {
-            order: !heavy_analytics_paused(snap.len()) && (self.cache.order.is_none() || stale),
-            clusters: state.analytics.dbscan_auto && (self.cache.clusters.is_none() || stale),
+            order: within_limit && (self.cache.order.is_none() || stale),
+            clusters: state.analytics.dbscan_auto
+                && within_limit
+                && (self.cache.clusters.is_none() || stale),
             ..Default::default()
         }
     }
@@ -625,6 +781,7 @@ impl AnalyticsController {
                 stats: false,
             }
         };
+        let worker_active = self.worker.as_ref().is_some_and(|w| !w.is_disconnected());
         let need_periodic_analytics = readback_plan.stats;
         let need_inspect_live = readback_plan.snapshot
             && (!need_periodic_analytics
@@ -643,8 +800,12 @@ impl AnalyticsController {
                 Err(err) => sim.report_lock_error(state, &err),
             }
         }
-        let async_pending = self.worker.is_busy()
-            || self.distribution_debouncer.has_pending()
+        let worker_pending = self
+            .worker
+            .as_ref()
+            .is_some_and(AnalyticsWorker::needs_poll)
+            || (worker_active && self.distribution_debouncer.has_pending());
+        let async_pending = (!state.chrome.gpu_fault && worker_pending)
             || sim.has_inflight_readbacks().unwrap_or(false);
         if async_pending {
             ctx.request_repaint();
@@ -803,8 +964,8 @@ mod tests {
         let t = AnalyticsController::step_refresh_targets(&state, 25);
         assert!(t.velocity && t.rdf && t.density && t.order && t.clusters);
         let t = AnalyticsController::step_refresh_targets(&state, HEAVY_ANALYTICS_LIMIT + 1);
-        assert!(t.velocity && t.density && t.clusters);
-        assert!(!t.rdf && !t.order);
+        assert!(t.velocity && t.density);
+        assert!(!t.rdf && !t.order && !t.clusters);
 
         state.sim.paused = true;
         let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 25, 5);
@@ -813,6 +974,18 @@ mod tests {
         assert!(
             t.order && t.clusters,
             "paused picking refreshes order and clusters"
+        );
+
+        let large_snap = MockSimBackend::snapshot_for_config(
+            &state.sim.effective_config,
+            HEAVY_ANALYTICS_LIMIT + 1,
+            5,
+        );
+        let large_ctrl = AnalyticsController::new(&state, large_snap, GpuStatsOut::default());
+        let t = large_ctrl.picked_targets(&state);
+        assert!(
+            !t.order && !t.clusters,
+            "picking above heavy analytics limit must skip order and auto-DBSCAN clusters"
         );
     }
 
@@ -1109,6 +1282,13 @@ mod tests {
     }
 
     #[test]
+    fn cluster_color_refresh_respects_automatic_particle_guard() {
+        use crate::ui::analytics_tab::HEAVY_ANALYTICS_LIMIT;
+        assert!(AnalyticsController::cluster_color_targets(HEAVY_ANALYTICS_LIMIT).clusters);
+        assert!(!AnalyticsController::cluster_color_targets(HEAVY_ANALYTICS_LIMIT + 1).clusters);
+    }
+
+    #[test]
     fn targeted_jobs_upload_order_and_clusters_for_current_generation() {
         let preset = &builtin_presets()[0];
         let mut state =
@@ -1222,5 +1402,252 @@ mod tests {
             .expect("updated materials morphology");
         assert_eq!(updated.options, state.analytics.materials);
         assert_eq!(updated.step, 5);
+    }
+
+    #[test]
+    fn compute_materials_worker_panic_clears_pending_sets_error_and_emits_single_toast() {
+        use crate::analytics_worker::execute_job;
+        use crate::ui::toasts::ToastKind;
+
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 7);
+        let backend = MockSimBackend::new(snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+
+        let mut panic_count = 0usize;
+        ctrl.worker = Some(AnalyticsWorker::with_executor_for_test(move |job| {
+            if panic_count < 2 {
+                panic_count += 1;
+                panic!("materials boom #{panic_count}");
+            }
+            execute_job(job)
+        }));
+        ctrl.attach_generation(backend.buffer_generation().expect("generation"));
+
+        // First ComputeMaterials panics in worker_loop.
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        assert!(ctrl.cache.materials_pending.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert!(
+            ctrl.cache.materials_pending.is_none(),
+            "materials_pending must clear after a worker job panic"
+        );
+        let err = ctrl
+            .cache
+            .materials_error
+            .as_deref()
+            .expect("materials_error must be set after panic");
+        assert!(err.contains("materials boom #1"));
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert_eq!(state.chrome.toasts[0].kind, ToastKind::Error);
+        assert!(state.chrome.toasts[0].text.contains("materials boom #1"));
+
+        // Second panic must still clear materials_pending and update materials_error,
+        // without flooding toasts.
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(ctrl
+            .cache
+            .materials_error
+            .as_deref()
+            .is_some_and(|e| e.contains("materials boom #2")));
+        assert_eq!(
+            state.chrome.toasts.len(),
+            1,
+            "repeated worker panics must not flood the status toast banner"
+        );
+
+        // Third ComputeMaterials succeeds on the same surviving worker thread.
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(ctrl.cache.materials_error.is_none());
+        assert!(ctrl.cache.materials.is_some());
+    }
+
+    #[test]
+    fn paused_studio_repaints_to_deliver_an_already_completed_materials_job() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.sim.paused = true;
+        state.timing.frame_count = 10;
+
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 3);
+        let backend = MockSimBackend::new(snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        assert!(ctrl.cache.materials_pending.is_some());
+
+        // Complete the job after the frame's drain but before its repaint decision.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ctrl.worker.as_ref().unwrap().is_busy() {
+            assert!(Instant::now() < deadline, "worker did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+        }
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ctrl.poll_if_needed(ui.ctx(), &mut state, &backend, 16);
+        });
+        assert_eq!(
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+            Duration::ZERO
+        );
+
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(ctrl.cache.materials.is_some());
+        assert!(!ctrl.worker.as_ref().unwrap().needs_poll());
+    }
+
+    #[test]
+    fn disconnected_worker_breaks_repaint_loop_and_recovers_on_restart_analytics() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.sim.paused = true;
+        state.timing.frame_count = 10;
+
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 3);
+        let backend = MockSimBackend::new(snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap.clone(), GpuStatsOut::default());
+        ctrl.worker = Some(AnalyticsWorker::disconnected_for_test());
+        ctrl.worker_fault_notified = Some(WorkerFaultNotice::JobPanicked);
+        ctrl.cache.materials_pending = Some(backend.buffer_generation().expect("generation"));
+
+        assert!(
+            !ctrl.worker.as_ref().unwrap().is_busy(),
+            "disconnected worker must report is_busy() == false"
+        );
+
+        let ctx = egui::Context::default();
+        // Warm up egui's initial frames so the baseline repaint delay is idle.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+            out.textures_delta.clear();
+        }
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ctrl.poll_if_needed(ui.ctx(), &mut state, &backend, 16);
+        });
+        out.textures_delta.clear();
+        let repaint_delay = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .expect("root viewport output")
+            .repaint_delay;
+        assert_eq!(
+            repaint_delay,
+            Duration::ZERO,
+            "one frame must be scheduled to observe a disconnected worker"
+        );
+
+        // Polling detects disconnect, clears materials_pending, sets error and one-time toast.
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert!(ctrl.worker.is_none());
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(ctrl.cache.materials_error.is_some());
+        assert_eq!(state.chrome.toasts.len(), 1);
+        assert!(ctrl.worker_fault_notified == Some(WorkerFaultNotice::Unavailable));
+
+        // Restarting analytics spawns a replacement worker and clears the one-time fault flag.
+        let next_gen = backend.buffer_generation().expect("generation");
+        ctrl.restart_analytics(&state, Arc::new(snap), GpuStatsOut::default(), next_gen);
+        assert!(ctrl.worker.as_ref().is_some_and(|w| !w.is_disconnected()));
+        assert!(ctrl.worker_fault_notified.is_none());
+
+        // Verify the recovered worker actually executes jobs.
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        assert!(ctrl.cache.materials_pending.is_some());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while ctrl.cache.materials_pending.is_some() && Instant::now() < deadline {
+            ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(ctrl.cache.materials_error.is_none());
+        assert!(ctrl.cache.materials.is_some());
+    }
+
+    #[test]
+    fn missing_worker_handles_submit_poll_and_compute_materials_safely() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("state");
+        state.sim.paused = true;
+        state.timing.frame_count = 10;
+
+        let snap = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 16, 4);
+        let backend = MockSimBackend::new(snap.clone());
+        let mut ctrl = AnalyticsController::new(&state, snap, GpuStatsOut::default());
+        ctrl.worker = None;
+        ctrl.worker_fault_detail = Some("simulated OS thread limit".to_string());
+        ctrl.worker_fault_notified = None;
+
+        // Submit targeted work safely does nothing.
+        ctrl.dispatch_targeted(
+            &mut state,
+            &backend,
+            TargetedFlags {
+                order: true,
+                clusters: true,
+                ..Default::default()
+            },
+        );
+
+        // ComputeMaterials safely sets localized error and emits one-time fault toast.
+        ctrl.handle_analytics_action(&mut state, &backend, AnalyticsAction::ComputeMaterials);
+        assert!(ctrl.cache.materials_pending.is_none());
+        assert!(ctrl
+            .cache
+            .materials_error
+            .as_deref()
+            .is_some_and(|e| e.contains("simulated OS thread limit")));
+        assert_eq!(state.chrome.toasts.len(), 1);
+
+        // Polling safely handles None worker without panicking or duplicating toasts.
+        ctrl.poll_async_readbacks_and_worker(&mut state, &backend);
+        assert_eq!(state.chrome.toasts.len(), 1);
+
+        // poll_if_needed does not request repaint when worker is missing.
+        let ctx = egui::Context::default();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+            out.textures_delta.clear();
+        }
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ctrl.poll_if_needed(ui.ctx(), &mut state, &backend, 16);
+        });
+        out.textures_delta.clear();
+        let repaint_delay = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .expect("root viewport output")
+            .repaint_delay;
+        assert_eq!(
+            repaint_delay,
+            Duration::MAX,
+            "missing worker must not trigger a repaint spin loop"
+        );
     }
 }

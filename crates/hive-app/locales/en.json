@@ -16,6 +16,8 @@
   "ambient_light": "Ambient light",
   "analytics": "Analytics",
   "analytics_bundle_folder": "Analytics bundle (folder)",
+  "analytics_worker_job_failed": "Background analytics job failed",
+  "analytics_worker_unavailable_reset_to_retry": "Background analytics worker unavailable; reset the simulation to retry",
   "analyze_latest_snapshot": "Analyze latest snapshot",
   "anneal": "Anneal",
   "anneal_badge": "ANNEAL",

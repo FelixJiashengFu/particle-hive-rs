@@ -16,6 +16,8 @@
   "ambient_light": "Фонове освітлення",
   "analytics": "Аналіз",
   "analytics_bundle_folder": "Пакет аналітики (тека)",
+  "analytics_worker_job_failed": "Помилка фонового завдання аналітики",
+  "analytics_worker_unavailable_reset_to_retry": "Фоновий потік аналітики недоступний; скиньте моделювання, щоб повторити",
   "analyze_latest_snapshot": "Аналізувати останній знімок",
   "anneal": "Відпал",
   "anneal_badge": "ВІДПАЛ",
