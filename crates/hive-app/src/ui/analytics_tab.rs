@@ -1,4 +1,4 @@
-use egui::{Color32, ComboBox, RichText, ScrollArea, Slider, Ui};
+use egui::{Color32, RichText, ScrollArea, Slider, Ui};
 use egui_plot::{Bar, BarChart, Legend, Line, Plot, PlotPoint, PlotPoints, Points, Polygon, VLine};
 use hive_analytics::{
     density_profile, diffusion_fit_with_origin, number_density, rdf_shells, structure_factor,
@@ -15,8 +15,8 @@ use crate::ui::i18n::UiLang;
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
     accent, accent_dim, amber, amber_dim, card_frame, compact_button, emerald, emerald_dim,
-    pill_badge, rose, scientific_notation, section_header, strong, text_muted, text_primary,
-    text_secondary, wash,
+    labeled_combo_box, pill_badge, rose, scientific_notation, section_header, strong, text_muted,
+    text_primary, text_secondary, wash,
 };
 
 /// Particle count above which automatic heavy analytics (RDF, S(q), order parameters) are paused
@@ -1469,10 +1469,13 @@ fn clusters_section(
     };
 
     ui.horizontal(|ui| {
-        ui.label(lang.tr("物种筛选", "Species"));
-        ComboBox::from_id_salt("dbscan_species_combo")
-            .selected_text(selected_label)
-            .show_ui(ui, |ui| {
+        labeled_combo_box(
+            ui,
+            lang.tr("物种筛选", "Species"),
+            "dbscan_species_combo",
+            selected_label,
+            None,
+            |ui| {
                 ui.selectable_value(
                     &mut state.analytics.dbscan_species,
                     None,
@@ -1481,7 +1484,8 @@ fn clusters_section(
                 for (idx, sp) in state.sim.effective_config.particles.iter().enumerate() {
                     ui.selectable_value(&mut state.analytics.dbscan_species, Some(idx), &sp.name);
                 }
-            });
+            },
+        );
     });
 
     ui.horizontal(|ui| {
@@ -2470,5 +2474,42 @@ mod tests {
         assert!(cache.cached_robust_range.is_none());
         assert!(cache.cached_thermo_summary.is_none());
         assert!(cache.cached_diffusion_fit.is_none());
+    }
+
+    #[test]
+    fn dbscan_species_combo_links_accesskit_label() {
+        let preset = &hive_core::builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let cache = AnalyticsCache::default();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut action = AnalyticsAction::None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            clusters_section(ui, &mut state, &cache, &mut action);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let combo_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .filter_map(|(_, n)| {
+                n.labelled_by().iter().find_map(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        .map(ToOwned::to_owned)
+                })
+            })
+            .collect();
+        assert_eq!(combo_labels, vec!["Species".to_string()]);
     }
 }

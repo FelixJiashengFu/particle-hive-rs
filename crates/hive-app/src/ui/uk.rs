@@ -2,6 +2,8 @@
 //! bilingual views. User-provided names and scientific notation pass through unchanged.
 pub(super) fn text(source: &str) -> &str {
     match source {
+        "Recording" => "Запис",
+        "Timeline frame" => "Кадр шкали часу",
         "Interface font" => "Шрифт інтерфейсу",
         "Waiting for a particle snapshot" => "Очікування знімка частинок",
         "Materials" => "Матеріали",

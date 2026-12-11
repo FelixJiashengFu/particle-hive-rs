@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
 
-use egui::{CollapsingHeader, ComboBox, DragValue, RichText, ScrollArea, Slider, Ui};
+use egui::{CollapsingHeader, DragValue, RichText, ScrollArea, Slider, Ui};
 use hive_core::{BoundaryMode, IntegratorMode, ThermostatMode, MAX_PASSES_PER_FRAME};
 
 use crate::app_state::StudioState;
 use crate::ui::i18n::{boundary_label, integrator_label, thermostat_label, UiLang};
 use crate::ui::math::{formula, formula_styled};
 use crate::ui::theme::{
-    amber, amber_dim, compact_button, pill_badge, section_header, text_muted, text_primary,
-    text_secondary,
+    amber, amber_dim, compact_button, labeled_combo_box, pill_badge, section_header, text_muted,
+    text_primary, text_secondary,
 };
 
 /// Canonical force coefficients get their conventional printed symbols. The YAML key
@@ -314,10 +314,13 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let is_ov = state.sim.overrides.sim.boundary.is_some();
                 let mut val = eff_sim.boundary;
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("边界条件", "Boundary"));
-                    ComboBox::from_id_salt("sim_boundary")
-                        .selected_text(boundary_label(lang, val))
-                        .show_ui(ui, |ui| {
+                    labeled_combo_box(
+                        ui,
+                        lang.tr("边界条件", "Boundary"),
+                        "sim_boundary",
+                        boundary_label(lang, val),
+                        None,
+                        |ui| {
                             for mode in [
                                 BoundaryMode::Periodic,
                                 BoundaryMode::SoftWall,
@@ -331,7 +334,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                     changed = true;
                                 }
                             }
-                        });
+                        },
+                    );
                     if override_badge_and_reset::<BoundaryMode>(ui, lang, is_ov, || {
                         state.sim.overrides.sim.boundary = None;
                     }) {
@@ -345,10 +349,13 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let is_ov = state.sim.overrides.sim.integrator.is_some();
                 let mut val = eff_sim.integrator;
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("积分器", "Integrator"));
-                    ComboBox::from_id_salt("sim_integrator")
-                        .selected_text(integrator_label(lang, val))
-                        .show_ui(ui, |ui| {
+                    labeled_combo_box(
+                        ui,
+                        lang.tr("积分器", "Integrator"),
+                        "sim_integrator",
+                        integrator_label(lang, val),
+                        None,
+                        |ui| {
                             for mode in [
                                 IntegratorMode::VelocityVerlet,
                                 IntegratorMode::Langevin,
@@ -362,7 +369,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                     changed = true;
                                 }
                             }
-                        });
+                        },
+                    );
                     if override_badge_and_reset::<IntegratorMode>(ui, lang, is_ov, || {
                         state.sim.overrides.sim.integrator = None;
                     }) {
@@ -376,10 +384,13 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                 let is_ov = state.sim.overrides.sim.thermostat.is_some();
                 let mut val = eff_sim.thermostat;
                 ui.horizontal(|ui| {
-                    ui.label(lang.tr("控温器", "Thermostat"));
-                    ComboBox::from_id_salt("sim_thermostat")
-                        .selected_text(thermostat_label(lang, val))
-                        .show_ui(ui, |ui| {
+                    labeled_combo_box(
+                        ui,
+                        lang.tr("控温器", "Thermostat"),
+                        "sim_thermostat",
+                        thermostat_label(lang, val),
+                        None,
+                        |ui| {
                             for mode in [
                                 ThermostatMode::None,
                                 ThermostatMode::Berendsen,
@@ -394,7 +405,8 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
                                     changed = true;
                                 }
                             }
-                        });
+                        },
+                    );
                     if override_badge_and_reset::<ThermostatMode>(ui, lang, is_ov, || {
                         state.sim.overrides.sim.thermostat = None;
                     }) {
@@ -542,4 +554,51 @@ pub fn show_params_tab(ui: &mut Ui, state: &mut StudioState) -> bool {
         state.recompute_effective();
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hive_core::builtin_presets;
+
+    #[test]
+    fn params_combo_boxes_link_accesskit_labels() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let _ = show_params_tab(ui, &mut state);
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let combo_labels: Vec<String> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .filter_map(|(_, n)| {
+                n.labelled_by().iter().find_map(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        .map(ToOwned::to_owned)
+                })
+            })
+            .collect();
+
+        for expected in ["Boundary", "Integrator", "Thermostat"] {
+            assert!(
+                combo_labels.iter().any(|l| l == expected),
+                "missing labelled_by `{expected}` in {combo_labels:?}"
+            );
+        }
+    }
 }
