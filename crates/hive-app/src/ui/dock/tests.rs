@@ -189,6 +189,100 @@ fn top_bar_capsules_stay_separate_at_each_supported_layout_width() {
 }
 
 #[test]
+fn camera_and_replay_capsules_clear_panels_at_minimum_and_default_width() {
+    use crate::ui::i18n::Msg;
+    use crate::ui::panels::{PanelId, RailSide};
+    use crate::ui::theme::{apply_palette, install_fonts};
+    use crate::ui::themes::{InterfaceFont, Palette};
+
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for rail in [RailSide::Left, RailSide::Right] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            install_fonts(&ctx, InterfaceFont::default());
+            apply_palette(&ctx, &Palette::default());
+            let mut state = test_state(lang);
+            state.chrome.panels.rail = rail;
+            state.sim.paused = true;
+            for width in [960.0, 1470.0] {
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 620.0));
+                let layout = test_layout(&state, screen);
+                let telemetry = Telemetry {
+                    step: 12_345_678,
+                    time: 12_345.6,
+                    count: 1_000_000,
+                    temperature: Some(1.25),
+                    energy_drift: Some(0.010),
+                    timeline: TimelineInfo {
+                        mode: PlaybackMode::Replay,
+                        frame_index: 25,
+                        frame_count: 120,
+                        ..Default::default()
+                    },
+                };
+                let mut status_rect = Rect::NOTHING;
+                let mut rail_rect = Rect::NOTHING;
+                let mut render = |c: &egui::Context| {
+                    let _ = show_camera_pill(c, &state, &layout, true);
+                    rail_rect = show_tool_rail(c, &mut state, &layout).1;
+                    status_rect = show_status_bar(c, &state, &layout, telemetry).1;
+                };
+                let _ = run_frame(&ctx, screen, vec![], &mut render);
+                let out = run_frame(&ctx, screen, vec![], render);
+                let camera_rect = egui::AreaState::load(&ctx, egui::Id::unique("camera_pill"))
+                    .expect("camera capsule")
+                    .rect();
+
+                assert!(
+                    layout.free.contains_rect(camera_rect),
+                    "{lang:?}/{rail:?}/{width}: camera {camera_rect:?} exceeds scene {:?}",
+                    layout.free
+                );
+                assert!(!camera_rect.intersects(rail_rect));
+                assert!(screen.contains_rect(status_rect));
+                assert_eq!(layout.status_rail_anchor.is_some(), width == 960.0);
+                for id in PanelId::ALL {
+                    let panel = layout.frame(id).rect;
+                    assert!(!camera_rect.intersects(panel));
+                    assert!(!status_rect.intersects(panel), "{lang:?}/{rail:?}/{width}: status {status_rect:?} intersects {id:?} {panel:?}");
+                }
+
+                let frame_label = lang.tr(Msg::TimelineFrame);
+                let frame = button_center(&out, frame_label).expect("timeline slider");
+                let action = drag_timeline(&ctx, screen, &state, &layout, telemetry, frame);
+                assert!(
+                    matches!(action, StudioAction::SeekFrame(_)),
+                    "scrubber remains usable"
+                );
+            }
+        }
+    }
+}
+
+fn drag_timeline(
+    ctx: &egui::Context,
+    screen: Rect,
+    state: &StudioState,
+    layout: &DockLayout,
+    telemetry: Telemetry,
+    frame: Pos2,
+) -> StudioAction {
+    let mut action = StudioAction::None;
+    let mut drag_events = click_events(frame);
+    let release = drag_events.pop().expect("pointer release");
+    for events in [
+        drag_events,
+        vec![egui::Event::PointerMoved(frame + Vec2::new(20.0, 0.0))],
+        vec![release],
+    ] {
+        let _ = run_frame(ctx, screen, events, |c| {
+            action = action.or(show_status_bar(c, state, layout, telemetry).0);
+        });
+    }
+    action
+}
+
+#[test]
 fn tool_rail_dispatches_tool_change_and_shows_brush_popover() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();

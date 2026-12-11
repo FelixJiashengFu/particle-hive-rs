@@ -8,7 +8,9 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockSide, PanelId, RailSide};
 use crate::ui::theme::{accent, accent_dim, text_muted, text_primary};
 
-use super::{StudioLayout, GAP};
+use super::{StudioLayout, GAP, RAIL_CELL};
+
+const CAMERA_PADDING_X: i8 = 7;
 
 /// The camera capsule at the top of the viewport, opposite the tool rail.
 pub fn show_camera_pill(
@@ -18,7 +20,16 @@ pub fn show_camera_pill(
     has_selection: bool,
 ) -> StudioAction {
     let mut action = StudioAction::None;
-    let (pivot, pos) = camera_pill_anchor(ctx, layout);
+    // Keep the camera controls clear of the tool rail, even when wrapping into two rows.
+    let rail_inset = RAIL_CELL + 10.0 + GAP;
+    let mut bounds = layout.free.shrink2(Vec2::new(2.0, 0.0));
+    if layout.rail == RailSide::Right {
+        bounds.max.x -= rail_inset;
+    } else {
+        bounds.min.x += rail_inset;
+    }
+    let (pivot, pos) = camera_pill_anchor(ctx, layout, bounds);
+    let content_width = (bounds.width() - 2.0 * f32::from(CAMERA_PADDING_X)).max(1.0);
     let pill = glass::floating(
         ctx,
         Id::unique("camera_pill"),
@@ -26,10 +37,11 @@ pub fn show_camera_pill(
         pos,
         GlassKind::Dock,
         None,
-        egui::Margin::symmetric(7, 5),
+        egui::Margin::symmetric(CAMERA_PADDING_X, 5),
         1.0,
         |ui| {
-            ui.horizontal(|ui| {
+            ui.set_max_width(content_width);
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 camera_view_buttons(ui, state, &mut action);
                 glass::hairline_v(ui, 26.0);
@@ -44,12 +56,12 @@ pub fn show_camera_pill(
     action
 }
 
-fn camera_pill_anchor(ctx: &egui::Context, layout: &StudioLayout) -> (Align2, Pos2) {
-    let free = layout.free;
+fn camera_pill_anchor(ctx: &egui::Context, layout: &StudioLayout, bounds: Rect) -> (Align2, Pos2) {
     let width = ctx
         .data(|d| d.get_temp::<f32>(Id::unique("camera_pill_w")))
-        .unwrap_or(300.0);
-    let row = |x0: f32| Rect::from_min_size(Pos2::new(x0, free.top()), Vec2::new(width, 40.0));
+        .unwrap_or(300.0)
+        .min(bounds.width());
+    let row = |x0: f32| Rect::from_min_size(Pos2::new(x0, bounds.top()), Vec2::new(width, 40.0));
     let floats: Vec<Rect> = PanelId::ALL
         .iter()
         .map(|&id| layout.frame(id))
@@ -57,21 +69,27 @@ fn camera_pill_anchor(ctx: &egui::Context, layout: &StudioLayout) -> (Align2, Po
         .map(|f| f.rect.expand(GAP * 0.5))
         .collect();
     if layout.rail == RailSide::Right {
-        let mut x = free.left();
+        let mut x = bounds.left();
         for _ in 0..3 {
             if let Some(r) = floats.iter().find(|r| r.intersects(row(x))) {
                 x = r.right() + GAP * 0.5;
             }
         }
-        (Align2::LEFT_TOP, Pos2::new(x, free.top()))
+        (
+            Align2::LEFT_TOP,
+            Pos2::new(x.min(bounds.right() - width), bounds.top()),
+        )
     } else {
-        let mut x = free.right();
+        let mut x = bounds.right();
         for _ in 0..3 {
             if let Some(r) = floats.iter().find(|r| r.intersects(row(x - width))) {
                 x = r.left() - GAP * 0.5;
             }
         }
-        (Align2::RIGHT_TOP, Pos2::new(x, free.top()))
+        (
+            Align2::RIGHT_TOP,
+            Pos2::new(x.max(bounds.left() + width), bounds.top()),
+        )
     }
 }
 
