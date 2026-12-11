@@ -6,20 +6,17 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use hive_analytics::{
-    compute_order_metrics, compute_rdf, compute_thermo, dbscan_clusters, ensemble_stats,
-    EnsembleStats, ThermoHistory,
+    ensemble_stats, AnalyticsExportConfig, AnalyticsExportInput, AnalyticsExportPipeline,
+    CachedObservables, EnsembleStats, RunProvenance,
 };
-use hive_core::{canonicalize_param_path, CpuSimulation, RuntimeOverrides, SimulationConfig};
-use hive_gpu::GpuSimulation;
+use hive_core::{canonicalize_param_path, ensure_valid_config, RuntimeOverrides, SimulationConfig};
 use rayon::prelude::*;
 use serde_json::{json, Value};
 
-use crate::cli::{BackendChoice, CompareArgs, SweepArgs};
+use crate::cli::{AnalysisWindowArgs, BackendChoice, CompareArgs, SweepArgs};
 use crate::config_io::load_config_source;
-use crate::export_helpers::{
-    build_summary_json, save_summary_json, SummaryContext, EXPORT_DISCARD, EXPORT_MSD_FIT_SKIP,
-};
-use crate::orchestration::{default_cluster_options, rdf_first_shell_cutoff};
+use crate::export_helpers::{save_summary_json, APP_VERSION};
+use crate::headless::{drive_headless_simulation, HeadlessDriverOptions, SimBackend};
 
 /// One validated parameter sweep axis with its canonical path and ordered values.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,14 +188,19 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
         }
         Value::Object(map) => {
             for (k, v) in map {
-                // Skip non-observable metadata keys inside statistics/thermo/clusters
+                // Skip non-observable metadata keys across summary sections
                 if matches!(
                     k.as_str(),
                     "equilibration_discard"
+                        | "msd_fit_skip"
                         | "samples_recorded"
                         | "n"
                         | "per_species_msqv"
                         | "size_histogram"
+                        | "axis"
+                        | "bins"
+                        | "species_count"
+                        | "time"
                 ) {
                     continue;
                 }
@@ -211,7 +213,8 @@ fn collect_numeric_leaves(prefix: &str, val: &Value, out: &mut BTreeMap<String, 
 }
 
 /// Extracts flat numeric observables from `thermodynamics`, `order_parameters`, `statistics`,
-/// and `clusters` sections of a summary JSON produced by `build_summary_json`.
+/// `clusters`, `density_profile`, `velocity_histogram`, and `order_history` sections of a
+/// summary JSON (supporting both schema v2.0.0 and legacy pre-v2.0.0 summaries).
 pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
     for section in [
@@ -219,6 +222,9 @@ pub fn extract_numeric_observables(summary: &Value) -> BTreeMap<String, f64> {
         "order_parameters",
         "statistics",
         "clusters",
+        "density_profile",
+        "velocity_histogram",
+        "order_history",
     ] {
         if let Some(val) = summary.get(section) {
             collect_numeric_leaves(section, val, &mut out);
@@ -248,6 +254,7 @@ fn execute_sweep_job(
     config_path: Option<&str>,
     backend: BackendChoice,
     steps: u64,
+    analysis: &AnalysisWindowArgs,
     job: &SweepJob,
 ) -> Result<SweepRunOutcome> {
     let overrides = RuntimeOverrides {
@@ -255,96 +262,59 @@ fn execute_sweep_job(
         ..Default::default()
     };
     let cfg = base_cfg.apply_overrides(&overrides);
+    ensure_valid_config(&cfg)?;
 
-    let mut history = ThermoHistory::new(4096);
-    let sample_stride = (steps / 50).clamp(1, 100);
-    let t0 = Instant::now();
+    let mut export_cfg = AnalyticsExportConfig::for_config(&cfg);
+    export_cfg.params.stats_discard = analysis.equilibration_discard;
+    export_cfg.params.msd_fit_skip = analysis.msd_fit_skip;
+    export_cfg.params = export_cfg.params.sanitized();
+    export_cfg.include_curves = false;
 
-    let (final_snap, final_virial, backend_label) = match backend {
-        BackendChoice::Cpu => {
-            let mut sim = CpuSimulation::new(&cfg, job.seed);
-            sim.update_overrides(&overrides);
-            let snap0 = sim.snapshot();
-            history.push(compute_thermo(&snap0, &cfg, sim.stats().sum_virial));
+    let mut sim = SimBackend::try_new(&cfg, backend, job.seed, &overrides)?;
+    let backend_label = sim.backend_label();
+    let run = drive_headless_simulation(
+        &mut sim,
+        &cfg,
+        &HeadlessDriverOptions {
+            steps,
+            thermo_every: analysis.thermo_every,
+            need_thermo: true,
+            record_order_history: true,
+            max_heavy_particles: export_cfg.params.max_heavy_particles,
+            out_xyz: None,
+            xyz_stride: None,
+        },
+    )?;
 
-            let mut done = 0u64;
-            while done < steps {
-                let chunk = (steps - done).min(sample_stride).min(u32::MAX as u64) as u32;
-                sim.step(chunk);
-                done += chunk as u64;
-                let snap = sim.snapshot();
-                history.push(compute_thermo(&snap, &cfg, sim.stats().sum_virial));
-            }
-            let final_snap = sim.snapshot();
-            let final_virial = sim.stats().sum_virial;
-            (final_snap, final_virial, "cpu")
-        }
-        BackendChoice::Gpu => {
-            let mut sim = GpuSimulation::new_headless(&cfg, job.seed)?;
-            sim.update_overrides(&overrides);
-            let snap0 = sim.readback_snapshot()?;
-            history.push(compute_thermo(
-                &snap0,
-                &cfg,
-                sim.readback_stats()?.sum_virial,
-            ));
-
-            let mut done = 0u64;
-            while done < steps {
-                let chunk = (steps - done).min(sample_stride).min(u32::MAX as u64) as u32;
-                sim.step(chunk);
-                done += chunk as u64;
-                let snap = sim.readback_snapshot()?;
-                history.push(compute_thermo(
-                    &snap,
-                    &cfg,
-                    sim.readback_stats()?.sum_virial,
-                ));
-            }
-            let final_snap = sim.readback_snapshot()?;
-            let final_virial = sim.readback_stats()?.sum_virial;
-            (final_snap, final_virial, "gpu")
-        }
-    };
-
-    let wall_secs = t0.elapsed().as_secs_f64();
-    let cl = dbscan_clusters(&final_snap, &default_cluster_options(&cfg));
-    let rdf = (final_snap.len() <= 20_000).then(|| {
-        let box_min = final_snap.box_size[..if final_snap.is_3d { 3 } else { 2 }]
-            .iter()
-            .cloned()
-            .fold(f32::INFINITY, f32::min);
-        compute_rdf(&final_snap, &cfg, (box_min * 0.45).clamp(4.0, 28.0), 120)
-    });
-    let ord = compute_order_metrics(
-        &final_snap,
-        rdf_first_shell_cutoff(&final_snap, &cfg, rdf.as_ref()),
+    let provenance = RunProvenance::new(
+        APP_VERSION,
+        job.seed,
+        preset_id.map(str::to_string),
+        config_path.map(str::to_string),
+        cfg.simulation.dt,
+        backend_label,
+        !cfg.annealing.is_empty(),
+        overrides,
+        export_cfg.params.clone(),
     );
-
-    let summary = build_summary_json(&SummaryContext {
+    let bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
         config: &cfg,
-        snapshot: &final_snap,
-        history: &history,
-        virial: final_virial,
-        order: Some(&ord),
-        clusters: Some(&cl),
-        backend: backend_label,
-        wall_secs: Some(wall_secs),
-        msd: None,
-        msd_origin_time: None,
-        rdf: rdf.as_ref(),
-        annealing: !cfg.annealing.is_empty(),
-        seed: Some(job.seed),
-        preset: preset_id,
-        config_path,
-        overrides: Some(&job.applied_overrides),
-        equilibration_discard: EXPORT_DISCARD,
-        msd_fit_skip: EXPORT_MSD_FIT_SKIP,
-    })?;
+        snapshot: &run.final_snap,
+        thermo_history: &run.history,
+        virial: run.final_virial,
+        msd_history: Some(run.msd.history()),
+        msd_origin_time: Some(run.msd.origin_time()),
+        order_history: Some(&run.order_history),
+        wall_secs: Some(run.wall_secs),
+        export_config: export_cfg,
+        provenance,
+        cached: CachedObservables::default(),
+        force_recompute: false,
+    });
 
     // Stream per-run JSON directly to disk so full snapshots are never retained in RAM.
-    save_summary_json(&job.out_path, &summary)?;
-    let observables = extract_numeric_observables(&summary);
+    bundle.write_summary_json(&job.out_path)?;
+    let observables = extract_numeric_observables(&bundle.summary_json);
     let file_name = job
         .out_path
         .file_name()
@@ -356,7 +326,7 @@ fn execute_sweep_job(
         condition_index: job.condition_index,
         seed: job.seed,
         file_name,
-        wall_secs,
+        wall_secs: run.wall_secs,
         observables,
     })
 }
@@ -501,6 +471,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     config_path,
                     args.backend,
                     args.steps,
+                    &args.analysis,
                     job,
                 )
             })
@@ -514,6 +485,7 @@ pub fn cmd_sweep(args: SweepArgs) -> Result<()> {
                     config_path,
                     args.backend,
                     args.steps,
+                    &args.analysis,
                     job,
                 )
             })
@@ -630,7 +602,10 @@ fn resolve_summary_json_files(inputs: &[PathBuf], label: &str) -> Result<Vec<Pat
                 let p = entry.path();
                 if p.is_file()
                     && p.extension().and_then(|e| e.to_str()) == Some("json")
-                    && p.file_name().and_then(|n| n.to_str()) != Some("sweep_summary.json")
+                    && !matches!(
+                        p.file_name().and_then(|n| n.to_str()),
+                        Some("sweep_summary.json" | "manifest.json")
+                    )
                 {
                     dir_files.push(p);
                 }
@@ -647,26 +622,34 @@ fn resolve_summary_json_files(inputs: &[PathBuf], label: &str) -> Result<Vec<Pat
     Ok(files)
 }
 
-fn load_ensemble_observables(files: &[PathBuf], label: &str) -> Result<BTreeMap<String, Vec<f64>>> {
+struct EnsembleInput {
+    files: Vec<PathBuf>,
+    observables: BTreeMap<String, Vec<f64>>,
+}
+
+fn load_ensemble_observables(files: Vec<PathBuf>, label: &str) -> Result<EnsembleInput> {
     let mut acc: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    let mut valid_count = 0usize;
+    let mut valid_files = Vec::new();
     for path in files {
-        let text = fs::read_to_string(path)
+        let text = fs::read_to_string(&path)
             .with_context(|| format!("failed to read {label} JSON `{}`", path.display()))?;
         let val: Value = serde_json::from_str(&text)
             .with_context(|| format!("failed to parse {label} JSON `{}`", path.display()))?;
         if val.get("thermodynamics").is_none() {
             continue;
         }
-        valid_count += 1;
+        valid_files.push(path);
         for (k, v) in extract_numeric_observables(&val) {
             acc.entry(k).or_default().push(v);
         }
     }
-    if valid_count == 0 {
+    if valid_files.is_empty() {
         bail!("No valid run summary JSON files (containing `thermodynamics`) found for {label}.");
     }
-    Ok(acc)
+    Ok(EnsembleInput {
+        files: valid_files,
+        observables: acc,
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -719,8 +702,14 @@ pub fn cmd_compare(args: CompareArgs) -> Result<()> {
     let base_files = resolve_summary_json_files(&args.baseline, "baseline")?;
     let cand_files = resolve_summary_json_files(&args.against, "candidate")?;
 
-    let base_obs = load_ensemble_observables(&base_files, "baseline")?;
-    let cand_obs = load_ensemble_observables(&cand_files, "candidate")?;
+    let EnsembleInput {
+        files: base_files,
+        observables: base_obs,
+    } = load_ensemble_observables(base_files, "baseline")?;
+    let EnsembleInput {
+        files: cand_files,
+        observables: cand_obs,
+    } = load_ensemble_observables(cand_files, "candidate")?;
 
     let mut rows = Vec::new();
     for (key, b_vals) in &base_obs {
@@ -919,6 +908,7 @@ mod tests {
             steps: 20,
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
+            analysis: AnalysisWindowArgs::default(),
         })
         .expect("cmd_sweep");
 
@@ -935,9 +925,47 @@ mod tests {
         .unwrap();
         assert_eq!(summary_val["total_runs"], 4);
         assert_eq!(summary_val["conditions"].as_array().unwrap().len(), 2);
+        let cond0_obs = summary_val["conditions"][0]["observables"]
+            .as_object()
+            .unwrap();
+        for expected_obs in [
+            "statistics.diffusion.d",
+            "statistics.diffusion.alpha",
+            "density_profile.segregation",
+            "velocity_histogram.mean_speed",
+            "velocity_histogram.rms_speed",
+            "order_history.latest.value",
+            "order_parameters.psi6_local_mean",
+            "order_parameters.mean_neighbors",
+        ] {
+            assert!(
+                cond0_obs.contains_key(expected_obs),
+                "sweep_summary.json missing observable `{expected_obs}`"
+            );
+        }
 
         let csv_text = fs::read_to_string(sweep_dir.join("sweep_table.csv")).unwrap();
-        assert_eq!(csv_text.lines().count(), 3); // header + 2 conditions
+        let csv_lines: Vec<&str> = csv_text.lines().collect();
+        assert_eq!(csv_lines.len(), 3); // header + 2 conditions
+        let header_cols: Vec<&str> = csv_lines[0].split(',').collect();
+        let row0_cols: Vec<&str> = csv_lines[1].split(',').collect();
+        for expected_col in [
+            "statistics.diffusion.d_mean",
+            "statistics.diffusion.alpha_mean",
+            "density_profile.segregation_mean",
+            "velocity_histogram.mean_speed_mean",
+            "velocity_histogram.rms_speed_mean",
+            "order_history.latest.value_mean",
+        ] {
+            let col_idx = header_cols
+                .iter()
+                .position(|&h| h == expected_col)
+                .unwrap_or_else(|| panic!("sweep_table.csv missing column `{expected_col}`"));
+            assert!(
+                !row0_cols[col_idx].is_empty(),
+                "sweep_table.csv column `{expected_col}` should be non-empty"
+            );
+        }
 
         // Copy condition 0 runs to base_dir and condition 1 runs to cand_dir, then run compare
         fs::create_dir_all(&base_dir).unwrap();
@@ -976,13 +1004,225 @@ mod tests {
         assert_eq!(cmp_val["baseline_count"], 2);
         assert_eq!(cmp_val["candidate_count"], 2);
         let obs = cmp_val["observables"].as_array().unwrap();
-        assert!(obs
+        let obs_names: BTreeSet<&str> = obs
             .iter()
-            .any(|o| o["observable"] == "thermodynamics.temperature"));
-        assert!(obs
-            .iter()
-            .any(|o| o["observable"] == "order_parameters.psi6_global"));
+            .filter_map(|o| o["observable"].as_str())
+            .collect();
+        for required in [
+            "thermodynamics.temperature",
+            "statistics.diffusion.d",
+            "density_profile.segregation",
+            "velocity_histogram.mean_speed",
+            "velocity_histogram.rms_speed",
+            "order_history.latest.value",
+            "order_parameters.psi4_global",
+            "order_parameters.psi6_global",
+            "order_parameters.q4_global",
+            "order_parameters.q6_global",
+            "order_parameters.psi4_local_mean",
+            "order_parameters.psi6_local_mean",
+            "order_parameters.q4_local_mean",
+            "order_parameters.q6_local_mean",
+            "order_parameters.cutoff_used",
+            "order_parameters.qualified_fraction",
+            "order_parameters.mean_neighbors",
+        ] {
+            assert!(
+                obs_names.contains(required),
+                "compare missing observable `{required}`"
+            );
+        }
+        for forbidden in [
+            "density_profile.axis",
+            "density_profile.bins",
+            "density_profile.species_count",
+            "velocity_histogram.bins",
+            "order_history.latest.time",
+            "statistics.msd_fit_skip",
+            "statistics.equilibration_discard",
+        ] {
+            assert!(
+                !obs_names.contains(forbidden),
+                "compare should exclude non-observable metadata `{forbidden}`"
+            );
+        }
         assert!(diff_csv.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn run_and_sweep_produce_identical_v2_summaries_on_oled_host_guest() {
+        use crate::cli::RunArgs;
+        use crate::headless::cmd_run;
+        use hive_analytics::ANALYTICS_SCHEMA_VERSION;
+
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_run_vs_sweep_parity_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        let run_dir = tmp_root.join("run_bundle");
+        let sweep_dir = tmp_root.join("sweep_out");
+        let cmp_json = tmp_root.join("cmp.json");
+
+        let analysis = AnalysisWindowArgs {
+            thermo_every: Some(2),
+            equilibration_discard: 0.25,
+            msd_fit_skip: 0.35,
+        };
+
+        cmd_run(RunArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            seed: 42,
+            out_xyz: None,
+            out_csv: None,
+            out_json: None,
+            out_speeds: None,
+            out_rdf: None,
+            out_msd: None,
+            out_clusters: None,
+            out_sq: None,
+            out_density: None,
+            out_dir: Some(run_dir.clone()),
+            include_curves: false,
+            render_png: None,
+            width: 320,
+            height: 240,
+            xyz_every: None,
+            set: vec!["simulation.count=48".to_string()],
+            analysis: analysis.clone(),
+        })
+        .expect("cmd_run");
+
+        cmd_sweep(SweepArgs {
+            config: None,
+            preset: Some("18_oled_host_guest".to_string()),
+            params: vec![],
+            linspace: vec![],
+            set: vec!["simulation.count=48".to_string()],
+            seeds: Some(vec![42]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 40,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+            analysis,
+        })
+        .expect("cmd_sweep");
+
+        let mut run_val: Value =
+            serde_json::from_str(&fs::read_to_string(run_dir.join("summary.json")).unwrap())
+                .unwrap();
+        let mut sweep_val: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s42.json")).unwrap())
+                .unwrap();
+
+        assert_eq!(run_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
+        assert_eq!(sweep_val["schema_version"], ANALYTICS_SCHEMA_VERSION);
+        assert_eq!(
+            sweep_val["provenance"]["analytics_params"]["stats_discard"],
+            0.25
+        );
+        assert_eq!(
+            sweep_val["provenance"]["analytics_params"]["msd_fit_skip"],
+            0.35
+        );
+        assert_eq!(
+            run_val["statistics"]["diffusion"],
+            sweep_val["statistics"]["diffusion"]
+        );
+        assert_eq!(
+            run_val["density_profile"]["segregation"],
+            sweep_val["density_profile"]["segregation"]
+        );
+        assert_eq!(
+            run_val["statistics"]["thermo"]["temperature"]["sem"],
+            sweep_val["statistics"]["thermo"]["temperature"]["sem"]
+        );
+        assert_eq!(run_val["order_parameters"], sweep_val["order_parameters"]);
+        assert_eq!(sweep_val["order_parameters"].as_object().unwrap().len(), 11);
+
+        // Aside from wall_seconds timing, the entire v2.0.0 summary JSON matches identically.
+        run_val["wall_seconds"] = Value::Null;
+        sweep_val["wall_seconds"] = Value::Null;
+        assert_eq!(run_val, sweep_val);
+
+        fs::write(run_dir.join("metadata.json"), "{}").unwrap();
+        // Comparing a `run --out-dir` bundle directory (which contains manifest.json) against
+        // a `sweep` directory (which contains sweep_summary.json) must count 1 run each.
+        cmd_compare(CompareArgs {
+            baseline: vec![run_dir],
+            against: vec![sweep_dir],
+            out_json: Some(cmp_json.clone()),
+            out_csv: None,
+        })
+        .expect("cmd_compare bundle vs sweep");
+        let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&cmp_json).unwrap()).unwrap();
+        assert_eq!(cmp_val["baseline_count"], 1);
+        assert_eq!(cmp_val["baseline_files"].as_array().unwrap().len(), 1);
+        assert_eq!(cmp_val["candidate_count"], 1);
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn compare_maintains_backward_compatibility_with_legacy_summary_json() {
+        let tmp_root = std::env::temp_dir().join(format!(
+            "hive_app_legacy_compare_compat_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+
+        let legacy_path = tmp_root.join("legacy.json");
+        let v2_path = tmp_root.join("v2.json");
+        let out_json = tmp_root.join("diff.json");
+
+        let legacy = json!({
+            "name": "legacy_run",
+            "thermodynamics": { "temperature": 1.0, "pressure": 0.5 },
+            "order_parameters": { "psi6_global": 0.25 },
+            "statistics": { "number_density": 0.4, "equilibration_discard": 0.2, "msd_fit_skip": 0.3 },
+            "clusters": { "num_clusters": 2 }
+        });
+        let v2 = json!({
+            "schema_version": "2.0.0",
+            "name": "v2_run",
+            "thermodynamics": { "temperature": 1.5, "pressure": 0.7 },
+            "order_parameters": { "psi6_global": 0.35, "psi6_local_mean": 0.4 },
+            "density_profile": { "axis": 0, "bins": 40, "segregation": 0.2, "species_count": 2 },
+            "velocity_histogram": { "mean_speed": 1.2, "rms_speed": 1.4, "bins": 32 },
+            "order_history": { "metric": "psi6", "samples_recorded": 5, "latest": { "time": 1.0, "value": 0.35 } },
+            "statistics": { "number_density": 0.4, "equilibration_discard": 0.2, "msd_fit_skip": 0.3 },
+            "clusters": { "num_clusters": 3 }
+        });
+
+        fs::write(&legacy_path, serde_json::to_string_pretty(&legacy).unwrap()).unwrap();
+        fs::write(&v2_path, serde_json::to_string_pretty(&v2).unwrap()).unwrap();
+
+        cmd_compare(CompareArgs {
+            baseline: vec![legacy_path],
+            against: vec![v2_path],
+            out_json: Some(out_json.clone()),
+            out_csv: None,
+        })
+        .expect("compare legacy vs v2");
+
+        let cmp_val: Value = serde_json::from_str(&fs::read_to_string(&out_json).unwrap()).unwrap();
+        let obs_names: BTreeSet<&str> = cmp_val["observables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o["observable"].as_str())
+            .collect();
+        assert!(obs_names.contains("thermodynamics.temperature"));
+        assert!(obs_names.contains("order_parameters.psi6_global"));
+        assert!(obs_names.contains("clusters.num_clusters"));
+        assert!(!obs_names.contains("statistics.msd_fit_skip"));
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
@@ -1031,6 +1271,7 @@ annealing:
             seeds: Some(vec![1]),
             seed_count: None,
             seed_start: 1,
+            analysis: AnalysisWindowArgs::default(),
             steps: 80,
             backend: BackendChoice::Cpu,
             out_dir: sweep_dir.clone(),
