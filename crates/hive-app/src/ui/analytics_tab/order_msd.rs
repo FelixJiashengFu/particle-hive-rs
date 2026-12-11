@@ -125,7 +125,7 @@ pub(super) fn order_msd_section(
     ) {
         *action = AnalyticsAction::SaveMsdCsv;
     }
-    ui.horizontal(|ui| {
+    ui.vertical(|ui| {
         ui.checkbox(&mut state.analytics.auto_order, lang.tr(Msg::AutoOrder));
         if compact_button(ui, lang.tr(Msg::ComputeOrder)).clicked() {
             *action = AnalyticsAction::ComputeOrder;
@@ -154,7 +154,7 @@ pub(super) fn order_msd_section(
 
     order_msd_summary_card(ui, lang, is_3d, cache);
 
-    ui.horizontal(|ui| {
+    ui.vertical(|ui| {
         ui.label(
             RichText::new(lang.tr(Msg::FitSkipsFirst))
                 .size(11.5)

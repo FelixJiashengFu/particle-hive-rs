@@ -51,13 +51,16 @@ pub fn show_status_bar(
 ) -> (StudioAction, Rect) {
     let free = layout.free;
     let wide = free.width() > 760.0;
+    let anchor = layout
+        .status_rail_anchor
+        .unwrap_or_else(|| Pos2::new(free.center().x, free.bottom()));
     let mut action = StudioAction::None;
     let tl = t.timeline;
     let rect = glass::floating(
         ctx,
         Id::unique("status_bar"),
         Align2::CENTER_BOTTOM,
-        Pos2::new(free.center().x, free.bottom()),
+        anchor,
         GlassKind::Dock,
         None,
         egui::Margin::symmetric(14, 6),

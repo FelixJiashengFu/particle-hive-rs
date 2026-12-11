@@ -1,14 +1,14 @@
 use egui::{Pos2, Rect, Vec2};
 
 use super::state::{DockSide, MIN_FLOAT, MIN_HEIGHT, MIN_WIDTH};
-use crate::ui::dock::{BAR_HEIGHT, MARGIN};
+use crate::ui::dock::{top_bar_height, MARGIN};
 
 /// The edge a panel dropped at `pointer` docks to: near an edge of the window docks there,
 /// anywhere else floats.
 pub fn drop_target(screen: Rect, pointer: Pos2) -> DockSide {
     let zone_x = (screen.width() * 0.1).clamp(56.0, 120.0);
     let zone_y = (screen.height() * 0.12).clamp(56.0, 120.0);
-    let top = screen.top() + MARGIN + BAR_HEIGHT;
+    let top = screen.top() + MARGIN + top_bar_height(screen.width());
     let d = [
         (DockSide::Left, (pointer.x - screen.left()) / zone_x),
         (DockSide::Right, (screen.right() - pointer.x) / zone_x),

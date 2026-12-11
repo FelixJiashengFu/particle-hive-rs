@@ -24,6 +24,19 @@ pub use top_bar::show_top_bar;
 pub const MARGIN: f32 = 12.0;
 pub const BAR_HEIGHT: f32 = 44.0;
 pub const GAP: f32 = 10.0;
+const SINGLE_ROW_WIDTH: f32 = 1380.0;
+
+fn top_bar_uses_two_rows(screen_width: f32) -> bool {
+    screen_width < SINGLE_ROW_WIDTH
+}
+
+pub(crate) fn top_bar_height(screen_width: f32) -> f32 {
+    if top_bar_uses_two_rows(screen_width) {
+        BAR_HEIGHT * 2.0 + GAP
+    } else {
+        BAR_HEIGHT
+    }
+}
 pub(super) const RAIL_CELL: f32 = 38.0;
 
 /// Where everything goes this frame: the dockable panels' geometry.

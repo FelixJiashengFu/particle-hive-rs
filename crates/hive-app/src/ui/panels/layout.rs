@@ -1,9 +1,13 @@
 use egui::{Pos2, Rect, Vec2};
 
-use crate::ui::dock::{BAR_HEIGHT, GAP, MARGIN};
+use crate::ui::dock::{top_bar_height, GAP, MARGIN};
 
 use super::state::{DockSide, PanelId, PanelPlacement, PanelPrefs, RailSide, MIN_FLOAT};
 use super::MIN_TARGET_SIZE;
+
+/// Below this width the normal telemetry and replay controls need their own row across the window.
+const MIN_INLINE_STATUS_WIDTH: f32 = 650.0;
+const STATUS_RAIL_HEIGHT: f32 = 76.0;
 
 /// One panel's place this frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -24,6 +28,8 @@ pub struct DockLayout {
     pub area: Rect,
     /// The part of the scene no docked panel covers.
     pub free: Rect,
+    /// The bottom status capsule is anchored here, outside the panels, in narrow scenes.
+    pub status_rail_anchor: Option<Pos2>,
     pub frames: [PanelFrame; 2],
     /// The divider between two panels sharing an edge, when both are shown.
     pub divider: Option<(DockSide, Rect)>,
@@ -53,14 +59,12 @@ impl DockLayout {
         shown: [f32; 2],
         dragging: Option<(PanelId, Rect)>,
     ) -> Self {
-        let area = Rect::from_min_max(
-            Pos2::new(
-                screen.left() + MARGIN,
-                screen.top() + MARGIN + BAR_HEIGHT + GAP,
-            ),
+        let area_top = screen.top() + MARGIN + top_bar_height(screen.width()) + GAP;
+        let mut area = Rect::from_min_max(
+            Pos2::new(screen.left() + MARGIN, area_top),
             Pos2::new(
                 (screen.right() - MARGIN).max(screen.left() + MARGIN + 80.0),
-                (screen.bottom() - MARGIN).max(screen.top() + MARGIN + BAR_HEIGHT + GAP + 80.0),
+                (screen.bottom() - MARGIN).max(area_top + 80.0),
             ),
         );
         let side_of = |id: PanelId| match dragging {
@@ -68,7 +72,20 @@ impl DockLayout {
             _ => prefs.get(id).side,
         };
         let shown_clamped = [shown[0].clamp(0.0, 1.0), shown[1].clamp(0.0, 1.0)];
-        let edges = compute_edge_geometry(area, prefs, shown_clamped, side_of);
+        let mut edges = compute_edge_geometry(area, prefs, shown_clamped, side_of);
+        let status_rail_anchor = if edges.free.width() < MIN_INLINE_STATUS_WIDTH {
+            let anchor = Pos2::new(screen.center().x, area.bottom());
+            area.max.y -= STATUS_RAIL_HEIGHT;
+            edges = compute_edge_geometry(area, prefs, shown_clamped, side_of);
+            Some(anchor)
+        } else {
+            None
+        };
+        let floating_screen = if status_rail_anchor.is_some() {
+            Rect::from_min_max(screen.min, Pos2::new(screen.right(), area.bottom()))
+        } else {
+            screen
+        };
 
         let mut frames = [PanelFrame {
             rect: Rect::NOTHING,
@@ -93,11 +110,31 @@ impl DockLayout {
                 divider = Some(div);
             }
         }
-        layout_floating_panels(screen, prefs, shown_clamped, dragging, side_of, &mut frames);
+        let dragging = dragging.map(|(id, rect)| {
+            if status_rail_anchor.is_some() {
+                let max_height = (area.height() - 4.0).max(MIN_FLOAT.y);
+                let size = Vec2::new(rect.width(), rect.height().min(max_height));
+                (
+                    id,
+                    clamp_onto(floating_screen, Rect::from_min_size(rect.min, size)),
+                )
+            } else {
+                (id, rect)
+            }
+        });
+        layout_floating_panels(
+            floating_screen,
+            prefs,
+            shown_clamped,
+            dragging,
+            side_of,
+            &mut frames,
+        );
         Self {
             screen,
             area,
             free: edges.free,
+            status_rail_anchor,
             frames,
             divider,
             rail: prefs.rail,
@@ -383,7 +420,7 @@ fn layout_floating_panels(
 pub fn float_rect(screen: Rect, p: &PanelPlacement, id: PanelId) -> Rect {
     let max = Vec2::new(
         (screen.width() - 2.0 * MARGIN).max(MIN_FLOAT.x),
-        (screen.height() - 2.0 * MARGIN - BAR_HEIGHT - GAP).max(MIN_FLOAT.y),
+        (screen.height() - 2.0 * MARGIN - top_bar_height(screen.width()) - GAP).max(MIN_FLOAT.y),
     );
     let size = Vec2::new(p.float_size[0], p.float_size[1]).min(max);
     let pos = if p.float_pos[0] < 0.0 || p.float_pos[1] < 0.0 {
@@ -391,7 +428,10 @@ pub fn float_rect(screen: Rect, p: &PanelPlacement, id: PanelId) -> Rect {
             PanelId::Workbench => screen.left() + 70.0,
             PanelId::Inspector => screen.right() - size.x - 70.0,
         };
-        Pos2::new(x, screen.top() + MARGIN + BAR_HEIGHT + GAP + 24.0)
+        Pos2::new(
+            x,
+            screen.top() + MARGIN + top_bar_height(screen.width()) + GAP + 24.0,
+        )
     } else {
         screen.min + Vec2::new(p.float_pos[0], p.float_pos[1])
     };
@@ -402,7 +442,7 @@ pub fn float_rect(screen: Rect, p: &PanelPlacement, id: PanelId) -> Rect {
 pub fn clamp_onto(screen: Rect, r: Rect) -> Rect {
     let lo = Pos2::new(
         screen.left() + 4.0,
-        screen.top() + MARGIN + BAR_HEIGHT + 4.0,
+        screen.top() + MARGIN + top_bar_height(screen.width()) + 4.0,
     );
     let hi = Pos2::new(screen.right() - 4.0, screen.bottom() - 4.0);
     let x = r.left().clamp(lo.x, (hi.x - r.width()).max(lo.x));

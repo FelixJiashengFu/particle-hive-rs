@@ -33,7 +33,7 @@ pub(in crate::ui) fn brush_status_row(
     active_label: Option<String>,
     active_brush: &mut Option<ActivePlotBrush>,
 ) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if let Some(label) = active_label {
             pill_badge(
                 ui,

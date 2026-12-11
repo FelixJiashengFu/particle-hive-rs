@@ -105,6 +105,184 @@ fn top_bar_dispatches_play_and_palette_actions() {
 }
 
 #[test]
+fn top_bar_capsules_stay_separate_at_each_supported_layout_width() {
+    use crate::ui::i18n::{preset_text, Msg};
+    use crate::ui::theme::{apply_palette, install_fonts};
+    use crate::ui::themes::{InterfaceFont, Palette};
+
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        let reported_preset = builtin_presets()
+            .iter()
+            .find(|preset| preset.id == "18_oled_host_guest")
+            .expect("reported preset");
+        let longest_preset = builtin_presets()
+            .iter()
+            .max_by_key(|preset| {
+                preset_text(lang, preset.id, preset.name, preset.summary)
+                    .0
+                    .chars()
+                    .count()
+            })
+            .expect("long preset");
+
+        for font in InterfaceFont::ALL {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            install_fonts(&ctx, font);
+            apply_palette(&ctx, &Palette::default());
+            let mut state = test_state(lang);
+            state.sim.effective_config.simulation.passes_per_frame =
+                hive_core::MAX_PASSES_PER_FRAME;
+
+            for preset in [Some(reported_preset), Some(longest_preset), None] {
+                state.sim.active_preset_id = preset.map(|preset| preset.id.to_owned());
+                let title = preset
+                    .map(|preset| preset_text(lang, preset.id, preset.name, preset.summary).0)
+                    .unwrap_or_else(|| lang.tr(Msg::CustomYaml));
+                for width in [1470.0, 960.0, 1379.0, 1380.0] {
+                    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 620.0));
+                    let layout = test_layout(&state, screen);
+                    let render = |c: &egui::Context| {
+                        let _ = show_top_bar(c, &mut state, &layout);
+                    };
+                    let _ = run_frame(&ctx, screen, vec![], render);
+                    let out = run_frame(&ctx, screen, vec![], |c| {
+                        let _ = show_top_bar(c, &mut state, &layout);
+                    });
+                    let area = |id| {
+                        egui::AreaState::load(&ctx, egui::Id::unique(id))
+                            .expect("top bar capsule")
+                            .rect()
+                    };
+                    let capsules = [area("dock_left"), area("dock_center"), area("dock_right")];
+                    for (i, capsule) in capsules.iter().enumerate() {
+                        assert!(
+                            screen.contains_rect(*capsule) && capsule.bottom() < layout.area.top(),
+                            "{lang:?}/{font:?}/{width}: capsule {i} {capsule:?} outside header"
+                        );
+                        assert!(
+                            capsules[i + 1..]
+                                .iter()
+                                .all(|other| !capsule.expand(3.0).intersects(*other)),
+                            "{lang:?}/{font:?}/{width}: capsules must have at least 3 points of clearance: {capsules:?}"
+                        );
+                    }
+                    let expected_name = format!("{}: {title}", lang.tr(Msg::Preset));
+                    let nodes = out
+                        .platform_output
+                        .accesskit_update
+                        .expect("AccessKit tree")
+                        .nodes;
+                    assert!(
+                        nodes.iter().any(|(_, node)| {
+                            node.role() == egui::Role::ComboBox
+                                && node.label() == Some(&expected_name)
+                                && node.value() == Some(title)
+                                && node.description() == Some(title)
+                        }),
+                        "{lang:?}/{font:?}/{width}: full preset name must remain accessible"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn camera_and_replay_capsules_clear_panels_at_minimum_and_default_width() {
+    use crate::ui::i18n::Msg;
+    use crate::ui::panels::{PanelId, RailSide};
+    use crate::ui::theme::{apply_palette, install_fonts};
+    use crate::ui::themes::{InterfaceFont, Palette};
+
+    for lang in [UiLang::En, UiLang::Zh, UiLang::Uk] {
+        for rail in [RailSide::Left, RailSide::Right] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            install_fonts(&ctx, InterfaceFont::default());
+            apply_palette(&ctx, &Palette::default());
+            let mut state = test_state(lang);
+            state.chrome.panels.rail = rail;
+            state.sim.paused = true;
+            for width in [960.0, 1470.0] {
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 620.0));
+                let layout = test_layout(&state, screen);
+                let telemetry = Telemetry {
+                    step: 12_345_678,
+                    time: 12_345.6,
+                    count: 1_000_000,
+                    temperature: Some(1.25),
+                    energy_drift: Some(0.010),
+                    timeline: TimelineInfo {
+                        mode: PlaybackMode::Replay,
+                        frame_index: 25,
+                        frame_count: 120,
+                        ..Default::default()
+                    },
+                };
+                let mut status_rect = Rect::NOTHING;
+                let mut rail_rect = Rect::NOTHING;
+                let mut render = |c: &egui::Context| {
+                    let _ = show_camera_pill(c, &state, &layout, true);
+                    rail_rect = show_tool_rail(c, &mut state, &layout).1;
+                    status_rect = show_status_bar(c, &state, &layout, telemetry).1;
+                };
+                let _ = run_frame(&ctx, screen, vec![], &mut render);
+                let out = run_frame(&ctx, screen, vec![], render);
+                let camera_rect = egui::AreaState::load(&ctx, egui::Id::unique("camera_pill"))
+                    .expect("camera capsule")
+                    .rect();
+
+                assert!(
+                    layout.free.contains_rect(camera_rect),
+                    "{lang:?}/{rail:?}/{width}: camera {camera_rect:?} exceeds scene {:?}",
+                    layout.free
+                );
+                assert!(!camera_rect.intersects(rail_rect));
+                assert!(screen.contains_rect(status_rect));
+                assert_eq!(layout.status_rail_anchor.is_some(), width == 960.0);
+                for id in PanelId::ALL {
+                    let panel = layout.frame(id).rect;
+                    assert!(!camera_rect.intersects(panel));
+                    assert!(!status_rect.intersects(panel), "{lang:?}/{rail:?}/{width}: status {status_rect:?} intersects {id:?} {panel:?}");
+                }
+
+                let frame_label = lang.tr(Msg::TimelineFrame);
+                let frame = button_center(&out, frame_label).expect("timeline slider");
+                let action = drag_timeline(&ctx, screen, &state, &layout, telemetry, frame);
+                assert!(
+                    matches!(action, StudioAction::SeekFrame(_)),
+                    "scrubber remains usable"
+                );
+            }
+        }
+    }
+}
+
+fn drag_timeline(
+    ctx: &egui::Context,
+    screen: Rect,
+    state: &StudioState,
+    layout: &DockLayout,
+    telemetry: Telemetry,
+    frame: Pos2,
+) -> StudioAction {
+    let mut action = StudioAction::None;
+    let mut drag_events = click_events(frame);
+    let release = drag_events.pop().expect("pointer release");
+    for events in [
+        drag_events,
+        vec![egui::Event::PointerMoved(frame + Vec2::new(20.0, 0.0))],
+        vec![release],
+    ] {
+        let _ = run_frame(ctx, screen, events, |c| {
+            action = action.or(show_status_bar(c, state, layout, telemetry).0);
+        });
+    }
+    action
+}
+
+#[test]
 fn tool_rail_dispatches_tool_change_and_shows_brush_popover() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();

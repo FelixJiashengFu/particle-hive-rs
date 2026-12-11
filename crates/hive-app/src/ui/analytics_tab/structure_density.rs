@@ -128,7 +128,7 @@ fn density_controls(
     action: &mut AnalyticsAction,
 ) {
     let lang = state.chrome.lang;
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(lang.tr(Msg::Axis))
                 .size(11.5)
@@ -156,8 +156,11 @@ fn density_controls(
                 };
             }
         }
+    });
+    ui.vertical(|ui| {
         let mut bins = state.analytics.density_bins as u32;
-        let resp = ui.add(Slider::new(&mut bins, 8..=120).text(lang.tr(Msg::SlabsUnit)));
+        ui.label(lang.tr(Msg::SlabsUnit));
+        let resp = ui.add(Slider::new(&mut bins, 8..=120));
         if resp.changed() {
             state.analytics.density_bins = bins as usize;
         }
@@ -175,7 +178,7 @@ fn density_segregation_row(ui: &mut Ui, lang: UiLang, d: &DensityProfile) {
     } else {
         (emerald(), emerald_dim())
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         pill_badge(
             ui,
             &match lang {

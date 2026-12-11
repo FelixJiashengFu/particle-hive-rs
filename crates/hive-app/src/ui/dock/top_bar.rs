@@ -1,5 +1,5 @@
 use crate::ui::i18n::Msg;
-use egui::{Align2, ComboBox, Pos2, RichText, Slider, Ui};
+use egui::{Align2, AtomExt, ComboBox, Pos2, RichText, Slider, Ui};
 use hive_core::{builtin_presets, MAX_PASSES_PER_FRAME};
 
 use crate::actions::StudioAction;
@@ -10,7 +10,9 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::theme::{accent, rose, text_secondary};
 
 use super::layout_menu::layout_menu;
-use super::{bar_pill, icon, text_button, StudioLayout, MARGIN};
+use super::{
+    bar_pill, icon, text_button, top_bar_uses_two_rows, StudioLayout, BAR_HEIGHT, GAP, MARGIN,
+};
 
 /// The top bar: playback on the left, the preset and files in the middle, search and
 /// language on the right.
@@ -23,27 +25,34 @@ pub fn show_top_bar(
     let s = layout.screen;
     let y = s.top() + MARGIN;
 
-    bar_pill(
+    let left = bar_pill(
         ctx,
         "dock_left",
         Align2::LEFT_TOP,
         Pos2::new(s.left() + MARGIN, y),
         |ui| top_bar_left(ui, state, &mut action),
-    );
-    bar_pill(
-        ctx,
-        "dock_center",
-        Align2::CENTER_TOP,
-        Pos2::new(s.center().x, y),
-        |ui| top_bar_center(ui, state, &mut action),
-    );
-    bar_pill(
+    )
+    .response
+    .rect;
+    let right = bar_pill(
         ctx,
         "dock_right",
         Align2::RIGHT_TOP,
         Pos2::new(s.right() - MARGIN, y),
         |ui| top_bar_right(ui, state, &mut action),
-    );
+    )
+    .response
+    .rect;
+
+    let center = if top_bar_uses_two_rows(s.width()) {
+        Pos2::new(s.center().x, y + BAR_HEIGHT + GAP)
+    } else {
+        // Center between the measured side capsules, even when their widths differ.
+        Pos2::new((left.right() + right.left()) * 0.5, y)
+    };
+    bar_pill(ctx, "dock_center", Align2::CENTER_TOP, center, |ui| {
+        top_bar_center(ui, state, &mut action);
+    });
 
     action
 }
@@ -138,7 +147,13 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
         .unwrap_or_else(|| lang.tr(Msg::CustomYaml));
     ui.add_space(4.0);
     let preset_combo_resp = ComboBox::from_id_salt("dock_preset_combo")
-        .selected_text(RichText::new(current).strong().size(13.0))
+        .selected_text(
+            RichText::new(current)
+                .strong()
+                .size(13.0)
+                .atom_max_width(224.0),
+        )
+        .truncate()
         .width(250.0)
         .height(420.0)
         .show_ui(ui, |ui| {
@@ -154,7 +169,8 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
                 }
             }
         })
-        .response;
+        .response
+        .on_hover_text(current);
     glass::a11y_name(
         &preset_combo_resp,
         format!("{}: {current}", lang.tr(Msg::Preset)),
@@ -176,10 +192,6 @@ fn top_bar_center(ui: &mut Ui, state: &StudioState, action: &mut StudioAction) {
             (StudioAction::ExportXyz, "Extended XYZ (.xyz)"),
             (StudioAction::ExportCsv, lang.tr(Msg::ThermodynamicsCsvCsv)),
             (StudioAction::ExportJson, lang.tr(Msg::SummaryJsonJson)),
-            (
-                StudioAction::ExportBundle,
-                lang.tr(Msg::AnalyticsBundleFolder),
-            ),
             (
                 StudioAction::ExportBundle,
                 lang.tr(Msg::AnalyticsBundleFolder),
