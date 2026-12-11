@@ -70,9 +70,7 @@ fn reduce_particles(
         let p = particles[id];
         let v = p.vel_inv_mass.xyz;
         let v2 = sanitize_f32(dot(v, v));
-        let inv_m = max(p.vel_inv_mass.w, 1e-6);
-        let mass = 1.0 / inv_m;
-        let ke = sanitize_f32(0.5 * mass * v2);
+        let ke = sanitize_f32(0.5 * v2 / p.vel_inv_mass.w);
         let pe = sanitize_f32(p.force_pot.w);
         let vir = sanitize_f32(virial_in[id]);
         val = vec4<f32>(v2, ke, pe, vir);

@@ -855,10 +855,20 @@ impl GpuSimulation {
             log::warn!("Rejected RuntimeOverrides exceeding GPU SW limits: {err:#}");
             return;
         }
+        // Uploaded frames can carry their own mass and radius. Preserve each cached
+        // field until an override actually changes that field for this species.
+        let mut species = effective.to_gpu_species();
+        for ((packed, old), new) in species
+            .iter_mut()
+            .zip(&self.effective_config.particles)
+            .zip(&effective.particles)
+        {
+            packed.convert_meta[2] = i32::from(old.def.radius != new.def.radius);
+            packed.convert_meta[3] = i32::from(old.def.mass != new.def.mass);
+        }
         self.overrides = overrides.clone();
         self.effective_config = effective;
 
-        let species = self.effective_config.to_gpu_species();
         let pair_table = self.effective_config.to_gpu_pair_table();
         let reactions = self.effective_config.to_gpu_reactions();
 
