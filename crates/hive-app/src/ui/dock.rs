@@ -9,11 +9,12 @@ use crate::actions::{CameraAction, StudioAction};
 use crate::app_state::{InteractiveTool, SingleKeyShortcutMode, StudioState};
 use crate::history::PlaybackMode;
 use crate::ui::glass::{self, GlassKind, SPRING_PANEL};
-use crate::ui::i18n::{preset_text, tool_label};
+use crate::ui::i18n::{preset_text, tool_label, UiLang};
 use crate::ui::icons::{self, Icon};
 use crate::ui::panels::{DockLayout, DockSide, LayoutPreset, PanelId, RailSide};
 use crate::ui::theme::{
-    accent, accent_dim, amber, emerald, rose, strong, text_muted, text_primary, text_secondary,
+    self, accent, accent_dim, amber, emerald, labeled_combo_box, rose, strong, text_muted,
+    text_primary, text_secondary,
 };
 
 pub const MARGIN: f32 = 12.0;
@@ -23,6 +24,31 @@ const RAIL_CELL: f32 = 38.0;
 
 /// Where everything goes this frame: the dockable panels' geometry.
 pub type StudioLayout = DockLayout;
+
+fn panel_action_label(id: PanelId, lang: UiLang, zh: &str, en: &str) -> String {
+    format!("{}: {}", id.label(lang), lang.tr(zh, en))
+}
+
+fn panel_reset_label(id: PanelId, lang: UiLang, kind: DockSide) -> String {
+    let panel = id.label(lang);
+    match (lang, kind) {
+        (UiLang::En, DockSide::Left | DockSide::Right) => format!("Reset {panel} width"),
+        (UiLang::En, DockSide::Top | DockSide::Bottom) => format!("Reset {panel} height"),
+        (UiLang::En, DockSide::Float) => format!("Reset {panel} floating size"),
+        (UiLang::Zh, DockSide::Left | DockSide::Right) => format!("重置{panel}宽度"),
+        (UiLang::Zh, DockSide::Top | DockSide::Bottom) => format!("重置{panel}高度"),
+        (UiLang::Zh, DockSide::Float) => format!("重置{panel}浮动尺寸"),
+        (UiLang::Uk, DockSide::Left | DockSide::Right) => {
+            panel_action_label(id, lang, "重置面板宽度", "Reset panel width")
+        }
+        (UiLang::Uk, DockSide::Top | DockSide::Bottom) => {
+            panel_action_label(id, lang, "重置面板高度", "Reset panel height")
+        }
+        (UiLang::Uk, DockSide::Float) => {
+            panel_action_label(id, lang, "重置浮动尺寸", "Reset floating size")
+        }
+    }
+}
 
 /// The Layout menu: ready-made arrangements, where each panel docks, and the rail's side.
 fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) {
@@ -83,6 +109,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                     }
                 });
                 let place = *state.chrome.panels.get(id);
+                let step_min = Vec2::new(24.0, 24.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     match place.side {
@@ -96,24 +123,38 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(
+                                    id,
+                                    lang,
+                                    "变窄 (Alt+←)",
+                                    "Narrower (Alt+Left)",
+                                ),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, -1, 0);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加宽 (Alt+→)", "Wider (Alt+Right)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 1, 0);
                             }
-                            if ui
-                                .small_button(lang.tr("重置", "Reset"))
-                                .on_hover_text(lang.tr("重置面板宽度", "Reset panel width"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                lang.tr("重置", "Reset"),
+                                &panel_reset_label(id, lang, place.side),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResetPanelSize(id);
                             }
@@ -128,24 +169,33 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(id, lang, "变矮 (Alt+↓)", "Shorter (Alt+Down)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, -1);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加高 (Alt+↑)", "Taller (Alt+Up)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, 1);
                             }
-                            if ui
-                                .small_button(lang.tr("重置", "Reset"))
-                                .on_hover_text(lang.tr("重置面板高度", "Reset panel height"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                lang.tr("重置", "Reset"),
+                                &panel_reset_label(id, lang, place.side),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResetPanelSize(id);
                             }
@@ -160,17 +210,28 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变窄 (Alt+←)", "Narrower (Alt+Left)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(
+                                    id,
+                                    lang,
+                                    "变窄 (Alt+←)",
+                                    "Narrower (Alt+Left)",
+                                ),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, -1, 0);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加宽 (Alt+→)", "Wider (Alt+Right)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加宽 (Alt+→)", "Wider (Alt+Right)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 1, 0);
                             }
@@ -183,24 +244,33 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                                 .size(11.0)
                                 .color(text_secondary()),
                             );
-                            if ui
-                                .small_button("−")
-                                .on_hover_text(lang.tr("变矮 (Alt+↓)", "Shorter (Alt+Down)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "−",
+                                &panel_action_label(id, lang, "变矮 (Alt+↓)", "Shorter (Alt+Down)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, -1);
                             }
-                            if ui
-                                .small_button("+")
-                                .on_hover_text(lang.tr("加高 (Alt+↑)", "Taller (Alt+Up)"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                "+",
+                                &panel_action_label(id, lang, "加高 (Alt+↑)", "Taller (Alt+Up)"),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResizePanel(id, 0, 1);
                             }
-                            if ui
-                                .small_button(lang.tr("重置", "Reset"))
-                                .on_hover_text(lang.tr("重置浮动尺寸", "Reset floating size"))
-                                .clicked()
+                            if theme::labeled_compact_button(
+                                ui,
+                                lang.tr("重置", "Reset"),
+                                &panel_reset_label(id, lang, place.side),
+                                step_min,
+                            )
+                            .clicked()
                             {
                                 *action = StudioAction::ResetPanelSize(id);
                             }
@@ -209,6 +279,7 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                 });
             }
             if state.chrome.panels.shares_edge() {
+                let step_min = Vec2::new(24.0, 24.0);
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -221,28 +292,33 @@ fn layout_menu(ui: &mut Ui, state: &mut StudioState, action: &mut StudioAction) 
                         .size(11.5)
                         .color(text_muted()),
                     );
-                    if ui
-                        .small_button("−")
-                        .on_hover_text(
-                            lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"),
-                        )
-                        .clicked()
+                    if theme::labeled_compact_button(
+                        ui,
+                        "−",
+                        lang.tr("减小工作台占比 (Alt+,)", "Decrease workbench share (Alt+,)"),
+                        step_min,
+                    )
+                    .clicked()
                     {
                         *action = StudioAction::AdjustSplit(-1);
                     }
-                    if ui
-                        .small_button("+")
-                        .on_hover_text(
-                            lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"),
-                        )
-                        .clicked()
+                    if theme::labeled_compact_button(
+                        ui,
+                        "+",
+                        lang.tr("增大工作台占比 (Alt+.)", "Increase workbench share (Alt+.)"),
+                        step_min,
+                    )
+                    .clicked()
                     {
                         *action = StudioAction::AdjustSplit(1);
                     }
-                    if ui
-                        .small_button(lang.tr("重置", "Reset"))
-                        .on_hover_text(lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"))
-                        .clicked()
+                    if theme::labeled_compact_button(
+                        ui,
+                        lang.tr("重置", "Reset"),
+                        lang.tr("重置分割比例为 50%", "Reset split ratio to 50%"),
+                        step_min,
+                    )
+                    .clicked()
                     {
                         *action = StudioAction::ResetSplit;
                     }
@@ -435,7 +511,7 @@ pub fn show_top_bar(
                 .map(|p| preset_text(lang, p.id, p.name, p.summary).0)
                 .unwrap_or_else(|| lang.tr("自定义 YAML", "Custom YAML"));
             ui.add_space(4.0);
-            ComboBox::from_id_salt("dock_preset_combo")
+            let preset_combo_resp = ComboBox::from_id_salt("dock_preset_combo")
                 .selected_text(RichText::new(current).strong().size(13.0))
                 .width(250.0)
                 .height(420.0)
@@ -451,7 +527,12 @@ pub fn show_top_bar(
                             action = StudioAction::SelectPreset(p);
                         }
                     }
-                });
+                })
+                .response;
+            glass::a11y_name(
+                &preset_combo_resp,
+                format!("{}: {current}", lang.tr("预设", "Preset")),
+            );
             glass::hairline_v(ui, 30.0);
             if text_button(
                 ui,
@@ -695,11 +776,6 @@ pub fn show_tool_rail(
                 });
                 if state.tool.active_tool == InteractiveTool::Spawn {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(lang.tr("物种", "Species"))
-                                .size(12.0)
-                                .color(text_secondary()),
-                        );
                         let name = state
                             .sim
                             .effective_config
@@ -707,10 +783,15 @@ pub fn show_tool_rail(
                             .get(state.tool.spawn_species_idx)
                             .map(|s| s.name.clone())
                             .unwrap_or_else(|| "default".into());
-                        ComboBox::from_id_salt("spawn_species_combo")
-                            .selected_text(name)
-                            .width(110.0)
-                            .show_ui(ui, |ui| {
+                        labeled_combo_box(
+                            ui,
+                            RichText::new(lang.tr("物种", "Species"))
+                                .size(12.0)
+                                .color(text_secondary()),
+                            "spawn_species_combo",
+                            name,
+                            Some(110.0),
+                            |ui| {
                                 for (idx, sp) in
                                     state.sim.effective_config.particles.iter().enumerate()
                                 {
@@ -720,7 +801,8 @@ pub fn show_tool_rail(
                                         &sp.name,
                                     );
                                 }
-                            });
+                            },
+                        );
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -910,11 +992,12 @@ pub fn show_camera_pill(
                     .show(|ui| {
                         ui.set_min_width(196.0);
                         let step_btn = |ui: &mut Ui, label: &str, tip: &str| {
-                            ui.add(
-                                egui::Button::new(RichText::new(label).size(12.5))
-                                    .min_size(Vec2::new(34.0, 26.0)),
+                            theme::labeled_compact_button(
+                                ui,
+                                RichText::new(label).size(12.5),
+                                tip,
+                                Vec2::new(34.0, 26.0),
                             )
-                            .on_hover_text(tip)
                             .clicked()
                         };
                         if is_3d {
@@ -1053,13 +1136,13 @@ pub struct TimelineInfo {
 }
 
 /// Reserve the same leading column for both lines of the status capsule.
-fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) {
+fn status_indicator(ui: &mut Ui, dot: Color32, label: RichText) -> egui::Response {
     let spacing = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 6.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
     ui.painter().circle_filled(rect.center(), 3.5, dot);
     ui.spacing_mut().item_spacing.x = spacing;
-    ui.label(label);
+    ui.label(label)
 }
 
 /// The status capsule at the bottom of the viewport, with the history timeline above it.
@@ -1089,74 +1172,89 @@ pub fn show_status_bar(
                 if tl.frame_count > 0 {
                     timeline_row(ui, state, &tl, wide, &mut action);
                 }
-                ui.horizontal(|ui| {
-                    ui.set_height(22.0);
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let (dot, label) = if state.chrome.gpu_fault {
-                        (
-                            rose(),
-                            lang.tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
-                                .to_string(),
-                        )
-                    } else if let Some(rec) = &state.chrome.recording {
-                        (rose(), format!("REC {}", rec.frames_written))
-                    } else if state.sim.paused {
-                        (amber(), lang.tr("已暂停", "Paused").to_string())
-                    } else if tl.mode == PlaybackMode::Replay {
-                        (accent(), lang.tr("回放中", "Replaying").to_string())
-                    } else {
-                        (emerald(), lang.tr("运行中", "Running").to_string())
-                    };
-                    status_indicator(
-                        ui,
-                        dot,
-                        RichText::new(label)
-                            .size(12.0)
-                            .strong()
-                            .color(text_primary()),
-                    );
-                    let mono = |s: String| {
-                        RichText::new(s)
-                            .size(12.0)
-                            .monospace()
-                            .color(text_secondary())
-                    };
-                    ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
-                    if wide && tl.mode == PlaybackMode::Live {
-                        ui.label(mono(format!(
-                            "{:.0} {}",
-                            state.timing.sims_per_sec,
-                            lang.tr("步/秒", "steps/s")
-                        )));
-                    }
-                    crate::ui::math::formula_styled(
-                        ui,
-                        &format!("N={}", t.count),
-                        12.0,
-                        text_secondary(),
-                    );
-                    ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
-                    crate::ui::math::formula_styled(
-                        ui,
-                        &format!("t={:.3}", t.time),
-                        12.0,
-                        text_secondary(),
-                    );
-                    if let Some(temp) = t.temperature {
+                let status_row_id = ui.make_persistent_id("status_bar_row");
+                ui.scope_builder(egui::UiBuilder::new().scope_id(status_row_id), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_height(22.0);
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let (dot, label, live_summary, is_alert) = if state.chrome.gpu_fault {
+                            let text = lang
+                                .tr("GPU 故障 · 按重置恢复", "GPU fault · Reset to recover")
+                                .to_string();
+                            (rose(), text.clone(), text, true)
+                        } else if let Some(rec) = &state.chrome.recording {
+                            (
+                                rose(),
+                                format!("REC {}", rec.frames_written),
+                                lang.tr("正在录制", "Recording").to_string(),
+                                false,
+                            )
+                        } else if state.sim.paused {
+                            let text = lang.tr("已暂停", "Paused");
+                            let summary = if tl.mode == PlaybackMode::Replay {
+                                lang.tr("回放已暂停", "Replay paused")
+                            } else {
+                                text
+                            };
+                            (amber(), text.to_string(), summary.to_string(), false)
+                        } else if tl.mode == PlaybackMode::Replay {
+                            let text = lang.tr("回放中", "Replaying").to_string();
+                            (accent(), text.clone(), text, false)
+                        } else {
+                            let text = lang.tr("运行中", "Running").to_string();
+                            (emerald(), text.clone(), text, false)
+                        };
+                        let indicator_resp = status_indicator(
+                            ui,
+                            dot,
+                            RichText::new(label)
+                                .size(12.0)
+                                .strong()
+                                .color(text_primary()),
+                        );
+                        glass::a11y_live_region(&indicator_resp, is_alert, &live_summary);
+                        let mono = |s: String| {
+                            RichText::new(s)
+                                .size(12.0)
+                                .monospace()
+                                .color(text_secondary())
+                        };
+                        ui.label(mono(format!("{:.0} FPS", state.timing.fps_smoothed)));
+                        if wide && tl.mode == PlaybackMode::Live {
+                            ui.label(mono(format!(
+                                "{:.0} {}",
+                                state.timing.sims_per_sec,
+                                lang.tr("步/秒", "steps/s")
+                            )));
+                        }
                         crate::ui::math::formula_styled(
                             ui,
-                            &format!("T={temp:.3}"),
+                            &format!("N={}", t.count),
                             12.0,
                             text_secondary(),
                         );
-                    }
-                    if let Some(drift) = t.energy_drift {
-                        let col = if drift.abs() < 0.01 {
-                            emerald()
-                        } else {
-                            amber()
-                        };
+                        ui.label(mono(format!("{} {}", lang.tr("步", "step"), t.step)));
                         crate::ui::math::formula_styled(
+                            ui,
+                            &format!("t={:.3}", t.time),
+                            12.0,
+                            text_secondary(),
+                        );
+                        if let Some(temp) = t.temperature {
+                            crate::ui::math::formula_styled(
+                                ui,
+                                &format!("T={temp:.3}"),
+                                12.0,
+                                text_secondary(),
+                            );
+                        }
+                        if let Some(drift) = t.energy_drift {
+                            let col = if drift.abs() < 0.01 {
+                                emerald()
+                            } else {
+                                amber()
+                            };
+                            crate::ui::math::formula_styled(
                             ui,
                             &format!(r"\frac{{\Delta E}}{{E_0}}={:+.3}\%", drift * 100.0),
                             12.0,
@@ -1166,33 +1264,34 @@ pub fn show_status_bar(
                             "微正则 (NVE) 运行自上次重置以来的总能量相对漂移",
                             "Relative drift of the total energy since the last reset (NVE runs)",
                         ));
-                    }
-                    if wide && tl.bytes_used > 0 {
-                        let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
-                        let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
+                        }
+                        if wide && tl.bytes_used > 0 {
+                            let mb = tl.bytes_used as f64 / (1024.0 * 1024.0);
+                            let cap_mb = tl.max_bytes as f64 / (1024.0 * 1024.0);
+                            ui.label(
+                                RichText::new(format!("{mb:.1}/{cap_mb:.0} MB"))
+                                    .size(11.0)
+                                    .monospace()
+                                    .color(text_muted()),
+                            )
+                            .on_hover_text(lang.tr(
+                                "快照环形缓冲区已用内存 / 上限",
+                                "Snapshot ring buffer memory used / cap",
+                            ));
+                        }
+                        let dim = if state.sim.effective_config.simulation.three_dimensions {
+                            "3D"
+                        } else {
+                            "2D"
+                        };
                         ui.label(
-                            RichText::new(format!("{mb:.1}/{cap_mb:.0} MB"))
-                                .size(11.0)
+                            RichText::new(dim)
+                                .size(11.5)
+                                .strong()
                                 .monospace()
-                                .color(text_muted()),
-                        )
-                        .on_hover_text(lang.tr(
-                            "快照环形缓冲区已用内存 / 上限",
-                            "Snapshot ring buffer memory used / cap",
-                        ));
-                    }
-                    let dim = if state.sim.effective_config.simulation.three_dimensions {
-                        "3D"
-                    } else {
-                        "2D"
-                    };
-                    ui.label(
-                        RichText::new(dim)
-                            .size(11.5)
-                            .strong()
-                            .monospace()
-                            .color(accent()),
-                    );
+                                .color(accent()),
+                        );
+                    });
                 });
             });
         },
@@ -1279,6 +1378,7 @@ fn timeline_row(
                 "拖动时间轴查看历史帧",
                 "Scrub timeline across buffered frames",
             ));
+        glass::a11y_name(&slider_resp, lang.tr("时间轴进度", "Timeline frame"));
         if slider_resp.changed() {
             *action = StudioAction::SeekFrame(frame_1based.saturating_sub(1));
         }
@@ -1310,4 +1410,533 @@ fn timeline_row(
             *action = StudioAction::ReturnToLive;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    use crate::app_state::RecordingState;
+
+    use super::*;
+
+    fn test_state(lang: UiLang) -> StudioState {
+        let preset = builtin_presets()
+            .iter()
+            .find(|p| p.id == "01_ideal_gas")
+            .unwrap_or(&builtin_presets()[0]);
+        StudioState::from_yaml(preset.yaml, Some(preset.id.into()), None, 1, lang)
+            .expect("valid preset state")
+    }
+
+    fn pointer_click_input(screen: Rect, pos: Pos2, pressed: bool) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn run_open_popup<F>(
+        ctx: &egui::Context,
+        screen: Rect,
+        trigger_label: &str,
+        mut render: F,
+    ) -> egui::accesskit::TreeUpdate
+    where
+        F: FnMut(&egui::Context),
+    {
+        // Warmup frame so egui Areas settle their layout and emit AccessKit nodes.
+        let mut warmup = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        warmup.textures_delta.clear();
+
+        // Frame 2: locate trigger button via AccessKit bounds.
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("frame 2 accesskit update");
+        let (_, trigger_node) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(trigger_label))
+            .unwrap_or_else(|| {
+                let found: Vec<_> = update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, n)| n.label().map(|l| (n.role(), l)))
+                    .collect();
+                panic!("missing trigger button {trigger_label:?}; found labeled nodes: {found:?}")
+            });
+        let b = trigger_node.bounds().expect("trigger bounds");
+        let center = Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32);
+
+        // Pointer down + pointer up (triggers click & opens popup).
+        for pressed in [true, false] {
+            let mut click_out = ctx.run_ui(pointer_click_input(screen, center, pressed), |ui| {
+                render(ui.ctx())
+            });
+            click_out.textures_delta.clear();
+        }
+
+        // Run two frames after opening so the popup Area settles its layout and emits AccessKit nodes.
+        let mut open_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        open_out.textures_delta.clear();
+        let mut settled_out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| render(ui.ctx()),
+        );
+        settled_out.textures_delta.clear();
+        settled_out
+            .platform_output
+            .accesskit_update
+            .expect("open popup accesskit update")
+    }
+
+    fn assert_buttons_present_unique_and_sized(
+        update: &egui::accesskit::TreeUpdate,
+        expected_labels: &[&str],
+        min_w: f64,
+        min_h: f64,
+        forbidden_bare_labels: &[&str],
+    ) {
+        let buttons: Vec<&egui::accesskit::Node> = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+            .map(|(_, n)| n)
+            .collect();
+
+        for node in &buttons {
+            if let Some(label) = node.label() {
+                assert!(
+                    !forbidden_bare_labels.contains(&label),
+                    "found forbidden bare/generic AccessKit button label: {label:?}"
+                );
+            }
+        }
+
+        let mut seen = HashSet::new();
+        for &expected in expected_labels {
+            let matches: Vec<_> = buttons
+                .iter()
+                .filter(|n| n.label() == Some(expected))
+                .collect();
+            assert_eq!(
+                matches.len(),
+                1,
+                "expected exactly one AccessKit button labeled {expected:?}, found {}",
+                matches.len()
+            );
+            assert!(seen.insert(expected));
+            let bounds = matches[0]
+                .bounds()
+                .unwrap_or_else(|| panic!("missing bounds for {expected:?}"));
+            let w = bounds.x1 - bounds.x0;
+            let h = bounds.y1 - bounds.y0;
+            assert!(
+                w >= min_w && h >= min_h,
+                "button {expected:?} too small: {w:.1}x{h:.1} < {min_w}x{min_h}"
+            );
+        }
+    }
+
+    #[test]
+    fn layout_menu_step_and_reset_buttons_have_24px_targets_and_unique_accesskit_labels() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        let forbidden = ["−", "+", "Reset", "重置"];
+
+        for lang in [UiLang::En, UiLang::Zh] {
+            // Case 1: Both panels docked on Left (exercises Left/Right width + shared-edge Split).
+            {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+                let mut state = test_state(lang);
+                state.chrome.panels.get_mut(PanelId::Workbench).side = DockSide::Left;
+                state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Left;
+                assert!(state.chrome.panels.shares_edge());
+
+                let trigger = lang.tr("布局菜单", "Layout menu");
+                let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+                    egui::Area::new(Id::unique("test_layout_menu_shared"))
+                        .fixed_pos(Pos2::new(20.0, 20.0))
+                        .show(ctx, |ui| {
+                            let mut action = StudioAction::None;
+                            layout_menu(ui, &mut state, &mut action);
+                        });
+                });
+
+                let expected: Vec<&str> = match lang {
+                    UiLang::En => vec![
+                        "Workbench: Narrower (Alt+Left)",
+                        "Workbench: Wider (Alt+Right)",
+                        "Reset Workbench width",
+                        "Inspector: Narrower (Alt+Left)",
+                        "Inspector: Wider (Alt+Right)",
+                        "Reset Inspector width",
+                        "Decrease workbench share (Alt+,)",
+                        "Increase workbench share (Alt+.)",
+                        "Reset split ratio to 50%",
+                    ],
+                    UiLang::Zh => vec![
+                        "工作台: 变窄 (Alt+←)",
+                        "工作台: 加宽 (Alt+→)",
+                        "重置工作台宽度",
+                        "检视器: 变窄 (Alt+←)",
+                        "检视器: 加宽 (Alt+→)",
+                        "重置检视器宽度",
+                        "减小工作台占比 (Alt+,)",
+                        "增大工作台占比 (Alt+.)",
+                        "重置分割比例为 50%",
+                    ],
+                    UiLang::Uk => unreachable!(),
+                };
+                assert_buttons_present_unique_and_sized(&update, &expected, 24.0, 24.0, &forbidden);
+            }
+
+            // Case 2: Workbench on Top, Inspector Floating (exercises Top/Bottom height + Float W/H).
+            {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+                let mut state = test_state(lang);
+                state.chrome.panels.get_mut(PanelId::Workbench).side = DockSide::Top;
+                state.chrome.panels.get_mut(PanelId::Inspector).side = DockSide::Float;
+
+                let trigger = lang.tr("布局菜单", "Layout menu");
+                let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+                    egui::Area::new(Id::unique("test_layout_menu_mixed"))
+                        .fixed_pos(Pos2::new(20.0, 20.0))
+                        .show(ctx, |ui| {
+                            let mut action = StudioAction::None;
+                            layout_menu(ui, &mut state, &mut action);
+                        });
+                });
+
+                let expected: Vec<&str> = match lang {
+                    UiLang::En => vec![
+                        "Workbench: Shorter (Alt+Down)",
+                        "Workbench: Taller (Alt+Up)",
+                        "Reset Workbench height",
+                        "Inspector: Narrower (Alt+Left)",
+                        "Inspector: Wider (Alt+Right)",
+                        "Inspector: Shorter (Alt+Down)",
+                        "Inspector: Taller (Alt+Up)",
+                        "Reset Inspector floating size",
+                    ],
+                    UiLang::Zh => vec![
+                        "工作台: 变矮 (Alt+↓)",
+                        "工作台: 加高 (Alt+↑)",
+                        "重置工作台高度",
+                        "检视器: 变窄 (Alt+←)",
+                        "检视器: 加宽 (Alt+→)",
+                        "检视器: 变矮 (Alt+↓)",
+                        "检视器: 加高 (Alt+↑)",
+                        "重置检视器浮动尺寸",
+                    ],
+                    UiLang::Uk => unreachable!(),
+                };
+                assert_buttons_present_unique_and_sized(&update, &expected, 24.0, 24.0, &forbidden);
+            }
+        }
+    }
+
+    #[test]
+    fn camera_pill_navigate_step_buttons_have_24px_targets_and_unique_accesskit_labels() {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0));
+        let forbidden = ["←", "→", "↑", "↓", "−", "+"];
+
+        for lang in [UiLang::En, UiLang::Zh] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            theme::apply_palette(&ctx, &crate::ui::themes::Palette::default());
+            let mut state = test_state(lang);
+            state.sim.effective_config.simulation.three_dimensions = true;
+            let layout = DockLayout::compute(screen, &state.chrome.panels, [1.0, 1.0], None);
+
+            let trigger = lang.tr(
+                "单步导航：旋转 / 平移 / 缩放 / 切换粒子",
+                "Navigate: single-click orbit, pan, zoom & particle selection",
+            );
+            let update = run_open_popup(&ctx, screen, trigger, |ctx| {
+                let _ = show_camera_pill(ctx, &state, &layout, true);
+            });
+
+            let expected: Vec<&str> = match lang {
+                UiLang::En => vec![
+                    "Orbit left (Left)",
+                    "Orbit right (Right)",
+                    "Orbit up (Up)",
+                    "Orbit down (Down)",
+                    "Pan left (Shift+Left)",
+                    "Pan right (Shift+Right)",
+                    "Pan up (Shift+Up)",
+                    "Pan down (Shift+Down)",
+                    "Zoom out (-)",
+                    "Zoom in (+)",
+                    "Previous particle (Shift+N)",
+                    "Next particle (N)",
+                ],
+                UiLang::Zh => vec![
+                    "向左旋转 (←)",
+                    "向右旋转 (→)",
+                    "向上旋转 (↑)",
+                    "向下旋转 (↓)",
+                    "向左平移 (Shift+←)",
+                    "向右平移 (Shift+→)",
+                    "向上平移 (Shift+↑)",
+                    "向下平移 (Shift+↓)",
+                    "缩小 (-)",
+                    "放大 (+)",
+                    "选择上一个粒子 (Shift+N)",
+                    "选择下一个粒子 (N)",
+                ],
+                UiLang::Uk => unreachable!(),
+            };
+            assert_buttons_present_unique_and_sized(&update, &expected, 34.0, 26.0, &forbidden);
+        }
+    }
+
+    fn test_layout() -> StudioLayout {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+        DockLayout::compute(
+            screen,
+            &crate::ui::panels::PanelPrefs::default(),
+            [0.0, 0.0],
+            None,
+        )
+    }
+
+    #[test]
+    fn dock_controls_and_timeline_scrubber_emit_accesskit_names() {
+        let preset = &builtin_presets()[0];
+        let mut state = StudioState::from_yaml(
+            preset.yaml,
+            Some(preset.id.to_string()),
+            None,
+            1,
+            UiLang::En,
+        )
+        .expect("preset");
+        state.tool.active_tool = InteractiveTool::Spawn;
+        let layout = test_layout();
+        let telemetry = Telemetry {
+            timeline: TimelineInfo {
+                mode: PlaybackMode::Replay,
+                frame_index: 2,
+                frame_count: 10,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let mut run = || {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_top_bar(ui.ctx(), &mut state, &layout);
+                let _ = show_tool_rail(ui.ctx(), &mut state, &layout);
+                let _ = show_status_bar(ui.ctx(), &state, &layout, telemetry);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        // Frame 1 sizes floating Areas; frame 2 emits visible AccessKit nodes.
+        let _ = run();
+        let out = run();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        // 1. dock_preset_combo has non-empty accessible name via glass::a11y_name
+        assert!(
+            update.nodes.iter().any(|(_, n)| {
+                n.role() == egui::Role::ComboBox
+                    && n.label().is_some_and(|l| l.starts_with("Preset:"))
+            }),
+            "dock_preset_combo should expose a non-empty Preset AccessKit name"
+        );
+
+        // 2. spawn_species_combo links to its visible "Species" label via labelled_by
+        let has_spawn_species = update
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == egui::Role::ComboBox)
+            .any(|(_, n)| {
+                n.labelled_by().iter().any(|id| {
+                    update
+                        .nodes
+                        .iter()
+                        .find(|(nid, _)| nid == id)
+                        .and_then(|(_, l)| l.value().or_else(|| l.label()))
+                        == Some("Species")
+                })
+            });
+        assert!(
+            has_spawn_species,
+            "spawn_species_combo should be labelled_by Species"
+        );
+
+        // 3. timeline_row scrubber Slider preserves Role::Slider, numeric value (1-based frame 3),
+        //    and exposes localized accessible name
+        let (_, scrubber) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Slider && n.label() == Some("Timeline frame"))
+            .expect("timeline scrubber Slider node");
+        assert_eq!(scrubber.numeric_value(), Some(3.0));
+    }
+
+    #[test]
+    fn status_bar_emits_live_alert_status_and_throttles_recording_ticks() {
+        let preset = &builtin_presets()[0];
+        let mut state =
+            StudioState::from_yaml(preset.yaml, None, None, 1, UiLang::En).expect("preset");
+        let layout = test_layout();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let run_status = |state: &StudioState, mode: PlaybackMode| {
+            let telemetry = Telemetry {
+                timeline: TimelineInfo {
+                    mode,
+                    frame_count: if mode == PlaybackMode::Replay { 5 } else { 0 },
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let _ = show_status_bar(ui.ctx(), state, &layout, telemetry);
+            });
+            out.textures_delta.clear();
+            out.platform_output
+                .accesskit_update
+                .expect("accesskit update")
+        };
+
+        // Warm up floating Area on frame 1, inspect on frame 2 (Running).
+        let _ = run_status(&state, PlaybackMode::Live);
+        let running = run_status(&state, PlaybackMode::Live);
+        let (status_id, run_node) = running
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Running status live region");
+        assert_eq!(run_node.live(), Some(egui::accesskit::Live::Polite));
+        assert!(run_node.is_live_atomic());
+        assert_eq!(run_node.label(), Some("Running"));
+
+        // Paused -> Role::Status, Live::Polite
+        state.sim.paused = true;
+        let paused = run_status(&state, PlaybackMode::Live);
+        let (paused_id, paused_node) = paused
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Paused status live region");
+        assert_eq!(paused_id, status_id);
+        assert_eq!(paused_node.live(), Some(egui::accesskit::Live::Polite));
+        assert_eq!(paused_node.label(), Some("Paused"));
+
+        // Seeking or opening a trajectory switches from paused live to paused replay.
+        let replay_paused = run_status(&state, PlaybackMode::Replay);
+        let (replay_paused_id, replay_paused_node) = replay_paused
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Replay paused status live region");
+        assert_eq!(replay_paused_id, status_id);
+        assert_eq!(replay_paused_node.label(), Some("Replay paused"));
+
+        // Replaying -> Role::Status, Live::Polite
+        state.sim.paused = false;
+        let replaying = run_status(&state, PlaybackMode::Replay);
+        let (replay_id, replay_node) = replaying
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Replaying status live region");
+        assert_eq!(replay_id, status_id);
+        assert_eq!(replay_node.label(), Some("Replaying"));
+
+        // Recording frame 1 -> announces "Recording" once; frame 2 keeps identical label
+        state.chrome.recording = Some(RecordingState {
+            dir: PathBuf::from("/tmp"),
+            every: 1,
+            frames_written: 1,
+            frame_counter: 1,
+            max_frames: 0,
+        });
+        let rec1 = run_status(&state, PlaybackMode::Live);
+        let (rec1_id, rec1_node) = rec1
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Recording status live region");
+        assert_eq!(rec1_id, status_id);
+        assert_eq!(rec1_node.live(), Some(egui::accesskit::Live::Polite));
+        assert_eq!(rec1_node.label(), Some("Recording"));
+
+        state.chrome.recording.as_mut().unwrap().frames_written = 2;
+        let rec2 = run_status(&state, PlaybackMode::Live);
+        let (rec2_id, rec2_node) = rec2
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Status)
+            .expect("Recording frame 2 status live region");
+        assert_eq!(rec2_id, status_id);
+        assert_eq!(
+            rec2_node.label(),
+            Some("Recording"),
+            "recording frame ticks must not change the live region summary"
+        );
+
+        // GPU fault -> Role::Alert, Live::Assertive on the same stable node ID
+        state.chrome.recording = None;
+        state.chrome.gpu_fault = true;
+        let fault = run_status(&state, PlaybackMode::Live);
+        let (fault_id, fault_node) = fault
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::Alert)
+            .expect("GPU fault alert live region");
+        assert_eq!(fault_id, status_id);
+        assert_eq!(fault_node.live(), Some(egui::accesskit::Live::Assertive));
+        assert!(fault_node.is_live_atomic());
+        assert_eq!(fault_node.label(), Some("GPU fault · Reset to recover"));
+    }
 }

@@ -371,6 +371,47 @@ pub fn a11y_selected(resp: &egui::Response, role: Role, selected: bool, label: i
     resp.widget_info(move || WidgetInfo::selected(role, enabled, selected, &label));
 }
 
+/// Attaches an accessible name to `resp` via AccessKit without overwriting its native widget
+/// role, value, or numeric bounds (WCAG 2.2 SC 4.1.2 / G10 / G135 / ARIA14).
+pub fn a11y_name(resp: &egui::Response, name: impl Into<String>) {
+    let name = name.into();
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        node.set_label(name);
+    });
+}
+
+/// Attaches AccessKit live-region metadata to `resp` without moving keyboard focus
+/// (WCAG 2.2 SC 4.1.3 / ARIA19 / ARIA22).
+///
+/// When `assertive` is `true`, emits `Role::Alert` with `Live::Assertive`; otherwise emits
+/// `Role::Status` with `Live::Polite`. Marks the node `live_atomic` and caches the last
+/// announced summary in `egui` temporary data keyed by `resp.id`. Returns `true` when the
+/// summary string changed since the previous frame.
+pub fn a11y_live_region(resp: &egui::Response, assertive: bool, summary: &str) -> bool {
+    let cache_id = resp.id.with("a11y_live_last_summary");
+    let (cached_label, changed) = resp.ctx.data_mut(|d| {
+        let entry = d.get_temp_mut_or_default::<String>(cache_id);
+        let changed = entry.as_str() != summary;
+        if changed {
+            entry.clear();
+            entry.push_str(summary);
+        }
+        (entry.clone(), changed)
+    });
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        if assertive {
+            node.set_role(Role::Alert);
+            node.set_live(egui::accesskit::Live::Assertive);
+        } else {
+            node.set_role(Role::Status);
+            node.set_live(egui::accesskit::Live::Polite);
+        }
+        node.set_live_atomic();
+        node.set_label(cached_label);
+    });
+    changed
+}
+
 /// Returns `(core, halo)` colors for a high-contrast keyboard focus ring that stays legible on
 /// both dark and light liquid-glass themes as well as over accent borders and gradient swatches.
 pub fn focus_ring_colors() -> (Color32, Color32) {
@@ -911,5 +952,101 @@ mod tests {
         assert_ne!(dark_core, dark_halo);
         assert_ne!(light_core, light_halo);
         assert_ne!(dark_core, light_core);
+    }
+
+    #[test]
+    fn a11y_live_region_emits_alert_and_status_with_change_caching() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+
+        let run_frame = |assertive: bool, summary: &str| {
+            let mut changed = false;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let id = ui.make_persistent_id("test_live_region");
+                let resp = ui.interact(
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 20.0)),
+                    id,
+                    Sense::hover(),
+                );
+                changed = a11y_live_region(&resp, assertive, summary);
+            });
+            out.textures_delta.clear();
+            let update = out
+                .platform_output
+                .accesskit_update
+                .expect("accesskit update");
+            (changed, update)
+        };
+
+        // 1. Polite status on first frame -> changed = true
+        let (changed1, update1) = run_frame(false, "Running");
+        assert!(changed1);
+        let (id1, node1) = update1
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Status)
+            .expect("status live region");
+        assert_eq!(node1.live(), Some(egui::accesskit::Live::Polite));
+        assert!(node1.is_live_atomic());
+        assert_eq!(node1.label(), Some("Running"));
+
+        // 2. Identical summary on next frame -> changed = false, label preserved
+        let (changed2, update2) = run_frame(false, "Running");
+        assert!(!changed2);
+        let (id2, node2) = update2
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Status)
+            .expect("status live region");
+        assert_eq!(id2, id1);
+        assert_eq!(node2.label(), Some("Running"));
+
+        // 3. Assertive alert with new summary -> changed = true, Role::Alert + Live::Assertive
+        let (changed3, update3) = run_frame(true, "GPU fault");
+        assert!(changed3);
+        let (id3, node3) = update3
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Alert)
+            .expect("alert live region");
+        assert_eq!(id3, id1);
+        assert_eq!(node3.live(), Some(egui::accesskit::Live::Assertive));
+        assert!(node3.is_live_atomic());
+        assert_eq!(node3.label(), Some("GPU fault"));
+    }
+
+    #[test]
+    fn a11y_name_preserves_slider_role_and_numeric_value() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut val = 42.0f32;
+        let mut text = String::from("lj");
+
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let slider_resp = ui.add(egui::Slider::new(&mut val, 0.0..=100.0).show_value(false));
+            a11y_name(&slider_resp, "Timeline frame");
+            let edit_resp = ui.add(egui::TextEdit::singleline(&mut text));
+            a11y_name(&edit_resp, "Search presets");
+        });
+        out.textures_delta.clear();
+        let update = out
+            .platform_output
+            .accesskit_update
+            .expect("accesskit update");
+
+        let (_, slider) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Slider)
+            .expect("slider node");
+        assert_eq!(slider.label(), Some("Timeline frame"));
+        assert_eq!(slider.numeric_value(), Some(42.0));
+
+        let (_, edit) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::TextInput)
+            .expect("text input node");
+        assert_eq!(edit.label(), Some("Search presets"));
     }
 }

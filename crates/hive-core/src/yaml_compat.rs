@@ -542,6 +542,50 @@ struct BlockScalarState {
     content_indent: Option<usize>,
 }
 
+/// Zero-allocation iterator over YAML lines split by `\r\n`, `\n`, or bare `\r`
+/// (matching YAML 1.2 / libyaml line-break handling).
+struct YamlLines<'a> {
+    rest: Option<&'a str>,
+}
+
+impl<'a> YamlLines<'a> {
+    fn new(input: &'a str) -> Self {
+        Self { rest: Some(input) }
+    }
+}
+
+impl<'a> Iterator for YamlLines<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let s = self.rest?;
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\n' => {
+                    let line = &s[..i];
+                    self.rest = Some(&s[i + 1..]);
+                    return Some(line);
+                }
+                b'\r' => {
+                    let line = &s[..i];
+                    let next_start = if bytes.get(i + 1) == Some(&b'\n') {
+                        i + 2
+                    } else {
+                        i + 1
+                    };
+                    self.rest = Some(&s[next_start..]);
+                    return Some(line);
+                }
+                _ => i += 1,
+            }
+        }
+        self.rest = None;
+        Some(s)
+    }
+}
+
 /// Scans YAML input before deserialization and rejects any unquoted YAML anchor (`&name`)
 /// or alias (`*name`) tokens while ignoring `&` and `*` inside single/double-quoted strings,
 /// block scalars (`|` / `>`), and `#` comments.
@@ -549,14 +593,12 @@ fn reject_yaml_anchors_and_aliases(input: &str) -> Result<()> {
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut in_single = false;
     let mut in_double = false;
-    let mut in_double_escape = false;
     let mut flow_depth: usize = 0;
     let mut block_scalar: Option<BlockScalarState> = None;
     let mut plain_scalar_indent: Option<usize> = None;
 
-    for (line_idx, raw_line) in input.split('\n').enumerate() {
+    for (line_idx, line) in YamlLines::new(input).enumerate() {
         let line_no = line_idx + 1;
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
 
         // Handle block scalar continuation lines before normal lexical scanning.
         if let Some(ref mut bs) = block_scalar {
@@ -577,10 +619,14 @@ fn reject_yaml_anchors_and_aliases(input: &str) -> Result<()> {
 
         let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
         if leading_spaces == line.len() {
-            // Blank line: does not terminate multiline quoted strings.
+            // Blank line: does not terminate multiline quoted strings, and does not
+            // carry double-quoted backslash escape state across line breaks.
             continue;
         }
 
+        // YAML 1.2 treats a trailing `\` before a line break inside a double-quoted
+        // scalar as an escaped line break, so escape state is strictly per-line.
+        let mut in_double_escape = false;
         let mut can_start_quote = true;
         let mut block_scalar_allowed = flow_depth == 0;
         let mut can_start_anchor = true;
@@ -809,6 +855,13 @@ fn reject_yaml_anchors_and_aliases(input: &str) -> Result<()> {
             i = next_i;
             col += 1;
         }
+    }
+
+    if in_double {
+        anyhow::bail!("Unterminated double-quoted YAML string");
+    }
+    if in_single {
+        anyhow::bail!("Unterminated single-quoted YAML string");
     }
 
     Ok(())
@@ -1597,4 +1650,142 @@ pub fn ensure_valid_config(cfg: &SimulationConfig) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_anchor_and_alias_after_double_quoted_line_continuation() {
+        let anchor_payload = "\
+name: \"x\\
+\"
+a: &a [1, 1]
+b: [*a, *a]
+simulation:
+  count: 1
+particles:
+  A:
+    mass: 1.0
+";
+        let err = parse_yaml_config(anchor_payload)
+            .expect_err("anchor after double-quoted line-continuation escape must fail");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "unexpected error: {err:#}"
+        );
+
+        let alias_payload = "\
+name: \"x\\
+\"
+b: *missing
+simulation:
+  count: 1
+particles:
+  A:
+    mass: 1.0
+";
+        let err = parse_yaml_config(alias_payload)
+            .expect_err("alias after double-quoted line-continuation escape must fail");
+        assert!(
+            err.to_string().contains("YAML aliases"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_anchor_after_double_quoted_line_continuation_crlf_and_cr() {
+        let crlf_payload = "name: \"x\\\r\n\"\r\na: &a [1, 1]\r\nb: [*a, *a]\r\n";
+        let err = parse_yaml_config(crlf_payload)
+            .expect_err("CRLF double-quoted line-continuation bypass must fail");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "unexpected error: {err:#}"
+        );
+
+        let cr_payload = "name: \"x\\\r\"\ra: &a [1, 1]\rb: [*a, *a]\r";
+        let err = parse_yaml_config(cr_payload)
+            .expect_err("bare CR double-quoted line-continuation bypass must fail");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "unexpected error: {err:#}"
+        );
+
+        let cr_comment_payload = "# comment\ra: &a [1, 1]\r";
+        let err = parse_yaml_config(cr_comment_payload)
+            .expect_err("anchor after bare CR comment must fail");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_anchor_after_double_quoted_line_continuation_with_blank_line() {
+        let lf_blank_payload = "name: \"x\\\n\n\"\na: &a [1, 1]\nb: [*a, *a]\n";
+        let err = parse_yaml_config(lf_blank_payload)
+            .expect_err("LF blank line after line-continuation escape must fail");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "unexpected error: {err:#}"
+        );
+
+        let crlf_blank_payload = "name: \"x\\\r\n\r\n\"\r\na: &a [1, 1]\r\nb: [*a, *a]\r\n";
+        let err = parse_yaml_config(crlf_blank_payload)
+            .expect_err("CRLF blank line after line-continuation escape must fail");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_anchor_after_trailing_spaces_following_backslash_before_newline() {
+        let payload = "name: \"x\\   \n\"\na: &a [1, 1]\nb: [*a, *a]\n";
+        let err = parse_yaml_config(payload)
+            .expect_err("anchor after backslash + spaces + newline must fail");
+        assert!(
+            err.to_string().contains("YAML anchors"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn rejects_unclosed_double_quoted_string_before_deserialization() {
+        let payload = "name: \"unclosed\na: &a [1, 1]\n";
+        let err = parse_yaml_config(payload).expect_err("unclosed double-quoted string must fail");
+        assert!(
+            err.to_string()
+                .contains("Unterminated double-quoted YAML string"),
+            "unexpected error: {err:#}"
+        );
+    }
+
+    #[test]
+    fn accepts_valid_multiline_double_quoted_scalar_with_line_continuation_and_escapes() {
+        let valid_yaml = "\
+name: \"hello \\
+  world &not_anchor *not_alias \\\"quoted\\\" \\\\done\"
+simulation:
+  count: 4
+  minGridSize: 8.0
+  dT: 0.002
+  threeDimensions: false
+  size:
+    width: 32
+    height: 32
+particles:
+  A:
+    mass: 1.0
+    radius: 1.0
+    distribution: 1
+";
+        let cfg = parse_yaml_config(valid_yaml)
+            .expect("valid multiline double-quoted scalar with line continuation should parse");
+        assert_eq!(
+            cfg.name,
+            "hello world &not_anchor *not_alias \"quoted\" \\done"
+        );
+    }
 }

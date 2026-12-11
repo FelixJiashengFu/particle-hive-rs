@@ -669,6 +669,13 @@ struct SummaryOrderParameters {
     psi6_global: f32,
     q4_global: f32,
     q6_global: f32,
+    psi4_local_mean: f32,
+    psi6_local_mean: f32,
+    q4_local_mean: f32,
+    q6_local_mean: f32,
+    cutoff_used: f32,
+    qualified_fraction: f32,
+    mean_neighbors: f32,
 }
 
 #[derive(Serialize)]
@@ -935,6 +942,16 @@ impl SummaryReport<'_> {
             check_f32(ord.psi6_global, "order_parameters.psi6_global")?;
             check_f32(ord.q4_global, "order_parameters.q4_global")?;
             check_f32(ord.q6_global, "order_parameters.q6_global")?;
+            check_f32(ord.psi4_local_mean, "order_parameters.psi4_local_mean")?;
+            check_f32(ord.psi6_local_mean, "order_parameters.psi6_local_mean")?;
+            check_f32(ord.q4_local_mean, "order_parameters.q4_local_mean")?;
+            check_f32(ord.q6_local_mean, "order_parameters.q6_local_mean")?;
+            check_f32(ord.cutoff_used, "order_parameters.cutoff_used")?;
+            check_f32(
+                ord.qualified_fraction,
+                "order_parameters.qualified_fraction",
+            )?;
+            check_f32(ord.mean_neighbors, "order_parameters.mean_neighbors")?;
         }
         if let Some(ref latest) = self.order_history.latest {
             check_f64(latest.time, "order_history.latest.time")?;
@@ -1294,6 +1311,13 @@ impl AnalyticsExportPipeline {
                 psi6_global: o.psi6_global,
                 q4_global: o.q4_global,
                 q6_global: o.q6_global,
+                psi4_local_mean: o.psi4_local_mean,
+                psi6_local_mean: o.psi6_local_mean,
+                q4_local_mean: o.q4_local_mean,
+                q6_local_mean: o.q6_local_mean,
+                cutoff_used: o.cutoff_used,
+                qualified_fraction: o.qualified_fraction,
+                mean_neighbors: o.mean_neighbors,
             }),
             order_history: SummaryOrderHistory {
                 metric: order_metric_name,
