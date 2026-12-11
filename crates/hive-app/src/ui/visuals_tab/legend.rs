@@ -66,6 +66,11 @@ pub(super) fn species_legend(ui: &mut Ui, state: &mut StudioState) {
                         ui.label(text);
                     });
                 });
+            // The renderer always shows species outside the visibility mask.
+            // Keep their legend entries readable without exposing a dead control.
+            if idx >= u64::BITS as usize {
+                continue;
+            }
             let resp = ui
                 .interact(
                     frame_resp.response.rect,
@@ -138,7 +143,7 @@ particles:
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
-                egui::vec2(360.0, 200.0),
+                egui::vec2(360.0, 500.0),
             )),
             events,
             ..Default::default()
@@ -225,6 +230,36 @@ particles:
             width >= 24.0 && height >= 24.0,
             "`Show all` button size ({width:.1}x{height:.1}) must be >= 24x24"
         );
+    }
+
+    #[test]
+    fn legend_localizes_the_hidden_suffix_and_leaves_out_of_mask_species_as_text() {
+        for (lang, hidden_label) in [
+            (UiLang::En, "M (hidden)"),
+            (UiLang::Zh, "M (隐藏)"),
+            (UiLang::Uk, "M (приховано)"),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut state = legend_test_state();
+            state.chrome.lang = lang;
+            let species = &mut state.sim.effective_config.particles;
+            let template = species[0].clone();
+            while species.len() <= u64::BITS as usize {
+                let mut entry = template.clone();
+                entry.name = format!("S{}", species.len());
+                species.push(entry);
+            }
+
+            let out = run_legend_frame(&ctx, &mut state, vec![]);
+            assert!(find_button(&out, hidden_label).is_some());
+            assert!(find_button(&out, "S63").is_some());
+            assert!(find_button(&out, "S64").is_none());
+            let update = out.platform_output.accesskit_update.unwrap();
+            assert!(update.nodes.iter().any(|(_, node)| {
+                node.role() == egui::Role::Label && node.value() == Some("S64")
+            }));
+        }
     }
 
     #[test]
