@@ -785,6 +785,12 @@ fn compute_forces_only(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     var p = particles_in[id];
+    let type_i = p.p_meta.x;
+    if (type_i < uniforms.counts.y) {
+        let sp = species[type_i];
+        p.pos_radius.w = sp.phys.x;
+        p.vel_inv_mass.w = sp.phys.z;
+    }
     let local_i = aux_in[id].unwrapped_local.w;
     let res = compute_particle_forces(id, p, local_i);
 

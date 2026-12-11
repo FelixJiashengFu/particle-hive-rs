@@ -1698,4 +1698,96 @@ particles:
             }
         }
     }
+
+    #[test]
+    fn gpu_update_overrides_syncs_cached_mass_and_radius_without_reset() {
+        let yaml = r#"
+simulation:
+  count: 16
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 20.0
+  maxForce: 5000.0
+  threeDimensions: true
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  initTemperature: 1.5
+  size: { width: 30, height: 30, depth: 30 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }
+  B: { color: "f97316", radius: 1.5, mass: 2.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 2.0, epsilon: 0.5 }
+    A-B: { sigma: 2.0, epsilon: 0.5 }
+    B-B: { sigma: 2.0, epsilon: 0.5 }
+"#;
+        let cfg = hive_core::ValidatedConfig::try_from(
+            hive_core::parse_yaml_config(yaml).expect("valid yaml"),
+        )
+        .expect("validated yaml");
+        let Ok(mut sim) = super::GpuSimulation::new_headless(&cfg, 42) else {
+            // Skip cleanly on adapter-less CI runners.
+            return;
+        };
+
+        sim.step(3);
+        let before_step = sim.step_count();
+        let before_time = sim.sim_time();
+        let before_raw = sim.readback_raw_particles().expect("readback before");
+        let mut before_by_orig = vec![([0.0f32; 3], [0.0f32; 3]); before_raw.len()];
+        for p in &before_raw {
+            let oid = p.meta[1] as usize;
+            before_by_orig[oid] = (
+                [p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]],
+                [p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]],
+            );
+        }
+
+        let mut overrides = hive_core::RuntimeOverrides::default();
+        overrides.params.insert("particles.A.mass".into(), 4.0);
+        overrides.params.insert("particles.B.radius".into(), 2.75);
+        sim.update_overrides(&overrides);
+
+        assert_eq!(sim.step_count(), before_step);
+        assert_eq!(sim.sim_time(), before_time);
+
+        let after_raw = sim.readback_raw_particles().expect("readback after");
+        assert_eq!(after_raw.len(), before_raw.len());
+        for p in &after_raw {
+            let oid = p.meta[1] as usize;
+            let (prev_pos, prev_vel) = before_by_orig[oid];
+            assert_eq!(
+                [p.pos_radius[0], p.pos_radius[1], p.pos_radius[2]],
+                prev_pos
+            );
+            assert_eq!(
+                [p.vel_inv_mass[0], p.vel_inv_mass[1], p.vel_inv_mass[2]],
+                prev_vel
+            );
+            match p.meta[0] {
+                0 => {
+                    assert!((p.pos_radius[3] - 1.0).abs() < 1e-6);
+                    assert!((p.vel_inv_mass[3] - 0.25).abs() < 1e-6);
+                }
+                1 => {
+                    assert!((p.pos_radius[3] - 2.75).abs() < 1e-6);
+                    assert!((p.vel_inv_mass[3] - 0.5).abs() < 1e-6);
+                }
+                other => panic!("unexpected species id {other}"),
+            }
+        }
+
+        // Verify mass floor clamping at 1e-4 -> inv_mass = 1e4.
+        overrides.params.insert("particles.A.mass".into(), 0.0);
+        sim.update_overrides(&overrides);
+        let clamped_raw = sim.readback_raw_particles().expect("readback clamped");
+        for p in &clamped_raw {
+            if p.meta[0] == 0 {
+                assert!(p.vel_inv_mass[3].is_finite());
+                assert!((p.vel_inv_mass[3] - 1e4).abs() < 1e-1);
+            }
+        }
+    }
 }
