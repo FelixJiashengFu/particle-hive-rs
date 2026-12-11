@@ -1,11 +1,15 @@
 //! Dedicated background analytics worker thread with single-slot latest-wins coalescing
 //! and a debouncer for interactive analytics slider drags.
 
+use std::any::Any;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
 
 use hive_analytics::{
     compute_order_metrics, compute_rdf, compute_thermo, compute_velocity_histogram,
@@ -144,6 +148,13 @@ impl AnalyticsJob {
             } => *buffer_generation,
         }
     }
+
+    fn materials_requested(&self) -> bool {
+        match self {
+            Self::FullSnapshot { extra_targets, .. } => extra_targets.materials.is_some(),
+            Self::Targeted { targets, .. } => targets.materials.is_some(),
+        }
+    }
 }
 
 /// Precomputed order metrics ready for GPU upload and UI display.
@@ -179,10 +190,37 @@ pub struct AnalyticsWorkerResult {
     pub materials: Option<Result<hive_analytics::MaterialMorphology, String>>,
 }
 
+/// Typed fault emitted when a single analytics job panics inside `worker_loop`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnalyticsJobFault {
+    pub buffer_generation: u64,
+    pub panic_summary: String,
+    pub materials_requested: bool,
+}
+
+/// Non-blocking poll outcome returned by [`AnalyticsWorker::try_recv`].
+#[derive(Debug, Clone)]
+pub enum AnalyticsWorkerPoll {
+    /// A job completed normally.
+    Result(Box<AnalyticsWorkerResult>),
+    /// A job panicked and was isolated; the worker thread remains alive for future jobs.
+    JobPanicked(AnalyticsJobFault),
+    /// No completed event is currently queued.
+    Empty,
+    /// The worker channel disconnected because the background thread exited.
+    Disconnected,
+}
+
+enum WorkerMessage {
+    Result(Box<AnalyticsWorkerResult>),
+    JobPanicked(AnalyticsJobFault),
+}
+
 struct MailboxState {
     pending_job: Option<AnalyticsJob>,
     pending_msd_reset: Option<(u64, Arc<ParticleSnapshot>)>,
     min_generation: u64,
+    pending_events: usize,
     shutdown: bool,
 }
 
@@ -190,42 +228,103 @@ struct MailboxState {
 pub struct AnalyticsWorker {
     shared: Arc<(Mutex<MailboxState>, Condvar)>,
     busy: Arc<AtomicBool>,
-    result_rx: Receiver<AnalyticsWorkerResult>,
+    alive: Arc<AtomicBool>,
+    result_rx: Receiver<WorkerMessage>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl AnalyticsWorker {
-    pub fn new() -> Self {
+    /// Spawns the background analytics worker thread, returning an error if OS thread
+    /// creation fails.
+    pub fn try_new() -> Result<Self> {
+        Self::try_new_with_executor(execute_job)
+    }
+
+    fn try_new_with_executor<F>(exec: F) -> Result<Self>
+    where
+        F: FnMut(AnalyticsJob) -> AnalyticsWorkerResult + Send + 'static,
+    {
         let shared = Arc::new((
             Mutex::new(MailboxState {
                 pending_job: None,
                 pending_msd_reset: None,
                 min_generation: 0,
+                pending_events: 0,
                 shutdown: false,
             }),
             Condvar::new(),
         ));
         let busy = Arc::new(AtomicBool::new(false));
+        let alive = Arc::new(AtomicBool::new(true));
         let (tx, rx) = mpsc::channel();
 
         let shared_bg = Arc::clone(&shared);
         let busy_bg = Arc::clone(&busy);
+        let alive_bg = Arc::clone(&alive);
         let handle = thread::Builder::new()
             .name("hive-analytics-worker".to_string())
-            .spawn(move || worker_loop(shared_bg, busy_bg, tx))
-            .expect("failed to spawn hive-analytics-worker thread");
+            .spawn(move || worker_loop(shared_bg, busy_bg, alive_bg, tx, exec))
+            .context("Failed to spawn hive-analytics-worker thread")?;
 
+        Ok(Self {
+            shared,
+            busy,
+            alive,
+            result_rx: rx,
+            handle: Some(handle),
+        })
+    }
+
+    #[cfg(test)]
+    fn new() -> Self {
+        Self::try_new().expect("failed to spawn hive-analytics-worker thread")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_executor_for_test<F>(exec: F) -> Self
+    where
+        F: FnMut(AnalyticsJob) -> AnalyticsWorkerResult + Send + 'static,
+    {
+        Self::try_new_with_executor(exec).expect("spawn test analytics worker")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disconnected_for_test() -> Self {
+        let shared = Arc::new((
+            Mutex::new(MailboxState {
+                pending_job: None,
+                pending_msd_reset: None,
+                min_generation: 0,
+                pending_events: 0,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let busy = Arc::new(AtomicBool::new(true));
+        let alive = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
         Self {
             shared,
             busy,
+            alive,
             result_rx: rx,
-            handle: Some(handle),
+            handle: None,
         }
+    }
+
+    /// Returns true if the background worker thread has exited or disconnected.
+    pub fn is_disconnected(&self) -> bool {
+        !self.alive.load(Ordering::Acquire)
+            || self.handle.as_ref().is_some_and(JoinHandle::is_finished)
     }
 
     /// Submits a job using single-slot latest-wins coalescing so at most one queued job
     /// and one in-flight job exist in memory at any time.
     pub fn submit(&self, job: AnalyticsJob) {
+        if self.is_disconnected() {
+            return;
+        }
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if guard.shutdown {
@@ -263,25 +362,42 @@ impl AnalyticsWorker {
         cvar.notify_one();
     }
 
-    /// Non-blocking poll for the next completed analytics result.
-    pub fn try_recv(&self) -> Option<AnalyticsWorkerResult> {
-        self.result_rx.try_recv().ok()
-    }
-
-    /// Returns true if a job is currently queued or running on the worker thread.
-    pub fn is_busy(&self) -> bool {
-        if self.busy.load(Ordering::Acquire) {
-            return true;
-        }
+    /// Non-blocking poll for the next completed analytics result, job fault, or disconnect.
+    pub fn try_recv(&self) -> AnalyticsWorkerPoll {
         let (lock, _) = &*self.shared;
-        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-        guard.pending_job.is_some()
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        match self.result_rx.try_recv() {
+            Ok(event) => {
+                mailbox.pending_events -= 1;
+                match event {
+                    WorkerMessage::Result(result) => AnalyticsWorkerPoll::Result(result),
+                    WorkerMessage::JobPanicked(fault) => AnalyticsWorkerPoll::JobPanicked(fault),
+                }
+            }
+            Err(TryRecvError::Empty) => AnalyticsWorkerPoll::Empty,
+            Err(TryRecvError::Disconnected) => AnalyticsWorkerPoll::Disconnected,
+        }
     }
-}
 
-impl Default for AnalyticsWorker {
-    fn default() -> Self {
-        Self::new()
+    /// Covers queued work, an in-flight job, and results published since the UI last drained them.
+    pub fn needs_poll(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        let mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.is_disconnected() || mailbox.pending_events != 0 || self.has_work(&mailbox)
+    }
+
+    fn has_work(&self, mailbox: &MailboxState) -> bool {
+        !mailbox.shutdown
+            && (self.busy.load(Ordering::Acquire)
+                || mailbox.pending_job.is_some()
+                || mailbox.pending_msd_reset.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_busy(&self) -> bool {
+        let (lock, _) = &*self.shared;
+        let mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        !self.is_disconnected() && self.has_work(&mailbox)
     }
 }
 
@@ -416,16 +532,58 @@ fn coalesce_jobs(existing: AnalyticsJob, incoming: AnalyticsJob) -> AnalyticsJob
     }
 }
 
-fn worker_loop(
+struct BusyGuard<'a> {
+    busy: &'a AtomicBool,
+}
+
+impl<'a> BusyGuard<'a> {
+    fn acquire(busy: &'a AtomicBool) -> Self {
+        busy.store(true, Ordering::Release);
+        Self { busy }
+    }
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+    }
+}
+
+struct ThreadAliveGuard {
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for ThreadAliveGuard {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+    }
+}
+
+fn panic_payload_summary(payload: &(dyn Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unexpected panic".to_string()
+    }
+}
+
+fn worker_loop<F>(
     shared: Arc<(Mutex<MailboxState>, Condvar)>,
     busy: Arc<AtomicBool>,
-    tx: Sender<AnalyticsWorkerResult>,
-) {
+    alive: Arc<AtomicBool>,
+    tx: Sender<WorkerMessage>,
+    mut exec: F,
+) where
+    F: FnMut(AnalyticsJob) -> AnalyticsWorkerResult,
+{
+    let _alive_guard = ThreadAliveGuard { alive };
     let mut msd_tracker = MsdTracker::new();
-    let mut msd_generation: u64 = 0;
+    let mut msd_generation: Option<u64> = None;
 
     loop {
-        let (job, msd_reset, min_gen) = {
+        let (job, busy_guard, msd_reset, min_gen) = {
             let (lock, cvar) = &*shared;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             while !guard.shutdown
@@ -440,46 +598,65 @@ fn worker_loop(
             let reset = guard.pending_msd_reset.take();
             let job = guard.pending_job.take();
             let min_gen = guard.min_generation;
-            if job.is_some() {
-                busy.store(true, Ordering::Release);
-            }
-            (job, reset, min_gen)
+            let busy_guard = BusyGuard::acquire(&busy);
+            (job, busy_guard, reset, min_gen)
         };
 
         if let Some((gen_id, snap)) = msd_reset {
             msd_tracker.reset(&snap);
-            msd_generation = gen_id;
+            msd_generation = Some(gen_id);
         }
 
         let Some(job) = job else {
             continue;
         };
 
-        if job.generation() < min_gen {
-            busy.store(false, Ordering::Release);
+        let job_generation = job.generation();
+        if job_generation < min_gen {
+            // `busy_guard` drops here and clears `busy`.
             continue;
         }
+        let materials_requested = job.materials_requested();
 
-        let res = execute_job(job, &mut msd_tracker, &mut msd_generation);
-        busy.store(false, Ordering::Release);
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| exec(job))).map(|mut result| {
+            // Only a completed snapshot job can advance MSD. If a computation panics,
+            // keep the reference used by the already-published samples.
+            if let Some(snapshot) = &result.snapshot {
+                if msd_generation != Some(job_generation) {
+                    msd_tracker.reset(snapshot);
+                    msd_generation = Some(job_generation);
+                }
+                result.msd_point = Some(msd_tracker.sample(snapshot));
+            }
+            result
+        });
 
-        // Discard before sending if generation moved forward while computing.
-        let still_valid = {
-            let (lock, _) = &*shared;
-            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            !guard.shutdown && res.buffer_generation >= guard.min_generation
+        // Check validity under the same lock used to observe activity and queued messages.
+        let (lock, _) = &*shared;
+        let mut mailbox = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if mailbox.shutdown || job_generation < mailbox.min_generation {
+            continue;
+        }
+        let msg = match outcome {
+            Ok(res) => WorkerMessage::Result(Box::new(res)),
+            Err(ref payload) => WorkerMessage::JobPanicked(AnalyticsJobFault {
+                buffer_generation: job_generation,
+                panic_summary: panic_payload_summary(payload.as_ref()),
+                materials_requested,
+            }),
         };
-        if still_valid && tx.send(res).is_err() {
+        let sent = tx.send(msg).is_ok();
+        if sent {
+            mailbox.pending_events += 1;
+        }
+        drop(busy_guard);
+        if !sent {
             break;
         }
     }
 }
 
-fn execute_job(
-    job: AnalyticsJob,
-    msd_tracker: &mut MsdTracker,
-    msd_generation: &mut u64,
-) -> AnalyticsWorkerResult {
+pub(crate) fn execute_job(job: AnalyticsJob) -> AnalyticsWorkerResult {
     match job {
         AnalyticsJob::FullSnapshot {
             buffer_generation,
@@ -496,11 +673,6 @@ fn execute_job(
                 particles, aux, &config, step, sim_time,
             ));
             let point = compute_thermo(&snap, &config, stats.sum_virial);
-            if *msd_generation != buffer_generation {
-                msd_tracker.reset(&snap);
-                *msd_generation = buffer_generation;
-            }
-            let msd_point = msd_tracker.sample(&snap);
 
             let mut velocity_hist = None;
             let mut rdf = None;
@@ -555,7 +727,7 @@ fn execute_job(
                 }),
                 snapshot: Some(Arc::clone(&snap)),
                 thermo: Some((point, snap.step, snap.len())),
-                msd_point: Some(msd_point),
+                msd_point: None,
                 velocity_hist,
                 rdf,
                 density,
@@ -850,8 +1022,8 @@ interactions:
 
         let deadline = Instant::now() + Duration::from_secs(5);
         let res = loop {
-            if let Some(r) = worker.try_recv() {
-                break r;
+            if let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                break *r;
             }
             assert!(Instant::now() < deadline, "timed out waiting for worker");
             thread::sleep(Duration::from_millis(2));
@@ -916,8 +1088,8 @@ interactions:
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut results = Vec::new();
         while Instant::now() < deadline {
-            while let Some(r) = worker.try_recv() {
-                results.push(r);
+            while let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                results.push(*r);
             }
             if !worker.is_busy() && !results.is_empty() {
                 break;
@@ -956,8 +1128,8 @@ interactions:
 
         let deadline = Instant::now() + Duration::from_secs(10);
         let res = loop {
-            if let Some(r) = worker.try_recv() {
-                break r;
+            if let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                break *r;
             }
             assert!(Instant::now() < deadline, "timed out waiting for 12k+ job");
             thread::sleep(Duration::from_millis(2));
@@ -991,8 +1163,8 @@ interactions:
             targets: TargetedFlags::from_distribution(DistributionTarget::Density, None),
         });
         let res2 = loop {
-            if let Some(r) = worker.try_recv() {
-                break r;
+            if let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                break *r;
             }
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(2));
@@ -1015,8 +1187,8 @@ interactions:
             },
         });
         let res3 = loop {
-            if let Some(r) = worker.try_recv() {
-                break r;
+            if let AnalyticsWorkerPoll::Result(r) = worker.try_recv() {
+                break *r;
             }
             assert!(
                 Instant::now() < deadline,
@@ -1028,5 +1200,107 @@ interactions:
             res3.clusters.is_some(),
             "explicit targeted clusters request must still run above 12,000 particles"
         );
+    }
+
+    #[test]
+    fn worker_isolates_job_panic_and_keeps_msd_reference_for_subsequent_jobs() {
+        let cfg = test_config(32);
+        let mut init = init_particles(&cfg, 99);
+        let snap = Arc::new(build_particle_snapshot(
+            init.particles.clone(),
+            init.aux.clone(),
+            &cfg,
+            10,
+            0.02,
+        ));
+
+        let mut panicked_once = false;
+        let worker = AnalyticsWorker::with_executor_for_test(move |job| {
+            if !panicked_once {
+                panicked_once = true;
+                panic!("synthetic analytics panic");
+            }
+            execute_job(job)
+        });
+
+        worker.reset_for_generation(1, Arc::clone(&snap));
+        worker.submit(AnalyticsJob::Targeted {
+            buffer_generation: 1,
+            snapshot: Arc::clone(&snap),
+            config: cfg.clone(),
+            options: default_options(),
+            targets: TargetedFlags {
+                materials: Some(hive_analytics::MaterialsOptions::default()),
+                ..Default::default()
+            },
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let fault = loop {
+            match worker.try_recv() {
+                AnalyticsWorkerPoll::JobPanicked(fault) => break fault,
+                AnalyticsWorkerPoll::Empty => {
+                    assert!(Instant::now() < deadline, "timed out waiting for fault");
+                    thread::sleep(Duration::from_millis(2));
+                }
+                other => panic!("expected JobPanicked, got {other:?}"),
+            }
+        };
+        assert_eq!(fault.buffer_generation, 1);
+        assert_eq!(fault.panic_summary, "synthetic analytics panic");
+        assert!(fault.materials_requested);
+        assert!(
+            !worker.is_busy(),
+            "RAII busy guard must clear busy flag immediately after a caught panic"
+        );
+        assert!(!worker.is_disconnected());
+
+        // A later frame with a known displacement must still use the pre-panic reference.
+        for aux in &mut init.aux {
+            aux.unwrapped_local[0] += 2.0;
+        }
+        worker.submit(AnalyticsJob::FullSnapshot {
+            buffer_generation: 1,
+            step: 12,
+            sim_time: 0.024,
+            stats: GpuStatsOut::default(),
+            particles: init.particles,
+            aux: init.aux,
+            config: cfg,
+            options: default_options(),
+            extra_targets: TargetedFlags::default(),
+        });
+
+        let res = loop {
+            match worker.try_recv() {
+                AnalyticsWorkerPoll::Result(res) => break *res,
+                AnalyticsWorkerPoll::Empty => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "timed out waiting for recovery job"
+                    );
+                    thread::sleep(Duration::from_millis(2));
+                }
+                other => panic!("expected Result after recovery, got {other:?}"),
+            }
+        };
+        assert_eq!(res.buffer_generation, 1);
+        assert!(res.thermo.is_some());
+        assert!((res.msd_point.unwrap().msd - 4.0).abs() < 1e-5);
+        assert!(!worker.is_busy());
+    }
+
+    #[test]
+    fn disconnected_worker_reports_not_busy_and_disconnected_poll() {
+        let worker = AnalyticsWorker::disconnected_for_test();
+        assert!(worker.is_disconnected());
+        assert!(
+            !worker.is_busy(),
+            "disconnected worker must never report busy"
+        );
+        assert!(matches!(
+            worker.try_recv(),
+            AnalyticsWorkerPoll::Disconnected
+        ));
     }
 }
