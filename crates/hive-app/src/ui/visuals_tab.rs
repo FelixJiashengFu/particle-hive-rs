@@ -8,8 +8,8 @@ use crate::cli::{ColorModeChoice, ColormapChoice};
 use crate::ui::i18n::{bond_style_label, color_mode_label, colormap_label, UiLang};
 use crate::ui::math::formula_styled;
 use crate::ui::theme::{
-    accent, accent_dim, colormap_legend_bar, format_legend_value, section_header, text_muted,
-    text_primary, text_secondary, wash,
+    accent, accent_dim, colormap_legend_bar, compact_button, format_legend_value, section_header,
+    text_muted, text_primary, text_secondary, wash,
 };
 
 /// What the colour legend can say about the current colour mode.
@@ -361,7 +361,7 @@ fn slab_slice_section(ui: &mut Ui, state: &mut StudioState) {
                 .color(text_secondary()),
         );
         if state.visuals.slab_axis_mask(is_3d) != 0
-            && ui.small_button(lang.tr("重置切片", "Reset slab")).clicked()
+            && compact_button(ui, lang.tr("重置切片", "Reset slab")).clicked()
         {
             state.visuals.reset_slab(extents);
         }
@@ -491,7 +491,7 @@ fn species_legend(ui: &mut Ui, state: &mut StudioState) {
             }
         }
         if state.visuals.any_species_hidden(num_species)
-            && ui.small_button(lang.tr("显示全部", "Show all")).clicked()
+            && compact_button(ui, lang.tr("显示全部", "Show all")).clicked()
         {
             state.visuals.reset_species_visibility();
         }
