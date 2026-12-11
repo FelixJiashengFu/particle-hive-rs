@@ -2064,7 +2064,7 @@ fn brush_status_row(
                 Color32::from_rgb(64, 235, 255),
                 Color32::from_rgba_unmultiplied(64, 224, 255, 36),
             );
-            if ui.small_button(lang.tr(Msg::ClearBrush)).clicked() {
+            if compact_button(ui, lang.tr(Msg::ClearBrush)).clicked() {
                 *active_brush = None;
             }
         } else {

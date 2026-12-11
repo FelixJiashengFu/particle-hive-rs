@@ -2769,3 +2769,303 @@ particles:
         }
     }
 }
+
+#[test]
+fn gpu_vs_cpu_parity_conversion_rate_zero_disables_reactions_and_convert_to() {
+    let base_yaml = r#"
+simulation:
+  count: 24
+  minGridSize: 5.0
+  dT: 0.001
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: none
+  conversionRate: 0
+  size: { width: 12, height: 12 }
+particles:
+  A:
+    color: "ff0000"
+    radius: 1.0
+    distribution: 1
+    convertTo: { type: B, chance: 1.0 }
+  B:
+    color: "00ff00"
+    radius: 1.0
+    distribution: 1
+reactions:
+  - reactants: [A, B]
+    products: [B, B]
+    cutoff: 8.0
+    probability: 1.0
+"#;
+
+    // 1. YAML conversionRate: 0
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(base_yaml).unwrap()).unwrap();
+    let mut cpu = CpuSimulation::new(&cfg, 77);
+    let mut gpu = GpuSimulation::new_headless(&cfg, 77).unwrap();
+    let init_a = cpu.snapshot().types.iter().filter(|&&t| t == 0).count();
+    let init_b = cpu.snapshot().types.iter().filter(|&&t| t == 1).count();
+    assert!(init_a > 0 && init_b > 0);
+
+    cpu.step(10);
+    gpu.step(10);
+    for snap in [cpu.snapshot(), gpu.readback_snapshot().unwrap()] {
+        assert_eq!(snap.types.iter().filter(|&&t| t == 0).count(), init_a);
+        assert_eq!(snap.types.iter().filter(|&&t| t == 1).count(), init_b);
+    }
+
+    // 2. RuntimeOverrides setting simulation.conversionRate = 0 disables reactions on both backends
+    let mut active_cfg = parse_yaml_config(base_yaml).unwrap();
+    active_cfg.simulation.conversion_rate = 1;
+    let active_cfg = ValidatedConfig::try_from(active_cfg).unwrap();
+    let mut cpu2 = CpuSimulation::new(&active_cfg, 77);
+    let mut gpu2 = GpuSimulation::new_headless(&active_cfg, 77).unwrap();
+    let mut ov = RuntimeOverrides::default();
+    ov.params.insert("simulation.conversionRate".into(), 0.0);
+    cpu2.update_overrides(&ov);
+    gpu2.update_overrides(&ov);
+
+    cpu2.step(10);
+    gpu2.step(10);
+    for snap in [cpu2.snapshot(), gpu2.readback_snapshot().unwrap()] {
+        assert_eq!(snap.types.iter().filter(|&&t| t == 0).count(), init_a);
+        assert_eq!(snap.types.iter().filter(|&&t| t == 1).count(), init_b);
+    }
+}
+
+#[test]
+fn gpu_vs_cpu_parity_zero_probability_pair_reaction_never_fires() {
+    use hive_core::potentials::{derive_rng_seed, rand_f32};
+    use hive_core::{AuxParticleGpu, ParticleGpu};
+
+    let mut inv_mult = 1u32;
+    for _ in 0..5 {
+        inv_mult = inv_mult.wrapping_mul(2u32.wrapping_sub(747_796_405u32.wrapping_mul(inv_mult)));
+    }
+    assert_eq!(747_796_405u32.wrapping_mul(inv_mult), 1);
+    let zero_hash_input = 0u32.wrapping_sub(2_891_336_453).wrapping_mul(inv_mult);
+    assert_eq!(rand_f32(zero_hash_input), 0.0);
+    let target_rng_seed = zero_hash_input ^ 1u32.wrapping_mul(1_664_525) ^ 747_796_405u32 ^ 1u32;
+    let seed = u64::from(target_rng_seed ^ 0x9e37_79b9);
+    assert_eq!(derive_rng_seed(seed), target_rng_seed);
+
+    let cfg = ValidatedConfig::try_from(
+        parse_yaml_config(
+            r#"
+simulation:
+  count: 0
+  dT: 0.001
+  minGridSize: 5
+  size: { width: 20, height: 20 }
+  conversionRate: 1
+  thermostat: none
+particles:
+  A: { color: "ffffff", radius: 1, distribution: 1, mass: 1 }
+  B: { color: "00ff00", radius: 1, distribution: 1, mass: 1 }
+reactions:
+  - reactants: [A, B]
+    products: [B, B]
+    cutoff: 5.0
+    probability: 0.0
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut gpu = GpuSimulation::new_headless(&cfg, seed).unwrap();
+    gpu.spawn_particle(0, [5.0, 5.0, 0.0], [0.0, 0.0, 0.0]);
+    gpu.spawn_particle(1, [6.0, 5.0, 0.0], [0.0, 0.0, 0.0]);
+    let particles = vec![
+        ParticleGpu {
+            pos_radius: [5.0, 5.0, 0.0, 1.0],
+            vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [0, 0, u32::MAX, 0],
+        },
+        ParticleGpu {
+            pos_radius: [6.0, 5.0, 0.0, 1.0],
+            vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+            force_pot: [0.0; 4],
+            meta: [1, 1, u32::MAX, 0],
+        },
+    ];
+    let aux = vec![
+        AuxParticleGpu {
+            unwrapped_local: [5.0, 5.0, 0.0, 0.0],
+        },
+        AuxParticleGpu {
+            unwrapped_local: [6.0, 5.0, 0.0, 0.0],
+        },
+    ];
+    let mut cpu = CpuSimulation::from_particles(&cfg, particles, aux, seed);
+
+    cpu.step(5);
+    gpu.step(5);
+    for snap in [cpu.snapshot(), gpu.readback_snapshot().unwrap()] {
+        assert_eq!(snap.types.iter().filter(|&&t| t == 0).count(), 1);
+        assert_eq!(snap.types.iter().filter(|&&t| t == 1).count(), 1);
+    }
+}
+
+#[test]
+fn gpu_vs_cpu_parity_annealing_overrides_camel_and_snake_case() {
+    use hive_core::AnnealStage;
+
+    let mut cfg = parse_yaml_config(
+        r#"
+simulation:
+  count: 32
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  targetVelocity: 0.5
+  targetVelocityStrength: 0.0
+  initTemperature: 0.5
+  size: { width: 32, height: 32 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.8, epsilon: 0.5 }
+"#,
+    )
+    .unwrap();
+    // Base targetVelocityStrength is 0.0, while annealing sets strength = 8.0 and cools target_v2 to 0.1.
+    // Overriding target_velocity = 6.0 should keep target_v2 at 6.0 AND still pick up annealing strength = 8.0!
+    cfg.annealing = vec![AnnealStage {
+        name: "quench".into(),
+        duration_steps: 200,
+        start_target_v2: 0.1,
+        end_target_v2: 0.05,
+        strength: 8.0,
+        enabled: true,
+    }];
+    let cfg = ValidatedConfig::try_from(cfg).unwrap();
+
+    for key in ["simulation.targetVelocity", "simulation.target_velocity"] {
+        let mut cpu = CpuSimulation::new(&cfg, 91);
+        let mut gpu = GpuSimulation::new_headless(&cfg, 91).unwrap();
+        let mut ov = RuntimeOverrides::default();
+        ov.params.insert(key.into(), 6.0);
+        cpu.update_overrides(&ov);
+        gpu.update_overrides(&ov);
+
+        cpu.step(80);
+        gpu.step(80);
+
+        let cpu_stats = cpu.stats();
+        let gpu_stats = gpu.readback_stats().unwrap();
+        let cpu_avg_v2 = cpu_stats.sum_v2 / 32.0;
+        let gpu_avg_v2 = gpu_stats.sum_v2 / 32.0;
+        assert!(
+            cpu_avg_v2 > 3.0 && gpu_avg_v2 > 3.0,
+            "key {key}: expected thermostat to heat toward overridden target_velocity=6.0 using annealed strength=8.0, got cpu={cpu_avg_v2} gpu={gpu_avg_v2}"
+        );
+        assert!(
+            (cpu_avg_v2 - gpu_avg_v2).abs() < 0.05,
+            "key {key}: CPU/GPU avg_v2 mismatch: cpu={cpu_avg_v2} gpu={gpu_avg_v2}"
+        );
+    }
+}
+
+#[test]
+fn gpu_vs_cpu_parity_soft_wall_corner_clamping_2d_and_3d() {
+    use hive_core::{AuxParticleGpu, ParticleGpu};
+
+    for is_3d in [false, true] {
+        let cfg = ValidatedConfig::try_from(
+            parse_yaml_config(&format!(
+                r#"
+simulation:
+  count: 0
+  minGridSize: 5.0
+  dT: 0.001
+  maxVelocity: 50.0
+  maxForce: 40.0
+  threeDimensions: {is_3d}
+  boundary: softWall
+  wallSigma: 2.5
+  wallEpsilon: 2.0
+  integrator: velocityVerlet
+  thermostat: none
+  size: {{ width: 12, height: 12, depth: 12 }}
+particles:
+  A: {{ color: "38bdf8", radius: 1.0, mass: 1.0, distribution: 1 }}
+"#
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let coords: Vec<[f32; 3]> = if is_3d {
+            vec![
+                [0.02, 0.02, 0.02],
+                [11.98, 0.03, 11.97],
+                [0.15, 11.85, 6.0],
+                [6.0, 6.0, 6.0],
+            ]
+        } else {
+            vec![
+                [0.02, 0.02, 0.0],
+                [11.98, 0.03, 0.0],
+                [0.15, 11.85, 0.0],
+                [6.0, 6.0, 0.0],
+            ]
+        };
+
+        let mut gpu = GpuSimulation::new_headless(&cfg, 5).unwrap();
+        let mut particles = Vec::new();
+        let mut aux = Vec::new();
+        for (id, &pos) in coords.iter().enumerate() {
+            gpu.spawn_particle(0, pos, [0.0, 0.0, 0.0]);
+            particles.push(ParticleGpu {
+                pos_radius: [pos[0], pos[1], pos[2], 1.0],
+                vel_inv_mass: [0.0, 0.0, 0.0, 1.0],
+                force_pot: [0.0; 4],
+                meta: [0, id as u32, u32::MAX, 0],
+            });
+            aux.push(AuxParticleGpu {
+                unwrapped_local: [pos[0], pos[1], pos[2], 0.0],
+            });
+        }
+        let mut cpu = CpuSimulation::from_particles(&cfg, particles, aux, 5);
+
+        // Step 1 computes forces on both backends and integrates once.
+        cpu.step(1);
+        gpu.step(1);
+
+        let cpu_snap = cpu.snapshot();
+        let gpu_snap = gpu.readback_snapshot().unwrap();
+        let mut cpu_by_orig = vec![0usize; cpu_snap.len()];
+        for (idx, &oid) in cpu_snap.orig_ids.iter().enumerate() {
+            cpu_by_orig[oid as usize] = idx;
+        }
+        for g_idx in 0..gpu_snap.len() {
+            let oid = gpu_snap.orig_ids[g_idx] as usize;
+            let c_idx = cpu_by_orig[oid];
+            for d in 0..3 {
+                let df = (cpu_snap.forces[c_idx][d] - gpu_snap.forces[g_idx][d]).abs();
+                assert!(
+                    df < 1e-3,
+                    "is_3d={is_3d} orig_id={oid} axis={d} force mismatch: cpu={} gpu={}",
+                    cpu_snap.forces[c_idx][d],
+                    gpu_snap.forces[g_idx][d]
+                );
+                let dp = (cpu_snap.positions[c_idx][d] - gpu_snap.positions[g_idx][d]).abs();
+                assert!(
+                    dp < 1e-4,
+                    "is_3d={is_3d} orig_id={oid} axis={d} pos mismatch: cpu={} gpu={}",
+                    cpu_snap.positions[c_idx][d],
+                    gpu_snap.positions[g_idx][d]
+                );
+            }
+        }
+    }
+}

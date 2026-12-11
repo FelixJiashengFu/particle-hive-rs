@@ -263,6 +263,7 @@ fn execute_sweep_job(
     let (final_snap, final_virial, backend_label) = match backend {
         BackendChoice::Cpu => {
             let mut sim = CpuSimulation::new(&cfg, job.seed);
+            sim.update_overrides(&overrides);
             let snap0 = sim.snapshot();
             history.push(compute_thermo(&snap0, &cfg, sim.stats().sum_virial));
 
@@ -280,6 +281,7 @@ fn execute_sweep_job(
         }
         BackendChoice::Gpu => {
             let mut sim = GpuSimulation::new_headless(&cfg, job.seed)?;
+            sim.update_overrides(&overrides);
             let snap0 = sim.readback_snapshot()?;
             history.push(compute_thermo(
                 &snap0,
@@ -981,6 +983,74 @@ mod tests {
             .iter()
             .any(|o| o["observable"] == "order_parameters.psi6_global"));
         assert!(diff_csv.is_file());
+
+        let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn sweep_overrides_persist_over_annealing_schedule() {
+        let tmp_root =
+            std::env::temp_dir().join(format!("hive_app_sweep_anneal_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+        let cfg_path = tmp_root.join("anneal.yml");
+        let sweep_dir = tmp_root.join("sweep");
+        let yaml = r#"
+simulation:
+  count: 48
+  minGridSize: 8.0
+  dT: 0.002
+  maxVelocity: 25.0
+  maxForce: 5000.0
+  threeDimensions: false
+  boundary: periodic
+  integrator: velocityVerlet
+  thermostat: berendsen
+  targetVelocity: 0.5
+  targetVelocityStrength: 0.0
+  initTemperature: 0.5
+  size: { width: 32, height: 32 }
+particles:
+  A: { color: "38bdf8", radius: 1.0, distribution: 1 }
+annealing:
+  - name: quench
+    durationSteps: 200
+    startTargetV2: 0.1
+    endTargetV2: 0.05
+    strength: 10.0
+    enabled: true
+"#;
+        fs::write(&cfg_path, yaml).unwrap();
+
+        cmd_sweep(SweepArgs {
+            config: Some(cfg_path),
+            preset: None,
+            params: vec!["simulation.target_velocity=0.2,6.0".to_string()],
+            linspace: vec![],
+            set: vec!["simulation.count=24".to_string()],
+            seeds: Some(vec![1]),
+            seed_count: None,
+            seed_start: 1,
+            steps: 80,
+            backend: BackendChoice::Cpu,
+            out_dir: sweep_dir.clone(),
+        })
+        .expect("cmd_sweep with annealing overrides");
+
+        let cold: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c000_s1.json")).unwrap())
+                .unwrap();
+        let hot: Value =
+            serde_json::from_str(&fs::read_to_string(sweep_dir.join("run_c001_s1.json")).unwrap())
+                .unwrap();
+        assert_eq!(cold["particle_count"], 24);
+        assert_eq!(hot["particle_count"], 24);
+        let t_cold = cold["thermodynamics"]["temperature"].as_f64().unwrap();
+        let t_hot = hot["thermodynamics"]["temperature"].as_f64().unwrap();
+        assert!(
+            t_hot > t_cold + 1.5,
+            "expected sweep target_velocity override to persist over annealing: t_cold={t_cold}, t_hot={t_hot}"
+        );
 
         let _ = fs::remove_dir_all(&tmp_root);
     }
