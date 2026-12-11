@@ -598,6 +598,7 @@ pub enum DistributionTarget {
     Velocity,
     Rdf,
     Density,
+    Materials,
     All,
 }
 
@@ -734,31 +735,16 @@ pub fn show_analytics_tab(
             if ui
                 .add(
                     egui::Button::new(RichText::new(text).size(11.0).color(text_secondary()))
-                        .fill(
-                            if k == MATERIALS_SECTION && state.analytics.show_materials {
-                                accent_dim()
-                            } else {
-                                wash(8)
-                            },
-                        )
+                        .fill(wash(8))
                         .corner_radius(9),
                 )
                 .clicked()
             {
-                state.analytics.show_materials = k == MATERIALS_SECTION;
-                state.analytics.jump_to = (!state.analytics.show_materials).then_some(k as u8);
+                state.analytics.jump_to = Some(k as u8);
             }
         }
     });
     ui.add_space(2.0);
-    if state.analytics.show_materials {
-        ScrollArea::vertical()
-            .id_salt("materials_scroll")
-            .show(ui, |ui| {
-                super::materials_tab::materials_section(ui, state, cache, &mut action);
-            });
-        return action;
-    }
     ScrollArea::vertical()
         .id_salt("analytics_scroll")
         .show(ui, |ui| {
@@ -778,6 +764,8 @@ pub fn show_analytics_tab(
             structure_section(ui, state, cache, &mut action);
             jump_anchor(ui, state, 7);
             density_section(ui, state, cache, &mut action);
+            jump_anchor(ui, state, MATERIALS_SECTION as u8);
+            super::materials_tab::materials_section(ui, state, cache, &mut action);
         });
 
     action
@@ -951,7 +939,7 @@ fn thermo_section(
         });
 }
 
-fn apply_distribution_slider_response(
+pub(super) fn apply_distribution_slider_response(
     resp: &egui::Response,
     target: DistributionTarget,
     action: &mut AnalyticsAction,
@@ -2006,7 +1994,15 @@ fn density_section(
                 .clicked()
                 && state.analytics.density_axis != k
             {
+                let old_axis = state.analytics.density_axis;
                 state.analytics.density_axis = k;
+                if matches!(
+                    state.analytics.active_brush,
+                    Some(ActivePlotBrush::Density { axis, .. })
+                        if axis == old_axis && axis != state.analytics.materials.axis
+                ) {
+                    state.analytics.active_brush = None;
+                }
                 *action = AnalyticsAction::RefreshDistribution {
                     target: DistributionTarget::Density,
                     debounced: false,
@@ -2068,11 +2064,6 @@ fn density_section(
         })
         .collect();
     let cur_axis = state.analytics.density_axis;
-    if let Some(ActivePlotBrush::Density { axis, .. }) = state.analytics.active_brush {
-        if axis != cur_axis {
-            state.analytics.active_brush = None;
-        }
-    }
     let active_dens_brush = match state.analytics.active_brush {
         Some(ActivePlotBrush::Density { axis, min, max }) if axis == cur_axis => {
             Some((min as f64, max as f64))
@@ -2130,7 +2121,7 @@ fn density_section(
 }
 
 /// Renders a translucent cyan vertical selection band over `[x_min, x_max]` on an `egui_plot`.
-fn draw_brush_band(plot_ui: &mut egui_plot::PlotUi<'_>, x_min: f64, x_max: f64) {
+pub(super) fn draw_brush_band(plot_ui: &mut egui_plot::PlotUi<'_>, x_min: f64, x_max: f64) {
     let bounds = plot_ui.plot_bounds();
     let y_lo = bounds.min()[1];
     let y_hi = bounds.max()[1];
@@ -2151,7 +2142,7 @@ fn draw_brush_band(plot_ui: &mut egui_plot::PlotUi<'_>, x_min: f64, x_max: f64) 
 }
 
 /// Shows the active brushed range badge and a `Clear brush` action above a brushable plot.
-fn brush_status_row(
+pub(super) fn brush_status_row(
     ui: &mut Ui,
     lang: UiLang,
     active_label: Option<String>,
@@ -2182,7 +2173,7 @@ fn brush_status_row(
 }
 
 /// Reads primary-button horizontal drag ranges or single clicks from a `PlotResponse`.
-fn read_horizontal_brush<R>(
+pub(super) fn read_horizontal_brush<R>(
     resp: &egui_plot::PlotResponse<R>,
     plot_id: u8,
     anchor: &mut Option<(u8, f64)>,

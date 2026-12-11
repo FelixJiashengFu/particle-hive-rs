@@ -915,4 +915,37 @@ mod tests {
         assert_eq!(analytics.cache.order_history.len(), 3);
         assert!(analytics.cache.order_history.iter().all(|p| p[0] <= 2.0));
     }
+
+    #[test]
+    fn scrubbing_replay_frame_refreshes_materials_morphology() {
+        let (mut state, sim, mut analytics) = setup();
+        state.chrome.panels.inspector.open = true;
+        state.chrome.right_tab = crate::app_state::RightTab::Analytics;
+        analytics.attach_generation(sim.buffer_generation().expect("generation"));
+
+        let snap_10 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 10);
+        let snap_20 = MockSimBackend::snapshot_for_config(&state.sim.effective_config, 20, 20);
+        analytics.history.push(snap_10);
+        analytics.history.push(snap_20);
+
+        seek_to_frame(&mut state, &sim, &mut analytics, 1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            analytics.poll_async_readbacks_and_worker(&mut state, &sim);
+            if analytics
+                .cache
+                .materials
+                .as_ref()
+                .is_some_and(|m| m.step == 10)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            analytics.cache.materials.as_ref().map(|m| m.step),
+            Some(10),
+            "scrubbing to historical frame 10 should refresh materials morphology to step 10"
+        );
+    }
 }

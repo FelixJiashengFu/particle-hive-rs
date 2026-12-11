@@ -731,6 +731,9 @@ struct SummaryClusters<'a> {
 
 #[derive(Serialize)]
 struct SummaryMaterials<'a> {
+    species_a_id: usize,
+    species_b_id: usize,
+    axis_name: &'static str,
     species_a: usize,
     species_b: usize,
     species_a_name: &'a str,
@@ -1232,7 +1235,10 @@ impl AnalyticsExportPipeline {
         });
 
         let materials = params.materials.and_then(|opts| {
-            let cached = input.cached.materials.filter(|m| m.options == opts);
+            let cached = input
+                .cached
+                .materials
+                .filter(|m| m.step == snap.step && m.options == opts);
             guard.resolve_fallible("materials_morphology", cached, || {
                 materials_morphology(snap, opts)
             })
@@ -1366,6 +1372,9 @@ impl AnalyticsExportPipeline {
                 size_histogram: &c.size_histogram,
             }),
             materials: materials.as_ref().map(|m| SummaryMaterials {
+                species_a_id: m.options.species_a,
+                species_b_id: m.options.species_b,
+                axis_name: ["x", "y", "z"][m.options.axis.min(2)],
                 species_a: m.options.species_a,
                 species_b: m.options.species_b,
                 species_a_name: &m.species_a_name,
@@ -1627,6 +1636,42 @@ mod tests {
         });
         assert_ne!(stale_bundle.clusters.as_ref().unwrap().num_clusters, 1234);
         assert_ne!(stale_bundle.materials.as_ref().unwrap().pair_count, 98765);
+
+        // Per-observable steps must agree even when the shared cache step is fresh.
+        cached_materials.step = snap.step.saturating_add(1);
+        let stale_material_bundle = AnalyticsExportPipeline::build(&AnalyticsExportInput {
+            config: &cfg,
+            snapshot: &snap,
+            thermo_history: &history,
+            virial,
+            msd_history: None,
+            msd_origin_time: None,
+            order_history: None,
+            wall_secs: None,
+            export_config: export_cfg.clone(),
+            provenance: provenance.clone(),
+            cached: CachedObservables {
+                step: Some(snap.step),
+                clusters: Some(&cached_clusters),
+                materials: Some(&cached_materials),
+                ..Default::default()
+            },
+            force_recompute: false,
+        });
+        assert_eq!(
+            stale_material_bundle
+                .clusters
+                .as_ref()
+                .unwrap()
+                .num_clusters,
+            1234
+        );
+        assert_ne!(
+            stale_material_bundle.materials.as_ref().unwrap().pair_count,
+            98765
+        );
+
+        cached_materials.step = snap.step;
 
         // 2. Fresh step with different materials options recomputes materials only.
         let mut alt_cfg = export_cfg;
