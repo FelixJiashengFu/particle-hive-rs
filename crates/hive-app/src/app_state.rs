@@ -649,19 +649,28 @@ impl StudioState {
         if (prev - value).abs() <= f32::EPSILON {
             return false;
         }
-        self.sim.overrides.params.insert(path.to_string(), value);
-        self.recompute_effective();
-        true
+        let mut next = self.sim.overrides.clone();
+        next.params.insert(path.to_string(), value);
+        self.try_param_overrides(next)
     }
 
     /// Clears a single parameter override back to its base YAML value.
     pub fn clear_param_override(&mut self, path: &str) -> bool {
-        if self.sim.overrides.params.remove(path).is_some() {
-            self.recompute_effective();
-            true
-        } else {
-            false
+        let mut next = self.sim.overrides.clone();
+        next.params.remove(path).is_some() && self.try_param_overrides(next)
+    }
+
+    // Reject e.g. a cutoff beyond the neighbor grid before Studio and the
+    // simulation engine can start displaying different parameter values.
+    fn try_param_overrides(&mut self, next: RuntimeOverrides) -> bool {
+        let effective = self.sim.base_config.apply_overrides(&next);
+        if let Err(error) = hive_core::ensure_valid_config(&effective) {
+            log::warn!("Invalid live parameter change: {error}");
+            return false;
         }
+        self.sim.overrides = next;
+        self.sim.effective_config = effective;
+        true
     }
 
     /// Re-runs live YAML parsing + `validate_config` as the user edits the YAML buffer.
@@ -1006,6 +1015,18 @@ mod tests {
             changed |= state.record_frame_timing(4);
         }
         assert!(changed, "the live run still calibrates");
+    }
+
+    #[test]
+    fn reject_invalid_cutoff_override_without_discarding_previous_value() {
+        let yaml = include_str!("../../../tools/examples/shifted-lj.yml");
+        let mut state = StudioState::from_yaml(yaml, None, None, 42, UiLang::En).unwrap();
+        let path = "interactions.lennardJones.A-A.shiftedForceCutoff";
+        assert!(state.set_param_override(path, 2.1));
+        assert!(!state.set_param_override(path, 3.0));
+        assert_eq!(state.current_param_value(path, 0.0), 2.1);
+        assert!(state.clear_param_override(path));
+        assert_eq!(state.current_param_value(path, 0.0), 2.5);
     }
 
     #[test]

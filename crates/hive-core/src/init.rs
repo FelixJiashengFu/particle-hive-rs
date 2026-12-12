@@ -51,6 +51,7 @@ pub fn try_init_particles(
         );
     }
 
+    let lattice = config.simulation.lattice_side()?;
     let count = config.simulation.count as usize;
     if count == 0 || config.particles.is_empty() {
         return Ok(InitializedParticles {
@@ -174,18 +175,27 @@ pub fn try_init_particles(
             0.0
         };
 
-        let mut chosen = [
-            sample_finite_coord(&mut rng, margin_x, box_arr[0]),
-            sample_finite_coord(&mut rng, margin_y, box_arr[1]),
-            if is_3d {
-                sample_finite_coord(&mut rng, margin_z, box_arr[2])
-            } else {
-                0.0
-            },
-        ];
+        let mut chosen = if let Some(side) = lattice {
+            let center = |i: usize, length: f32| ((i as f32 + 0.5) / side as f32) * length;
+            [
+                center(orig_id % side, box_arr[0]),
+                center(orig_id / side % side, box_arr[1]),
+                center(orig_id / (side * side), box_arr[2]),
+            ]
+        } else {
+            [
+                sample_finite_coord(&mut rng, margin_x, box_arr[0]),
+                sample_finite_coord(&mut rng, margin_y, box_arr[1]),
+                if is_3d {
+                    sample_finite_coord(&mut rng, margin_z, box_arr[2])
+                } else {
+                    0.0
+                },
+            ]
+        };
 
-        // Light-weight anti-overlap rejection for modest counts so LJ/WCA never spawn on top of each other.
-        if count <= 25_000 {
+        // Random starts use a best-effort rejection sampler. A lattice skips it entirely.
+        if lattice.is_none() && count <= 25_000 {
             let max_tries = if count <= 4000 { 12 } else { 4 };
             for attempt in 0..max_tries {
                 let candidate = if attempt == 0 {

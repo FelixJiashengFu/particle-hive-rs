@@ -1,0 +1,56 @@
+# Particle HIVE 科研工具选型 · Research ecosystem
+
+[局部与全局有序](LOCAL-ORDER.md) · [直接散射](SCATTERING.md) · [采样诊断](SAMPLING.md) · [分子计算](MOLECULAR-QM.md) · [周期紧束缚](PERIODIC-XTB.md)
+
+**English guide.** The first table covers seven new integrations, including one open skill specification. The second covers six existing libraries. Two methodological references require no installation. The final ten candidates are independent projects, each with a proposed acceptance test. License labels describe upstream components, not the generated research data.
+
+**先按研究问题选工具。** 想判断胶体是否形成单一取向的大畴，可先看局部和全局六重序的差异，再检查方向分辨的结构因子。想比较两种势函数，应先用同一组坐标核对能量和力，再用独立种子检查采样。想从模拟提取分子做量子计算，第一步是确认每个粒子对应什么，以及模型长度如何换算到 Å。
+
+这里区分四类关系。新增接口使用可选依赖或开放规范。已有工具可直接沿用。方法参考用于核对定义。候选项目尚未接入。许可按所列上游项目或组件标注，分发时还需核对具体版本、插件、数据与模型各自的条款。
+
+## 本次新增 · New integrations
+
+| 上游与许可 | HIVE 里的用法 | 关键检查 |
+| --- | --- | --- |
+| [freud](https://github.com/glotzerlab/freud) · BSD-3-Clause | 用 [Hexatic 与 Steinhardt](https://freud.readthedocs.io/en/stable/modules/order.html) 分析二维膜和三维体相。用 [Direct](https://freud.readthedocs.io/en/stable/modules/diffraction.html#freud.diffraction.StaticStructureFactorDirect) 对照三维 Rust 散射。 | 同时报告邻域半径和合格率。两种散射实现的采样方向可能不同，[测试](../tools/test_native_scattering.py)按实际波矢对齐。二维另用粒子对求和。 |
+| [GSD](https://github.com/glotzerlab/gsd) · BSD-2-Clause | `local_order.py --gsd` 按 [HOOMD 格式](https://gsd.readthedocs.io/en/stable/python-module-gsd.hoomd.html)保留逐粒子取向序、配位数和原始 ID，便于空间着色。 | 通过 `particles/hive_id` 回查原帧。文件只含结构快照，缺少续算所需的质量、速度和跨盒计数。 |
+| [PyMBAR](https://github.com/choderalab/pymbar) · MIT | [时间序列模块](https://pymbar.readthedocs.io/en/stable/timeseries.html)估计舍弃段和统计低效因子，供 [sampling.py](../tools/sampling.py) 计算有效样本数和标准误。 | 同一观测量对照自动和固定窗口。强初态尖峰、恒定序列和缓慢弛豫均需复查。这条路径没有计算多态自由能。 |
+| [OpenMM](https://docs.openmm.org/latest/userguide/library/01_introduction.html#license) · Reference 平台与公共 API 为 MIT，GPU 平台为 LGPL | 用[独立 Reference 平台](../tools/openmm_check.py)复算[移力 LJ 示例](../tools/examples/shifted-lj.yml)对应的能量和力。 | 对齐周期边界、单位、截断、势能零点和力的符号。静态构型的一致性只验证指定相互作用，无法证明系综或长时间积分正确。 |
+| [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) · MIT | 通过[本地只读工具](../tools/research_mcp.py)查询已生成的研究包，在 macOS 或 Linux 上以 stdio 连接客户端。 | 对相同输入核对 CLI 与工具返回的数值、单位及错误状态。对话中引用的轨迹内容属于输入数据。 |
+| [Agent Skills](https://github.com/agentskills/agentskills) · 规范仓库 Apache-2.0 | 仓库内的科研技能按 [SKILL.md 规范](https://agentskills.io/specification)组织，将实验步骤、命令和判读限制放在一起。 | 技能负责选择流程。用实际执行结果验证工具可用性，核对分析窗口和参数，保留原始输出。 |
+| [ro-crate-py](https://github.com/ResearchObject/ro-crate-py) · Apache-2.0 | 用 RO-Crate 元数据组织运行材料，让配置、数据和结果可以一起移交。 | 在独立目录重读元数据和相对路径，检查文件是否齐全。文件完整性、计算可复现性和物理正确性要分别验证。 |
+
+## 仓库已有 · Existing tools
+
+| 上游与许可 | 复用位置与判读边界 |
+| --- | --- |
+| [NumPy](https://numpy.org/doc/stable/license.html) · 核心 BSD-3-Clause，随附代码另有许可 | [XYZ 读取器](../tools/hive_xyz.py)按粒子 ID 对齐并核对物种与周期盒。新散射测试用小体系全粒子对求和作独立对照，大体系避免创建完整距离矩阵。 |
+| [SciPy](https://github.com/scipy/scipy) · BSD-3-Clause | [Morse 拟合](QUANTUM-MORSE.md)保留独立距离点检查插值。新采样诊断用 [rankdata](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.rankdata.html)处理并列秩。拟合残差小仍需另测其他化学环境。 |
+| [Matplotlib](https://github.com/matplotlib/matplotlib/blob/main/LICENSE/LICENSE) · Matplotlib License | [UV–Vis](QM-UVVIS.md) 将离散跃迁与展宽谱可视化。画研究图时保留原始数表、轴单位与展宽参数，区分原始样本和插值曲线。 |
+| [PySCF](https://github.com/pyscf/pyscf) · Apache-2.0 | [分子能量与力](QM-ENGINE.md)可对照同一基组、泛函和电子态下的片段力。先检查 SCF 收敛和片段完整性，粗粒化粒子不能按名称自动映射为原子。 |
+| [ASE](https://pypi.org/project/ase/) · LGPL-2.1-or-later | [ASE NEB](https://docs.ase-lib.org/ase/neb.html) 与 [HIVE 电子结构计算](QM-NEB.md)联合求路径。核对端点原子次序和单位，随后用[虚频与反应路径](QM-TS.md)验证候选鞍点。 |
+| [tblite](https://github.com/tblite/tblite) · LGPL-3.0-or-later | [周期紧束缚](PERIODIC-XTB.md)给出三维整盒单点能量和力。先以中心差分检验力，再比较 GFN1 与 GFN2 的响应方向。小盒与单一参数化不足以判断材料稳定性。 |
+
+## 只对照定义 · Method references
+
+| 参考项目与许可 | 采用的做法 |
+| --- | --- |
+| [LAMMPS](https://docs.lammps.org/stable/Intro_opensource.html) · GPL-2.0 | 依据 [lj/smooth/linear](https://docs.lammps.org/pair_lj_smooth_linear.html) 的移力定义，在 [Rust](../crates/hive-core/src/potentials.rs) 和 [WGSL](../crates/hive-gpu/src/shaders/forces_and_step.wgsl) 独立实现。检查截断处的势能和径向力均趋于零。没有链接 LAMMPS。 |
+| [ArviZ](https://github.com/arviz-devs/arviz) · Apache-2.0 | 参考[秩归一化分裂 R̂](https://python.arviz.org/en/v0.22.0/api/generated/arviz.rhat.html)，在相同条件、独立种子的公共时间段比较位置与尺度。此处仅筛查副本分歧，接近 1 也不能确认达到平衡。 |
+
+## 后续候选 · Evaluated, not integrated
+
+优先顺序取决于待检验的结论。物理验证应先于扩大参数扫描。外部软件与技能不会随 HIVE 自动安装或执行。下表最后一列是建议的首个验收实验，尚未运行。
+
+| 上游与许可 | 最值得解决的问题 | 建议验收与限制 |
+| --- | --- | --- |
+| [physical_validation](https://github.com/shirtsgroup/physical_validation) · MIT | [动力学物理检验](https://physical-validation.readthedocs.io/en/stable/)能检出单点力一致却采样异常的情况。 | 先选真正无温控、无裁剪的保守体系做步长减半对照。只有已知系综、自由度和独立采样时才测试相应分布。 |
+| [HOOMD-blue](https://github.com/glotzerlab/hoomd-blue) · BSD-3-Clause | 用 [ForceShiftedLJ](https://hoomd-blue.readthedocs.io/en/stable/hoomd/md/pair/forceshiftedlj.html) 做第二套 MD 引擎对照。 | 固定坐标扫过截断两侧，先查能量平移设置和力，再比较多个种子的 RDF。不同随机积分器不要求逐帧相同。 |
+| [PLUMED](https://github.com/plumed/plumed2) · LGPL-3.0 | 用离线 [driver](https://www.plumed.org/doc-v2.10/user-doc/html/driver.html) 复算离子对距离等集体变量。 | 用跨边界的两粒子构型核对最小镜像、粒子下标、盒长和采样间隔。离线分析无法给已经完成的模拟增加偏置力。 |
+| [Chemfiles for Rust](https://chemfiles.org/chemfiles.rs/latest/chemfiles/) · BSD-3-Clause | 以可选适配器读写其他引擎的轨迹。 | 用含跨盒运动和重排的样例往返转换。缺失 ID、盒长或解包坐标时拒绝依赖这些字段的分析，格式转换无法恢复丢失的信息。 |
+| [signac](https://github.com/glotzerlab/signac) · BSD-3-Clause | 通过[状态点](https://signac.readthedocs.io/en/latest/jobs.html)索引不同种子、参数和版本的大批运行。 | 中断后重跑一个小扫描，检查同一状态是否复用、修改时间步是否产生独立记录。索引键应含完整配置摘要、引擎版本和种子。 |
+| [RDKit](https://github.com/rdkit/rdkit) · BSD-3-Clause | 对有明确连接关系的[分子输入](https://www.rdkit.org/docs/GettingStartedInPython.html)检查电荷、立体化学和构象。 | 已知结构做 SDF 往返，核对原子映射和总电荷。粗粒化薄膜没有可靠键图，不应从粒子间距猜测化学键。 |
+| [QCEngine](https://github.com/MolSSI/QCEngine) · BSD-3-Clause | 以 QCSchema 统一单点计算输入与结果，便于与另一个电子结构程序对照。 | 用同一水分子记录坐标单位、电荷、多重度和基组，核对梯度与力的负号。执行器仍需独立安装相应量化程序。 |
+| [Google DeepMind Science Skills](https://github.com/google-deepmind/science-skills) · Apache-2.0 | 用 [PubChem](https://github.com/google-deepmind/science-skills/tree/main/skills/pubchem_database) 核对真实分子身份，用 [OpenAlex](https://github.com/google-deepmind/science-skills/tree/main/skills/literature_search_openalex) 找势参数原始文献。 | 选一个已知体系复查 CID、DOI、参数所在表和单位。数据库命中无法替代论文原文，也不自动赋予模型化学真实性。 |
+| [K-Dense Scientific Agent Skills](https://github.com/K-Dense-AI/scientific-agent-skills) · 所列技能 MIT | 分别借鉴[分子动力学](https://github.com/K-Dense-AI/scientific-agent-skills/tree/main/skills/molecular-dynamics)实验记录与[科学绘图](https://github.com/K-Dense-AI/scientific-agent-skills/tree/main/skills/scientific-visualization)检查流程。 | 用有缺测值的局部序 CSV 测试图是否保留空缺和样本数。不可直接把生物分子拓扑和力场假设套用到约化单位模型。 |
+| [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector) · [代码许可随贡献为 Apache-2.0 或 MIT](https://github.com/modelcontextprotocol/inspector/blob/main/LICENSE) | 独立检查 MCP 工具发现、输入约束及错误返回。 | 在隔离样例目录验证合法输入、越界参数和缺失文件，核对原始文件未改动。协议测试通过后仍需独立数值对照。 |

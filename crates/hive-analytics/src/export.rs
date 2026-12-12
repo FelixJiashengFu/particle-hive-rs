@@ -286,7 +286,18 @@ pub fn write_extended_xyz(
     } else {
         File::create(path).with_context(|| format!("failed to create {}", path.display()))?
     };
-    let mut w = BufWriter::new(file);
+    // One gzip member per frame supports append-only streaming. Both our
+    // MultiGzDecoder and Python gzip read concatenated members in order.
+    let mut gzip = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
+        .then(|| flate2::write::GzEncoder::new(&file, flate2::Compression::fast()));
+    let mut plain = &file;
+    let sink: &mut dyn Write = match &mut gzip {
+        Some(encoder) => encoder,
+        None => &mut plain,
+    };
+    let mut w = BufWriter::new(sink);
 
     writeln!(w, "{n}")?;
 
@@ -474,6 +485,10 @@ pub fn write_extended_xyz(
     }
 
     w.flush()?;
+    drop(w);
+    if let Some(encoder) = gzip {
+        encoder.finish()?;
+    }
     Ok(())
 }
 
@@ -1692,6 +1707,23 @@ mod tests {
             species_masses: vec![1.0, 1.0],
             species_radii: vec![1.5, 1.5],
         }
+    }
+
+    #[test]
+    fn round_trip_gzipped_members() {
+        let cfg = SimulationConfig::default();
+        let frames = [
+            sample_snapshot(0, 0.0, false, BoundaryMode::Periodic),
+            sample_snapshot(50, 0.125, false, BoundaryMode::Periodic),
+        ];
+        let path =
+            std::env::temp_dir().join(format!("hive_multiframe_{}.xyz.gz", std::process::id()));
+        write_extended_xyz_trajectory(&path, &frames, &cfg).unwrap();
+        assert!(fs::read(&path).unwrap().starts_with(&[0x1f, 0x8b]));
+        let data = read_extended_xyz(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[1].step, 50);
     }
 
     #[test]

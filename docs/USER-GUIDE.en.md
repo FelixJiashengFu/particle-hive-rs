@@ -1,5 +1,7 @@
 # Particle HIVE v0.7.0 user guide
 
+[v0.9.0 research workflows, cross-checks and agent tools](RESEARCH.md)
+
 This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
 ## Install and start

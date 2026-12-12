@@ -220,9 +220,16 @@ fn eval_pairwise(entry: PairInteractionGpu, r: f32, local_count: f32, max_f_pair
     var total_f = 0.0;
 
     if ((flags & PAIR_LENNARD_JONES) != 0u) {
-        let vf = eval_lj(r, entry.lj_wca.x, entry.lj_wca.y);
-        total_v += vf.x;
-        total_f += clamp(vf.y, -max_f_pair, max_f_pair);
+        let rc = entry.harm_gauss.z;
+        if (rc <= 0.0 || r < rc) {
+            var vf = eval_lj(r, entry.lj_wca.x, entry.lj_wca.y);
+            if (rc > 0.0) {
+                let edge = eval_lj(rc, entry.lj_wca.x, entry.lj_wca.y);
+                vf = vec2<f32>(vf.x - edge.x + (r - rc) * edge.y, vf.y - edge.y);
+            }
+            total_v += vf.x;
+            total_f += clamp(vf.y, -max_f_pair, max_f_pair);
+        }
     }
     if ((flags & PAIR_MORSE) != 0u) {
         let vf = eval_morse(r, entry.morse.x, entry.morse.y, entry.morse.z);

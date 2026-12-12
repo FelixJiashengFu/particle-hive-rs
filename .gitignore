@@ -1,4 +1,7 @@
 /target
+.venv/
+__pycache__/
+*.py[cod]
 **/*.rs.bk
 .cargo/
 *.log

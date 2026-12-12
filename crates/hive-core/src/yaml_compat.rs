@@ -375,6 +375,26 @@ fn parse_interactions(
                       three_body: &mut Vec<ThreeBodyForceRule>,
                       individual: &mut Vec<IndividualForceRule>| {
         let mut params = extract_params_map(val);
+        // An invalid explicit cutoff must fail validation, never select legacy LJ silently.
+        if kind == ForceKind::LennardJones {
+            if let Some(map) = val.as_mapping().filter(|map| {
+                map.keys()
+                    .filter_map(Value::as_str)
+                    .any(|k| normalize_ident(k) == "shiftedforcecutoff")
+            }) {
+                for (key, v) in map {
+                    if let Some(k) = key.as_str() {
+                        if matches!(
+                            normalize_ident(k).as_str(),
+                            "sigma" | "epsilon" | "shiftedforcecutoff"
+                        ) && value_as_f32(v).is_none()
+                        {
+                            params.insert(k.to_string(), f32::NAN);
+                        }
+                    }
+                }
+            }
+        }
         // Handle `coulomb` alias -> Yukawa with default kappa=0.0
         if raw_name.eq_ignore_ascii_case("coulomb") {
             params.entry("kappa".to_string()).or_insert(0.0);
@@ -1396,6 +1416,12 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         "simulation.wallEpsilon",
         cfg.simulation.wall_epsilon,
     );
+    if let Err(e) = cfg.simulation.lattice_side() {
+        msgs.push(ValidationMessage {
+            level: ValidationLevel::Error,
+            message: e.to_string(),
+        });
+    }
     if let Some(temp) = cfg.simulation.init_temperature {
         check_finite(&mut msgs, "simulation.initTemperature", temp);
     }
@@ -1450,6 +1476,7 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         }
     }
 
+    let mut lj_pairs = BTreeMap::new();
     for rule in &cfg.pairwise {
         for p in &rule.pair {
             if !names.contains(p.as_str()) {
@@ -1473,6 +1500,63 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
                 ),
                 v,
             );
+        }
+        if rule.kind == ForceKind::LennardJones {
+            let values = |key: &'static str| {
+                rule.params
+                    .iter()
+                    .filter(move |(k, _)| normalize_ident(k) == key)
+                    .map(|(_, v)| *v)
+            };
+            let mut cutoffs = values("shiftedforcecutoff");
+            let cutoff = cutoffs.next();
+            let [a, b] = &rule.pair;
+            let pair = (a.min(b), a.max(b));
+            // A reverse pair or 'lj' alias writes the very same table slot.
+            if lj_pairs
+                .insert(pair, cutoff.is_some())
+                .is_some_and(|prior| prior || cutoff.is_some())
+            {
+                msgs.push(ValidationMessage {
+                    level: ValidationLevel::Error,
+                    message: format!(
+                        "Duplicate Lennard-Jones definition for shifted pair {a}-{b}."
+                    ),
+                });
+            }
+            if let Some(rc) = cutoff {
+                let mut sigmas = values("sigma");
+                let mut epsilons = values("epsilon");
+                let sigma = sigmas.next().unwrap_or(1.0);
+                let epsilon = epsilons.next().unwrap_or(1.0);
+                if sigmas.next().is_some()
+                    || epsilons.next().is_some()
+                    || sigma <= 0.0
+                    || epsilon < 0.0
+                    || sigma / rc >= crate::potentials::SIGMA_RATIO_MAX
+                {
+                    msgs.push(ValidationMessage {
+                        level: ValidationLevel::Error,
+                        message: format!("Shifted LJ {a}-{b} needs unambiguous sigma > 0, epsilon >= 0 and sigma/cutoff < 20."),
+                    });
+                }
+                let s = &cfg.simulation;
+                let mut shortest = s.size.width.min(s.size.height);
+                if s.three_dimensions {
+                    shortest = shortest.min(s.size.depth);
+                }
+                if cutoffs.next().is_some()
+                    || rc <= crate::potentials::R_SAFE_MIN
+                    || rc > s.min_grid_size
+                    || (s.boundary == crate::BoundaryMode::Periodic && rc >= 0.5 * shortest)
+                {
+                    msgs.push(ValidationMessage {
+                        level: ValidationLevel::Error,
+                        message: format!("Lennard-Jones {}-{} needs one shiftedForceCutoff > 0.0001, <= minGridSize and below half of each periodic length (got {rc}).",
+                            rule.pair[0], rule.pair[1]),
+                    });
+                }
+            }
         }
         if rule.kind == ForceKind::Mie {
             let n = rule.params.get("n").copied().unwrap_or(12.0);

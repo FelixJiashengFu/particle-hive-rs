@@ -86,7 +86,7 @@ pub struct PairInteractionGpu {
     pub tersoff_b: [f32; 4],
     /// `[yukawa_strength, yukawa_kappa, yukawa_cutoff, harmonic_k]`
     pub yukawa_harm: [f32; 4],
-    /// `[harmonic_r0, harmonic_cutoff, 0.0, 0.0]`
+    /// `[harmonic_r0, harmonic_cutoff, lj_shifted_force_cutoff (0 = legacy), 0.0]`
     pub harm_gauss: [f32; 4],
     /// `[mie_sigma, mie_epsilon, mie_n, mie_m]`
     pub mie_gauss: [f32; 4],

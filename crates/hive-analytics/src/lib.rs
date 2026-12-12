@@ -6,6 +6,7 @@ pub mod msd;
 pub mod order;
 pub mod pipeline;
 pub mod rdf;
+pub mod scattering;
 mod spatial;
 pub mod stats;
 pub mod thermo;

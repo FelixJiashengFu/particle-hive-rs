@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::{ensure, Context, Result};
 use glam::DVec3;
+use hive_analytics::scattering::direct_structure_factor;
 use hive_analytics::trajectory::{Fields, Frame, Trajectory};
 use rayon::prelude::*;
 
@@ -60,6 +61,23 @@ pub enum Analysis {
         #[arg(long)]
         max_lag: Option<usize>,
     },
+    /// Direct static S(k) from the periodic cell's nonzero reciprocal vectors
+    StructureFactor {
+        #[command(flatten)]
+        window: Window,
+        /// Use only these particles, including for normalization (default all)
+        #[arg(long)]
+        species: Option<String>,
+        /// Maximum angular wavenumber, inclusive (default 6 × 2π / longest side)
+        #[arg(long)]
+        k_max: Option<f64>,
+        /// Radial bins, empty bins omitted
+        #[arg(long, default_value_t = 32, value_parser = clap::value_parser!(u32).range(1..=65536))]
+        bins: u32,
+        /// Write one row per ±k pair, retaining directional information
+        #[arg(long, conflicts_with = "bins")]
+        per_mode: bool,
+    },
     /// Tetrahedral order, coordination and neighbor exchange in 3D
     SiliconOrder {
         #[command(flatten)]
@@ -112,6 +130,46 @@ pub fn run(analysis: Analysis) -> Result<()> {
             max_lag,
             &mut out,
         )?,
+        Analysis::StructureFactor {
+            window,
+            species,
+            k_max,
+            bins,
+            per_mode,
+        } => {
+            let data = window.read(Fields::Positions)?;
+            let spectrum = direct_structure_factor(&data, species.as_deref(), k_max)?;
+            let frames = data.frames.len();
+            let particles = spectrum.particles;
+            let dimensions = data.dimensions;
+            if per_mode {
+                writeln!(
+                    out,
+                    "h,k,l,kx,ky,kz,k_magnitude,frames,particles,dimensions,s_k"
+                )?;
+                for mode in spectrum.modes {
+                    let [h, k, l] = mode.indices;
+                    let [x, y, z] = mode.wavevector.to_array();
+                    writeln!(
+                        out,
+                        "{h},{k},{l},{x},{y},{z},{},{frames},{particles},{dimensions},{}",
+                        mode.magnitude, mode.s_k
+                    )?;
+                }
+            } else {
+                writeln!(
+                    out,
+                    "k_min,k_max,k_mean,modes,frames,particles,dimensions,s_k"
+                )?;
+                for shell in spectrum.radial_average(bins as usize)? {
+                    writeln!(
+                        out,
+                        "{},{},{},{},{frames},{particles},{dimensions},{}",
+                        shell.k_min, shell.k_max, shell.k_mean, shell.modes, shell.s_k
+                    )?;
+                }
+            }
+        }
         Analysis::SiliconOrder {
             window,
             species,

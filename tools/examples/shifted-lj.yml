@@ -1,0 +1,23 @@
+name: "Force-shifted Lennard-Jones fluid | 3D"
+description: "Reduced units. Short reproducibility example, not a production equilibration."
+simulation:
+  count: 216
+  initialLattice: true
+  threeDimensions: true
+  size: { width: 8, height: 8, depth: 8 }
+  minGridSize: 2.5
+  boundary: periodic
+  dT: 0.002
+  initTemperature: 0.8
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 1.0
+  targetVelocity: 2.4
+  maxVelocity: 40
+  maxForce: 100000
+  conversionRate: 0
+particles:
+  A: { color: "60DED4", radius: 0.5, mass: 1, distribution: 1 }
+interactions:
+  lennardJones:
+    A-A: { sigma: 1.0, epsilon: 1.0, shiftedForceCutoff: 2.5 }
