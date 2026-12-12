@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Particle HIVE · Materials lab</title>
+<style>
+*{box-sizing:border-box} :root{color-scheme:dark;--bg:#0b1120;--card:#121d32;--muted:#adbed4;--line:#2c405a;--aqua:#68dfd3;--lav:#bdacff}
+body{margin:0;background:var(--bg);color:#f6f8ff;font:15px/1.55 system-ui,"PingFang SC",sans-serif}
+main{max-width:1280px;margin:auto;padding:32px clamp(16px,4vw,50px) 52px}header,nav,.toolbar,.pair,.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line);padding-bottom:18px}.brand{font-weight:650;letter-spacing:.15em;font-size:13px;color:var(--aqua)}
+h1{font-size:clamp(22px,4vw,38px);margin:26px 0 5px;letter-spacing:-.03em;overflow-wrap:anywhere}h2{font-size:17px;margin:0;letter-spacing:.01em}p,.small,footer{color:var(--muted);margin:5px 0 0}code,.value,td,th{font-variant-numeric:tabular-nums}
+nav{margin:20px 0}button,select,a{font:inherit;background:#17253e;border:1px solid #465c7c;border-radius:8px;padding:7px 12px;color:#f4f7ff;cursor:pointer;max-width:100%;text-decoration:none}
+button:hover,a:hover,button[aria-pressed=true]{background:var(--aqua);color:#08262d;border-color:var(--aqua)}:focus-visible{outline:3px solid #ffd37d;outline-offset:3px}
+#cases{display:flex;gap:7px;flex-wrap:wrap}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px;align-items:stretch}
+section{padding:18px;background:var(--card);border:1px solid var(--line);border-radius:15px;min-width:0;margin-top:16px}
+.pair section{margin-top:0;display:flex;flex-direction:column}.sub{font-size:13px;color:var(--muted);overflow-wrap:anywhere}.value{font-size:24px;font-weight:650;color:var(--aqua)}
+#conditions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:16px}#conditions div{padding:12px 15px;background:#151f34;border-radius:9px}
+canvas{display:block;width:100%;height:clamp(234px,29vw,380px);background:#0a1424;border-radius:10px;margin:12px 0;touch-action:pan-y}
+#plot{height:248px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:11px 14px;border-bottom:1px solid var(--line);white-space:nowrap;text-align:right}
+th{color:#cfdef4;font-weight:550}td:first-child,th:first-child{text-align:left}tr.active{background:#233753;color:var(--aqua)}td button{padding:3px 16px}
+footer{margin-top:18px;font-size:13px}footer div{margin:8px 0}#details,#peak{min-height:45px;color:var(--aqua);font-size:14px}label{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+@media(max-width:800px){.pair{grid-template-columns:1fr}#conditions{grid-template-columns:repeat(2,minmax(0,1fr))}.value{font-size:20px}}
+@media(max-width:480px){section{padding:12px}#conditions{gap:6px}#conditions div{padding:9px}.value{font-size:17px}.brand{letter-spacing:.05em}.small{font-size:13px}button,select,a{font-size:14px}#plot{height:205px}}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand" id="brand"></div><button id="language" type="button">English</button></header>
+<h1 id="title"></h1>
+<div class="small" id="protocol"></div>
+<nav><div id="cases"></div><button type="button" id="yaml"></button></nav>
+<div id="conditions" aria-live="polite"></div>
+<section>
+<div class="toolbar"><h2 id="charttitle"></h2><label><span id="metriclabel"></span><select id="metric"></select></label></div>
+<div class="sub" id="parameter"></div><canvas id="plot" aria-describedby="summary"></canvas>
+<div class="scroll"><table id="summary"></table></div>
+<p class="sub" id="sem"></p>
+</section>
+<div class="pair">
+<section><div class="toolbar"><h2 id="real"></h2><select id="paint" aria-labelledby="real"></select></div>
+<div class="sub" id="frame"></div><canvas id="space" aria-labelledby="real"></canvas><div id="details" aria-live="polite"></div><div class="sub" id="legend"></div></section>
+<section><div class="toolbar"><h2 id="reciprocal"></h2><label><input type="checkbox" checked id="log">log(1 + S)</label></div>
+<div class="sub" id="order"></div><canvas id="fourier" aria-labelledby="reciprocal"></canvas><div id="peak"></div><div class="sub" id="fourierhelp"></div></section>
+</div>
+<footer><div id="interpret"></div><div id="about"></div></footer>
+</main>
+<script id="data" type="application/json">__HIVE_DATA__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const D=JSON.parse($('data').textContent);
+let en=!navigator.language.toLowerCase().startsWith('zh'),selected=0,site=null;
+const T=(zh,eng)=>en?eng:zh;
+const text=(id,value)=>{$(id).textContent=value};
+const fmt=n=>Number.isFinite(n)?Number(n.toPrecision(6)).toString():'–';
+const choices=(el,items,pick=0)=>el.replaceChildren(...items.map((s,i)=>new Option(s,String(i),false,i===pick)));
+const palette=['#64dfce','#ffb35e','#a88dff','#ff788b','#8fc3ff','#e9eb97'];
+const names=()=>T(['平均配位数','配位偏离率 %','平均近邻距离','距离标准差','键角均方根偏差 °','均方根位移','平均非仿射残差','温度','单粒子势能'],
+['Coordination','Off target %','Mean distance','Distance SD','Angle RMS °','Displacement RMS','Mean D²min','Temperature','Potential per site']);
+const suggested={'Link-Guest.De':0,'Cs-Br.k':5,'Cr-Ni.epsilon':2};
+let metric=Object.entries(suggested).find(([suffix])=>D.parameter?.endsWith(suffix))?.[1]??(D.cases[0].metrics[4].stats?4:3);
+if(!D.cases[0].metrics[metric].stats)metric=0;
+const label=i=>D.cases[i].value==null?T('当前模型','Current model'):fmt(D.cases[i].value);
+const amount=s=>s?fmt(s.mean)+' ± '+fmt(s.sem):'–';
+const make=(tag,value)=>{let el=document.createElement(tag);el.textContent=value;return el};
+function choose(i){selected=i;site=null;render()}
+function button(i){
+ const b=make('button',label(i));b.type='button';b.setAttribute('aria-pressed',String(selected===i));b.onclick=()=>choose(i);return b;
+}
+function table(){
+ const root=$('summary');root.replaceChildren();
+ const h=root.createTHead().insertRow();
+ [T('条件','Condition'),T('均值 ± SEM','Mean ± SEM'),T('相对首组变化 ± SEM','Change vs first ± SEM'),...D.seeds.map(s=>T('种子 ','Seed ')+s)].forEach(v=>h.append(make('th',v)));
+ const body=root.createTBody();
+ D.cases.forEach((c,i)=>{
+  const s=c.metrics[metric],row=body.insertRow();row.classList.toggle('active',i===selected);
+  row.insertCell().append(button(i));
+  [amount(s.stats),amount(s.paired),...s.means.map(fmt)].forEach(t=>row.insertCell().textContent=t);
+ });
+}
+function canvas(id){
+ const el=$(id),w=el.clientWidth,h=el.clientHeight,r=Math.min(window.devicePixelRatio||1,2);
+ el.width=w*r;el.height=h*r;
+ const p=el.getContext('2d');p.scale(r,r);p.font='12px system-ui';
+ function line(x,y,u,v,c='#243852',s=1){p.beginPath();p.strokeStyle=c;p.lineWidth=s;p.moveTo(x,y);p.lineTo(u,v);p.stroke()}
+ function dot(x,y,t,c,hollow=false){
+  p.beginPath();p.arc(x,y,t,0,2*Math.PI);p.fillStyle=c;p.strokeStyle=c;p.lineWidth=1.5;
+  if(hollow)p.stroke();else p.fill();
+ }
+ function label(s,x,y,align='left'){p.textAlign=align;p.fillStyle='#cddff5';p.fillText(s,x,y)}
+ return {el,w,h,line,dot,label};
+}
+function chart(){
+ const {el,w,h,line,dot,label:write}=canvas('plot');
+ const series=D.cases.map(c=>c.metrics[metric].stats), valid=series.filter(Boolean);
+ if(!valid.length){write(T('当前设置下没有可用读数','No valid observations'),14,35);el.onclick=null;return}
+ let lo=Math.min(...valid.map(s=>s.mean-(s.sem||0))),hi=Math.max(...valid.map(s=>s.mean+(s.sem||0)));
+ const pad=Math.max((hi-lo)*.16,Math.abs(lo)*.002,1e-9);
+ lo-=pad;hi+=pad;
+ const values=D.cases.map(c=>c.value??0),vmin=Math.min(...values),vmax=Math.max(...values);
+ const x=i=>vmax===vmin?w/2:86+(values[i]-vmin)*(w-112)/(vmax-vmin);
+ const y=v=>16+(h-50)*(hi-v)/(hi-lo);
+ for(let j=0;j<=4;j++){
+  const v=lo+(hi-lo)*j/4;
+  line(70,y(v),w-12,y(v));write(Number(v.toPrecision(5)),62,y(v)+4,'right');
+ }
+ const placed=[x(selected)];
+ series.forEach((s,i)=>{
+  if(i===selected||placed.every(u=>Math.abs(u-x(i))>48)){
+   write(label(i),x(i),h-10,'center');placed.push(x(i));
+  }
+  if(!s)return;
+  if(series[i-1]&&values.every((v,j)=>!j||v>values[j-1]))line(x(i-1),y(series[i-1].mean),x(i),y(s.mean),palette[0],1.8);
+  if(s.sem!=null){
+   const top=y(s.mean+s.sem),bottom=y(s.mean-s.sem);
+   line(x(i),top,x(i),bottom,'#a8bfdd');
+   [top,bottom].forEach(k=>line(x(i)-5,k,x(i)+5,k,'#a8bfdd'));
+  }
+  dot(x(i),y(s.mean),4.5,i===selected?palette[1]:palette[0]);
+  if(i===selected)dot(x(i),y(s.mean),9,palette[1],true);
+ });
+ el.onclick=e=>choose(values.reduce((best,_,i)=>Math.abs(x(i)-e.offsetX)<Math.abs(x(best)-e.offsetX)?i:best,0));
+}
+function project(map,axes,w,h){
+ const bounds=axes.map(a=>{
+  if(map.periodic)return [0,map.lengths[a]];
+  const v=map.sites.map(s=>s.position[a]);return [Math.min(0,...v),Math.max(map.lengths[a],...v)];
+ });
+ const lengths=bounds.map(t=>Math.max(1e-12,t[1]-t[0]));
+ const scale=Math.min((w-32)/lengths[0],(h-32)/lengths[1]);
+ return map.sites.map(s=>axes.map((a,i)=>{
+   let u=s.position[a]-bounds[i][0];
+   if(map.periodic)u-=lengths[i]*Math.floor(u/lengths[i]);
+   return [w,h][i]/2+(i===0?1:-1)*scale*(u-lengths[i]/2);
+ }));
+}
+function real(){
+ const {el,w,h,line,dot}=canvas('space');
+ const {map:m,plane}=D.cases[selected].example,axes=plane?.axes||[0,1],sites=m.sites;
+ const xy=project(m,axes,w,h);
+ const mode=Number($('paint').value);
+ const values=sites.map(p=>[p.kind,p.neighbors?.length,p.shift,p.d2_min,p.lost][mode]);
+ const finite=values.filter(Number.isFinite),lo=Math.min(...finite),hi=Math.max(...finite);
+ const color=i=>!mode?palette[values[i]%palette.length]:!Number.isFinite(values[i])?'#435065':
+  'hsl('+(197-175*(values[i]-lo)/(hi-lo||1))+' 79% 64%)';
+ const radius=Math.min(8,Math.max(1.4,Math.sqrt(w*h/sites.length)*.19));
+ sites.forEach((p,i)=>(p.neighbors||[]).forEach(j=>{
+   if(j<i&&sites[j].neighbors)return;
+   if(m.periodic&&axes.some(a=>Math.abs(p.position[a]-sites[j].position[a])>m.lengths[a]/2))return;
+   line(...xy[i],...xy[j],'#395973');
+ }));
+ sites.forEach((p,i)=>{
+  dot(...xy[i],radius,color(i));
+  if(!mode&&m.probe.target!=null&&p.neighbors&&p.neighbors.length!==m.probe.target)dot(...xy[i],radius+2,'#ff886f',true);
+ });
+ const q=sites[site];
+ if(q){
+  for(const j of q.neighbors||[])dot(...xy[j],radius+2,palette[0],true);
+  dot(...xy[site],radius+4,'#fff',true);
+ }
+ text('details',q?'#'+q.id+' · '+m.species[q.kind]+'    z = '+fmt(q.neighbors?.length)+'    |Δr| = '+fmt(q.shift)+'    D²min = '+fmt(q.d2_min)+'    det F − 1 = '+fmt(q.dilation):T('点选粒子查看近邻与局部形变。','Select a site for neighbors and local deformation.'));
+ text('legend',!mode?m.species.join(' · ')+(m.probe.target!=null?T('　·　橙圈标出偏离目标配位数的粒子','   Orange rings mark off-target counts'):''):T('蓝 → 橙  ','Blue → orange  ')+fmt(lo)+' – '+fmt(hi));
+ el.onclick=e=>{
+  let best=16;site=null;
+  xy.forEach(([x,y],i)=>{const d=Math.hypot(x-e.offsetX,y-e.offsetY);if(d<best){site=i;best=d}});
+  real();
+ };
+}
+function reciprocal(){
+ const {el,w,h,line,dot,label:write}=canvas('fourier');
+ const {plane:g,map:m}=D.cases[selected].example;
+ if(!g){write(T('仅周期模型支持','Periodic systems only'),15,32);text('order','');text('peak','');el.onpointermove=null;return}
+ const [dx,dy]=g.spacing,n=g.order,r=Math.min((w-34)/dx,(h-34)/dy)/(2*n);
+ const scale=x=>$('log').checked?Math.log1p(x):x;
+ const peak=g.points.reduce((a,b)=>a.intensity>b.intensity?a:b),max=scale(peak.intensity)||1;
+ const points=[];
+ for(let t=-2;t<=2;t++){
+  let x=w/2+t*n*r*dx/2,y=h/2+t*n*r*dy/2;
+  line(x,12,x,h-12);line(12,y,w-12,y);
+ }
+ for(const {index,intensity} of g.points){
+  const t=scale(intensity)/max;
+  for(const sign of [1,-1]){
+   const [u,v]=index.map(i=>i*sign),x=w/2+u*dx*r,y=h/2-v*dy*r;
+   points.push({x,y,u,v,intensity});
+   if(t>.25)dot(x,y,4+6*t,'rgba(95,255,221,.11)');
+   dot(x,y,Math.min(2,Math.max(.9,Math.min(dx,dy)*r*.23))+2.1*t,t>.76?'#ffe4a0':'hsl('+(211-t*65)+' 76% '+(16+t*73)+'%)');
+  }
+ }
+ dot(w/2,h/2,3.5,'#9aabc3',true);
+ const show=(u,v,i)=>text('peak','('+u+', '+v+')    |k| = '+fmt(Math.hypot(u*dx,v*dy))+'    S(k) = '+fmt(i));
+ show(...peak.index,peak.intensity);
+ el.onpointermove=e=>{
+  let best=10;
+  for(const a of points){const d=Math.hypot(a.x-e.offsetX,a.y-e.offsetY);if(d<best){show(a.u,a.v,a.intensity);best=d}}
+ };
+ text('order',g.axes.map(a=>'XYZ'[a]).join('')+'   ±'+n+'   ·   N = '+g.particles+'   ·   '+(m.species[D.scatterSpecies]??T('全部物种','All species')));
+}
+function render(){
+ const c=D.cases[selected],m=c.example.map;
+ document.documentElement.lang=en?'en':'zh-CN';
+ text('brand','PARTICLE HIVE   /   '+D.version+'   ·   '+T('材料实验室','MATERIALS LAB'));
+ text('language',T('English','简体中文'));text('title',D.name);
+ text('protocol',D.cases.length+T(' 组条件',' conditions')+'   ×   '+D.seeds.length+T(' 个种子',' seeds')+'   ×   '+D.samples+T(' 采样帧',' samples')+'   ·   CPU   ·   '+D.steps+T(' 步，舍弃前 ',' steps, discard first ')+D.discard);
+ $('cases').replaceChildren(...D.cases.map((_,i)=>button(i)));
+ text('yaml',T('下载所选条件 YAML','Save condition YAML'));
+ text('charttitle',T('参数响应','Parameter response'));
+ text('metriclabel',T('观测量','Observable'));
+ text('parameter',D.parameter||T('单组实验','Single condition'));
+ choices($('metric'),names(),metric);
+ const target=names()[metric];
+ const data=[[target,fmt(c.metrics[metric].stats?.mean)],[T('相对首组变化','Change vs first'),fmt(c.metrics[metric].paired?.mean)],[T('配对标准误','Paired SEM'),fmt(c.metrics[metric].paired?.sem)]];
+ $('conditions').replaceChildren(...data.map(([k,v])=>{const d=make('div','');d.append(make('span',k),document.createElement('br'),make('strong',v));d.lastChild.className='value';return d}));
+ text('sem',T('误差线为种子间标准误。各列先在每条轨迹内取时间均值，再跨种子平均。破折号表示没有足够数据。','Error bars show SEM across seeds. Each trajectory is averaged over time first. Dashes indicate unavailable estimates.'));
+ text('real',T('实空间','Real space'));text('reciprocal',T('倒空间截面','Reciprocal section'));
+ choices($('paint'),T(['物种','配位数','位移','非仿射残差','丢失近邻'],['Species','Coordination','Displacement','D²min','Lost neighbors']),Number($('paint').value));
+ text('frame',T('种子 ','Seed ')+D.seeds[0]+'   ·   step '+m.step+'   ·   r < '+fmt(m.probe.cutoff)+'   ·   '+(m.species[m.probe.center]??'*')+' → '+(m.species[m.probe.neighbor]??'*'));
+ text('fourierhelp',c.example.plane?T('移动指针读取峰值。已排除零模，±k 镜像显示。','Hover for intensity. Origin excluded. ±k shown symmetrically.'):'');
+ text('interpret',T('结构图只展示首个种子的最后一帧。局部形变以该次运行的初始近邻为参考。配位偏离是几何筛选结果，不能单独确认晶体缺陷。','Maps show the last frame of the first seed. Local deformation uses its initial neighbor shell. Coordination deviations alone cannot identify crystal defects.'));
+ text('about',T('数据使用约化单位。短轨迹不能证明体系已平衡。','Reduced units. Short trajectories do not establish equilibration.'));
+ table();chart();real();reciprocal();
+}
+$('language').onclick=()=>{en=!en;render()};
+$('metric').onchange=e=>{metric=Number(e.target.value);render()};
+$('paint').onchange=real;$('log').onchange=reciprocal;
+$('yaml').onclick=()=>{
+ const url=URL.createObjectURL(new Blob([D.cases[selected].yaml],{type:'text/yaml;charset=utf-8'}));
+ const a=make('a','');a.href=url;a.download='condition-'+String(selected).padStart(2,'0')+'.yml';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+window.addEventListener('resize',()=>{chart();real();reciprocal()});
+render();
+</script></body></html>

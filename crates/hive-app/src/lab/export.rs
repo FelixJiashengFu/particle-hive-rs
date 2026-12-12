@@ -100,6 +100,7 @@ pub fn write_study(study: &Study, out: &Path) -> Result<()> {
     ] {
         fs::write(dir.join(name), content)?;
     }
+    fs::write(dir.join("index.html"), super::report::render(study)?)?;
     fs::write(dir.join("study.json"), serde_json::to_vec(study)?)?;
     ensure!(!out.exists(), "Output path appeared during export");
     fs::rename(dir, out).context("Could not finalize study folder")?;

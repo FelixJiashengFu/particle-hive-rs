@@ -2,6 +2,7 @@
 pub mod cli;
 mod export;
 mod reading;
+mod report;
 mod study;
 pub mod view;
 mod worker;
