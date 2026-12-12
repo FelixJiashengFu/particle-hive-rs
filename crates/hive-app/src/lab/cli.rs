@@ -84,3 +84,117 @@ pub fn crystal(args: Crystal) -> Result<()> {
     );
     Ok(())
 }
+
+/// Run a bounded CPU ensemble. Each value receives exactly the same ordered seeds.
+#[derive(Debug, Clone, clap::Args)]
+pub struct Lab {
+    #[command(flatten)]
+    source: Source,
+    /// Exposed !param path. Inferred if the model has just one slider.
+    #[arg(long, requires = "values")]
+    param: Option<String>,
+    /// Distinct comma-separated parameter values. Omit for a single condition.
+    #[arg(long, value_delimiter = ',')]
+    values: Vec<f32>,
+    #[arg(long, value_delimiter = ',', default_value = "17,42,73")]
+    seeds: Vec<u64>,
+    #[arg(long, default_value_t = 600)]
+    steps: u32,
+    /// Ignore steps up to and including this step. Default: half.
+    #[arg(long)]
+    discard: Option<u32>,
+    /// Frames per seed after the discarded interval.
+    #[arg(long, default_value_t = 6)]
+    samples: u32,
+    /// Central species name. Use '*' for all.
+    #[arg(long)]
+    center: Option<String>,
+    /// Neighbor species name. Use '*' for all.
+    #[arg(long)]
+    neighbor: Option<String>,
+    #[arg(long)]
+    cutoff: Option<f32>,
+    /// Expected coordination. Zero disables mismatch counts.
+    #[arg(long)]
+    target: Option<u32>,
+    /// Reference angle in degrees for neighbor-pair RMS deviation.
+    #[arg(long)]
+    angle: Option<f64>,
+    #[arg(long,default_value="xy",value_parser=["xy","xz","yz"])]
+    plane: String,
+    /// Largest absolute reciprocal index per axis.
+    #[arg(long, default_value_t = 32)]
+    order: i32,
+    /// Restrict the reciprocal section to this species.
+    #[arg(long)]
+    scatter_species: Option<String>,
+    /// A new folder for the complete study.
+    #[arg(long)]
+    out: PathBuf,
+}
+
+pub fn lab(args: Lab) -> Result<()> {
+    use super::study::{run, Plan};
+    let cfg = args.source.load()?.config;
+    let mut p = Plan::new(&cfg);
+    if !args.values.is_empty() {
+        p.parameter = Some(match args.param {
+            Some(path) => path,
+            None if cfg.live_params.len() == 1 => cfg.live_params[0].path.clone(),
+            _ => anyhow::bail!(
+                "Choose --param from {:?}",
+                cfg.live_params.iter().map(|v| &v.path).collect::<Vec<_>>()
+            ),
+        });
+    }
+    p.values = args.values;
+    p.seeds = args.seeds;
+    p.steps = args.steps;
+    p.discard = args.discard.unwrap_or(args.steps / 2);
+    p.samples = args.samples;
+    let species = |name: &str| -> Result<Option<usize>> {
+        if name == "*" {
+            Ok(None)
+        } else {
+            Ok(Some(
+                cfg.species_index(name)
+                    .with_context(|| format!("Unknown species: {name}"))?,
+            ))
+        }
+    };
+    if let Some(v) = args.center {
+        p.probe.center = species(&v)?;
+    }
+    if let Some(v) = args.neighbor {
+        p.probe.neighbor = species(&v)?;
+    }
+    if let Some(v) = args.cutoff {
+        p.probe.cutoff = v;
+    }
+    if let Some(v) = args.target {
+        p.probe.target = (v != 0).then_some(v);
+    }
+    if let Some(v) = args.angle {
+        p.probe.angle_deg = Some(v);
+    }
+    p.axes = match args.plane.as_str() {
+        "xz" => [0, 2],
+        "yz" => [1, 2],
+        _ => [0, 1],
+    };
+    p.order = args.order;
+    if let Some(v) = args.scatter_species {
+        p.scatter_species = species(&v)?;
+    }
+    ensure!(!args.out.exists(), "Choose a new output folder");
+    let study = run(&cfg, p, |_, _| true)?;
+    super::export::write_study(&study, &args.out)?;
+    println!(
+        "{} conditions × {} seeds × {} frames at {}",
+        study.conditions.len(),
+        study.plan.seeds.len(),
+        study.plan.samples,
+        args.out.display()
+    );
+    Ok(())
+}

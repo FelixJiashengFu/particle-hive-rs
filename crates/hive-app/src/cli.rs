@@ -183,6 +183,8 @@ pub enum Command {
     Render(RenderArgs),
     /// Parse and validate one or more YAML simulation configuration files
     Validate(ValidateArgs),
+    /// Compare matched seeds and export shell measurements, local deformation and S(k)
+    Lab(crate::lab::cli::Lab),
     /// Build an editable supercell with strain, vacancies or substitutions
     Crystal(crate::lab::cli::Crystal),
     /// List all built-in simulation presets
