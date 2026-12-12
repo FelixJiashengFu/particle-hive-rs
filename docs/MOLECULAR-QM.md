@@ -51,3 +51,13 @@ B3LYP，需核对总电荷、自旋多重度和基组。输出总能、原子力
 
 [PySCF](https://github.com/pyscf/pyscf) · [SCF](https://pyscf.org/user/scf.html) ·
 [Harmonic analysis](https://github.com/pyscf/pyscf/blob/master/pyscf/hessian/thermo.py)
+
+## Related analyses · 相关计算
+
+| Question | Entry point |
+| --- | --- |
+| Can the structure relax before a frequency calculation? | [Geometry optimization · 几何优化](QM-RELAX.md) |
+| Which nuclei have equivalent shielding? | [GIAO NMR · 核磁共振](https://github.com/FelixJiashengFu/particle-rust/pull/99) |
+| Which electronic transitions carry oscillator strength? | [UV–visible spectra · 紫外可见光谱](https://github.com/FelixJiashengFu/particle-rust/pull/100) |
+| Where are the occupied and virtual frontier orbitals? | [3D fields · 三维轨道](https://github.com/FelixJiashengFu/particle-rust/pull/101) |
+| How does an external field change the molecular dipole? | [Electrostatic embedding · 静电嵌入](https://github.com/FelixJiashengFu/particle-rust/pull/102) |
