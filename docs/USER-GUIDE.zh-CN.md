@@ -193,7 +193,7 @@ sudo apt-get install -y libxkbcommon-x11-0
 
 `validate FILE...` 解析并验证一个或多个 UTF-8 YAML，报告错误与警告；它不进行模拟，也不保证数值稳定。`presets` 列出预设 ID、维数、粒子数、边界和简介。`themes` 列出内置界面主题。长时间计算前，建议先运行这些检查命令。
 
-## 十七个内置预设
+## 23 个内置预设
 
 | ID | 用途 |
 | --- | --- |
@@ -214,6 +214,14 @@ sudo apt-get install -y libxkbcommon-x11-0
 | `18_oled_host_guest` | 三维周期发光层，含 200 个主体和 16 个客体粒子。 |
 | `19_oled_bilayer_interface` | 三维受限双层界面，含 120 个 HTL 和 120 个 ETL 粒子。 |
 | `20_oled_emitter_aggregation` | 二维周期薄膜，含 192 个主体和 64 个发光体粒子。 |
+| [`21_graphene`](../presets/21_graphene.yml) | 调节蜂窝碳网的键角强度，观察六元环形变。 |
+| [`22_mos2`](../presets/22_mos2.yml) | 旋转观察夹住钼原子面的两层硫原子。 |
+| [`23_cspbbr3`](../presets/23_cspbbr3.yml) | 在共顶点的 PbBr₆ 八面体骨架中调节 Cs–Br 刚度。 |
+| [`24_cantor_alloy`](../presets/24_cantor_alloy.yml) | 在等原子比的五元面心立方固溶体中比较 Cr–Ni 间距。 |
+| [`25_cof_pores`](../presets/25_cof_pores.yml) | 观察橙色客体在方孔内运动，比较不同亲和力下的接触数。 |
+| [`26_kagome`](../presets/26_kagome.yml) | 调节弹簧刚度，比较共顶点三角形的边长波动。 |
+
+在「预设 → 前沿材料」中选择 21–26，再打开「参数」调节滑块。也可以运行 `particle-hive-rs gui --lang zh --preset 21`。这些模型依赖 `simulation.initialCell`。v0.9.0 发布包不支持该字段，请使用包含新预设的构建。[实测图、晶胞写法和调参实验](advanced-materials/README.md)
 
 打开工作室的「预设」面板，按编号载入卡片。命令行也可用 `particle-hive-rs gui --preset 15_electrolyte_dilute` 直接打开。比较 15 和 16 时采用相同的随机种子。加载 17 后，可在「参数」中调节 Li–Site 的 Morse 势阱深度。[图库与轨迹快照](phase-gallery/README.md) · [电解液实验](ELECTROLYTE-PRESETS.md) · [离子捕获实验](ION-TRAPS.md)
 

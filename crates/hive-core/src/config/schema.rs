@@ -124,6 +124,9 @@ pub struct SimSettings {
     /// Start from cell centres of an n^d grid, with seeded velocities and species.
     #[serde(alias = "initialLattice", skip_serializing_if = "std::ops::Not::not")]
     pub initial_lattice: bool,
+    /// An optional repeated basis, placed before sampling the initial velocities.
+    #[serde(alias = "initialCell", skip_serializing_if = "Option::is_none")]
+    pub initial_cell: Option<super::InitialCell>,
     #[serde(alias = "cutoffR")]
     pub cutoff_r: f32,
     #[serde(alias = "cutoffD")]
@@ -171,6 +174,7 @@ impl Default for SimSettings {
             wall_epsilon: 0.0001,
             init_temperature: None,
             initial_lattice: false,
+            initial_cell: None,
             cutoff_r: 3.0,
             cutoff_d: 0.2,
         }

@@ -767,7 +767,10 @@ interactions:
     // 5. All catalog models step cleanly on CPU without NaN at reduced particle count.
     for p in builtin_presets() {
         let mut c = parse_yaml_config(p.yaml).unwrap();
-        c.simulation.count = c.simulation.count.min(120);
+        // Structured presets require an integer number of complete unit cells.
+        if c.simulation.initial_cell.is_none() {
+            c.simulation.count = c.simulation.count.min(120);
+        }
         let c = ValidatedConfig::try_from(c).unwrap();
         let mut s = CpuSimulation::new(&c, 1);
         s.step(10);

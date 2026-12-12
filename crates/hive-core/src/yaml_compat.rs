@@ -1416,7 +1416,11 @@ pub fn validate_config(cfg: &SimulationConfig) -> Vec<ValidationMessage> {
         "simulation.wallEpsilon",
         cfg.simulation.wall_epsilon,
     );
-    if let Err(e) = cfg.simulation.lattice_side() {
+    if let Err(e) = cfg
+        .simulation
+        .lattice_side()
+        .and_then(|_| cfg.cell_species())
+    {
         msgs.push(ValidationMessage {
             level: ValidationLevel::Error,
             message: e.to_string(),

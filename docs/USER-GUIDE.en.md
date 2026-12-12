@@ -192,7 +192,7 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 
 `validate FILE...` parses and validates one or more UTF-8 YAML files and reports errors/warnings. It does not run a simulation or guarantee numerical stability. `presets` lists IDs, dimensionality, counts, boundaries and descriptions. `themes` lists the built-in appearance choices. These discovery commands are useful before a long run.
 
-## Built-in presets
+## 23 built-in presets
 
 | ID | Intended exploration |
 | --- | --- |
@@ -213,6 +213,14 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | `18_oled_host_guest` | 3D periodic emitting layer with 200 host and 16 guest beads. |
 | `19_oled_bilayer_interface` | 3D confined interface with 120 HTL and 120 ETL beads. |
 | `20_oled_emitter_aggregation` | 2D periodic film with 192 host and 64 emitter beads. |
+| [`21_graphene`](../presets/21_graphene.yml) | Vary the angular penalty in a three-coordinated honeycomb sheet. |
+| [`22_mos2`](../presets/22_mos2.yml) | Rotate the S–Mo–S slab to see the two sulfur planes around Mo. |
+| [`23_cspbbr3`](../presets/23_cspbbr3.yml) | Adjust the Cs–Br stiffness in a cubic framework of PbBr₆ octahedra. |
+| [`24_cantor_alloy`](../presets/24_cantor_alloy.yml) | Compare Cr–Ni distances in a seeded, equiatomic FCC mixture. |
+| [`25_cof_pores`](../presets/25_cof_pores.yml) | Vary guest affinity for the linkers in a flexible square net. |
+| [`26_kagome`](../presets/26_kagome.yml) | Track fluctuations in the edges of corner-sharing triangles. |
+
+Choose **Presets → Advanced materials** for 21–26, then open **Params** to adjust the slider. Run `particle-hive-rs gui --preset 21` to open graphene directly. These models need a build with `simulation.initialCell` support. The v0.9.0 release lacks this feature. [Gallery, unit cells and comparisons](advanced-materials/README.md)
 
 In Studio, open **Presets** and load a card by its number. From the CLI, run `particle-hive-rs gui --preset 15_electrolyte_dilute`. Use the same seed when comparing presets 15 and 16. For 17, vary the Li–Site Morse well depth in Live Parameters. [Gallery and snapshots](phase-gallery/README.md) · [Electrolyte experiment](ELECTROLYTE-PRESETS.md) · [Ion trapping experiment](ION-TRAPS.md)
 

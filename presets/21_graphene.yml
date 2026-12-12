@@ -1,0 +1,42 @@
+# Requires a build with simulation.initialCell support (presets 21-26).
+name: "Graphene | Honeycomb sheet (2D)"
+description: "Compare angular fluctuations as the three-body strength changes. Planar reduced-unit model with a 120-degree preferred angle."
+# Four sites in a rectangular cell. The nearest distance is 2^(1/6) sigma.
+# The SW cutoff lies between the first and second shells. No out-of-plane modes.
+simulation:
+  count: 392
+  threeDimensions: false
+  size: { width: 34.295005, height: 29.700346, depth: 1 }
+  initialCell:
+    repeat: [14, 7, 1]
+    sites:
+      - { at: [0.25, 0.08333333, 0] }
+      - { at: [0.25, 0.41666667, 0] }
+      - { at: [0.75, 0.58333333, 0] }
+      - { at: [0.75, 0.91666667, 0] }
+  boundary: periodic
+  minGridSize: 2.4
+  dT: 0.003
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.6
+  initTemperature: 0.035
+  targetVelocity: 0.07
+  passesPerFrame: 18
+particles:
+  C: { color: "5be5e0", radius: 0.41, mass: 1.0 }
+interactions:
+  stillinger_weber:
+    C-C-C:
+      epsilon: 3.5
+      sigma: 1.26
+      a: 1.8
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: !param;min=4;max=65 28
+      gamma: 1.2
+      cosTheta0: -0.5
+bond_rules:
+  - { pair: "C-C", cutoff: 1.85, style: solid, color: "#8bdeff", radius: 0.095 }

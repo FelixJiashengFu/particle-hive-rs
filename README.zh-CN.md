@@ -18,7 +18,9 @@
 | 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](presets/13_colloid_demixing.yml) |
 | 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](presets/14_argon_film.yml) |
 
-**v0.9.0 内置 17 个预设。** 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md) · [接触存活与重返分析](tools/CONTACTS.md)
+**当前源码内置 23 个预设。** 打开「预设 → 前沿材料」即可找到 21–26。可先加载 21 看石墨烯蜂窝，再试 25 跟踪方孔里的客体。[六种材料的实测图与调参方法](docs/advanced-materials/README.md) · [从源码构建](#从源码构建)
+
+v0.9.0 发布包仍含 17 个预设。 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md) · [接触存活与重返分析](tools/CONTACTS.md)
 
 **[v0.9.0 科研实验入门](docs/RESEARCH.md)** · [25 项开源工具选型](docs/RESEARCH-ECOSYSTEM.md) · [只读 MCP](docs/RESEARCH-MCP.md) · [发布说明](docs/release-notes/v0.9.0.md)
 
@@ -182,6 +184,18 @@ particle-hive-rs trajectory --help
 | ![教科书式数学排版的热力学面板](docs/assets/studio-v060-analytics.webp) | ![OLED 界面的接触数、配位数和逐层组分曲线](docs/assets/studio-v060-materials.webp) |
 
 [查看字体选择器](docs/assets/studio-v060-appearance.webp)
+
+### 前沿材料
+
+点击「预设」搜索框下方的「前沿材料」，再按编号或材料名搜索。点击「全部」可显示其他组。下面是 Apple M2 GPU 在种子 42、第 260 步的实测画面。模型采用约化单位，适合比较结构变化。[参数对照与模型限制](docs/advanced-materials/README.md)
+
+| 21 · 石墨烯 | 22 · 单层二硫化钼 | 23 · CsPbBr₃ 钙钛矿 |
+| :---: | :---: | :---: |
+| [![石墨烯](docs/advanced-materials/21.webp)](presets/21_graphene.yml) | [![单层二硫化钼](docs/advanced-materials/22.webp)](presets/22_mos2.yml) | [![CsPbBr₃ 钙钛矿](docs/advanced-materials/23.webp)](presets/23_cspbbr3.yml) |
+
+| 24 · 五元高熵合金 | 25 · 方孔共价有机框架 | 26 · Kagome 超材料 |
+| :---: | :---: | :---: |
+| [![五元高熵合金](docs/advanced-materials/24.webp)](presets/24_cantor_alloy.yml) | [![方孔共价有机框架](docs/advanced-materials/25.webp)](presets/25_cof_pores.yml) | [![Kagome 超材料](docs/advanced-materials/26.webp)](presets/26_kagome.yml) |
 
 ### OLED 薄膜形貌
 
@@ -494,16 +508,16 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ./target/release/particle-hive-rs
 
 # 启动时直接加载指定预设或外部 YAML 文件
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice
+./target/release/particle-hive-rs gui --preset 21_graphene
 ./target/release/particle-hive-rs path/to/config.yml
 
 # 指定界面语言（优先级从高到低为命令行、已保存偏好、系统语言）
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang zh
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang en
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang uk
+./target/release/particle-hive-rs gui --preset 21_graphene --lang zh
+./target/release/particle-hive-rs gui --preset 21_graphene --lang en
+./target/release/particle-hive-rs gui --preset 21_graphene --lang uk
 
 # 自动化截图并优雅退出（用于无人工值守 / QA 验收）
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
+./target/release/particle-hive-rs gui --preset 21_graphene --exit-after-frames 20 --screenshot studio.png
 
 # 忽略（并保留）之前会话保存的界面偏好
 ./target/release/particle-hive-rs gui --fresh
@@ -530,7 +544,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ### 2. 无头命令行模式 (CLI)
 
 ```bash
-# 列出全部 17 个内置预设
+# 列出当前构建的全部内置预设
 particle-hive-rs presets
 
 # 校验 YAML 配置文件（兼容 0ffz/particle-hive 配置、UTF-8 BOM 与中文注释）
@@ -561,7 +575,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
-## 17 个内置科学预设
+## 23 个内置科学预设
 
 | ID | 维度 | 默认 $`N`$ | 物理机制与亮点 |
 | --- | :---: | ---: | --- |
@@ -582,6 +596,12 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [18_oled_host_guest](presets/18_oled_host_guest.yml) | 3D | 216 | 调节主体与客体之间的亲和力，观察 16 个客体周围的近邻。 |
 | [19_oled_bilayer_interface](presets/19_oled_bilayer_interface.yml) | 3D | 240 | 用沿 y 方向的反向制备力，让 120 个 HTL 粒子和 120 个 ETL 粒子形成界面。 |
 | [20_oled_emitter_aggregation](presets/20_oled_emitter_aggregation.yml) | 2D | 256 | 保持发光体粒子数占比为 25%，比较不同吸引强度下的发光体接触。 |
+| [21_graphene](presets/21_graphene.yml) | 2D | 392 | 调节蜂窝碳网的键角强度，观察六元环形变。 |
+| [22_mos2](presets/22_mos2.yml) | 3D | 300 | 旋转观察夹住钼原子面的两层硫原子。 |
+| [23_cspbbr3](presets/23_cspbbr3.yml) | 3D | 320 | 在共顶点的 PbBr₆ 八面体骨架中调节 Cs–Br 刚度。 |
+| [24_cantor_alloy](presets/24_cantor_alloy.yml) | 3D | 500 | 在等原子比的五元面心立方固溶体中比较 Cr–Ni 间距。 |
+| [25_cof_pores](presets/25_cof_pores.yml) | 2D | 256 | 观察橙色客体在方孔内运动，比较不同亲和力下的接触数。 |
+| [26_kagome](presets/26_kagome.yml) | 2D | 300 | 调节弹簧刚度，比较共顶点三角形的边长波动。 |
 
 ---
 

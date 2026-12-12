@@ -18,7 +18,9 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 | 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](presets/13_colloid_demixing.yml) |
 | 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](presets/14_argon_film.yml) |
 
-**v0.9.0 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
+**The current source includes 23 presets.** Select **Presets → Advanced materials** for 21–26. Try 21 for the graphene honeycomb or 25 for mobile guests in square pores. [Six models and parameter comparisons](docs/advanced-materials/README.md) · [Build from source](#build-from-source)
+
+The v0.9.0 release contains 17 presets. Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
 
 **[v0.9.0 research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.9.0.md)
 
@@ -182,6 +184,18 @@ particle-hive-rs trajectory --help
 | ![Native mathematical typesetting in the thermodynamics panel](docs/assets/studio-v060-analytics.webp) | ![Coordination and species profiles at an OLED interface](docs/assets/studio-v060-materials.webp) |
 
 [View the interface typeface picker](docs/assets/studio-v060-appearance.webp)
+
+### Advanced materials
+
+Select **Advanced materials** below the preset search box, then search by number or name. Select **All** to include other groups. The images show step 260 on an Apple M2 GPU with seed 42. These reduced-unit models illustrate structural changes. [Measurements and model limits](docs/advanced-materials/README.md)
+
+| 21 · Graphene | 22 · MoS₂ monolayer | 23 · CsPbBr₃ perovskite |
+| :---: | :---: | :---: |
+| [![Graphene](docs/advanced-materials/21.webp)](presets/21_graphene.yml) | [![MoS₂ monolayer](docs/advanced-materials/22.webp)](presets/22_mos2.yml) | [![CsPbBr₃ perovskite](docs/advanced-materials/23.webp)](presets/23_cspbbr3.yml) |
+
+| 24 · Cantor alloy | 25 · Porous COF | 26 · Kagome lattice |
+| :---: | :---: | :---: |
+| [![Cantor alloy](docs/advanced-materials/24.webp)](presets/24_cantor_alloy.yml) | [![Porous COF](docs/advanced-materials/25.webp)](presets/25_cof_pores.yml) | [![Kagome lattice](docs/advanced-materials/26.webp)](presets/26_kagome.yml) |
 
 ### OLED film morphology
 
@@ -494,16 +508,16 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ./target/release/particle-hive-rs
 
 # Launch directly with a preset or custom YAML
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice
+./target/release/particle-hive-rs gui --preset 21_graphene
 ./target/release/particle-hive-rs path/to/config.yml
 
 # Force the interface language (priority: command line, saved preference, then system locale)
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang zh
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang en
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --lang uk
+./target/release/particle-hive-rs gui --preset 21_graphene --lang zh
+./target/release/particle-hive-rs gui --preset 21_graphene --lang en
+./target/release/particle-hive-rs gui --preset 21_graphene --lang uk
 
 # Automated headless-style window screenshot & clean exit
-./target/release/particle-hive-rs gui --preset water_hexagonal_ice --exit-after-frames 20 --screenshot studio.png
+./target/release/particle-hive-rs gui --preset 21_graphene --exit-after-frames 20 --screenshot studio.png
 
 # Ignore (and keep) the interface preferences saved by earlier sessions
 ./target/release/particle-hive-rs gui --fresh
@@ -530,7 +544,7 @@ cargo test -p hive-gpu --test gpu_parity_and_render --test glass_compositor --te
 ### 2. Headless CLI Subcommands
 
 ```bash
-# List all 17 built-in presets
+# List all presets in this build
 particle-hive-rs presets
 
 # Validate YAML files (including 0ffz/particle-hive scenes, UTF-8 BOM & multilingual comments)
@@ -562,7 +576,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
-## 17 Built-in Presets
+## 23 Built-in Presets
 
 | ID | Dim | Default $`N`$ | Physics & Highlights |
 | --- | :---: | ---: | --- |
@@ -583,6 +597,12 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [18_oled_host_guest](presets/18_oled_host_guest.yml) | 3D | 216 | Tune host–guest affinity and inspect the neighbors of the 16 guest beads. |
 | [19_oled_bilayer_interface](presets/19_oled_bilayer_interface.yml) | 3D | 240 | Prepare an interface between 120 HTL and 120 ETL beads using opposite forces along y. |
 | [20_oled_emitter_aggregation](presets/20_oled_emitter_aggregation.yml) | 2D | 256 | Vary emitter–emitter attraction at a fixed 25% emitter number fraction. |
+| [21_graphene](presets/21_graphene.yml) | 2D | 392 | Vary the angular penalty in a three-coordinated honeycomb sheet. |
+| [22_mos2](presets/22_mos2.yml) | 3D | 300 | Rotate the S–Mo–S slab to see the two sulfur planes around Mo. |
+| [23_cspbbr3](presets/23_cspbbr3.yml) | 3D | 320 | Adjust the Cs–Br stiffness in a cubic framework of PbBr₆ octahedra. |
+| [24_cantor_alloy](presets/24_cantor_alloy.yml) | 3D | 500 | Compare Cr–Ni distances in a seeded, equiatomic FCC mixture. |
+| [25_cof_pores](presets/25_cof_pores.yml) | 2D | 256 | Vary guest affinity for the linkers in a flexible square net. |
+| [26_kagome](presets/26_kagome.yml) | 2D | 300 | Track fluctuations in the edges of corner-sharing triangles. |
 
 ---
 

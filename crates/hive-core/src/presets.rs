@@ -108,6 +108,42 @@ static PRESETS: &[PresetInfo] = &[
         summary: "Vary emitter–emitter attraction in a host film and compare emitter contacts and clusters",
         yaml: include_str!("../../../presets/20_oled_emitter_aggregation.yml"),
     },
+    PresetInfo {
+        id: "21_graphene",
+        name: "21 · Graphene honeycomb (2D)",
+        summary: "Tune the 120° angular term and compare distortions of the hexagonal rings",
+        yaml: include_str!("../../../presets/21_graphene.yml"),
+    },
+    PresetInfo {
+        id: "22_mos2",
+        name: "22 · MoS₂ monolayer (3D)",
+        summary: "Rotate the S–Mo–S sheet and vary Mo–S stiffness to explore the coordination shell",
+        yaml: include_str!("../../../presets/22_mos2.yml"),
+    },
+    PresetInfo {
+        id: "23_cspbbr3",
+        name: "23 · CsPbBr₃ perovskite (3D)",
+        summary: "Inspect the PbBr₆ octahedra and vary the stiffness of the cage around Cs",
+        yaml: include_str!("../../../presets/23_cspbbr3.yml"),
+    },
+    PresetInfo {
+        id: "24_cantor_alloy",
+        name: "24 · Cantor alloy (3D)",
+        summary: "Compare Cr–Ni neighbors in a five-component FCC high-entropy alloy with seeded site occupancy",
+        yaml: include_str!("../../../presets/24_cantor_alloy.yml"),
+    },
+    PresetInfo {
+        id: "25_cof_pores",
+        name: "25 · Porous COF (2D)",
+        summary: "Track guests inside a square covalent organic framework as linker affinity changes",
+        yaml: include_str!("../../../presets/25_cof_pores.yml"),
+    },
+    PresetInfo {
+        id: "26_kagome",
+        name: "26 · Kagome metamaterial (2D)",
+        summary: "Vary spring stiffness and compare edge fluctuations in a lattice of corner-sharing triangles",
+        yaml: include_str!("../../../presets/26_kagome.yml"),
+    },
 ];
 
 pub fn builtin_presets() -> &'static [PresetInfo] {
@@ -187,6 +223,12 @@ mod tests {
             "18_oled_host_guest",
             "19_oled_bilayer_interface",
             "20_oled_emitter_aggregation",
+            "21_graphene",
+            "22_mos2",
+            "23_cspbbr3",
+            "24_cantor_alloy",
+            "25_cof_pores",
+            "26_kagome",
         ] {
             assert!(ids.contains(id), "new model {id} is missing");
         }

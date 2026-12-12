@@ -1,0 +1,37 @@
+# Requires a build with simulation.initialCell support (presets 21-26).
+name: "Monolayer MoS2 | Trigonal prisms (3D)"
+description: "Rotate the S-Mo-S slab to see both sulfur planes. Change the Mo-S stiffness and inspect the first shell or the density along z."
+# Rectangular 1H cell, a = 2.4. The two S planes are vertically aligned.
+# Harmonic shells in reduced units model small displacements only.
+simulation:
+  count: 300
+  threeDimensions: true
+  size: { width: 24, height: 20.78461, depth: 10 }
+  initialCell:
+    repeat: [10, 5, 1]
+    sites:
+      - { species: Mo, at: [0.25, 0.08333333, 0.50] }
+      - { species: Mo, at: [0.75, 0.58333333, 0.50] }
+      - { species: S,  at: [0.25, 0.41666667, 0.38] }
+      - { species: S,  at: [0.75, 0.91666667, 0.38] }
+      - { species: S,  at: [0.25, 0.41666667, 0.62] }
+      - { species: S,  at: [0.75, 0.91666667, 0.62] }
+  boundary: periodic
+  minGridSize: 3.1
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.65
+  initTemperature: 0.05
+  targetVelocity: 0.15
+  passesPerFrame: 20
+particles:
+  Mo: { color: "6ca5ff", radius: 0.72, mass: 3.0, distribution: 1 }
+  S:  { color: "ffc849", radius: 0.50, mass: 1.0, distribution: 2 }
+interactions:
+  harmonic:
+    Mo-S:  { k: !param;min=30;max=160 90, r0: 1.8330303, cutoff: 2.35 }
+    Mo-Mo: { k: 36, r0: 2.4, cutoff: 3.0 }
+    S-S:   { k: 20, r0: 2.4, cutoff: 2.85 }
+bond_rules:
+  - { pair: "Mo-S", cutoff: 2.22, style: solid, color: "#ffdca2", radius: 0.105 }

@@ -200,6 +200,15 @@ pub fn preset_text<'a>(
             Msg::Preset20OledEmitterAggregationName,
             Msg::Preset20OledEmitterAggregationSummary,
         ),
+        "21_graphene" => (Msg::Preset21GrapheneName, Msg::Preset21GrapheneSummary),
+        "22_mos2" => (Msg::Preset22Mos2Name, Msg::Preset22Mos2Summary),
+        "23_cspbbr3" => (Msg::Preset23Cspbbr3Name, Msg::Preset23Cspbbr3Summary),
+        "24_cantor_alloy" => (
+            Msg::Preset24CantorAlloyName,
+            Msg::Preset24CantorAlloySummary,
+        ),
+        "25_cof_pores" => (Msg::Preset25CofPoresName, Msg::Preset25CofPoresSummary),
+        "26_kagome" => (Msg::Preset26KagomeName, Msg::Preset26KagomeSummary),
         _ => return (en_name, en_summary),
     };
     (lang.tr(pair.0), lang.tr(pair.1))

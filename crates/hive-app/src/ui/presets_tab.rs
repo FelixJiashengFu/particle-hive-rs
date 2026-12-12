@@ -11,6 +11,25 @@ use crate::ui::theme::{
     section_header, strong, text_muted, text_primary, text_secondary, wash,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PresetGroup {
+    Frontier,
+    Battery,
+    Oled,
+}
+
+fn group_for(id: &str) -> Option<PresetGroup> {
+    match id {
+        "21_graphene" | "22_mos2" | "23_cspbbr3" | "24_cantor_alloy" | "25_cof_pores"
+        | "26_kagome" => Some(PresetGroup::Frontier),
+        "15_electrolyte_dilute" | "16_electrolyte_concentrated" | "17_dynamic_ion_traps" => {
+            Some(PresetGroup::Battery)
+        }
+        id if id.contains("_oled_") => Some(PresetGroup::Oled),
+        _ => None,
+    }
+}
+
 struct PresetCardMeta {
     preset: &'static PresetInfo,
     search_text: String,
@@ -87,14 +106,27 @@ fn build_search_text(preset: &PresetInfo, force_summary: &str) -> String {
         let (title, summary) = preset_text(lang, preset.id, preset.name, preset.summary);
         text.push_str(&format!(" {title} {summary}"));
     }
-    if matches!(
-        preset.id,
-        "15_electrolyte_dilute" | "16_electrolyte_concentrated" | "17_dynamic_ion_traps"
-    ) {
-        text.push_str(" battery batteries electrolyte lithium 电池 电解液 锂离子 батарея батареї акумулятор електроліт");
+    match force_summary {
+        "stillinger_weber" => text.push_str(" SW Stillinger-Weber"),
+        "lennardJones" => text.push_str(" LJ Lennard-Jones"),
+        _ => {}
     }
-    if preset.id.contains("_oled_") {
-        text.push_str(" organic light-emitting diode organic semiconductor 有机发光二极管 有机半导体 органічний світлодіод");
+    match group_for(preset.id) {
+        Some(PresetGroup::Frontier) => {
+            text.push_str(" advanced materials frontier materials 前沿材料 新材料 нові матеріали");
+            text.push_str(match preset.id {
+                "21_graphene" => " carbon honeycomb 碳单层",
+                "22_mos2" => " molybdenum disulfide TMD TMDC 1H 过渡金属硫族化合物",
+                "23_cspbbr3" => " cesium lead bromide halide 溴化铅铯 溴铅铯",
+                "24_cantor_alloy" => " HEA CrMnFeCoNi Cantor 坎托合金 康托合金",
+                "25_cof_pores" => " porous adsorption 孔道 吸附",
+                "26_kagome" => " kagomé 笼目 篮目",
+                _ => "",
+            });
+        }
+        Some(PresetGroup::Battery) => text.push_str(" battery batteries electrolyte lithium 电池 电解液 锂离子 батарея батареї акумулятор електроліт"),
+        Some(PresetGroup::Oled) => text.push_str(" organic light-emitting diode organic semiconductor 有机发光二极管 有机半导体 органічний світлодіод"),
+        None => {}
     }
     text.to_lowercase()
 }
@@ -153,16 +185,44 @@ pub fn show_presets_tab(
             .data_mut(|data| data.insert_temp(search_id, query.clone()));
     }
     ui.add_space(4.0);
+    let group_id = egui::Id::unique("builtin_preset_group");
+    let mut group = ui.ctx().data_mut(|data| {
+        *data.get_temp_mut_or_insert_with(group_id, || {
+            active_preset_id
+                .and_then(group_for)
+                .filter(|g| *g == PresetGroup::Frontier)
+        })
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for (value, label) in [
+            (None, lang.tr(Msg::All)),
+            (
+                Some(PresetGroup::Frontier),
+                lang.tr(Msg::PresetGroupFrontier),
+            ),
+            (Some(PresetGroup::Battery), lang.tr(Msg::PresetGroupBattery)),
+            (Some(PresetGroup::Oled), "OLED"),
+        ] {
+            let response = ui.selectable_value(&mut group, value, RichText::new(label).size(12.0));
+            glass::a11y_selected(&response, egui::Role::RadioButton, group == value, label);
+            if response.changed() {
+                ui.ctx().data_mut(|data| data.insert_temp(group_id, group));
+            }
+        }
+    });
+    ui.add_space(4.0);
     let terms = query_terms(&query);
     let mut chosen: Option<&'static PresetInfo> = None;
 
     ScrollArea::vertical()
-        .id_salt("presets_scroll")
+        .id_salt(("presets_scroll", group))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             let mut any_visible = false;
             for meta in preset_meta_cache()
                 .iter()
+                .filter(|meta| group.is_none() || group == group_for(meta.preset.id))
                 .filter(|meta| matches_query(meta, &terms))
             {
                 any_visible = true;
@@ -199,15 +259,21 @@ fn preset_card(ui: &mut Ui, lang: UiLang, meta: &PresetCardMeta, is_active: bool
                 } else {
                     ""
                 };
+                let force = match meta.force_summary.as_str() {
+                    "stillinger_weber" => "SW",
+                    "lennardJones" => "LJ",
+                    _ => &meta.force_summary,
+                };
                 ui.label(
                     RichText::new(format!(
-                        "N={}  |  {} {sp_unit}  |  {}{}",
-                        meta.count, meta.species_count, meta.force_summary, bonds_tag
+                        "N={} | {} {sp_unit} | {force}{bonds_tag}",
+                        meta.count, meta.species_count
                     ))
                     .size(11.0)
                     .monospace()
                     .color(accent().linear_multiply(0.85)),
-                );
+                )
+                .on_hover_text(&meta.force_summary);
             });
 
             ui.label(RichText::new(summary).size(11.5).color(text_secondary()));
@@ -355,6 +421,69 @@ mod tests {
             .map(|meta| meta.preset.id)
             .collect();
         assert_eq!(ids, ["17_dynamic_ion_traps"]);
+    }
+
+    #[test]
+    fn advanced_materials_filter_and_cross_language_search_agree() {
+        let catalog = preset_meta_cache();
+        let advanced: Vec<_> = catalog
+            .iter()
+            .filter(|meta| group_for(meta.preset.id) == Some(PresetGroup::Frontier))
+            .collect();
+        assert_eq!(advanced.len(), 6);
+        for query in ["前沿材料", "Advanced materials", "Нові матеріали"] {
+            let terms = query_terms(query);
+            assert!(catalog.iter().all(|meta| matches_query(meta, &terms)
+                == (group_for(meta.preset.id) == Some(PresetGroup::Frontier))));
+        }
+        for (query, number) in [
+            ("石墨烯 SW", "21"),
+            ("MoS2", "22"),
+            ("钙钛矿", "23"),
+            ("CrMnFeCoNi", "24"),
+            ("COF", "25"),
+            ("笼目", "26"),
+        ] {
+            let found: Vec<_> = advanced
+                .iter()
+                .filter(|meta| matches_query(meta, &query_terms(query)))
+                .map(|meta| meta.preset.id)
+                .collect();
+            assert_eq!(found, [hive_core::find_preset(number).unwrap().id]);
+        }
+    }
+
+    #[test]
+    fn frontier_filter_combines_with_search_and_survives_language_changes() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let count_cards = |lang| {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                show_presets_tab(ui, lang, Some("21_graphene"));
+            });
+            output.textures_delta.clear();
+            let update = output.platform_output.accesskit_update.unwrap();
+            update
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == egui::Role::Button)
+                .count()
+        };
+        assert_eq!(count_cards(UiLang::Zh), 6);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("builtin_preset_search"),
+                "钙钛矿".to_string(),
+            )
+        });
+        assert_eq!(count_cards(UiLang::En), 1);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("builtin_preset_search"),
+                "OLED".to_string(),
+            )
+        });
+        assert_eq!(count_cards(UiLang::Uk), 0);
     }
 
     #[test]

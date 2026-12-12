@@ -1,0 +1,48 @@
+# Requires a build with simulation.initialCell support (presets 21-26).
+name: "Cantor alloy | Equiatomic FCC solid solution (3D)"
+description: "Five species share an FCC lattice. Compare nearest-neighbor distributions with different seeds or Cr-Ni attractions in a reduced force-shifted LJ model."
+# Unlabelled sites retain the seeded shuffle with exactly 100 atoms of each species.
+# The illustrative LJ depths do not represent measured alloy energetics.
+simulation:
+  count: 500
+  threeDimensions: true
+  size: { width: 12, height: 12, depth: 12 }
+  initialCell:
+    repeat: [5, 5, 5]
+    sites:
+      - { at: [0.25, 0.25, 0.25] }
+      - { at: [0.25, 0.75, 0.75] }
+      - { at: [0.75, 0.25, 0.75] }
+      - { at: [0.75, 0.75, 0.25] }
+  minGridSize: 3.6
+  boundary: periodic
+  dT: 0.003
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.8
+  initTemperature: 0.20
+  targetVelocity: 0.60
+  passesPerFrame: 15
+particles:
+  Cr: { color: "4ed7ec", radius: 0.66, mass: 0.93 }
+  Mn: { color: "ff7cb6", radius: 0.66, mass: 0.98 }
+  Fe: { color: "ff994e", radius: 0.66, mass: 1.00 }
+  Co: { color: "a18cff", radius: 0.66, mass: 1.06 }
+  Ni: { color: "81ed9e", radius: 0.66, mass: 1.05 }
+interactions:
+  lennardJones:
+    Cr-Cr: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Cr-Mn: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Cr-Fe: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Cr-Co: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Cr-Ni: { sigma: 1.50, epsilon: !param;min=0.5;max=2.0 1.35, shiftedForceCutoff: 3.6 }
+    Mn-Mn: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Mn-Fe: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Mn-Co: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Mn-Ni: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Fe-Fe: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Fe-Co: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Fe-Ni: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Co-Co: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Co-Ni: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }
+    Ni-Ni: { sigma: 1.50, epsilon: 1.00, shiftedForceCutoff: 3.6 }

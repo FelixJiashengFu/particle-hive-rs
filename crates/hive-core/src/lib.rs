@@ -9,11 +9,11 @@ pub mod state;
 pub mod yaml_compat;
 
 pub use config::{
-    should_run_reactions, AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, ConversionDef,
-    ForceKind, IndividualForceRule, IntegratorMode, LiveParamSpec, PairwiseForceRule, ParticleDef,
-    ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings, SimSettingsOverrides,
-    SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule, MAX_GRID_CELLS,
-    MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
+    should_run_reactions, AnnealStage, BondRule, BondStyle, BoundaryMode, BoxSize, CellSite,
+    ConversionDef, ForceKind, IndividualForceRule, InitialCell, IntegratorMode, LiveParamSpec,
+    PairwiseForceRule, ParticleDef, ReactionDef, ResolvedBondRule, RuntimeOverrides, SimSettings,
+    SimSettingsOverrides, SimulationConfig, SpeciesSpec, ThermostatMode, ThreeBodyForceRule,
+    MAX_GRID_CELLS, MAX_PARTICLE_COUNT, MAX_PASSES_PER_FRAME, MAX_SPECIES_COUNT,
 };
 pub use cpu_sim::CpuSimulation;
 pub use gpu_types::{

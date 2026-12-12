@@ -1,10 +1,12 @@
 mod bonds;
+mod cell;
 mod gpu_pack;
 mod reflection;
 mod schema;
 mod spatial;
 
 pub use bonds::{parse_hex_color, split_pair_name, BondRule, BondStyle, ResolvedBondRule};
+pub use cell::{CellSite, InitialCell};
 pub use reflection::{normalize_ident, LiveParamSpec, RuntimeOverrides, SimSettingsOverrides};
 pub(crate) use reflection::{parse_three_body_scope, ThreeBodyScopeMatch};
 pub use schema::{

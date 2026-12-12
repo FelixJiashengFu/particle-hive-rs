@@ -1,0 +1,135 @@
+use hive_core::{
+    find_preset, parse_yaml_config, serialize_yaml_config, try_init_particles, SimulationConfig,
+    ValidatedConfig,
+};
+
+fn model(id: &str) -> SimulationConfig {
+    parse_yaml_config(find_preset(id).unwrap().yaml).unwrap()
+}
+
+#[test]
+fn malformed_cells_fail_validation_and_direct_initialization() {
+    let valid = model("22");
+    let reject = |cfg: SimulationConfig| {
+        assert!(try_init_particles(&cfg, 42).is_err());
+        assert!(ValidatedConfig::try_from(cfg).is_err());
+    };
+    let mut cfg = valid.clone();
+    cfg.simulation.initial_lattice = true;
+    reject(cfg);
+    let mut cfg = valid.clone();
+    cfg.simulation.count += 1;
+    reject(cfg);
+    for repeats in [[0, 1, 1], [u32::MAX; 3], [1, 2, 3]] {
+        let mut cfg = valid.clone();
+        cfg.simulation.initial_cell.as_mut().unwrap().repeat = repeats;
+        reject(cfg);
+    }
+    for x in [-0.1, 1.0, f32::NAN, f32::INFINITY] {
+        let mut cfg = valid.clone();
+        cfg.simulation.initial_cell.as_mut().unwrap().sites[0].at[0] = x;
+        reject(cfg);
+    }
+    for name in [Some("missing".to_string()), None] {
+        let mut cfg = valid.clone();
+        cfg.simulation.initial_cell.as_mut().unwrap().sites[0].species = name;
+        reject(cfg);
+    }
+    let mut cfg = valid.clone();
+    let cell = cfg.simulation.initial_cell.as_mut().unwrap();
+    cell.sites[0].at = cell.sites[1].at;
+    reject(cfg);
+    let mut cfg = valid;
+    cfg.simulation.initial_cell.as_mut().unwrap().sites.clear();
+    reject(cfg);
+    let mut cfg = model("21");
+    cfg.simulation.initial_cell.as_mut().unwrap().sites[0].at[2] = 0.5;
+    reject(cfg);
+    let mut cfg = model("21");
+    cfg.simulation.initial_cell.as_mut().unwrap().repeat = [7, 7, 2];
+    reject(cfg);
+}
+
+#[test]
+fn material_cells_preserve_composition_and_seeded_occupancy_through_yaml() {
+    for (id, counts) in [
+        ("21", vec![("C", 392)]),
+        ("22", vec![("Mo", 100), ("S", 200)]),
+        ("23", vec![("Cs", 64), ("Pb", 64), ("Br", 192)]),
+        (
+            "24",
+            vec![
+                ("Cr", 100),
+                ("Mn", 100),
+                ("Fe", 100),
+                ("Co", 100),
+                ("Ni", 100),
+            ],
+        ),
+        ("25", vec![("Node", 64), ("Link", 128), ("Guest", 64)]),
+        ("26", vec![("Joint", 300)]),
+    ] {
+        let cfg = model(id);
+        assert!(!cfg.live_params.is_empty());
+        let rt = parse_yaml_config(&serialize_yaml_config(&cfg).unwrap()).unwrap();
+        assert_eq!(cfg.simulation.initial_cell, rt.simulation.initial_cell);
+        let a = try_init_particles(&cfg, 17).unwrap().particles;
+        let b = try_init_particles(&rt, 17).unwrap().particles;
+        let c = try_init_particles(&cfg, 42).unwrap().particles;
+        assert_eq!(a.len(), cfg.simulation.count as usize);
+        let kind = |p: &hive_core::ParticleGpu| p.type_id();
+        for (name, count) in counts {
+            let index = cfg.species_index(name).unwrap() as u32;
+            assert_eq!(a.iter().filter(|p| kind(p) == index).count(), count);
+        }
+        for ((p, q), r) in a.iter().zip(&b).zip(&c) {
+            assert_eq!(p.pos_radius, q.pos_radius);
+            assert_eq!(p.vel_inv_mass, q.vel_inv_mass);
+            assert_eq!(kind(p), kind(q));
+            assert_eq!(p.pos_radius[..3], r.pos_radius[..3]);
+        }
+        assert_ne!(a[0].vel_inv_mass, c[0].vel_inv_mass);
+        assert_eq!(a.iter().map(kind).eq(c.iter().map(kind)), id != "24");
+    }
+}
+
+#[test]
+fn periodic_first_shells_have_the_intended_coordination() {
+    // Test every site, including the corners where the first shell crosses box faces.
+    for (id, center, neighbor, cutoff, expected) in [
+        ("21", "C", "C", 1.85, 3),
+        ("22", "Mo", "S", 2.22, 6),
+        ("22", "S", "Mo", 2.22, 3),
+        ("23", "Pb", "Br", 2.08, 6),
+        ("23", "Br", "Pb", 2.08, 2),
+        ("23", "Cs", "Br", 2.85, 12),
+        ("24", "*", "*", 2.04, 12),
+        ("25", "Node", "Link", 2.45, 4),
+        ("25", "Link", "Node", 2.45, 2),
+        ("26", "Joint", "Joint", 2.42, 4),
+    ] {
+        let cfg = model(id);
+        let particles = try_init_particles(&cfg, 17).unwrap().particles;
+        let position = |p: &hive_core::ParticleGpu| {
+            let [x, y, z, _] = p.pos_radius;
+            [x, y, z]
+        };
+        let matches = |p: &hive_core::ParticleGpu, name: &str| {
+            name == "*" || cfg.particles[p.type_id() as usize].name == name
+        };
+        for p in particles.iter().filter(|p| matches(p, center)) {
+            let count = particles
+                .iter()
+                .filter(|q| {
+                    if q.orig_id() == p.orig_id() || !matches(q, neighbor) {
+                        return false;
+                    }
+                    let delta = cfg.min_image_delta(position(p), position(q));
+                    let d2: f32 = delta.into_iter().map(|d| d * d).sum();
+                    d2 < cutoff * cutoff
+                })
+                .count();
+            assert_eq!(count, expected, "{id} {center} site {}", p.orig_id());
+        }
+    }
+}

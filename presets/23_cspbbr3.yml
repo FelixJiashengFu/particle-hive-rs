@@ -1,0 +1,37 @@
+# Requires a build with simulation.initialCell support (presets 21-26).
+name: "CsPbBr3 | Cubic halide perovskite (3D)"
+description: "Inspect corner-sharing PbBr6 octahedra. Vary Cs-Br cage stiffness and compare Cs displacement. Ideal cubic reference in reduced units."
+# The five-site basis is shifted by (1/4,1/4,1/4) to keep particles off the edges.
+# Neutral mechanical model, without electrostatics, charge dynamics or phase fitting.
+simulation:
+  count: 320
+  threeDimensions: true
+  size: { width: 12.8, height: 12.8, depth: 12.8 }
+  initialCell:
+    repeat: [4, 4, 4]
+    sites:
+      - { species: Cs, at: [0.25, 0.25, 0.25] }
+      - { species: Pb, at: [0.75, 0.75, 0.75] }
+      - { species: Br, at: [0.25, 0.75, 0.75] }
+      - { species: Br, at: [0.75, 0.25, 0.75] }
+      - { species: Br, at: [0.75, 0.75, 0.25] }
+  boundary: periodic
+  minGridSize: 3.0
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.7
+  initTemperature: 0.06
+  targetVelocity: 0.18
+  passesPerFrame: 20
+particles:
+  Cs: { color: "c890ff", radius: 0.67, mass: 1.66, distribution: 1 }
+  Pb: { color: "ff955c", radius: 0.49, mass: 2.59, distribution: 1 }
+  Br: { color: "51e8aa", radius: 0.39, mass: 1.00, distribution: 3 }
+interactions:
+  harmonic:
+    Pb-Br: { k: 80, r0: 1.6, cutoff: 2.20 }
+    Cs-Br: { k: !param;min=2;max=24 7, r0: 2.262742, cutoff: 2.90 }
+    Br-Br: { k: 16, r0: 2.262742, cutoff: 2.80 }
+bond_rules:
+  - { pair: "Pb-Br", cutoff: 2.08, style: solid, color: "#a2f9d2", radius: 0.095 }

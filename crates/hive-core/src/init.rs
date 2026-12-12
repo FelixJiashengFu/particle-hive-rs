@@ -27,58 +27,8 @@ fn sample_finite_coord(rng: &mut ChaCha8Rng, low: f32, dim: f32) -> f32 {
     }
 }
 
-/// Initializes particles deterministically from `config` and `seed`.
-pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedParticles {
-    try_init_particles(config, seed).unwrap_or_else(|e| panic!("{e}"))
-}
-
-/// Initializes particles deterministically from `config` and `seed`, enforcing particle/species
-/// limits and using fallible reservations to prevent unchecked OOM aborts.
-pub fn try_init_particles(
-    config: &SimulationConfig,
-    seed: u64,
-) -> anyhow::Result<InitializedParticles> {
-    if config.simulation.count > MAX_PARTICLE_COUNT {
-        anyhow::bail!(
-            "Particle count ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
-            config.simulation.count
-        );
-    }
-    if config.particles.len() > MAX_SPECIES_COUNT {
-        anyhow::bail!(
-            "Species count ({}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT}).",
-            config.particles.len()
-        );
-    }
-
-    let lattice = config.simulation.lattice_side()?;
+fn shuffled_types(config: &SimulationConfig, rng: &mut ChaCha8Rng) -> anyhow::Result<Vec<u32>> {
     let count = config.simulation.count as usize;
-    if count == 0 || config.particles.is_empty() {
-        return Ok(InitializedParticles {
-            particles: Vec::new(),
-            aux: Vec::new(),
-        });
-    }
-
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let is_3d = config.simulation.three_dimensions;
-    let sanitize_box_dim = |v: f32| -> f32 {
-        if v.is_finite() {
-            v.max(1e-3)
-        } else {
-            1.0
-        }
-    };
-    let box_arr = [
-        sanitize_box_dim(config.simulation.size.width),
-        sanitize_box_dim(config.simulation.size.height),
-        if is_3d {
-            sanitize_box_dim(config.simulation.size.depth)
-        } else {
-            0.0
-        },
-    ];
-
     // Compute exact per-species particle counts summing to `count`.
     let finite_weight = |w: f32| -> f64 {
         if w.is_finite() {
@@ -131,6 +81,69 @@ pub fn try_init_particles(
         type_ids.swap(i, j);
     }
 
+    Ok(type_ids)
+}
+
+/// Initializes particles deterministically from `config` and `seed`.
+pub fn init_particles(config: &SimulationConfig, seed: u64) -> InitializedParticles {
+    try_init_particles(config, seed).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Initializes particles deterministically from `config` and `seed`, enforcing particle/species
+/// limits and using fallible reservations to prevent unchecked OOM aborts.
+pub fn try_init_particles(
+    config: &SimulationConfig,
+    seed: u64,
+) -> anyhow::Result<InitializedParticles> {
+    if config.simulation.count > MAX_PARTICLE_COUNT {
+        anyhow::bail!(
+            "Particle count ({}) exceeds the maximum allowed particle count ({MAX_PARTICLE_COUNT}).",
+            config.simulation.count
+        );
+    }
+    if config.particles.len() > MAX_SPECIES_COUNT {
+        anyhow::bail!(
+            "Species count ({}) exceeds the maximum allowed species count ({MAX_SPECIES_COUNT}).",
+            config.particles.len()
+        );
+    }
+
+    let lattice = config.simulation.lattice_side()?;
+    let cell = config.simulation.initial_cell.as_ref();
+    let fixed_types = config.cell_species()?;
+    let count = config.simulation.count as usize;
+    if count == 0 || config.particles.is_empty() {
+        return Ok(InitializedParticles {
+            particles: Vec::new(),
+            aux: Vec::new(),
+        });
+    }
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let is_3d = config.simulation.three_dimensions;
+    let sanitize_box_dim = |v: f32| -> f32 {
+        if v.is_finite() {
+            v.max(1e-3)
+        } else {
+            1.0
+        }
+    };
+    let box_arr = [
+        sanitize_box_dim(config.simulation.size.width),
+        sanitize_box_dim(config.simulation.size.height),
+        if is_3d {
+            sanitize_box_dim(config.simulation.size.depth)
+        } else {
+            0.0
+        },
+    ];
+
+    // A labelled basis repeats once per cell. A shuffled list spans the entire box.
+    let type_ids = match fixed_types {
+        Some(basis) => basis,
+        None => shuffled_types(config, &mut rng)?,
+    };
+
     // Margin inside walls for non-periodic boxes
     let finite_nonneg = |v: f32| -> f32 {
         if v.is_finite() {
@@ -157,7 +170,7 @@ pub fn try_init_particles(
         anyhow::anyhow!("Failed to allocate auxiliary data for {count} particles: {e}")
     })?;
 
-    for (orig_id, &type_id) in type_ids.iter().enumerate() {
+    for (orig_id, &type_id) in type_ids.iter().cycle().take(count).enumerate() {
         let def = &config.particles[type_id as usize].def;
         let radius = finite_nonneg(def.radius);
         let mass = if def.mass.is_finite() {
@@ -175,7 +188,9 @@ pub fn try_init_particles(
             0.0
         };
 
-        let mut chosen = if let Some(side) = lattice {
+        let mut chosen = if let Some(cell) = cell {
+            cell.position(orig_id, box_arr)
+        } else if let Some(side) = lattice {
             let center = |i: usize, length: f32| ((i as f32 + 0.5) / side as f32) * length;
             [
                 center(orig_id % side, box_arr[0]),
@@ -195,7 +210,7 @@ pub fn try_init_particles(
         };
 
         // Random starts use a best-effort rejection sampler. A lattice skips it entirely.
-        if lattice.is_none() && count <= 25_000 {
+        if cell.is_none() && lattice.is_none() && count <= 25_000 {
             let max_tries = if count <= 4000 { 12 } else { 4 };
             for attempt in 0..max_tries {
                 let candidate = if attempt == 0 {
