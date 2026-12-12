@@ -89,17 +89,7 @@ jobs:
 
       - name: Install Linux system dependencies and Mesa Vulkan software driver
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            mesa-vulkan-drivers \
-            vulkan-tools
+          bash .github/scripts/linux-deps.sh mesa-vulkan-drivers vulkan-tools
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -188,15 +178,7 @@ jobs:
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libwayland-dev \
-            libxkbcommon-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev
+          bash .github/scripts/linux-deps.sh
 
       - name: Run workspace CPU tests
         if: matrix.run_tests
@@ -275,6 +257,19 @@ jobs:
             exit 1
           fi
 
+      - name: Check crystal edits and matched-seed exports
+        if: matrix.run_tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          folder="$(mktemp -d)"
+          "$BIN" crystal --preset 21 --from C --edits 1 --out "$folder/defect.yml"
+          "$BIN" lab "$folder/defect.yml" --values 4,28 --seeds 17,42 --steps 8 --samples 2 --out "$folder/study"
+          for item in index.html study.json condition-00.yml condition-01.yml samples.csv sites.csv summary.csv modes.csv; do
+            test -s "$folder/study/$item"
+          done
+
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -340,7 +335,10 @@ jobs:
           cp -R tests/fixtures "${STAGE}/tests/"
           cp crates/hive-app/assets/fonts/OFL.txt "${STAGE}/LXGW-WenKai-OFL.txt"
           cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
-          tar -C "$(dirname "$STAGE")" -czf "dist/${PKG_NAME}.tar.gz" "$(basename "$STAGE")"
+          if [ "$RUNNER_OS" = macOS ]; then
+            bash .github/scripts/macos-bundle.sh "$STAGE" "${TAG#v}"
+          fi
+          COPYFILE_DISABLE=1 tar -C "$(dirname "$STAGE")" -czf "dist/${PKG_NAME}.tar.gz" "$(basename "$STAGE")"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
