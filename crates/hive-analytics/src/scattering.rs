@@ -6,6 +6,8 @@ use std::f64::consts::TAU;
 use anyhow::{ensure, Result};
 use glam::DVec3;
 mod phases;
+mod plane;
+pub use plane::{reciprocal_plane, ReciprocalPlane, ReciprocalPoint};
 
 use crate::trajectory::Trajectory;
 
