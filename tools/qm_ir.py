@@ -32,14 +32,14 @@ def derivative(args, symbols, xyz, mode):
     return (dipole(args.dq) - dipole(-args.dq)) / (2 * args.dq)
 
 
-def calculate(args):
+def normal_modes(args):
     if args.multiplicity != 1:
-        raise ValueError("IR analysis requires a closed-shell singlet")
+        raise ValueError("vibrational analysis requires a closed-shell singlet")
     if not 0 < args.dq <= 0.05:
         raise ValueError("use 0 < --dq <= 0.05 in angstrom sqrt(u)")
     ids, symbols, xyz = geometry(args)
     if len(ids) < 2:
-        raise ValueError("IR analysis requires at least two atoms")
+        raise ValueError("vibrational analysis requires at least two atoms")
     from pyscf.hessian.thermo import harmonic_analysis
 
     mf = solve(reference(args, symbols, xyz))
@@ -49,11 +49,17 @@ def calculate(args):
         grad.grid_response = True
     maximum = float(np.linalg.norm(grad.kernel(), axis=1).max())
     if not np.isfinite(maximum) or maximum > 3e-4:
-        raise ValueError("optimize at this level before IR analysis")
+        raise ValueError("optimize at this level before vibrational analysis")
     modes = harmonic_analysis(mf.mol, mf.Hessian().kernel(), mass=masses, imaginary_freq=False)
     frequencies = modes["freq_wavenumber"]
     if not np.isfinite(frequencies).all() or np.any(frequencies <= 0):
         raise ValueError("nonpositive or invalid vibrational mode, verify the minimum")
+    return ids, symbols, xyz, mf, masses, maximum, modes
+
+
+def calculate(args):
+    ids, symbols, xyz, mf, masses, maximum, modes = normal_modes(args)
+    frequencies = modes["freq_wavenumber"]
     lines = []
     for n, (frequency, mode) in enumerate(zip(frequencies, modes["norm_mode"], strict=True), 1):
         slope = derivative(args, symbols, xyz, mode)
