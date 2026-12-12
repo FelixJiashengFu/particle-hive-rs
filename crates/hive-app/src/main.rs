@@ -31,7 +31,11 @@ fn main() -> anyhow::Result<()> {
             let loaded = load_config_source(
                 cli.gui.file.as_deref(),
                 cli.gui.preset.as_deref(),
-                "01_morse_liquids",
+                if cli.gui.lab {
+                    "21_graphene"
+                } else {
+                    "01_morse_liquids"
+                },
             )?;
             let lang = cli.gui.lang.map(|l| l.to_ui_lang());
             StudioApp::launch(loaded, cli.gui, lang)
@@ -40,7 +44,11 @@ fn main() -> anyhow::Result<()> {
             let loaded = load_config_source(
                 gui_args.file.as_deref(),
                 gui_args.preset.as_deref(),
-                "01_morse_liquids",
+                if gui_args.lab {
+                    "21_graphene"
+                } else {
+                    "01_morse_liquids"
+                },
             )?;
             let lang = gui_args.lang.map(|l| l.to_ui_lang());
             StudioApp::launch(loaded, gui_args, lang)

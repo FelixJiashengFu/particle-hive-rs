@@ -195,6 +195,10 @@ pub enum Command {
 
 #[derive(Debug, Clone, Default, Args)]
 pub struct GuiArgs {
+    /// Open the materials laboratory. Defaults to the graphene preset.
+    #[arg(long)]
+    pub lab: bool,
+
     /// Optional YAML configuration file to open at startup
     #[arg(value_name = "FILE_YML")]
     pub file: Option<PathBuf>,
@@ -260,6 +264,7 @@ impl LayoutChoice {
 /// Interface states `--ui-demo` can open at startup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum UiDemo {
+    LabScan,
     Palette,
     Help,
     Analytics,

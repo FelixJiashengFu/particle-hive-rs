@@ -415,6 +415,8 @@ pub fn process_global_inputs(
 fn match_command_shortcut(i: &mut egui::InputState) -> StudioAction {
     if i.consume_key(Modifiers::COMMAND, Key::K) {
         StudioAction::OpenPalette
+    } else if i.consume_key(Modifiers::COMMAND, Key::L) {
+        StudioAction::OpenLab
     } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S) {
         StudioAction::SaveStudioScreenshot
     } else if i.consume_key(Modifiers::COMMAND, Key::S) {
@@ -690,6 +692,10 @@ pub fn apply_action(
         StudioAction::SetColorMode(mode) => {
             state.visuals.color_mode = mode;
             analytics.on_color_mode_changed(state, sim);
+        }
+        StudioAction::OpenLab => {
+            state.chrome.lab_open = true;
+            ctx.request_repaint();
         }
         StudioAction::OpenAppearance => {
             let p = state.chrome.panels.get_mut(PanelId::Inspector);
@@ -1140,6 +1146,7 @@ mod tests {
             StudioAction::ToggleLeft => "ToggleLeft",
             StudioAction::ToggleRight => "ToggleRight",
             StudioAction::OpenPalette => "OpenPalette",
+            StudioAction::OpenLab => "OpenLab",
             StudioAction::OpenYaml => "OpenYaml",
             StudioAction::SaveYaml => "SaveYaml",
             StudioAction::SaveStudioScreenshot => "SaveStudioScreenshot",
@@ -1424,6 +1431,10 @@ mod tests {
 
     #[test]
     fn command_shortcuts_remain_active_regardless_of_single_key_mode() {
+        assert_eq!(
+            action_discriminant(run_command_key(key_raw_input(Key::L, Modifiers::COMMAND))),
+            "OpenLab"
+        );
         assert_eq!(
             action_discriminant(run_command_key(key_raw_input(Key::K, Modifiers::COMMAND))),
             "OpenPalette"

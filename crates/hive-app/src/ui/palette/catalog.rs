@@ -42,6 +42,8 @@ pub fn entries(state: &StudioState) -> Vec<PaletteEntry> {
     };
     let mut out = Vec::new();
     push_playback_entries(&cx, state, &mut out);
+    out.push(entry(StudioAction::OpenLab,lang.tr(Msg::LabName),lang.tr(Msg::Action),"Ctrl/⌘ L",
+        "materials lab crystal strain vacancies diffraction experiment 材料实验室 晶胞 缺陷 空位 倒空间 参数扫描 Лабораторія матеріалів"));
     push_preset_and_tool_entries(&cx, &mut out);
     push_camera_entries(&cx, &mut out);
     push_view_and_layout_entries(&cx, &mut out);

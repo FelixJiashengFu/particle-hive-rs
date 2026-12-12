@@ -29,6 +29,7 @@ pub fn apply_startup_overrides(
         state.chrome.panels.apply_preset(layout.to_preset());
     }
     match gui_args.ui_demo {
+        Some(UiDemo::LabScan) => state.chrome.lab_open = true,
         Some(UiDemo::Palette) => palette.open(ctx),
         Some(UiDemo::Help) => {
             state.chrome.help_open = true;

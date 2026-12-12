@@ -428,6 +428,7 @@ pub struct UiChromeState {
     /// Keep the camera centred on the selected particle.
     pub follow_selected: bool,
     pub help_open: bool,
+    pub lab_open: bool,
     pub single_key_shortcuts: SingleKeyShortcutMode,
     pub glass: GlassPrefs,
     pub recording: Option<RecordingState>,
@@ -602,6 +603,7 @@ impl StudioState {
                 auto_rotate_speed: 12.0,
                 follow_selected: false,
                 help_open: false,
+                lab_open: false,
                 single_key_shortcuts: SingleKeyShortcutMode::default(),
                 glass: GlassPrefs::default(),
                 recording: None,

@@ -3,3 +3,5 @@ pub mod cli;
 mod export;
 mod reading;
 mod study;
+pub mod view;
+mod worker;

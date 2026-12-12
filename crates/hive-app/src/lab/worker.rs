@@ -1,0 +1,133 @@
+//! One owned job per laboratory. A single terminal message bounds the queue.
+//! Replacing the lab cancels the old generation and drops its receiver.
+use super::study::{self, Observation, Plan, Study};
+use anyhow::{ensure, Result};
+use hive_core::{CpuSimulation, ParticleSnapshot, SimulationConfig};
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    mpsc, Arc,
+};
+
+pub enum Output {
+    Frame(Box<Observation>),
+    Run(Arc<Study>),
+    Saved(Option<PathBuf>),
+}
+
+pub struct Job {
+    rx: mpsc::Receiver<Result<Output>>,
+    cancel: Arc<AtomicBool>,
+    permille: Arc<AtomicU32>,
+}
+
+impl Job {
+    pub fn spawn(
+        ctx: &egui::Context,
+        work: impl FnOnce(&dyn Fn(u64, u64) -> bool) -> Result<Output> + Send + 'static,
+    ) -> Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let permille = Arc::new(AtomicU32::new(0));
+        let (stop, status, wake) = (cancel.clone(), permille.clone(), ctx.clone());
+        std::thread::Builder::new()
+            .name("hive-lab".into())
+            .spawn(move || {
+                let report = |done: u64, total: u64| {
+                    let value = (done.saturating_mul(1000) / total.max(1)).min(1000) as u32;
+                    status.store(value, Ordering::Relaxed);
+                    !stop.load(Ordering::Relaxed)
+                };
+                let _ = tx.send(work(&report));
+                wake.request_repaint();
+            })?;
+        Ok(Self {
+            rx,
+            cancel,
+            permille,
+        })
+    }
+    pub fn fraction(&self) -> f32 {
+        self.permille.load(Ordering::Relaxed) as f32 / 1000.
+    }
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+    pub fn poll(&self) -> Option<Result<Output>> {
+        match self.rx.try_recv() {
+            Ok(msg) => Some(msg),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some(Err(anyhow::anyhow!("Lab worker disconnected")))
+            }
+        }
+    }
+}
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+pub fn preview(
+    cfg: &SimulationConfig,
+    plan: &Plan,
+    seed: u64,
+    steps: u32,
+    progress: &dyn Fn(u64, u64) -> bool,
+) -> Result<Output> {
+    ensure!(
+        cfg.simulation.count as usize <= hive_analytics::local::MAX_LAB_PARTICLES,
+        "Preview limit: 8192 particles"
+    );
+    let mut sim = CpuSimulation::try_new(cfg, seed)?;
+    let initial = sim.snapshot();
+    let mut done = 0;
+    while done < steps {
+        ensure!(progress(done.into(), steps.into()), "Cancelled");
+        let batch = (steps - done).min(16);
+        sim.step(batch);
+        done += batch;
+    }
+    Ok(Output::Frame(Box::new(Observation::from_snapshot(
+        &sim.snapshot(),
+        Some(&initial),
+        plan,
+    )?)))
+}
+
+pub fn captured(frame: &ParticleSnapshot, plan: &Plan) -> Result<Output> {
+    Ok(Output::Frame(Box::new(Observation::from_snapshot(
+        frame, None, plan,
+    )?)))
+}
+
+pub fn experiment(
+    cfg: &SimulationConfig,
+    plan: Plan,
+    progress: &dyn Fn(u64, u64) -> bool,
+) -> Result<Output> {
+    Ok(Output::Run(Arc::new(study::run(cfg, plan, progress)?)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preview_and_capture_do_not_change_the_source() {
+        let cfg = hive_core::parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let p = Plan::new(&cfg);
+        assert!(preview(&cfg, &p, 7, 20, &|_, _| false).is_err());
+        let Output::Frame(x) = preview(&cfg, &p, 7, 20, &|_, _| true).unwrap() else {
+            panic!()
+        };
+        assert_eq!(x.map.step, 20);
+        assert_eq!(x.map.reference_step, Some(0));
+        let s = CpuSimulation::new(&cfg, 7).snapshot();
+        let Output::Frame(y) = captured(&s, &p).unwrap() else {
+            panic!()
+        };
+        assert!(y.map.reference_step.is_none());
+        assert_eq!(y.map.stats.mismatches, Some(0));
+    }
+}

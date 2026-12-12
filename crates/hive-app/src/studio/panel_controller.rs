@@ -551,6 +551,22 @@ impl PanelController {
         ui.add_space(6.0);
         match state.chrome.left_tab {
             LeftTab::Presets => {
+                let key = if cfg!(target_os = "macos") {
+                    "⌘ L"
+                } else {
+                    "Ctrl L"
+                };
+                let button = egui::Button::new(
+                    egui::RichText::new(format!("{}     {key}", lang.tr(Msg::LabName)))
+                        .size(13.)
+                        .strong(),
+                )
+                .fill(crate::ui::theme::accent_dim())
+                .corner_radius(9.);
+                if ui.add_sized([ui.available_width(), 30.], button).clicked() {
+                    state.chrome.lab_open = true;
+                    ui.ctx().request_repaint();
+                }
                 if let Some(p) = show_presets_tab(ui, lang, state.sim.active_preset_id.as_deref()) {
                     out.load_preset = Some(p);
                 }

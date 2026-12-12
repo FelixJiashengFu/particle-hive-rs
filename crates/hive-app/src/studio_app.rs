@@ -45,6 +45,8 @@ fn load_app_icon() -> Result<egui::IconData> {
 /// Interactive `eframe` + `wgpu` Liquid Glass Studio application shell.
 pub struct StudioApp {
     sim: GpuSimHandle,
+    laboratory: Option<crate::lab::view::Laboratory>,
+    lab_demo: bool,
     state: StudioState,
     camera: CameraController,
     panels: PanelController,
@@ -210,7 +212,10 @@ impl StudioApp {
             );
         }
 
+        state.chrome.lab_open |= gui_args.lab;
         Ok(Self {
+            laboratory: None,
+            lab_demo: gui_args.ui_demo == Some(UiDemo::LabScan),
             sim,
             state,
             camera: CameraController::new(box_arr, is_3d),
@@ -224,6 +229,83 @@ impl StudioApp {
             applied_palette: None,
             applied_font,
         })
+    }
+
+    /// Entering the lab freezes the live tip. Only an explicit load replaces the GPU buffers.
+    fn show_laboratory(&mut self, ui: &mut egui::Ui) {
+        use crate::lab::view::{Action, Laboratory};
+        let ctx = ui.ctx().clone();
+        if self.laboratory.is_none() {
+            let live = if self.state.sim.playback_mode == PlaybackMode::Replay {
+                self.analytics.history.current().cloned().map(Arc::new)
+            } else if self.state.sim.effective_config.simulation.count as usize
+                <= hive_analytics::local::MAX_LAB_PARTICLES
+            {
+                crate::studio::sim_backend::readback_or_report(
+                    &mut self.state,
+                    &self.sim,
+                    self.sim.readback_snapshot(),
+                )
+                .map(Arc::new)
+            } else {
+                None
+            };
+            let mut lab = Laboratory::new(
+                self.state.sim.effective_config.clone(),
+                self.state.sim.active_preset_id.clone(),
+                live,
+                self.state.sim.seed,
+            );
+            lab.prepare(
+                &ctx,
+                self.state.chrome.lang,
+                std::mem::take(&mut self.lab_demo),
+            );
+            self.laboratory = Some(lab);
+        }
+        let lab = self.laboratory.as_mut().unwrap();
+        let old_lang = self.state.chrome.lang;
+        let action = lab.show(ui, &mut self.state.chrome.lang, self.state.yaml.dirty);
+        if self.state.chrome.lang != old_lang {
+            ctx.send_viewport_cmd(ViewportCommand::Title(
+                studio_window_title(self.state.chrome.lang).into(),
+            ));
+        }
+        if !lab.busy() {
+            self.state.timing.frame_count = self.state.timing.frame_count.saturating_add(1);
+            self.automation.handle_automated_exit_and_screenshot(
+                &ctx,
+                self.state.timing.frame_count,
+                |_, _| anyhow::bail!("Laboratory window screenshot unavailable"),
+            );
+        }
+        if let Action::Load(yaml, seed) = &action {
+            if self.state.yaml.dirty {
+                return;
+            }
+            let prev = std::mem::replace(&mut self.state.sim.seed, *seed);
+            if !crate::studio::input::reload_simulation_from_yaml(
+                &mut self.state,
+                &self.sim,
+                &mut self.camera,
+                &mut self.analytics,
+                self.panels.layout.as_ref(),
+                yaml,
+                None,
+                None,
+                true,
+            ) {
+                self.state.sim.seed = prev;
+                lab.load_failed(self.state.chrome.lang);
+                return;
+            }
+        }
+        if !matches!(action, Action::Stay) {
+            self.state.chrome.lab_open = false;
+            self.state.timing.last_frame_time = None;
+            self.laboratory = None;
+            ctx.request_repaint();
+        }
     }
 
     fn step_simulation(&mut self, ctx: &egui::Context) -> (u64, f64, usize) {
@@ -415,6 +497,10 @@ impl eframe::App for StudioApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.sync_theme_and_frame(&ctx);
+        if self.state.chrome.lab_open {
+            self.show_laboratory(ui);
+            return;
+        }
 
         let action = process_global_inputs(
             &ctx,
