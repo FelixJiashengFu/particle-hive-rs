@@ -7,6 +7,7 @@ mod experiment;
 mod export_helpers;
 mod headless;
 mod history;
+mod lab;
 mod orchestration;
 mod paired_sweep;
 mod png_worker;
@@ -52,6 +53,7 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
         Some(Command::Validate(args)) => config_io::cmd_validate(&args.configs),
+        Some(Command::Crystal(args)) => lab::cli::crystal(args),
         Some(Command::Presets) => config_io::cmd_presets(),
         Some(Command::Themes) => config_io::cmd_themes(),
     }

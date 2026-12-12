@@ -183,6 +183,8 @@ pub enum Command {
     Render(RenderArgs),
     /// Parse and validate one or more YAML simulation configuration files
     Validate(ValidateArgs),
+    /// Build an editable supercell with strain, vacancies or substitutions
+    Crystal(crate::lab::cli::Crystal),
     /// List all built-in simulation presets
     Presets,
     /// List the 30 built-in themes (for `gui --theme` and `render --theme`)

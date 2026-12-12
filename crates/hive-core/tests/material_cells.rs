@@ -133,3 +133,89 @@ fn periodic_first_shells_have_the_intended_coordination() {
         }
     }
 }
+
+#[test]
+fn repeat_strain_and_seeded_edits_survive_saving_and_reloading() {
+    use hive_core::crystal::CrystalEdit;
+    let input = model("22");
+    let mut edit = CrystalEdit {
+        tiles: [2, 1, 1],
+        strain_percent: [2., -1., 0.],
+        edits: 10,
+        from: Some("S".into()),
+        ..Default::default()
+    };
+    for replacement in [None, Some("Mo".to_string())] {
+        edit.to = replacement;
+        let edited = edit.apply(&input).unwrap();
+        let loaded = parse_yaml_config(&serialize_yaml_config(&edited).unwrap()).unwrap();
+        assert_eq!(
+            loaded.simulation.initial_cell,
+            edited.simulation.initial_cell
+        );
+        assert_eq!(
+            loaded.simulation.count,
+            if edit.to.is_some() { 600 } else { 590 }
+        );
+        assert!((loaded.simulation.size.width - 48.96).abs() < 1e-4);
+        assert_eq!(
+            loaded.simulation.initial_cell,
+            edit.apply(&input).unwrap().simulation.initial_cell
+        );
+        let sites = try_init_particles(&loaded, 7).unwrap().particles;
+        assert_eq!(
+            sites
+                .iter()
+                .filter(|p| p.type_id() == loaded.species_index("S").unwrap() as u32)
+                .count(),
+            390
+        );
+        let second = CrystalEdit {
+            seed: 44,
+            ..edit.clone()
+        }
+        .apply(&input)
+        .unwrap();
+        assert_ne!(
+            second.simulation.initial_cell,
+            loaded.simulation.initial_cell
+        );
+    }
+    assert_eq!(input, model("22"));
+}
+
+#[test]
+fn invalid_cell_edits_are_rejected_without_rewriting_the_input() {
+    use hive_core::crystal::CrystalEdit;
+    let sheet = model("21");
+    let edit = CrystalEdit::default();
+    assert_eq!(edit.apply(&sheet).unwrap(), sheet);
+    assert!(edit.apply(&model("01")).is_err());
+    for bad in [
+        CrystalEdit {
+            tiles: [1, 1, 2],
+            ..Default::default()
+        },
+        CrystalEdit {
+            tiles: [0, 1, 1],
+            ..Default::default()
+        },
+        CrystalEdit {
+            strain_percent: [f32::NAN, 0., 0.],
+            ..Default::default()
+        },
+        CrystalEdit {
+            edits: 392,
+            from: Some("C".into()),
+            ..Default::default()
+        },
+        CrystalEdit {
+            edits: 1,
+            from: Some("C".into()),
+            to: Some("Z".into()),
+            ..Default::default()
+        },
+    ] {
+        assert!(bad.apply(&sheet).is_err());
+    }
+}
