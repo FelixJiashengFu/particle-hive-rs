@@ -67,3 +67,45 @@ contact = ((dr**2).sum(axis=-1) <= 2.6**2).any(axis=-1)
 d2 = ((u[10:] - u[:-10])**2).sum(axis=-1)
 print(contact.mean(), d2[:, li].mean(), d2[:, ~li].mean())
 ```
+
+## Velocity memory and mobility heterogeneity · 速度记忆与运动异质性
+
+How much of the MSD comes from a few mobile tracers? How quickly do velocities
+decorrelate? Save velocities frequently enough to resolve the initial decay.
+The original 100-step stride can miss fast changes. Try this short, more densely
+sampled run for testing, then repeat at finer cadence and with independent seeds.
+
+```sh
+particle-hive-rs run presets/17_dynamic_ion_traps.yml --backend cpu --seed 42 \
+  --steps 4000 --xyz-every 2 --out-xyz dense.xyz
+python3 tools/tracer_dynamics.py dense.xyz --species Li --start-step 3000 \
+  --max-lag 100 > li-dynamics.csv
+python3 -m unittest discover -s tools -p 'test_tracer_dynamics.py'
+```
+
+[tracer_dynamics.py](../tools/tracer_dynamics.py) requires Python 3.10+, NumPy
+1.24+, explicit velocities and unwrapped positions. See [input checks](../tools/CONTACTS.md).
+Change Li to Site for the hosts. CSV averages use every matching particle and every
+eligible time origin, with no drift subtraction. Memory scales with selected frames
+times selected particles. Work scales with this product times the maximum lag.
+
+* The second and fourth moments of displacement magnitude give
+  $\\alpha_2=d\\langle r^4\\rangle/[(d+2)\\langle r^2\\rangle^2]-1$ in d dimensions.
+  An isotropic zero-mean Gaussian has zero population value. A positive value
+  indicates a larger fourth moment than that reference at equal MSD. This
+  differs from the power-law exponent of the MSD fit.
+* The velocity autocorrelation $C(t)=\\langle v_i(s)\\cdot v_i(s+t)\\rangle$
+  uses the same particle at both endpoints. The normalized column divides by
+  $C(0)$. Negative values can indicate velocity reversal.
+* Compare the running trapezoidal integral of $C/d$ with MSD divided by $2dt$.
+  They can differ substantially at early times. Undefined ratios are blank.
+  Check for drift, stationarity, sampling convergence and a common plateau
+  before interpreting diffusion. Overlapping origins are correlated.
+
+对同一物种的粒子和所有可用时间起点取平均。非高斯参数比较同一均方位移下的四阶矩，
+可用于检查是否有少数粒子移动特别远。速度自相关为负表示速度倾向反向。
+脚本保留整体漂移，分母为零时留空。缩短保存间隔，检查平衡性，并比较不同种子下
+速度自相关积分与均方位移估计是否在长时间趋于一致。示例时长只用于验证流程。
+
+[Velocity autocorrelation and Green–Kubo](https://manual.gromacs.org/2024.3/reference-manual/analysis/correlation-function.html)
+· [3D non-Gaussian parameter](https://docs.lammps.org/compute_msd_nongauss.html)
