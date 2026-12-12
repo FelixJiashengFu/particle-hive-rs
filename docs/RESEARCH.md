@@ -84,3 +84,11 @@ python tools/timestep_check.py --out out/nve
 This controlled test uses the bundled LJ model with velocity Verlet and no thermostat. It runs 125, 250 and 500 updates at Δt = 0.008, 0.004 and 0.002 with the same seed, total duration and **126 shared observation times**. Each condition retains its YAML, native summary and thermo CSV. [physical_validation](https://physical-validation.readthedocs.io/en/stable/examples/integrator_validation.html) compares adjacent total-energy standard deviations against the second-order expectation of four. Read `convergence.json` for the measured ratios and maximum relative deviation. The command reports the result without imposing a universal threshold.
 
 独立的微正则系综检查固定了构型、速度种子和观测时刻。CPU 上种子 42 的两次比值约为 4.02 和 4.10，最大相对偏差约 2.46%。这里只检验所选步长范围内的二阶趋势。若比值异常，应排查势能不连续、限幅、浮点舍入和能量漂移。不能据此推断长时间稳定性或温控系综的正确性。可另选新目录加 `--backend gpu` 复测。
+
+## Native lab and Apple Silicon tests · 原生实验室与 Apple Silicon 测试
+
+Use the [native materials lab](MATERIALS-LAB.md) for interactive paired comparisons, crystal editing and offline reports without a Python environment. The optional Python 3.12 test stack remains useful for the independent scientific checks.
+
+The Apple Silicon test pin uses the [upstream PySCF v2.15.1 commit](https://github.com/pyscf/pyscf/tree/643c127ea6f86811de060a7845184bf51235e5be). The PyPI source distribution tested on arm64 macOS lacked a required libxcfun patch. The pinned repository includes it. Building from source requires developer tools, Git, network access to fetch dependencies and additional build time.
+
+Apple Silicon 上的可选量化测试从 PySCF 官方 v2.15.1 对应提交编译，以补齐已发布源码包缺少的补丁。运行材料实验室本身不需要安装这些 Python 依赖。
