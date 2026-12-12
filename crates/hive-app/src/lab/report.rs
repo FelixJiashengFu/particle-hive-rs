@@ -23,7 +23,7 @@ pub fn render(study: &Study) -> Result<String> {
         })
         .collect::<Vec<_>>();
     let data = json!({
-        "version":study.version,"name":study.name,
+        "peakMismatch":study.peak_mismatch(),"version":study.version,"name":study.name,
         "seeds":study.plan.seeds.iter().map(u64::to_string).collect::<Vec<_>>(),
         "steps":study.plan.steps,"discard":study.plan.discard,"samples":study.plan.samples,
         "parameter":study.plan.parameter,"cases":cases,"metrics":metrics,

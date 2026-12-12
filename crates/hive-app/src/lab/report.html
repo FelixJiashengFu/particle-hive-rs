@@ -32,6 +32,7 @@ footer{margin-top:18px;font-size:13px}footer div{margin:8px 0}#details,#peak{min
 <div class="small" id="protocol"></div>
 <nav><div id="cases"></div><button type="button" id="yaml"></button></nav>
 <div id="conditions" aria-live="polite"></div>
+<p id="warning" style="color:#ffbe82"></p>
 <section>
 <div class="toolbar"><h2 id="charttitle"></h2><label><span id="metriclabel"></span><select id="metric"></select></label></div>
 <div class="sub" id="parameter"></div><canvas id="plot" aria-describedby="summary"></canvas>
@@ -206,6 +207,7 @@ function render(){
  text('protocol',D.cases.length+T(' 组条件',' conditions')+'   ×   '+D.seeds.length+T(' 个种子',' seeds')+'   ×   '+D.samples+T(' 采样帧',' samples')+'   ·   CPU   ·   '+D.steps+T(' 步，舍弃前 ',' steps, discard first ')+D.discard);
  $('cases').replaceChildren(...D.cases.map((_,i)=>button(i)));
  text('yaml',T('下载所选条件 YAML','Save condition YAML'));
+ text('warning',D.peakMismatch?T('各条件平均配位偏离率最高为 ','Largest mean off-target fraction across conditions: ')+fmt(D.peakMismatch)+T('%。比较键角前，请检查近邻数的变化。','%. Check coordination before interpreting angle changes.'):'');
  text('charttitle',T('参数响应','Parameter response'));
  text('metriclabel',T('观测量','Observable'));
  text('parameter',D.parameter||T('单组实验','Single condition'));

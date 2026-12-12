@@ -166,6 +166,18 @@ pub struct Study {
     pub conditions: Vec<Condition>,
 }
 
+impl Study {
+    /// Maximum of the per-condition seed means, not the largest individual frame.
+    pub fn peak_mismatch(&self) -> Option<f64> {
+        self.conditions
+            .iter()
+            .filter_map(|c| c.stats(Metric::MismatchPercent))
+            .map(|s| s.mean)
+            .filter(|&x| x > 0.)
+            .max_by(f64::total_cmp)
+    }
+}
+
 pub fn defaults(cfg: &SimulationConfig) -> (Probe, Metric) {
     use Metric::*;
     let mut probe = Probe {

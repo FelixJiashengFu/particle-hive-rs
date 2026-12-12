@@ -1,5 +1,6 @@
 name: "Diamond | Tetrahedral carbon network"
 description: "Two FCC sublattices offset by one quarter of a body diagonal. Compare angle fluctuations using a reduced-unit tetrahedral model."
+# At lambda = 8 the network can lose fourfold coordination. Check shell counts before comparing angles.
 # The pair length matches preset 21. The preferred angle and dimension change.
 simulation:
   count: 512

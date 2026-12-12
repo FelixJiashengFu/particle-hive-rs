@@ -308,6 +308,7 @@
   "lab_scan": "对照实验",
   "lab_seed": "随机种子",
   "lab_shell": "近邻筛选",
+  "lab_shell_warning": "部分中心粒子偏离目标配位。比较键角前请检查配位数。",
   "lab_shift": "均方根位移",
   "lab_single": "当前参数",
   "lab_source": "编辑物种",

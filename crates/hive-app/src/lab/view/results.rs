@@ -282,6 +282,17 @@ impl Laboratory {
                 study.plan.steps
             ));
         });
+        if let Some(peak) = study.peak_mismatch() {
+            ui.colored_label(
+                amber(),
+                format!(
+                    "{}  ·  {} {:.3}%",
+                    l.tr(Msg::LabShellWarning),
+                    l.tr(Msg::LabMismatch).trim_end_matches([' ', '%']),
+                    peak
+                ),
+            );
+        }
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
             ui.label(

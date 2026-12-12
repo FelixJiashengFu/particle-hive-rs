@@ -450,4 +450,89 @@ mod tests {
             }
         }
     }
+
+    fn draw(
+        ctx: &egui::Context,
+        lab: &mut Laboratory,
+        events: Vec<egui::Event>,
+        dirty: bool,
+    ) -> (Action, egui::FullOutput) {
+        let mut lang = UiLang::Zh;
+        let mut action = Action::Stay;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440., 1060.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| action = lab.show(ui, &mut lang, dirty));
+        output.textures_delta.clear();
+        (action, output)
+    }
+    fn click(ctx: &egui::Context, lab: &mut Laboratory, msg: Msg, dirty: bool) -> Action {
+        let label = UiLang::Zh.tr(msg);
+        draw(ctx, lab, vec![], dirty);
+        let (_, out) = draw(ctx, lab, vec![], dirty);
+        let tree = out.platform_output.accesskit_update.unwrap();
+        let (_, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(label))
+            .unwrap_or_else(|| panic!("Missing {label}"));
+        let b = node.bounds().unwrap();
+        let pos =
+            egui::pos2((b.x0 + b.x1) as f32, (b.y0 + b.y1) as f32) / (2. * out.pixels_per_point);
+        let mut action = Action::Stay;
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            action = draw(ctx, lab, events, dirty).0;
+        }
+        action
+    }
+    #[test]
+    fn pointer_run_select_and_load_respects_unapplied_yaml() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let cfg = parse_yaml_config(hive_core::find_preset("21").unwrap().yaml).unwrap();
+        let mut lab = Laboratory::new(cfg, Some("21_graphene".into()), None, 42);
+        lab.plan.steps = 4;
+        lab.plan.discard = 2;
+        lab.plan.samples = 2;
+        lab.plan.order = 5;
+        lab.points = 2;
+        lab.seeds = "13,27".into();
+        click(&ctx, &mut lab, Msg::LabScan, false);
+        assert!(lab.scan);
+        click(&ctx, &mut lab, Msg::LabRun, false);
+        let start = std::time::Instant::now();
+        while lab.busy() {
+            lab.poll(UiLang::Zh);
+            assert!(start.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::yield_now();
+        }
+        assert!(lab.error.is_none(), "{:?}", lab.error);
+        assert_eq!(lab.last.as_ref().unwrap().conditions.len(), 2);
+        lab.case = 1;
+        click(&ctx, &mut lab, Msg::LabExample, false);
+        assert!(lab.show_example && !lab.scan);
+        assert!(matches!(
+            click(&ctx, &mut lab, Msg::LabApply, true),
+            Action::Stay
+        ));
+        let Action::Load(text, seed) = click(&ctx, &mut lab, Msg::LabApply, false) else {
+            panic!("expected load")
+        };
+        assert_eq!(seed, 13);
+        assert_eq!(text, lab.last.as_ref().unwrap().conditions[1].yaml);
+    }
 }
