@@ -181,3 +181,23 @@ is applied. Check equilibration and run length separately.
 和标准误。请核对初始条件是否适合配对、不同种子是否独立，并检查平衡与采样时长。
 双侧符号检验只判断变化方向是否偏向一侧，忽略相等的配对。三组差值即使全同号，
 双侧 p 值也为 0.25。预先选定比较条件和指标，脚本未做多重检验校正。
+
+## Local deformation and geometric coordination / 局部形变与几何配位
+
+[Materials lab](MATERIALS-LAB.md) matches reference and current sites by persistent particle ID. A center's directed neighbors satisfy a strict species and distance test, including the periodic minimum-image convention. Angles use unordered pairs of nonzero neighbor vectors around each center. Distance SD uses the population denominator. The mismatch percentage counts selected centers whose degree differs from the requested target.
+
+实验室按持久 ID 对齐位点。距离必须严格小于截断半径，周期盒采用最近镜像。每个中心的非零近邻向量两两组合，每组夹角只计算一次。距离标准差使用总体分母。偏离率是近邻数不等于目标值的中心粒子比例。
+
+For each center, let the columns of $`A`$ and $`B`$ be the reference vectors and current vectors to the **same reference neighbors**. The local least-squares map and residual follow [Falk and Langer](https://journals.aps.org/pre/abstract/10.1103/PhysRevE.57.7192) and the [sum convention used by OVITO](https://docs.ovito.org/reference/pipelines/modifiers/atomic_strain.html).
+
+```math
+F = B A^{\mathsf T}(A A^{\mathsf T})^{-1}, \qquad
+D_{\min}^2 = \sum_j \lVert \mathbf b_j-F\mathbf a_j\rVert^2, \qquad
+\delta = \det F-1 .
+```
+
+The residual is a sum per center, without dividing by its coordination. The summary averages valid centers. A fit requires more neighbors than the dimension and a nonsingular reference geometry. Rank-deficient sites are omitted and the fitted count is reported. The determinant change is signed. Independent minimum images are ambiguous for relative motions beyond half a box. Compare short windows and similar neighbor shells.
+
+先以参考帧确定近邻，再用同一组粒子的当前相对位置做最小二乘拟合。残差按中心求和，不除以近邻数。二维为局部有向面积变化，三维为有向体积变化。近邻数必须大于维数，参考向量还需张成整个空间。汇总仅对有效拟合取均值。相对位移过大时最近镜像会有歧义。均方根位移另用展开坐标，先减去所有位点的算术平均位移，再对选中中心求均方根。
+
+The center displacement is computed separately from unwrapped coordinates. Subtract the arithmetic mean displacement of all sites before taking the RMS over the chosen centers. Neither local strain nor the mismatch flag by itself identifies a chemical or crystallographic defect.

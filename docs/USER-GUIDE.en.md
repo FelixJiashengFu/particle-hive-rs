@@ -1,6 +1,6 @@
-# Particle HIVE v0.7.0 user guide
+# Particle HIVE v0.10.0 user guide
 
-[v0.9.0 research workflows, cross-checks and agent tools](RESEARCH.md)
+[Research workflows, cross-checks and agent tools](RESEARCH.md)
 
 This guide describes the native `particle-hive-rs` application and the commands implemented in `crates/hive-app`. Commands below use the executable in the current directory; on Windows use `.\particle-hive-rs.exe` in place of `./particle-hive-rs`. Source users can replace that prefix with `cargo run --release -p hive-app --`. Run commands from the extracted release directory or repository root so relative preset paths resolve. Multiline examples use POSIX shell backslash continuations; in PowerShell join them onto one line, or replace the trailing backslash with a PowerShell backtick.
 
@@ -25,6 +25,8 @@ sudo apt-get update
 sudo apt-get install -y libxkbcommon-x11-0
 ```
 
+On macOS, open `Particle HIVE.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
+
 ## First working session
 
 ```sh
@@ -45,6 +47,51 @@ For a GPU-independent numerical smoke test:
 
 This short run checks the workflow; it is too short for equilibrium or phase conclusions.
 
+## Materials lab
+
+Choose **Presets → Materials lab** or use ⌘ L on macOS and Ctrl L on Windows or Linux. Studio holds the original simulation. **Back to Studio** returns to it. Export any results you want to keep before leaving the lab or changing models.
+
+```sh
+./particle-hive-rs gui --lab --preset 21 --lang en
+```
+
+### Structure probe and ruler
+
+Start with preset 21. Click two of the 392 carbon sites to measure separation. Click a third to read the angle at the middle site. Click empty space to clear the ruler. Distances use minimum images and all physical coordinates, including depth in 3D projections. If two sites coincide on screen, change the section and preview again. The projection omits links crossing a periodic face while the analysis counts them.
+
+In **Neighbor shell**, set center and neighbor species and a strict distance cutoff. The mismatch fraction counts centers whose coordination differs from the chosen target. Set the target to zero to disable this test. Check the radius, target and angle after changing species. The angular quantity is RMS deviation from the reference angle. A ring marks a geometric deviation, which can also reflect thermal motion or a free surface.
+
+The reciprocal section uses unit weights. It omits the origin and shows both signs of each wavevector. With preset 30 at step zero and XY order 12, compare the full cell against Ni alone. The (6, 0) mode changes from approximately zero to 216. The full-cell intensity at (12, 0) is 432. Experimental diffraction requires additional information such as scattering factors.
+
+### Vacancies, substitutions and strain
+
+```sh
+./particle-hive-rs crystal --preset 22 --tiles 2,1,1 --strain=2,-1,0 \
+  --from S --edits 10 --seed 73 --out mos2-vac.yml
+./particle-hive-rs gui mos2-vac.yml --lab --lang en
+./particle-hive-rs crystal --preset 24 --from Cr --to Ni --edits 12 \
+  --out substituted.yml
+```
+
+The first sample doubles the cell along x, stretches x by 2%, compresses y by 1% and removes ten S sites. At step zero, using a Mo–S radius of 2.22, 173 Mo centers have six neighbors, 24 have five and three have four. The mean is 5.85. The alloy example replaces 12 Cr sites with Ni. Check the interactions and composition. Editing adds no missing force parameters, charge compensation or relaxation.
+
+The editor needs an orthorhombic periodic `initialCell`. Each repeat multiplier must be 1–12. Each diagonal strain must be within ±15%. For films keep the z multiplier at one and z strain at zero. Defects support up to 4,096 sites before editing. A saved, explicitly labelled basis keeps the same occupancy across velocity seeds. **Save model YAML** stores a setup. **Load into Studio** starts a new GPU run. Resolve unsaved YAML edits before replacing the active model.
+
+### Comparisons and reports
+
+```sh
+./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 \
+  --steps 3000 --discard 1000 --samples 8 --out graphene-lab
+```
+
+In **Experiments**, choose a parameter, range, number of conditions, seeds and sampling window. The GUI uses evenly spaced values. The CLI accepts distinct values in a specified order. For a model with several sliders, pass the full `--param` path. The example samples every 250 steps from 1,250 to 3,000 inclusive. Average frames within each trajectory first, then across the three seeds. The change from the first condition uses paired differences per seed. Error bars are standard errors across seeds. One seed cannot provide an estimated SEM.
+
+Select a result to view sampled frames. **First seed · last frame** is an actual snapshot. Previews and comparisons use step zero as reference. The local nonaffine residual D²min sums squared errors after fitting the best local linear transformation to the original neighbors. Insufficient or rank-deficient shells are excluded. An isolated Studio capture has no time reference.
+
+The lab supports up to 8,192 sites. Matched runs require fixed species. The CLI accepts up to 12 conditions, the GUI up to nine. Other limits are 16 seeds, 64 retained frames per run, 100,000 steps, 500 million particle steps and 96 neighbors per center. Keep the cutoff below half the shortest periodic length. Use `run` or `sweep` for large or reactive systems.
+
+Open `index.html` locally to change metric, condition and color mode. Rerun `condition-*.yml` with the chosen seed. The export includes `summary.csv` for condition comparisons, `samples.csv` for frame readings, `sites.csv` and `modes.csv` for example frames, and `study.json` for the plan and results. Check coordination and temperature before interpreting angles. At angular strength 8 the diamond model can lose fourfold coordination.
+
 ## Command reference
 
 `--help` and `--version` work at the top level. Each subcommand also has `--help`. Running the executable without a subcommand launches the GUI. A YAML filename without a subcommand also launches the GUI. Built-in preset queries accept an ID, its short name, numeric prefix, or substring; use complete IDs in scripts because substring matching selects the first match. If both a file and a preset are given, the file takes precedence.
@@ -54,6 +101,7 @@ This short run checks the workflow; it is too short for equilibrium or phase con
 | Option | Meaning |
 | --- | --- |
 | `--preset ID` | Initial built-in preset; default is `01_morse_liquids`. |
+| `--lab` | Open Materials lab. If no source is specified, start with 21, graphene. |
 | `--lang zh\|en\|uk` | Override saved/OS interface language. |
 | `--fresh` | Ignore saved interface preferences and do not overwrite them. |
 | `--theme ID` | Initial theme; list choices with `themes`. An unknown GUI theme logs a warning. |
@@ -192,7 +240,19 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 
 `validate FILE...` parses and validates one or more UTF-8 YAML files and reports errors/warnings. It does not run a simulation or guarantee numerical stability. `presets` lists IDs, dimensionality, counts, boundaries and descriptions. `themes` lists the built-in appearance choices. These discovery commands are useful before a long run.
 
-## 23 built-in presets
+### `trajectory` and `paired-sweep`
+
+`trajectory` reads periodic HIVE Extended XYZ trajectories with IDs and times, including gzip. Choose `contact-survival`, `charge-transport`, `tracer-dynamics`, `structure-factor` or `silicon-order`. Use each subcommand’s `--help` for required columns. Direct S(k) with `--per-mode` preserves directional information.
+
+`paired-sweep` reads an existing `sweep` output folder. Baseline and candidate conditions must share the same seeds. Specify a numeric JSON field path. A lab study already includes paired differences in `summary.csv`.
+
+```sh
+./particle-hive-rs trajectory structure-factor \
+  docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2 --per-mode
+./particle-hive-rs paired-sweep --help
+```
+
+## 27 built-in presets
 
 | ID | Intended exploration |
 | --- | --- |
@@ -219,8 +279,12 @@ GPU simulation followed by offscreen PNG rendering. Supply a file or `--preset I
 | [`24_cantor_alloy`](../presets/24_cantor_alloy.yml) | Compare Cr–Ni distances in a seeded, equiatomic FCC mixture. |
 | [`25_cof_pores`](../presets/25_cof_pores.yml) | Vary guest affinity for the linkers in a flexible square net. |
 | [`26_kagome`](../presets/26_kagome.yml) | Track fluctuations in the edges of corner-sharing triangles. |
+| [`27_hbn_sheet`](../presets/27_hbn_sheet.yml) | Tune B–N stiffness in a two-species honeycomb. |
+| [`28_diamond`](../presets/28_diamond.yml) | Measure tetrahedral carbon angles and track departures from fourfold coordination. |
+| [`29_fluorite`](../presets/29_fluorite.yml) | Compare the eight Ca–F and four F–Ca neighbors. |
+| [`30_nial_b2`](../presets/30_nial_b2.yml) | Compare the reciprocal section of Ni with the equal-weight projection of both sublattices. |
 
-Choose **Presets → Advanced materials** for 21–26, then open **Params** to adjust the slider. Run `particle-hive-rs gui --preset 21` to open graphene directly. These models need a build with `simulation.initialCell` support. The v0.9.0 release lacks this feature. [Gallery, unit cells and comparisons](advanced-materials/README.md)
+Choose **Presets → Advanced materials** for 21–30, then open **Params** to adjust the slider. Run `particle-hive-rs gui --preset 21` to open graphene directly. These models need a build with `simulation.initialCell` support. The v0.9.0 release lacks this feature. [Gallery, unit cells and comparisons](advanced-materials/README.md)
 
 In Studio, open **Presets** and load a card by its number. From the CLI, run `particle-hive-rs gui --preset 15_electrolyte_dilute`. Use the same seed when comparing presets 15 and 16. For 17, vary the Li–Site Morse well depth in Live Parameters. [Gallery and snapshots](phase-gallery/README.md) · [Electrolyte experiment](ELECTROLYTE-PRESETS.md) · [Ion trapping experiment](ION-TRAPS.md)
 

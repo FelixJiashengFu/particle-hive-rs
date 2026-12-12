@@ -1,6 +1,21 @@
-# particle-hive-rs
+# Particle HIVE
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.9.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.9.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.10.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+
+## v0.10.0 · Materials lab
+
+Open **Materials lab** in Presets, or press **⌘ L / Ctrl L**. Build a supercell, remove sites, measure distances and angles, and compare real and reciprocal space. The catalog has **27 presets**, including **10 advanced materials** numbered **21–30**.
+
+![Structure probe for a boron nitride monolayer](docs/lab/en-27-lab-rice_paper.webp)
+
+Remove ten S sites from a doubled MoS₂ sheet and find the 27 off-target Mo centers in the supplied example. [Reproduce the experiment](docs/MATERIALS-LAB.md) · [Materials gallery](docs/advanced-materials/README.md) · [Release notes](docs/release-notes/v0.10.0.md)
+
+```sh
+./particle-hive-rs gui --lab --preset 21
+./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 --out graphene-lab
+```
+
+Open `graphene-lab/index.html` for an offline comparison. Each study also includes editable YAML, frame and site CSVs, reciprocal modes and a complete JSON record. These reduced-unit models use illustrative parameters. The native lab runs without Python.
 
 ## How particles order and disperse
 
@@ -18,11 +33,9 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 | 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](presets/13_colloid_demixing.yml) |
 | 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](presets/14_argon_film.yml) |
 
-**The current source includes 23 presets.** Select **Presets → Advanced materials** for 21–26. Try 21 for the graphene honeycomb or 25 for mobile guests in square pores. [Six models and parameter comparisons](docs/advanced-materials/README.md) · [Build from source](#build-from-source)
+Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
 
-The v0.9.0 release contains 17 presets. Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
-
-**[v0.9.0 research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.9.0.md)
+**[Research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.10.0.md)
 
 Run three seeds from one YAML, check forces and energies with OpenMM and inspect sampling uncertainty, local order and scattering in an offline report. Direct [S(k)](docs/SCATTERING.md) runs in the native executable. The optional Python 3.12 workflow includes a [reproducible LJ example](tools/examples/shifted-lj.yml) and three project skills.
 
@@ -61,15 +74,17 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 17 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.9.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.9.0)
+Download the archive for your platform. Each package contains the executable, 27 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.10.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.0)
+
+On macOS, open `Particle HIVE.app` in Finder or use the CLI beside it. The application has an ad hoc signature and is not notarized by Apple.
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.9.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.9.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.9.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.9.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.10.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.10.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.10.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.10.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -77,15 +92,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.9.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.9.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.10.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.10.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf particle-hive-rs-v0.9.0-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.9.0-macos-aarch64
+tar -xzf particle-hive-rs-v0.10.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.10.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -196,6 +211,10 @@ Select **Advanced materials** below the preset search box, then search by number
 | 24 · Cantor alloy | 25 · Porous COF | 26 · Kagome lattice |
 | :---: | :---: | :---: |
 | [![Cantor alloy](docs/advanced-materials/24.webp)](presets/24_cantor_alloy.yml) | [![Porous COF](docs/advanced-materials/25.webp)](presets/25_cof_pores.yml) | [![Kagome lattice](docs/advanced-materials/26.webp)](presets/26_kagome.yml) |
+
+| 27 · h-BN | 28 · Diamond | 29 · Fluorite | 30 · B2 NiAl |
+| :---: | :---: | :---: | :---: |
+| [![h-BN](docs/advanced-materials/27.webp)](presets/27_hbn_sheet.yml) | [![Diamond](docs/advanced-materials/28.webp)](presets/28_diamond.yml) | [![Fluorite](docs/advanced-materials/29.webp)](presets/29_fluorite.yml) | [![B2 NiAl](docs/advanced-materials/30.webp)](presets/30_nial_b2.yml) |
 
 ### OLED film morphology
 
@@ -576,7 +595,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
-## 23 Built-in Presets
+## 27 Built-in Presets
 
 | ID | Dim | Default $`N`$ | Physics & Highlights |
 | --- | :---: | ---: | --- |
@@ -603,6 +622,10 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [24_cantor_alloy](presets/24_cantor_alloy.yml) | 3D | 500 | Compare Cr–Ni distances in a seeded, equiatomic FCC mixture. |
 | [25_cof_pores](presets/25_cof_pores.yml) | 2D | 256 | Vary guest affinity for the linkers in a flexible square net. |
 | [26_kagome](presets/26_kagome.yml) | 2D | 300 | Track fluctuations in the edges of corner-sharing triangles. |
+| [27_hbn_sheet](presets/27_hbn_sheet.yml) | 2D | 336 | Tune B–N stiffness in a two-species honeycomb. |
+| [28_diamond](presets/28_diamond.yml) | 3D | 512 | Measure tetrahedral carbon angles and track departures from fourfold coordination. |
+| [29_fluorite](presets/29_fluorite.yml) | 3D | 324 | Compare the eight Ca–F and four F–Ca neighbors. |
+| [30_nial_b2](presets/30_nial_b2.yml) | 3D | 432 | Compare the reciprocal section of Ni with the equal-weight projection of both sublattices. |
 
 ---
 

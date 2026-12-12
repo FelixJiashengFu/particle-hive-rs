@@ -1,6 +1,6 @@
-# Particle HIVE v0.7.0 完整使用指南
+# Particle HIVE v0.10.0 完整使用指南
 
-[v0.9.0 科研流程、独立复算与 AI 工具](RESEARCH.md)
+[科研流程、独立复算与 AI 工具](RESEARCH.md)
 
 本指南对应 `crates/hive-app` 中实现的原生程序 `particle-hive-rs`。下文命令使用当前目录里的可执行文件；Windows 用户将 `./particle-hive-rs` 换为 `.\particle-hive-rs.exe`。从源码使用时，可将这个前缀换为 `cargo run --release -p hive-app --`。请在发行包目录或仓库根目录运行，让预设文件的相对路径能够正确解析。多行示例使用 POSIX shell 的反斜杠续行；PowerShell 请合并成一行，或将行末反斜杠改为 PowerShell 的反引号。
 
@@ -25,6 +25,8 @@ sudo apt-get update
 sudo apt-get install -y libxkbcommon-x11-0
 ```
 
+macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行程序。应用采用临时签名，未经 Apple 公证。
+
 ## 第一次完整操作
 
 ```sh
@@ -45,6 +47,51 @@ sudo apt-get install -y libxkbcommon-x11-0
 
 这个短算例用于确认运行与导出流程，不足以判断平衡态或物相。
 
+## 材料实验室
+
+按 ⌘ L（Windows / Linux 用 Ctrl L），或在「预设」中点击「材料实验室」。工作室原有的模拟停在进入时的画面。「返回工作室」可继续原模拟。退出实验室或换模型前，请先导出要保留的结果。
+
+```sh
+./particle-hive-rs gui --lab --preset 21 --lang zh
+```
+
+### 结构探针与量尺
+
+先在预设 21 上试验。左边的实空间投影显示 392 个碳位点。点击两点读距离，再点击第三点读夹角，第二个点是顶点。点空白位置清除。距离使用原始坐标和周期最近镜像，3D 测量会保留垂直屏幕的分量。位点重叠时可换 XZ 或 YZ 面并再次预览。跨越周期边界的近邻仍参与计数，图中省去横穿盒子的连线。
+
+「近邻筛选」按物种和距离判定近邻，严格使用小于截断半径的条件。偏离率是配位数不同于目标的中心粒子比例。设定目标 0 关闭标记。角度读数是相对参考角的均方根偏差。更换物种后请相应调整距离、目标和参考角。红圈只能指出几何环境不同，真实缺陷需进一步核查。
+
+右侧倒空间图按单位权重计算 S(k)，省略原点，显示正负波矢。输入预设 30，设阶数 12、预演步数 0，在 XY 面比较全部位点和仅 Ni。盒子模式 (6, 0) 的强度从约零变为 216。全物种的 (12, 0) 强度为 432。这展示了子晶格的相消。真实衍射强度还需要散射因子等实验信息。
+
+### 空位、替换和应变
+
+```sh
+./particle-hive-rs crystal --preset 22 --tiles 2,1,1 --strain=2,-1,0 \
+  --from S --edits 10 --seed 73 --out mos2-vac.yml
+./particle-hive-rs gui mos2-vac.yml --lab --lang zh
+./particle-hive-rs crystal --preset 24 --from Cr --to Ni --edits 12 \
+  --out substituted.yml
+```
+
+第一组样品沿 x 扩为两倍，再加 2% 拉伸和 1% 的 y 向压缩，移除 10 个硫。第 0 步以 Mo 为中心、S 为近邻、半径取 2.22，有 173 个六配位、24 个五配位和 3 个四配位 Mo，平均配位数 5.85。第二个模型把 12 个 Cr 换成 Ni。替换会沿用已有力场，不自动加入新相互作用、电荷补偿或晶格弛豫。
+
+晶胞编辑要求正交周期盒与 `initialCell`。各方向扩胞倍数 1–12，应变在 ±15% 内。二维 z 倍数固定为 1，应变为 0。编辑空位或替换前至多 4,096 个位点。显式占位保存后，改变动力学种子不会重新选择空位。「保存模型 YAML」只保存配置。「载入模拟」启动新的 GPU 模拟，未保存的 YAML 草稿会阻止替换。
+
+### 对照实验与报告
+
+```sh
+./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 \
+  --steps 3000 --discard 1000 --samples 8 --out graphene-lab
+```
+
+在「对照实验」选择一个开放参数和取值区间，设置条件数、种子、总步数、舍弃步数和帧数。GUI 按等间距取值。CLI 支持自定值序列。存在多个滑块时，使用 `--param` 指定完整路径。上例从第 1,250 步起每 250 步取一帧，每个设定值独立计算 3 次。每条轨迹先求时间均值，再对种子取平均。相对首组的变化按相同种子求差。误差线为种子间标准误，单种子或缺失数据用空白表示。
+
+结果页选择条件可查看逐帧数据。「首个种子 · 末帧」显示该条件的一个实际快照。预演和对照实验的局部形变以第 0 步为参考。非仿射残差 D²min 对同一组原始近邻拟合局部线性变换，再对残差平方求和。近邻不足或共线等退化环境不参与拟合。单独读取工作室画面时没有参考帧，时间相关量会留空。
+
+实验室最多分析 8,192 个粒子，同种子对照限物种固定的体系。命令行至多 12 组条件，GUI 至多 9 组。支持 16 个种子，每次至多 64 个采样帧和 100,000 步，总计不超过 5 亿粒子步。单点近邻最多 96 个。周期体系的截断半径必须小于最短有效盒长的一半。大体系或反应体系可使用原有 `run` 和 `sweep` 命令。
+
+导出后双击 `index.html` 切换观测量、条件和着色方式。逐条件的 `condition-*.yml` 可重跑。`summary.csv` 给出组间比较，`samples.csv` 记录每个时间点，`sites.csv` 与 `modes.csv` 对应示例帧。`study.json` 保存全部设置和读数。读取不同条件前，先检查近邻数和温度。预设 28 在角度强度 8 下可能失去四配位，不能把角度变化全部解释为小振动。
+
 ## 命令行完整参考
 
 顶层支持 `--help`、`--version`，各子命令也支持 `--help`。不写子命令时启动 GUI；直接提供一个 YAML 文件名也会启动 GUI。内置预设支持完整 ID、短名称、数字前缀和子串查询；脚本中建议写完整 ID，因为子串查询会选择第一个匹配项。同时给文件与预设时，文件优先。
@@ -54,6 +101,7 @@ sudo apt-get install -y libxkbcommon-x11-0
 | 选项 | 含义 |
 | --- | --- |
 | `--preset ID` | 初始内置预设，默认为 `01_morse_liquids`。 |
+| `--lab` | 打开材料实验室，无模型时默认载入 21 石墨烯。 |
 | `--lang zh\|en\|uk` | 指定中文、英文或乌克兰语，覆盖保存的语言或系统语言。 |
 | `--fresh` | 忽略已保存的界面偏好，并且不覆盖它们。 |
 | `--theme ID` | 启动主题；用 `themes` 列出。GUI 遇到未知主题会记录警告。 |
@@ -193,7 +241,19 @@ sudo apt-get install -y libxkbcommon-x11-0
 
 `validate FILE...` 解析并验证一个或多个 UTF-8 YAML，报告错误与警告；它不进行模拟，也不保证数值稳定。`presets` 列出预设 ID、维数、粒子数、边界和简介。`themes` 列出内置界面主题。长时间计算前，建议先运行这些检查命令。
 
-## 23 个内置预设
+### `trajectory` 和 `paired-sweep`
+
+`trajectory` 读取带有粒子 ID、时间和周期盒信息的 HIVE 扩展 XYZ，也可读取 gzip 压缩文件。提供 `contact-survival`、`charge-transport`、`tracer-dynamics`、`structure-factor` 和 `silicon-order`。各命令所需列不同，运行子命令的 `--help` 检查。直接 S(k) 保留倒空间方向信息，用 `--per-mode` 输出每个模式。
+
+`paired-sweep` 使用已有 `sweep` 的输出目录。基线和候选条件的种子必须匹配。指标名使用 JSON 标量路径。实验室导出的 `summary.csv` 已包含同种子差异。
+
+```sh
+./particle-hive-rs trajectory structure-factor \
+  docs/phase-gallery/frames/ionic-film.xyz.gz --k-max 2 --per-mode
+./particle-hive-rs paired-sweep --help
+```
+
+## 27 个内置预设
 
 | ID | 用途 |
 | --- | --- |
@@ -220,8 +280,12 @@ sudo apt-get install -y libxkbcommon-x11-0
 | [`24_cantor_alloy`](../presets/24_cantor_alloy.yml) | 在等原子比的五元面心立方固溶体中比较 Cr–Ni 间距。 |
 | [`25_cof_pores`](../presets/25_cof_pores.yml) | 观察橙色客体在方孔内运动，比较不同亲和力下的接触数。 |
 | [`26_kagome`](../presets/26_kagome.yml) | 调节弹簧刚度，比较共顶点三角形的边长波动。 |
+| [`27_hbn_sheet`](../presets/27_hbn_sheet.yml) | 调节交替硼氮蜂窝晶格的 B–N 刚度。 |
+| [`28_diamond`](../presets/28_diamond.yml) | 测量四面体碳网键角及偏离四配位的比例。 |
+| [`29_fluorite`](../presets/29_fluorite.yml) | 切换中心物种，比较 Ca 的八配位和 F 的四配位。 |
+| [`30_nial_b2`](../presets/30_nial_b2.yml) | 比较镍子晶格和全部位点的倒空间截面。 |
 
-在「预设 → 前沿材料」中选择 21–26，再打开「参数」调节滑块。也可以运行 `particle-hive-rs gui --lang zh --preset 21`。这些模型依赖 `simulation.initialCell`。v0.9.0 发布包不支持该字段，请使用包含新预设的构建。[实测图、晶胞写法和调参实验](advanced-materials/README.md)
+在「预设 → 前沿材料」中选择 21–30，再打开「参数」调节滑块。也可以运行 `particle-hive-rs gui --lang zh --preset 21`。这些模型依赖 `simulation.initialCell`。v0.9.0 发布包不支持该字段，请使用包含新预设的构建。[实测图、晶胞写法和调参实验](advanced-materials/README.md)
 
 打开工作室的「预设」面板，按编号载入卡片。命令行也可用 `particle-hive-rs gui --preset 15_electrolyte_dilute` 直接打开。比较 15 和 16 时采用相同的随机种子。加载 17 后，可在「参数」中调节 Li–Site 的 Morse 势阱深度。[图库与轨迹快照](phase-gallery/README.md) · [电解液实验](ELECTROLYTE-PRESETS.md) · [离子捕获实验](ION-TRAPS.md)
 

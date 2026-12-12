@@ -1,6 +1,21 @@
-# particle-hive-rs
+# Particle HIVE
 
-[English](README.md) · **简体中文** · [下载 v0.9.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.9.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+[English](README.md) · **简体中文** · [下载 v0.10.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.0) · [使用手册 PDF](docs/Particle-HIVE-User-Guide.pdf)
+
+## v0.10.0 · 材料实验室
+
+在「预设」打开 **材料实验室**，或按 **⌘ L / Ctrl L**。在实空间点选两个位点测距离，三个测夹角。切换物种观察倒空间峰，再用相同种子比较参数。新版内置 **27 个预设**，其中 **21–30** 为前沿材料。
+
+![MoS₂ 空位样品的近邻与倒空间截面](docs/lab/zh-22-vac-nebula.webp)
+
+这张图里的样品缺少 10 个硫原子。200 个钼位点中有 27 个偏离六配位，平均配位数为 5.85。[复现实验](docs/MATERIALS-LAB.md) · [十种材料](docs/advanced-materials/README.md) · [版本说明](docs/release-notes/v0.10.0.md)
+
+```sh
+./particle-hive-rs gui --lab --preset 21 --lang zh
+./particle-hive-rs lab --preset 21 --values 4,28,65 --seeds 17,42,73 --out graphene-lab
+```
+
+用浏览器打开 `graphene-lab/index.html` 可离线比较，文件夹同时包含逐条件 YAML、逐帧和逐位点 CSV、倒空间模式与完整 JSON。无需 Python。以上为约化单位模型，尚未按真实材料标定。
 
 ## 粒子怎样成序，又怎样散开？
 
@@ -18,11 +33,9 @@
 | 二维二元胶体 | 异类邻居对占比由 49.2% 降至 12.7%，再到 0.9%。局部六重序参量由 0.454 升至 0.679，再到 0.964。 | [YAML](presets/13_colloid_demixing.yml) |
 | 二维类氩薄膜 | 平均近邻数从高温时的 1.30 升至冷却后的 4.25，复热后降回 1.44。 | [YAML](presets/14_argon_film.yml) |
 
-**当前源码内置 23 个预设。** 打开「预设 → 前沿材料」即可找到 21–26。可先加载 21 看石墨烯蜂窝，再试 25 跟踪方孔里的客体。[六种材料的实测图与调参方法](docs/advanced-materials/README.md) · [从源码构建](#从源码构建)
+在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md) · [接触存活与重返分析](tools/CONTACTS.md)
 
-v0.9.0 发布包仍含 17 个预设。 在「预设」面板中，11–14 可直接加载上方四组模型。输入 **OLED** 可找到三个薄膜形貌示例（18–20）。输入「电池」可找到 15–17。15 和 16 用不同的盐占比比较电解液配位，17 用可调结合强度研究示踪离子的捕获和释放。[电解液对照实验](docs/ELECTROLYTE-PRESETS.md) · [动态捕获实验](docs/ION-TRAPS.md) · [接触存活与重返分析](tools/CONTACTS.md)
-
-**[v0.9.0 科研实验入门](docs/RESEARCH.md)** · [25 项开源工具选型](docs/RESEARCH-ECOSYSTEM.md) · [只读 MCP](docs/RESEARCH-MCP.md) · [发布说明](docs/release-notes/v0.9.0.md)
+**[科研实验入门](docs/RESEARCH.md)** · [25 项开源工具选型](docs/RESEARCH-ECOSYSTEM.md) · [只读 MCP](docs/RESEARCH-MCP.md) · [发布说明](docs/release-notes/v0.10.0.md)
 
 用三个独立种子跑同一份 YAML，核对 OpenMM 力和势能，再查看离线报告里的采样误差、局部有序与散射曲线。原生 [S(k)](docs/SCATTERING.md) 可直接运行。完整流程另需 Python 3.12，附三个项目技能和可复算的 [LJ 示例](tools/examples/shifted-lj.yml)。
 
@@ -61,15 +74,17 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ## ⬇️ Release 下载与快速启动
 
-下载对应平台的压缩包即可获得可执行文件、全部 17 个 YAML 预设、研究工具、示例输入、中英文使用说明书及许可声明。[v0.9.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.9.0)
+下载对应平台的压缩包即可获得可执行文件、全部 27 个 YAML 预设、研究工具、示例输入、中英文使用说明书及许可声明。[v0.10.0 发布页](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.10.0)
+
+macOS 压缩包中有可双击打开的 `Particle HIVE.app` 和独立命令行程序。应用采用临时签名，未经 Apple 公证。
 
 | 平台 | 架构 / GPU 后端 | 下载归档 |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.9.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.9.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.9.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.9.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-linux-x86_64.tar.gz) |
-| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.10.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.10.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.10.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan)，glibc ≥ 2.39（Ubuntu 24.04 及以上） | [`particle-hive-rs-v0.10.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/particle-hive-rs-v0.10.0-linux-x86_64.tar.gz) |
+| **校验文件** | SHA-256 校验和 | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.10.0/SHA256SUMS.txt) |
 
 在 Debian 或 Ubuntu 上使用 X11 图形界面时，程序需要运行库 `libxkbcommon-x11-0`。精简桌面环境可先运行 `sudo apt-get install libxkbcommon-x11-0`，再打开工作室。
 
@@ -77,15 +92,15 @@ Particle HIVE 用 Rust 实现二维和三维粒子模拟。可在原生工作室
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.9.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.9.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.10.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.10.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS（Intel 和 Linux 请使用上表对应文件名）
-tar -xzf particle-hive-rs-v0.9.0-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.9.0-macos-aarch64
+tar -xzf particle-hive-rs-v0.10.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.10.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -196,6 +211,10 @@ particle-hive-rs trajectory --help
 | 24 · 五元高熵合金 | 25 · 方孔共价有机框架 | 26 · Kagome 超材料 |
 | :---: | :---: | :---: |
 | [![五元高熵合金](docs/advanced-materials/24.webp)](presets/24_cantor_alloy.yml) | [![方孔共价有机框架](docs/advanced-materials/25.webp)](presets/25_cof_pores.yml) | [![Kagome 超材料](docs/advanced-materials/26.webp)](presets/26_kagome.yml) |
+
+| 27 · 六方氮化硼 | 28 · 金刚石 | 29 · 萤石型 CaF₂ | 30 · B2 型镍铝合金 |
+| :---: | :---: | :---: | :---: |
+| [![六方氮化硼](docs/advanced-materials/27.webp)](presets/27_hbn_sheet.yml) | [![金刚石](docs/advanced-materials/28.webp)](presets/28_diamond.yml) | [![萤石型 CaF₂](docs/advanced-materials/29.webp)](presets/29_fluorite.yml) | [![B2 型镍铝合金](docs/advanced-materials/30.webp)](presets/30_nial_b2.yml) |
 
 ### OLED 薄膜形貌
 
@@ -575,7 +594,7 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 
 ---
 
-## 23 个内置科学预设
+## 27 个内置科学预设
 
 | ID | 维度 | 默认 $`N`$ | 物理机制与亮点 |
 | --- | :---: | ---: | --- |
@@ -602,6 +621,10 @@ particle-hive-rs bench --counts 1000,10000 --steps 100 --backend cpu
 | [24_cantor_alloy](presets/24_cantor_alloy.yml) | 3D | 500 | 在等原子比的五元面心立方固溶体中比较 Cr–Ni 间距。 |
 | [25_cof_pores](presets/25_cof_pores.yml) | 2D | 256 | 观察橙色客体在方孔内运动，比较不同亲和力下的接触数。 |
 | [26_kagome](presets/26_kagome.yml) | 2D | 300 | 调节弹簧刚度，比较共顶点三角形的边长波动。 |
+| [27_hbn_sheet](presets/27_hbn_sheet.yml) | 2D | 336 | 调节交替硼氮蜂窝晶格的 B–N 刚度。 |
+| [28_diamond](presets/28_diamond.yml) | 3D | 512 | 测量四面体碳网键角及偏离四配位的比例。 |
+| [29_fluorite](presets/29_fluorite.yml) | 3D | 324 | 切换中心物种，比较 Ca 的八配位和 F 的四配位。 |
+| [30_nial_b2](presets/30_nial_b2.yml) | 3D | 432 | 比较镍子晶格和全部位点的倒空间截面。 |
 
 ---
 

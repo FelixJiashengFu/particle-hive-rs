@@ -4,7 +4,7 @@
 
 Select **Presets → Advanced materials**. Start with **21** and vary `lambda` to change the resistance to bending. For **25**, follow the orange guests in the pores. Select **All** to return to the full catalog.
 
-**版本要求 / Compatibility** · 请使用能列出 21–26 的构建。v0.9.0 不识别 `simulation.initialCell`，单独导入 YAML 可能会随机放置粒子。Use a build that lists 21–26. The v0.9.0 binary can silently ignore the initial cell and randomize the positions.
+**版本要求 / Compatibility** · 请使用能列出 21–30 的构建。v0.9.0 不识别 `simulation.initialCell`，单独导入 YAML 可能会随机放置粒子。Use a build that lists 21–30. The v0.9.0 binary can silently ignore the initial cell and randomize the positions.
 
 ```sh
 # From the repository root
@@ -36,6 +36,24 @@ bin=./target/release/particle-hive-rs
 **模型边界** · 晶格来自初始条件。这些是约化单位下的教学模型，参数未经材料实验标定。简谐壳层用于小振动，超出截断距离后相互作用消失。不能据此认定发生了自组装、相变、化学断键或吸附平衡，也不能推算带隙、器件效率或真实弹性常数。
 
 **Interpretation** · The cells impose the starting structures. All parameters are illustrative and use reduced units. Harmonic shells model small displacements and switch off beyond their cutoffs. These short trajectories cannot establish self-assembly, phase stability, chemical bond breaking or equilibrium uptake. They provide no electronic or calibrated mechanical properties.
+
+## 四种对照结构 · Four additional structures
+
+| [27 · h-BN](../../presets/27_hbn_sheet.yml) | [28 · Diamond](../../presets/28_diamond.yml) | [29 · CaF₂](../../presets/29_fluorite.yml) | [30 · NiAl](../../presets/30_nial_b2.yml) |
+| :---: | :---: | :---: | :---: |
+| ![Alternating honeycomb](27.webp) | ![Diamond cell](28.webp) | ![Fluorite lattice](29.webp) | ![B2 order](30.webp) |
+
+- **27** · 比较 B 和 N 各自的近邻，检查二元蜂窝的三配位。Inspect the two sublattices of [hexagonal boron nitride](https://www.nature.com/articles/s41467-026-76612-2). The reduced model has harmonic first and second shells.
+- **28** · 金刚石以两个错开四分之一体对角线的面心立方子晶格为起点。The [diamond basis](https://materials.duke.edu/XCOURSES/ME550.SS1_2021/B_lattice.pdf#page=52) uses a tetrahedral angular penalty. See the low-stiffness control below.
+- **29** · 各 Ca 周围有 8 个 F，反向为 4。The [fluorite structure](https://openstax.org/books/chemistry-atoms-first/pages/10-6-lattice-structures-in-crystalline-solids) is represented by neutral springs. Charge compensation and ionic conduction are outside its scope.
+- **30** · 检查 [NiAl 的 CsCl 型结构](https://www.osti.gov/servlets/purl/1037881#page=120)的两个子晶格。Select Ni alone to resolve a mode that cancels for equal weights. [Lab instructions](../MATERIALS-LAB.md)
+
+**28 的弱角度项测试 / Weak-angle control.** 用种子 17、42、73 各计算 6,000 步，舍弃前 1,200 步，保留 12 帧。在半径 1.85 内，角度强度 8 时的平均非四配位比例为 68.50%，强度 12、16、20、28 时为 0%。低端键角分布包含近邻重排，不能当成微小热振动或材料相变的证明。The lowest setting changes the first shell in these short trajectories. Do not infer a transition point, equilibrium property or a physical threshold for diamond.
+
+```sh
+"$bin" lab --preset 28 --values 8,12,16,20,28 --seeds 17,42,73 \
+  --steps 6000 --discard 1200 --samples 12 --out diamond-check
+```
 
 ## 同种子对照 · Matched-seed checks
 
