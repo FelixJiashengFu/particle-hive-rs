@@ -1,6 +1,8 @@
 pub mod bonds;
 pub mod clustering;
+mod deformation;
 pub mod export;
+pub mod local;
 pub mod materials;
 pub mod msd;
 pub mod order;
