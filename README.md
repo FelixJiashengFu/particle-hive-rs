@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.7.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.7.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.8.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.8.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
 
 ## How particles order and disperse
 
@@ -18,7 +18,7 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 | 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](presets/13_colloid_demixing.yml) |
 | 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](presets/14_argon_film.yml) |
 
-**v0.7.0 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md)
+**v0.8.0 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
 
 <details>
 <summary>Show all four three-frame sequences</summary>
@@ -55,15 +55,15 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 17 YAML presets, the bilingual user guide and license notices. [Release v0.7.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.7.0)
+Download the archive for your platform. Each package contains the executable, 17 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.8.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.8.0)
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.7.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.7.0/particle-hive-rs-v0.7.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.7.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.7.0/particle-hive-rs-v0.7.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.7.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.7.0/particle-hive-rs-v0.7.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.7.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.7.0/particle-hive-rs-v0.7.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.7.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.8.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.8.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.8.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.8.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -71,15 +71,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.7.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.7.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.8.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.8.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf particle-hive-rs-v0.7.0-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.7.0-macos-aarch64
+tar -xzf particle-hive-rs-v0.8.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.8.0-macos-aarch64
 ./particle-hive-rs
 ```
 
@@ -156,9 +156,20 @@ flowchart LR
 
 </details>
 
-### New in v0.7.0
+### Quantum chemistry tools
 
-Open a plain or gzipped Extended XYZ trajectory to replay its frames and inspect its recorded observables. The `run` and `sweep` commands now use the same analysis settings. Use `sweep --out-materials` to export a composition profile for each run, then use `compare` to compare contact counts, coordination and overlap across ensembles. [Release notes](docs/release-notes/v0.7.0.md)
+[Fit a Morse pair](docs/QUANTUM-MORSE.md) from an H₂ full configuration interaction scan or an external energy table. The optional Python tool reports held-out errors and converts fitted parameters to model units. Related work on [molecular HF and DFT](docs/MOLECULAR-QM.md) and [periodic tight binding](docs/PERIODIC-XTB.md) uses saved snapshots.
+
+### New in v0.8.0
+
+Run [matched-seed comparisons](docs/THEORY.md#matched-seeds-in-a-parameter-sweep--同种子配对比较) with `paired-sweep`. The `trajectory` command measures contact survival, charge transport, tracer dynamics and tetrahedral order. All five analyses run directly in the Rust executable.
+
+Run the example from the extracted archive. Quantum chemistry tools use optional Python dependencies. [Molecules and spectra](docs/MOLECULAR-QM.md) · [CUDA setup](docs/QM-ENGINE.md) · [Release notes](docs/release-notes/v0.8.0.md)
+
+```sh
+particle-hive-rs trajectory silicon-order docs/phase-gallery/frames/silicon-cycle.xyz.gz
+particle-hive-rs trajectory --help
+```
 
 ### Studio v0.6.0 screenshots
 

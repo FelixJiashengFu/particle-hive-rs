@@ -9,7 +9,10 @@ struct NeighborRange {
 // Wraps a periodic coordinate into [0, size), matching the CPU's `wrap_coord`.
 fn grid_wrap_coord(x: f32, size: f32) -> f32 {
     let s = max(size, 1e-3);
-    let w = x - floor(x / s) * s;
+    // GPU division can put an exact box multiple just below an integer.
+    // Reduce about the nearest multiple before choosing the periodic image.
+    let centered = x - round(x / s) * s;
+    let w = select(centered, centered + s, centered < 0.0);
     return clamp(w, 0.0, max(s - 1e-6, 0.0));
 }
 

@@ -75,3 +75,49 @@ For the extended check, rerun both presets with `--seed 42 --steps 18000` and se
 Use the first-shell counts and RDFs to examine local structure. Use a range of MSD lags, a longer sampled trajectory and multiple box sizes before extracting a diffusion coefficient. Here the screening length is fixed by construction and the solvent is an isotropic bead model. Absolute concentration, electrolyte conductivity, voltage and capacity require additional physical calibration and, where relevant, charge-transport or electrode models.
 
 可用近邻数和 RDF 比较局部结构。拟合扩散系数前，需比较多个 MSD 时延并延长采样，同时检查盒尺寸。此模型的屏蔽长度固定，溶剂采用各向同性珠粒。若要获得真实浓度、电导率、电压或容量，还需要物理标定及相应的电荷输运或电极模型。
+
+## Charge displacement / 电荷位移
+
+Run [charge_transport.py](../tools/charge_transport.py) from the repository root
+with Python 3.10+ and NumPy 1.24+. Use the trajectory generated above. Repeat for
+preset 16 and the other seeds. The sample window illustrates the command only.
+
+Use `particle-hive-rs trajectory charge-transport` in the release binary or `python3 tools/charge_transport.py` with the same arguments.
+发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+
+The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
+原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
+
+```sh
+particle-hive-rs trajectory charge-transport electrolyte-runs/15_electrolyte_dilute-42.xyz \
+  --charge Cation=1 --charge Anion=-1 --charge Solvent=0 --kbt 0.5 \
+  --start-step 3000 --max-lag 6 > dilute-charge.csv
+python3 -m unittest discover -s tools -p 'test_charge_transport.py'
+```
+
+Supply each species charge explicitly, including zero. The model charge convention
+is a user input. Check it against the YAML. The tool requires neutrality, a fixed
+periodic cell and explicit unwrapped positions. See [trajectory checks](../tools/CONTACTS.md).
+It retains charged-particle positions and costs O(frames × ions × max lag).
+
+For lag $t>0$, average over all available time origins. With unwrapped displacements
+$\Delta r_i$, the CSV gives the following charge-weighted quantities per cell.
+
+* `collective_msd` is $C=\langle |\sum_i q_i\Delta r_i|^2\rangle$.
+* `self_msd` is $S=\langle\sum_i q_i^2|\Delta r_i|^2\rangle$.
+* `distinct_msd` is $C-S$. A negative value means correlations suppress net
+  transport at this lag. `collective_over_self` is blank when $S=0$.
+* `sigma_collective_lag` and `sigma_self_lag` divide $C$ and $S$ by
+  $2d V k_B T t$. Here $V$ is volume in 3D or area in 2D. The 2D output describes
+  a sheet. All units are reduced. Supply thermal energy, not targetVelocity.
+
+A neutral pair translating together has $C=0$ even when $S>0$. For a conductivity
+estimate, establish equilibrium and resolve a long-time linear region of $C(t)$,
+then assess its slope across fit windows, box sizes and independent seeds.
+A short-time quotient can be strongly biased. Overlapping origins are correlated.
+[Einstein–Helfand and independent-ion expressions](https://pmc.ncbi.nlm.nih.gov/articles/PMC10448725/).
+
+按物种明确指定电荷，溶剂也要写零。脚本要求体系电中性，使用未折回的坐标。
+集体项先将带电位移求和再平方，自项逐粒子平方再求和。两者之差反映离子运动的关联。
+正负离子一起平移时，集体项为零，自项仍可为正。最后两列仅是有限时延的约化量，
+二维按面积归一。实际估算电导率还需平衡采样、长时间线性区间、独立种子与尺寸检验。

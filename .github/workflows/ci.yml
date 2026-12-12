@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, 'research/**']
 
 permissions:
   contents: read
@@ -108,7 +108,7 @@ jobs:
             libxkbcommon-x11-0 \
             mesa-vulkan-drivers \
             vulkan-tools \
-            xvfb xauth
+            xvfb xauth python3-venv
 
       - name: Run full hive-gpu test suite under Mesa Lavapipe
         run: cargo test --locked -p hive-gpu
@@ -132,3 +132,18 @@ jobs:
             grep -F "Saved GUI screenshot" "$log"
             test -s "$png"
           done
+
+      - name: Test research tools and compare the native CLI with Python
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          MPLBACKEND: Agg
+          HIVE_BIN: target/debug/particle-hive-rs
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/research"
+          source "$RUNNER_TEMP/research/bin/activate"
+          python -m pip install -r tools/requirements-test.txt
+          python -c "import pyscf.prop.nmr, geometric, tblite.interface, ase, skimage, plotly"
+          python -m unittest discover -s tools -v

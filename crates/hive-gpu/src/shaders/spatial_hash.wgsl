@@ -1,6 +1,7 @@
 // Spatial hash grid binning and scatter-sort into contiguous cell-ordered double buffers.
 
 // #include "common/sim_types.wgsl"
+// #include "common/grid_neighbors.wgsl"
 
 @group(0) @binding(0) var<uniform> uniforms: SimUniformsGpu;
 @group(0) @binding(1) var<storage, read> particles_src: array<ParticleGpu>;
@@ -11,43 +12,10 @@
 @group(0) @binding(6) var<storage, read_write> particles_dst: array<ParticleGpu>;
 @group(0) @binding(7) var<storage, read_write> aux_dst: array<AuxParticleGpu>;
 
-fn wrap_coord(x: f32, size: f32) -> f32 {
-    let s = max(size, 1e-3);
-    let w = x - floor(x / s) * s;
-    return clamp(w, 0.0, max(s - 1e-6, 0.0));
-}
-
 fn cell_index_for_pos(pos: vec3<f32>) -> u32 {
-    let nx = max(uniforms.grid_cells.x, 1u);
-    let ny = max(uniforms.grid_cells.y, 1u);
-    let nz = max(uniforms.grid_cells.z, 1u);
-    let is_3d = uniforms.counts.z != 0u;
-    let boundary = uniforms.counts.w;
-    let bx = max(uniforms.box_size.x, 1e-3);
-    let by = max(uniforms.box_size.y, 1e-3);
-    let bz = select(1.0, max(uniforms.box_size.z, 1e-3), is_3d);
-    let cell_x = bx / f32(nx);
-    let cell_y = by / f32(ny);
-    let cell_z = bz / f32(nz);
-
-    var px = pos.x;
-    var py = pos.y;
-    var pz = pos.z;
-    if (boundary == 0u) {
-        px = wrap_coord(px, bx);
-        py = wrap_coord(py, by);
-        if (is_3d) {
-            pz = wrap_coord(pz, bz);
-        }
-    }
-
-    let cx = clamp(i32(floor(px / cell_x)), 0, i32(nx) - 1);
-    let cy = clamp(i32(floor(py / cell_y)), 0, i32(ny) - 1);
-    var cz = 0;
-    if (is_3d) {
-        cz = clamp(i32(floor(pz / cell_z)), 0, i32(nz) - 1);
-    }
-    return (u32(cz) * ny + u32(cy)) * nx + u32(cx);
+    let cells = max(uniforms.grid_cells.xyz, vec3<u32>(1u));
+    let coord = grid_cell_coord(pos, cells, uniforms.box_size.xyz, uniforms.counts.w, uniforms.counts.z != 0u);
+    return grid_cell_id(coord, cells);
 }
 
 @compute @workgroup_size(64, 1, 1)

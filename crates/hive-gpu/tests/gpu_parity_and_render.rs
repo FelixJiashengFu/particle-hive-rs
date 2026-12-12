@@ -2371,6 +2371,8 @@ fn cpu_gpu_cell_binning_parity_non_cubic_periodic_boxes() {
 
         let axis_samples = |len: f32, cw: f32, n: u32| -> Vec<f32> {
             let mut v = vec![
+                -len,
+                2.0 * len,
                 -1e-3,
                 -1e-7,
                 0.0,

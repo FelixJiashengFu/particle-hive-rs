@@ -9,6 +9,7 @@ pub mod rdf;
 mod spatial;
 pub mod stats;
 pub mod thermo;
+pub mod trajectory;
 pub mod velocity;
 
 pub use bonds::{detect_bonds, BondSegment};

@@ -138,3 +138,46 @@ The first expression follows from differentiating the canonical mean energy with
 第一个公式来自正则系综平均能量对温度的导数。第二个由微正则动能涨落关系得到，分母接近零时不报该值。导出会标记 Berendsen 控温、退火和最小化等配置。控温方式的名称本身无法证明系统达到平衡或满足系综假设。力和速度限幅、反应、驱动外场、初始条件与保留的采样窗口都影响结果的解释。
 
 Sources / 源码：[statistics and fits](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs), [analysis and export classification](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/pipeline.rs), [CSV and extended XYZ I/O](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/export.rs).
+
+### Matched seeds in a parameter sweep / 同种子配对比较
+
+Use [paired_sweep.py](../tools/paired_sweep.py) with Python 3.10+ (standard
+library only) for two conditions from one HIVE sweep. For example, compare
+mean potential energy at two tracer binding strengths using a common seed list.
+
+Use `particle-hive-rs paired-sweep` in the release binary or `python3 tools/paired_sweep.py` with the same arguments.
+发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+
+```sh
+particle-hive-rs sweep presets/17_dynamic_ion_traps.yml --backend cpu \
+  --param interactions.morse.Li-Site.De=0,6 --seed-count 12 --steps 12000 \
+  --out-dir binding-sweep
+particle-hive-rs paired-sweep binding-sweep --baseline 0 --candidate 1 \
+  --metric statistics.thermo.potential.mean > energy-differences.json
+python3 -m unittest discover -s tools -p 'test_paired_sweep.py'
+```
+
+Check the condition parameters in the report. The metric is a dotted path
+to one finite numeric scalar per run. The tool reads the manifest and the
+original run JSONs. Keep their filenames intact. It requires the full declared
+seed set on both sides and checks recorded seeds, steps and parameter overrides.
+
+For each seed subtract baseline from candidate. The reported SEM is the sample
+standard deviation of these differences divided by the square root of the
+number of pairs. Each independent seed contributes once. Verify that the two
+conditions actually share a useful initialization or random protocol. Changing
+particle identities or initialization can undermine the pairing rationale.
+
+The two-sided [sign test](https://www.itl.nist.gov/div898/software/dataplot/refman1/auxillar/signtest.htm)
+uses a binomial probability of 1/2 for either sign among nonzero differences.
+It asks whether one direction predominates. It does not test the size or mean of
+the change. Exact ties are excluded from the test and retained in the effect
+summary. With three nonzero pairs even unanimous signs give p = 0.25. The p-value
+is null for all ties or floating-point underflow (see `p_underflow`). Select the
+metric and contrast before inspecting results. No multiple-testing correction
+is applied. Check equilibration and run length separately.
+
+用同一批种子比较两个条件。逐种子计算候选值减去基线值，再对差值求均值、样本标准差
+和标准误。请核对初始条件是否适合配对、不同种子是否独立，并检查平衡与采样时长。
+双侧符号检验只判断变化方向是否偏向一侧，忽略相等的配对。三组差值即使全同号，
+双侧 p 值也为 0.25。预先选定比较条件和指标，脚本未做多重检验校正。

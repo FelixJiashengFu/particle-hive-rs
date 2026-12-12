@@ -8,9 +8,11 @@ mod export_helpers;
 mod headless;
 mod history;
 mod orchestration;
+mod paired_sweep;
 mod png_worker;
 mod studio;
 mod studio_app;
+mod trajectory;
 mod ui;
 
 use clap::Parser;
@@ -44,6 +46,8 @@ fn main() -> anyhow::Result<()> {
         }
         Some(Command::Run(args)) => headless::cmd_run(*args),
         Some(Command::Sweep(args)) => experiment::cmd_sweep(args),
+        Some(Command::PairedSweep(args)) => paired_sweep::run(args),
+        Some(Command::Trajectory(args)) => trajectory::run(args),
         Some(Command::Compare(args)) => experiment::cmd_compare(args),
         Some(Command::Bench(args)) => headless::cmd_bench(args),
         Some(Command::Render(args)) => headless::cmd_render(args),
