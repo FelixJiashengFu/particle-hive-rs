@@ -1,5 +1,6 @@
 """Evaluate molecular energies and analytic forces on CPU or GPU4PySCF."""
 
+from importlib.metadata import PackageNotFoundError, version
 from time import perf_counter
 import numpy as np
 
@@ -10,6 +11,18 @@ def backend_options(cli):
     cli.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     cli.add_argument("--density-fit", action="store_true")
     return cli
+
+
+def check_cuda_dft(method, gpu_version):
+    if method == "hf" or gpu_version != "1.9.3":
+        return
+    try:
+        libxc = version("gpu4pyscf-libxc-cuda12x")
+    except PackageNotFoundError:
+        return  # Source builds and other CUDA distributions use different metadata.
+    if libxc == "0.9.0":
+        raise RuntimeError("GPU4PySCF 1.9.3 with CUDA 12 libxc 0.9.0 can crash in DFT. "
+                           "Install gpu4pyscf-libxc-cuda12x==0.8.1 or use --device cpu.")
 
 
 class Engine:
@@ -25,11 +38,13 @@ class Engine:
             if not cp.cuda.runtime.getDeviceCount():
                 raise RuntimeError("no CUDA device visible")
             import gpu4pyscf
+            check_cuda_dft(args.method, gpu4pyscf.__version__)
             self.cp = cp
             dev = cp.cuda.Device()
             name = cp.cuda.runtime.getDeviceProperties(dev.id)["name"]
             self.info.update(cupy=cp.__version__, gpu4pyscf=gpu4pyscf.__version__,
-                             gpu=str(name), device_id=dev.id)
+                             gpu=name.decode() if isinstance(name, bytes) else str(name),
+                             device_id=dev.id)
 
     def evaluate(self, symbols, xyz):
         mf = reference(self.args, symbols, xyz)

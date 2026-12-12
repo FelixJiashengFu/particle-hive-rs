@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 
 from molecular_qm import geometry
-from qm_engine import Engine, calculate, command, compare
+from qm_engine import Engine, calculate, check_cuda_dft, command, compare
 
 
 def args(*flags):
@@ -15,6 +15,14 @@ def args(*flags):
 
 
 class EngineTests(unittest.TestCase):
+    @patch("qm_engine.version", return_value="0.9.0")
+    def test_guard_cuda_dft_libxc_crash(self, libxc):
+        check_cuda_dft("hf", "1.9.3")
+        with self.assertRaisesRegex(RuntimeError, "0.8.1"):
+            check_cuda_dft("pbe", "1.9.3")
+        libxc.return_value = "0.8.1"
+        check_cuda_dft("pbe", "1.9.3")
+
     def test_cuda_never_falls_back(self):
         with patch.dict(sys.modules, {"cupy": None}):
             with self.assertRaises(ImportError):

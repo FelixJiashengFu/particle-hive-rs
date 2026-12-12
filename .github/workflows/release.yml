@@ -299,6 +299,9 @@ jobs:
           Copy-Item "target\${{ matrix.target }}\release\${{ matrix.bin_name }}" "$stage\"
           Copy-Item -Recurse "presets" "$stage\presets"
           Copy-Item -Recurse "docs" "$stage\docs"
+          Copy-Item -Recurse "tools" "$stage\tools"
+          New-Item -ItemType Directory -Path "$stage\tests" | Out-Null
+          Copy-Item -Recurse "tests\fixtures" "$stage\tests\fixtures"
           Copy-Item "crates/hive-app/assets/fonts/OFL.txt" "$stage\LXGW-WenKai-OFL.txt"
           Copy-Item "README.md", "README.zh-CN.md", "LICENSE", "THIRD_PARTY_NOTICES.md" "$stage\"
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
@@ -331,7 +334,9 @@ jobs:
           mkdir -p "$STAGE" dist
           cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "${STAGE}/"
           chmod +x "${STAGE}/${{ matrix.bin_name }}"
-          cp -R presets docs "${STAGE}/"
+          cp -R presets docs tools "${STAGE}/"
+          mkdir -p "${STAGE}/tests"
+          cp -R tests/fixtures "${STAGE}/tests/"
           cp crates/hive-app/assets/fonts/OFL.txt "${STAGE}/LXGW-WenKai-OFL.txt"
           cp README.md README.zh-CN.md LICENSE THIRD_PARTY_NOTICES.md "${STAGE}/"
           tar -C "$(dirname "$STAGE")" -czf "dist/${PKG_NAME}.tar.gz" "$(basename "$STAGE")"

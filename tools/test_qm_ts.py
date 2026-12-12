@@ -1,10 +1,12 @@
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 import numpy as np
 
-from qm_ts import calculate, command
+from qm_ts import calculate, command, follow
 
 FIX = Path(__file__).resolve().parents[1] / "tests/fixtures"
 
@@ -14,6 +16,23 @@ def options(*flags):
 
 
 class SaddleTests(unittest.TestCase):
+    def test_small_launch_does_not_end_at_saddle(self):
+        saddle = SimpleNamespace(mol=Mock(), e_tot=1.)
+        saddle.mol.atom_mass_list.return_value = np.ones(1)
+
+        def double_well(args, symbols, xyz):
+            x = xyz[0, 0]
+            grad = 4 * x * (x*x - 1)
+            return SimpleNamespace(e_tot=(x*x - 1)**2), np.array([[grad, 0, 0]]), abs(grad)
+
+        args = options("--ds", "0.00001", "--irc-steps", "4")
+        with patch("qm_ts.evaluate", double_well), patch(
+                "qm_ts.modes", return_value=(np.array([-100.]), None)):
+            for sign in (-1, 1):
+                path = follow(args, ["H"], np.zeros((1, 3)), saddle, np.array([[1., 0, 0]]), sign)
+                self.assertEqual(path["status"], "step_limit")
+                self.assertEqual(len(path["points"]), 4)
+
     def test_invalid_controls(self):
         for flag in ("--ds", "--max-steps", "--irc-steps", "--force-tol"):
             with self.assertRaises(ValueError):

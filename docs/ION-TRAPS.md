@@ -75,10 +75,16 @@ decorrelate? Save velocities frequently enough to resolve the initial decay.
 The original 100-step stride can miss fast changes. Try this short, more densely
 sampled run for testing, then repeat at finer cadence and with independent seeds.
 
+Use `particle-hive-rs trajectory tracer-dynamics` in the release binary or `python3 tools/tracer_dynamics.py` with the same arguments.
+发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+
+The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
+原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
+
 ```sh
 particle-hive-rs run presets/17_dynamic_ion_traps.yml --backend cpu --seed 42 \
   --steps 4000 --xyz-every 2 --out-xyz dense.xyz
-python3 tools/tracer_dynamics.py dense.xyz --species Li --start-step 3000 \
+particle-hive-rs trajectory tracer-dynamics dense.xyz --species Li --start-step 3000 \
   --max-lag 100 > li-dynamics.csv
 python3 -m unittest discover -s tools -p 'test_tracer_dynamics.py'
 ```
@@ -90,11 +96,11 @@ eligible time origin, with no drift subtraction. Memory scales with selected fra
 times selected particles. Work scales with this product times the maximum lag.
 
 * The second and fourth moments of displacement magnitude give
-  $\\alpha_2=d\\langle r^4\\rangle/[(d+2)\\langle r^2\\rangle^2]-1$ in d dimensions.
+  $\alpha_2=d\langle r^4\rangle/[(d+2)\langle r^2\rangle^2]-1$ in d dimensions.
   An isotropic zero-mean Gaussian has zero population value. A positive value
   indicates a larger fourth moment than that reference at equal MSD. This
   differs from the power-law exponent of the MSD fit.
-* The velocity autocorrelation $C(t)=\\langle v_i(s)\\cdot v_i(s+t)\\rangle$
+* The velocity autocorrelation $C(t)=\langle v_i(s)\cdot v_i(s+t)\rangle$
   uses the same particle at both endpoints. The normalized column divides by
   $C(0)$. Negative values can indicate velocity reversal.
 * Compare the running trapezoidal integral of $C/d$ with MSD divided by $2dt$.

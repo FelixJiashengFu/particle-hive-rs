@@ -1,0 +1,249 @@
+//! Strict, ID-aligned trajectories for correlations. Replay may infer missing
+//! columns, but such defaults would silently invalidate transport measurements.
+use std::collections::HashMap;
+use std::io::BufRead;
+use std::path::Path;
+
+use anyhow::{ensure, Context, Result};
+use glam::DVec3;
+use hive_core::MAX_PARTICLE_COUNT;
+
+use crate::export::{parse_extxyz_header_kv, trajectory_reader, MAX_TRAJECTORY_BYTES};
+
+#[derive(Clone, Copy)]
+pub enum Fields {
+    Positions,
+    Unwrapped,
+    UnwrappedAndVelocity,
+}
+
+pub struct Frame {
+    pub step: u64,
+    pub time: f64,
+    pub positions: Vec<DVec3>,
+    pub velocities: Vec<DVec3>,
+}
+
+pub struct Trajectory {
+    pub dimensions: usize,
+    pub cell: DVec3,
+    pub identities: Vec<(u64, String)>,
+    pub frames: Vec<Frame>,
+}
+
+struct Columns {
+    width: usize,
+    id: usize,
+    species: usize,
+    position: usize,
+    velocity: Option<usize>,
+}
+
+impl Columns {
+    fn parse(properties: &str, fields: Fields) -> Result<Self> {
+        let mut columns = HashMap::new();
+        let mut width = 0usize;
+        let parts: Vec<_> = properties.split(':').collect();
+        let (triples, remainder) = parts.as_chunks::<3>();
+        ensure!(remainder.is_empty(), "incomplete Properties descriptor");
+        for &[key, kind, size] in triples {
+            let size: usize = size.parse()?;
+            ensure!(
+                size > 0 && !columns.contains_key(key),
+                "invalid or duplicate property {key}"
+            );
+            columns.insert(key, (kind, size, width));
+            width = width.checked_add(size).context("column count overflow")?;
+        }
+        let column = |name: &str, kind: &str, size: usize| {
+            columns
+                .get(name)
+                .filter(|&&(k, s, _)| k == kind && s == size)
+                .map(|&(_, _, offset)| offset)
+                .with_context(|| format!("missing or invalid property {name}"))
+        };
+        let pos = if matches!(fields, Fields::Positions) {
+            "pos"
+        } else {
+            "unwrapped_pos"
+        };
+        Ok(Self {
+            width,
+            id: column("id", "I", 1)?,
+            species: column("species", "S", 1)?,
+            position: column(pos, "R", 3)?,
+            velocity: matches!(fields, Fields::UnwrappedAndVelocity)
+                .then(|| column("velo", "R", 3))
+                .transpose()?,
+        })
+    }
+}
+
+fn cell_geometry(lattice: &str, flags: &str) -> Result<(usize, DVec3)> {
+    let dimensions = match flags.split_whitespace().collect::<Vec<_>>().as_slice() {
+        ["T", "T", "F"] => 2,
+        ["T", "T", "T"] => 3,
+        _ => anyhow::bail!("expected a periodic HIVE film or bulk cell"),
+    };
+    let values: Vec<f64> = lattice
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
+    ensure!(
+        values.len() == 9
+            && values
+                .iter()
+                .enumerate()
+                .all(|(i, &x)| { x.is_finite() && (i % 4 == 0 || x == 0.0) }),
+        "expected a finite orthorhombic cell"
+    );
+    let cell = DVec3::new(
+        values[0],
+        values[4],
+        if dimensions == 3 { values[8] } else { 1.0 },
+    );
+    ensure!(
+        cell.min_element() > 0.0,
+        "expected positive periodic lengths"
+    );
+    Ok((dimensions, cell))
+}
+
+impl Trajectory {
+    pub fn read(path: &Path, fields: Fields, start: u64, stop: Option<u64>) -> Result<Self> {
+        ensure!(stop.is_none_or(|end| end >= start), "invalid step window");
+        let (reader, _) = trajectory_reader(path, MAX_TRAJECTORY_BYTES)?;
+        let mut lines = reader.lines();
+        let mut trajectory = Self {
+            dimensions: 0,
+            cell: DVec3::ZERO,
+            identities: Vec::new(),
+            frames: Vec::new(),
+        };
+        let mut previous = None;
+        while let Some(line) = lines.next() {
+            let count = line?.trim().parse::<usize>()?;
+            ensure!(
+                (1..=MAX_PARTICLE_COUNT as usize).contains(&count),
+                "invalid particle count"
+            );
+            let header = lines.next().context("missing frame header")??;
+            let mut metadata = HashMap::new();
+            for (key, value) in parse_extxyz_header_kv(&header) {
+                ensure!(
+                    metadata.insert(key, value).is_none(),
+                    "duplicate header field"
+                );
+            }
+            let field = |key: &str| metadata.get(key).with_context(|| format!("missing {key}"));
+            let step: u64 = field("Step")?.parse()?;
+            let time: f64 = field("Time")?.parse()?;
+            ensure!(time.is_finite(), "non-finite time at step {step}");
+            let (dim, cell) = cell_geometry(field("Lattice")?, field("pbc")?)?;
+            if let Some((s, t)) = previous {
+                ensure!(step > s && time > t, "non-increasing step or time");
+                ensure!(
+                    dim == trajectory.dimensions && cell == trajectory.cell,
+                    "cell changed"
+                );
+            }
+            let columns = Columns::parse(field("Properties")?, fields)?;
+            let mut rows = Vec::new();
+            for _ in 0..count {
+                let line = lines.next().context("truncated frame")??;
+                let tokens: Vec<_> = line.split_whitespace().collect();
+                ensure!(
+                    tokens.len() == columns.width,
+                    "wrong row width at step {step}"
+                );
+                let vector = |i: usize| -> Result<DVec3> {
+                    let v = DVec3::new(
+                        tokens[i].parse()?,
+                        tokens[i + 1].parse()?,
+                        tokens[i + 2].parse()?,
+                    );
+                    ensure!(
+                        v.is_finite() && (dim == 3 || v.z == 0.0),
+                        "invalid vector at step {step}"
+                    );
+                    Ok(v)
+                };
+                let id: u64 = tokens[columns.id].parse()?;
+                rows.push((
+                    id,
+                    tokens[columns.species].to_owned(),
+                    vector(columns.position)?,
+                    columns.velocity.map(vector).transpose()?,
+                ));
+            }
+            rows.sort_unstable_by_key(|row| row.0);
+            ensure!(
+                rows.windows(2).all(|w| w[0].0 != w[1].0),
+                "duplicate particle ID"
+            );
+            let mut identities = Vec::with_capacity(count);
+            let mut positions = Vec::with_capacity(count);
+            let mut velocities = Vec::new();
+            for (id, name, position, velocity) in rows {
+                identities.push((id, name));
+                positions.push(position);
+                if let Some(v) = velocity {
+                    velocities.push(v);
+                }
+            }
+            if previous.is_none() {
+                trajectory.identities = identities;
+                trajectory.cell = cell;
+                trajectory.dimensions = dim;
+            } else {
+                ensure!(
+                    identities == trajectory.identities,
+                    "particle IDs or species changed"
+                );
+            }
+            previous = Some((step, time));
+            if step >= start && stop.is_none_or(|end| step <= end) {
+                trajectory.frames.push(Frame {
+                    step,
+                    time,
+                    positions,
+                    velocities,
+                });
+            }
+        }
+        ensure!(
+            !trajectory.frames.is_empty(),
+            "no frames in selected window"
+        );
+        Ok(trajectory)
+    }
+
+    pub fn species(&self, name: &str) -> Result<Vec<usize>> {
+        let indices: Vec<_> = self
+            .identities
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, s))| (s == name).then_some(i))
+            .collect();
+        ensure!(!indices.is_empty(), "unknown species {name}");
+        Ok(indices)
+    }
+
+    pub fn lag_grid(&self, maximum: Option<usize>) -> Result<(usize, f64)> {
+        let n = self.frames.len();
+        ensure!(n >= 2, "need at least two selected frames");
+        let stride = self.frames[1].step - self.frames[0].step;
+        let dt = (self.frames[n - 1].time - self.frames[0].time) / (n - 1) as f64;
+        ensure!(
+            dt.is_finite()
+                && self.frames.windows(2).all(|w| {
+                    w[1].step - w[0].step == stride
+                        && (w[1].time - w[0].time - dt).abs() <= 2e-8 + 1e-5 * dt
+                }),
+            "uneven sampling, omit a short final interval with --stop-step"
+        );
+        let max = maximum.unwrap_or(n / 2);
+        ensure!((1..n).contains(&max), "invalid maximum lag");
+        Ok((max, dt))
+    }
+}

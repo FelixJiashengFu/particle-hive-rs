@@ -39,6 +39,7 @@ def follow(args, symbols, xyz, saddle, mode, sign):
     energy = float(saddle.e_tot)
     distance = 0.
     records = []
+    left_saddle = False
     # dq/ds = -grad_q E / |grad_q E|, q = sqrt(m) x.
     # At the saddle the gradient vanishes, so launch along the unstable mode.
     tangent = sign * mode * root
@@ -65,11 +66,17 @@ def follow(args, symbols, xyz, saddle, mode, sign):
         xyz, energy = trial, float(mf.e_tot)
         records.append(dict(s_angstrom_sqrt_u=sign * distance, xyz_angstrom=xyz.tolist(),
                             energy_eh=energy, max_force_eh_per_bohr=maximum))
-        if maximum <= args.force_tol:
+        # A small first displacement can still satisfy the force tolerance on
+        # the downhill side of the saddle. Track departure before classifying
+        # another negative-curvature stationary point as an endpoint.
+        if maximum > args.force_tol:
+            left_saddle = True
+        else:
             freq, _ = modes(mf)
             stable = bool(np.all(freq > 0))
-            return dict(status="minimum" if stable else "nonminimum",
-                        endpoint_cm_inverse=freq.tolist(), points=records)
+            if stable or left_saddle or maximum == 0:
+                return dict(status="minimum" if stable else "nonminimum",
+                            endpoint_cm_inverse=freq.tolist(), points=records)
         descent = -grad / root
         tangent = descent / np.linalg.norm(descent)
     return dict(status="step_limit", points=records)

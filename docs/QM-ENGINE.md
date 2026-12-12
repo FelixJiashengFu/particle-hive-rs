@@ -4,10 +4,23 @@ Run in the repository root with NumPy and PySCF. See [input selection](MOLECULAR
 For NVIDIA install a consistent [GPU4PySCF stack](https://pyscf.org/user/gpu.html).
 For example, with supported CUDA 12 hardware and drivers in a fresh environment:
 
-    python -m pip install pyscf cupy-cuda12x gpu4pyscf-cuda12x cutensor-cu12
+    python -m pip install pyscf==2.15.1 'cupy-cuda12x[ctk]==14.2.0' gpu4pyscf-cuda12x==1.9.3 gpu4pyscf-libxc-cuda12x==0.8.1 cutensor-cu12==2.9.0
     python tools/qm_engine.py tests/fixtures/qm-water.xyz --method pbe --density-fit
     CUDA_VISIBLE_DEVICES=0 python tools/qm_engine.py tests/fixtures/qm-water.xyz --method pbe --density-fit --device cuda --check-cpu
     HIVE_TEST_CUDA=1 python -m unittest discover -s tools -p test_qm_engine.py
+
+On WSL with an RTX 2080, the PBE test crashed in the CUDA 12 libxc 0.9.0
+kernel with GPU4PySCF 1.9.3. The engine checks for that combination before
+DFT runs. The versions above passed HF, density-fitted HF and density-fitted PBE.
+The CUDA loader must be able to find the shared libraries. In an isolated Linux
+virtual environment where the wheels only supply versioned library names, run
+the following before the GPU commands.
+
+    site=$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+    for lib in "$site"/nvidia/*/lib/*.so.[0-9]* "$site"/cutensor/lib/*.so.[0-9]*; do
+        if [ -f "$lib" ] && [ ! -e "${lib%.so.*}.so" ]; then ln -s "$lib" "${lib%.so.*}.so"; fi
+    done
+    export LD_LIBRARY_PATH="$(find "$site/nvidia" "$site/cutensor" -type d -name lib | paste -sd:)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 The optional density fit changes the integral approximation on both devices.
 Each call builds a new isolated reference, converts it with to_gpu when requested,

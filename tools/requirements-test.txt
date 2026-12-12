@@ -1,0 +1,11 @@
+# CPU research suite on Linux with Python 3.12
+numpy==2.5.5
+scipy==1.18.1
+pyscf==2.15.1
+pyscf-properties @ git+https://github.com/pyscf/properties.git@4eee5a430fb47eca5962f36fdcaf75c2b87e7ede
+geometric==1.1.1
+ase==3.30.0
+tblite==0.8.0
+plotly==7.2.0
+scikit-image==0.26.0
+matplotlib==3.11.2

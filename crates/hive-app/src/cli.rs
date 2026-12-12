@@ -170,6 +170,11 @@ pub enum Command {
     Run(Box<RunArgs>),
     /// Run a deterministic multi-seed parameter sweep and export aggregated statistics
     Sweep(SweepArgs),
+    /// Compare two sweep conditions by matched seed, with a two-sided sign test
+    PairedSweep(crate::paired_sweep::Args),
+    /// Analyze periodic HIVE trajectories and write CSV to stdout
+    #[command(subcommand)]
+    Trajectory(crate::trajectory::Analysis),
     /// Compare two ensembles of summary JSON runs and report observable deltas
     Compare(CompareArgs),
     /// Benchmark GPU or CPU simulation throughput across particle counts

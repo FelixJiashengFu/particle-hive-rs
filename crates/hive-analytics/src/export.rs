@@ -519,7 +519,7 @@ struct PropSpec {
 }
 
 /// Tokenizes an Extended XYZ comment/header line into `(key, value)` pairs, handling quoted values.
-fn parse_extxyz_header_kv(line: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_extxyz_header_kv(line: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let bytes = line.as_bytes();
     let len = bytes.len();
@@ -1243,6 +1243,17 @@ fn read_extended_xyz_frames_with_limit(
     path: &Path,
     max_bytes: u64,
 ) -> Result<Vec<ExtendedXyzFrame>> {
+    let (reader, compressed) = trajectory_reader(path, max_bytes)?;
+    let kind = if compressed {
+        "gzipped Extended XYZ"
+    } else {
+        "Extended XYZ"
+    };
+    read_extended_xyz_frames_from_reader(reader)
+        .with_context(|| format!("failed to parse {kind} file {}", path.display()))
+}
+
+pub(crate) fn trajectory_reader(path: &Path, max_bytes: u64) -> Result<(Box<dyn BufRead>, bool)> {
     let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let mut buffered = BufReader::new(file);
     let head = buffered
@@ -1257,16 +1268,10 @@ fn read_extended_xyz_frames_with_limit(
     if has_gzip_magic || has_gz_ext {
         let decoder = MultiGzDecoder::new(buffered);
         let capped = CappedReader::new(decoder, max_bytes);
-        read_extended_xyz_frames_from_reader(BufReader::new(capped)).with_context(|| {
-            format!(
-                "failed to parse gzipped Extended XYZ file {}",
-                path.display()
-            )
-        })
+        Ok((Box::new(BufReader::new(capped)), true))
     } else {
         let capped = CappedReader::new(buffered, max_bytes);
-        read_extended_xyz_frames_from_reader(BufReader::new(capped))
-            .with_context(|| format!("failed to parse Extended XYZ file {}", path.display()))
+        Ok((Box::new(BufReader::new(capped)), false))
     }
 }
 

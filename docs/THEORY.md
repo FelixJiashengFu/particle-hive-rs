@@ -145,11 +145,14 @@ Use [paired_sweep.py](../tools/paired_sweep.py) with Python 3.10+ (standard
 library only) for two conditions from one HIVE sweep. For example, compare
 mean potential energy at two tracer binding strengths using a common seed list.
 
+Use `particle-hive-rs paired-sweep` in the release binary or `python3 tools/paired_sweep.py` with the same arguments.
+发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+
 ```sh
 particle-hive-rs sweep presets/17_dynamic_ion_traps.yml --backend cpu \
   --param interactions.morse.Li-Site.De=0,6 --seed-count 12 --steps 12000 \
   --out-dir binding-sweep
-python3 tools/paired_sweep.py binding-sweep --baseline 0 --candidate 1 \
+particle-hive-rs paired-sweep binding-sweep --baseline 0 --candidate 1 \
   --metric statistics.thermo.potential.mean > energy-differences.json
 python3 -m unittest discover -s tools -p 'test_paired_sweep.py'
 ```

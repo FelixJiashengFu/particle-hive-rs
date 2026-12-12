@@ -3,7 +3,7 @@
 [Calculate an IR line list](../tools/qm_ir.py) for a closed-shell molecule
 at a stationary geometry. See [molecular inputs](MOLECULAR-QM.md) for the
 coordinate and atom-ID conventions. Use a structure optimized at the same
-method and basis, for example via [geometry relaxation](https://github.com/FelixJiashengFu/particle-rust/pull/103).
+method and basis, for example via [geometry relaxation](QM-RELAX.md).
 The two optimized water fixtures let you run this tool independently of the optimizer.
 
 ```sh

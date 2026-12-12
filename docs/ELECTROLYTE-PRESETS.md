@@ -82,8 +82,14 @@ Run [charge_transport.py](../tools/charge_transport.py) from the repository root
 with Python 3.10+ and NumPy 1.24+. Use the trajectory generated above. Repeat for
 preset 16 and the other seeds. The sample window illustrates the command only.
 
+Use `particle-hive-rs trajectory charge-transport` in the release binary or `python3 tools/charge_transport.py` with the same arguments.
+发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+
+The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
+原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
+
 ```sh
-python3 tools/charge_transport.py electrolyte-runs/15_electrolyte_dilute-42.xyz \
+particle-hive-rs trajectory charge-transport electrolyte-runs/15_electrolyte_dilute-42.xyz \
   --charge Cation=1 --charge Anion=-1 --charge Solvent=0 --kbt 0.5 \
   --start-step 3000 --max-lag 6 > dilute-charge.csv
 python3 -m unittest discover -s tools -p 'test_charge_transport.py'
@@ -95,10 +101,10 @@ periodic cell and explicit unwrapped positions. See [trajectory checks](../tools
 It retains charged-particle positions and costs O(frames × ions × max lag).
 
 For lag $t>0$, average over all available time origins. With unwrapped displacements
-$\\Delta r_i$, the CSV gives the following charge-weighted quantities per cell.
+$\Delta r_i$, the CSV gives the following charge-weighted quantities per cell.
 
-* `collective_msd` is $C=\\langle |\\sum_i q_i\\Delta r_i|^2\\rangle$.
-* `self_msd` is $S=\\langle\\sum_i q_i^2|\\Delta r_i|^2\\rangle$.
+* `collective_msd` is $C=\langle |\sum_i q_i\Delta r_i|^2\rangle$.
+* `self_msd` is $S=\langle\sum_i q_i^2|\Delta r_i|^2\rangle$.
 * `distinct_msd` is $C-S$. A negative value means correlations suppress net
   transport at this lag. `collective_over_self` is blank when $S=0$.
 * `sigma_collective_lag` and `sigma_self_lag` divide $C$ and $S$ by

@@ -50,9 +50,15 @@ From the repository root, use Python 3.10+ with NumPy 1.24+. No simulator build
 is needed to reanalyze these frames. [Script](../../tools/silicon_order.py) ·
 [Trajectory requirements](../../tools/CONTACTS.md)
 
+Use `particle-hive-rs trajectory silicon-order` in the release binary or `python3 tools/silicon_order.py` with the same arguments.
+发行版内置 Rust 实现，以下示例使用原生命令。Python 参考实现和测试可单独运行。
+
+The native reader accepts up to 256 MiB of decompressed XYZ data and keeps the selected frames in memory.
+原生读取器支持解压后最多 256 MiB 的 XYZ 数据，所选帧会保存在内存中。
+
 ```sh
-python3 tools/silicon_order.py docs/phase-gallery/frames/silicon-cycle.xyz.gz
-python3 tools/silicon_order.py docs/phase-gallery/frames/silicon-cycle.xyz.gz \
+particle-hive-rs trajectory silicon-order docs/phase-gallery/frames/silicon-cycle.xyz.gz
+particle-hive-rs trajectory silicon-order docs/phase-gallery/frames/silicon-cycle.xyz.gz \
   --per-site > silicon-sites.csv
 python3 -m unittest discover -s tools -p 'test_silicon_order.py'
 ```
@@ -69,7 +75,7 @@ Equal-distance ties use the lower id first. Compare `fourth_distance` with
 distance less than the cutoff. `gained` and `lost` count differences from the
 previous selected frame and are empty for the first. A pair can leave and return
 between snapshots. These are changes in geometric membership, not reaction rates.
-Each frame sorts distances separately for each site, costing O(N² log N) time.
+The Rust command scans neighbors in O(N²) time per frame, keeping the closest four per site. The Python script sorts distances in O(N² log N) time.
 Use this reference implementation for modest networks.
 
 在仓库根目录运行以上命令。淬火后，512 个位点中有 63 个欠配位、301 个四配位、

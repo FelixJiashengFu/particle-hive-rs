@@ -57,7 +57,20 @@ B3LYP，需核对总电荷、自旋多重度和基组。输出总能、原子力
 | Question | Entry point |
 | --- | --- |
 | Can the structure relax before a frequency calculation? | [Geometry optimization · 几何优化](QM-RELAX.md) |
-| Which nuclei have equivalent shielding? | [GIAO NMR · 核磁共振](https://github.com/FelixJiashengFu/particle-rust/pull/99) |
-| Which electronic transitions carry oscillator strength? | [UV–visible spectra · 紫外可见光谱](https://github.com/FelixJiashengFu/particle-rust/pull/100) |
-| Where are the occupied and virtual frontier orbitals? | [3D fields · 三维轨道](https://github.com/FelixJiashengFu/particle-rust/pull/101) |
-| How does an external field change the molecular dipole? | [Electrostatic embedding · 静电嵌入](https://github.com/FelixJiashengFu/particle-rust/pull/102) |
+| Which nuclei have equivalent shielding? | [GIAO NMR · 核磁共振](QM-NMR.md) |
+| Which electronic transitions carry oscillator strength? | [UV–visible spectra · 紫外可见光谱](QM-UVVIS.md) |
+| Where are the occupied and virtual frontier orbitals? | [3D fields · 三维轨道](QM-ORBITALS.md) |
+| How does an external field change the molecular dipole? | [Electrostatic embedding · 静电嵌入](QM-EMBEDDING.md) |
+| Which vibrations change the dipole or polarizability? | [IR · 红外](QM-IR.md) and [Raman · 拉曼](QM-RAMAN.md) |
+| How do CPU and CUDA energies and forces compare? | [Force engine · 力计算](QM-ENGINE.md) |
+| What path connects two optimized endpoints? | [Climbing-image NEB · 攀爬图像弹性带](QM-NEB.md) |
+| Does a saddle connect the expected minima? | [Saddle search and IRC · 过渡态与反应路径](QM-TS.md) |
+| How well does a trajectory conserve energy? | [Born–Oppenheimer NVE · 从头算分子动力学](QM-AIMD.md) |
+
+For the complete CPU suite, use Python 3.12 in a fresh Linux environment with Git installed.
+在 Linux 或 WSL 的 Python 3.12 虚拟环境中，从解压目录安装全部 CPU 测试依赖并运行测试。
+
+```sh
+python -m pip install -r tools/requirements-test.txt
+OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 python -m unittest discover -s tools -v
+```
