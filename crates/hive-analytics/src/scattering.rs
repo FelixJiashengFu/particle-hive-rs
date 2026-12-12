@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 use anyhow::{ensure, Result};
 use glam::DVec3;
-use rayon::prelude::*;
+mod phases;
 
 use crate::trajectory::Trajectory;
 
@@ -153,29 +153,20 @@ pub fn direct_structure_factor(
     );
     // Reduce coordinates modulo the box before evaluating phases. Shifting
     // any one particle by a lattice vector leaves every density mode unchanged.
-    let mut positions = Vec::with_capacity(samples);
+    let mut positions = Vec::with_capacity(particles);
     for frame in &data.frames {
         ensure!(
             frame.positions.len() == data.identities.len(),
             "missing positions"
         );
+        positions.clear();
         positions.extend(selected.iter().map(|&i| frame.positions[i] % data.cell));
+        phases::accumulate(&mut modes, &positions, data.cell);
     }
-    modes.par_iter_mut().try_for_each(|mode| -> Result<()> {
-        let mut power = 0.0;
-        for frame in positions.chunks_exact(particles) {
-            let (mut re, mut im) = (0.0, 0.0);
-            for &r in frame {
-                let (sin, cos) = mode.wavevector.dot(r).sin_cos();
-                re += cos;
-                im += sin;
-            }
-            power += re * re + im * im;
-        }
-        ensure!(power.is_finite(), "invalid density amplitude");
-        mode.s_k = power / samples as f64;
-        Ok(())
-    })?;
+    for mode in &mut modes {
+        ensure!(mode.s_k.is_finite(), "invalid density amplitude");
+        mode.s_k /= samples as f64;
+    }
     Ok(DirectSpectrum {
         particles,
         k_max,
@@ -249,5 +240,62 @@ mod tests {
         assert_eq!(result.k_max, 6.0 * PI);
         assert!(result.radial_average(0).is_err());
         assert!(result.radial_average(usize::MAX).is_err());
+    }
+    #[test]
+    fn cached_harmonics_match_scalar_density_on_all_axes_and_signs() {
+        for dimensions in [2, 3] {
+            let mut tr = film();
+            tr.dimensions = dimensions;
+            tr.cell = DVec3::new(8.2, 7.3, if dimensions == 2 { 1.0 } else { 6.1 });
+            tr.identities = (0..37)
+                .map(|i| (i, if i % 3 == 0 { "A".into() } else { "B".into() }))
+                .collect();
+            for f in &mut tr.frames {
+                f.positions = (0..37)
+                    .map(|i| {
+                        let x = i as f64 * 0.723 + f.time;
+                        DVec3::new(
+                            13.0 * x.cos() - 5.,
+                            15.0 * (x * 0.41).sin(),
+                            if dimensions == 2 { 0. } else { 9. * x.sin() },
+                        )
+                    })
+                    .collect();
+            }
+            for selection in [None, Some("A")] {
+                let result = direct_structure_factor(&tr, selection, Some(8.)).unwrap();
+                let indices: Vec<_> = tr
+                    .identities
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (_, name))| selection.is_none_or(|s| s == name))
+                    .map(|(i, _)| i)
+                    .collect();
+                assert!(result.modes.len() > 128);
+                for m in result.modes {
+                    let expected: f64 = tr
+                        .frames
+                        .iter()
+                        .map(|f| {
+                            let (mut re, mut im) = (0., 0.);
+                            for &i in &indices {
+                                let (s, c) = m.wavevector.dot(f.positions[i]).sin_cos();
+                                re += c;
+                                im += s;
+                            }
+                            re * re + im * im
+                        })
+                        .sum::<f64>()
+                        / (indices.len() * tr.frames.len()) as f64;
+                    assert!(
+                        (m.s_k - expected).abs() < 2e-11,
+                        "{:?} {} vs {}",
+                        m.indices,
+                        m.s_k,
+                        expected
+                    );
+                }
+            }
+        }
     }
 }

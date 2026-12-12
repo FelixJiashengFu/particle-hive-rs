@@ -41,3 +41,23 @@ The checks compare the same sampled wavevectors and bin edges in 3D with freud, 
 cargo test --locked -p hive-analytics --lib scattering
 python -m unittest discover -s tools -p test_native_scattering.py -v
 ```
+
+## v0.10.0 · Reusing reciprocal harmonics
+
+For a dense set of modes, the native solver computes each axis harmonic once per particle and reuses its complex amplitude. Negative harmonics are complex conjugates. It takes the squared norm for each frame before averaging. The extra table is capped at 32 MiB. Sparse or very large grids use scalar sums, and both paths now stream one frame of selected positions at a time. The input trajectory itself is still held in memory.
+
+On an Apple M2 with four Rayon threads, the same 21-frame files were measured in alternating order with a warm-up and five CLI runs per build. Times include input and per-mode CSV output. The baseline was `d06a214`. These are local timings, not general hardware guarantees.
+
+| Preset | Maximum k | Modes | Baseline median | New median | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 21 | 9 | 3,283 | 71.0 ms | 29.5 ms | 2.41× |
+| 24 | 8 | 7,469 | 262.2 ms | 63.1 ms | 4.16× |
+| 24 | 2 | 125 | 17.2 ms | 16.9 ms | Within run-to-run variation |
+
+All mode identifiers matched. The maximum absolute difference in intensity was below 1.2e−13 in these trials. The scalar oracle test also checks negative indices, multiple frames and selected species in both dimensions.
+
+```sh
+export RAYON_NUM_THREADS=4
+particle-hive-rs run --backend cpu --preset 24 --seed 42 --steps 800 --xyz-every 40 --out-xyz alloy.xyz
+particle-hive-rs trajectory structure-factor alloy.xyz --k-max 8 --per-mode > alloy.csv
+```
