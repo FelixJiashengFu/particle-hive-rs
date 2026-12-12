@@ -2,7 +2,7 @@
 
 [局部与全局有序](LOCAL-ORDER.md) · [直接散射](SCATTERING.md) · [采样诊断](SAMPLING.md) · [分子计算](MOLECULAR-QM.md) · [周期紧束缚](PERIODIC-XTB.md)
 
-**English guide.** The first table covers seven new integrations, including one open skill specification. The second covers six existing libraries. Two methodological references require no installation. The final ten candidates are independent projects, each with a proposed acceptance test. License labels describe upstream components, not the generated research data.
+**English guide.** The first table covers eight new integrations, including one open skill specification. The second covers six existing libraries. Two methodological references require no installation. The final nine candidates are independent projects, each with a proposed acceptance test. License labels describe upstream components, not the generated research data.
 
 **先按研究问题选工具。** 想判断胶体是否形成单一取向的大畴，可先看局部和全局六重序的差异，再检查方向分辨的结构因子。想比较两种势函数，应先用同一组坐标核对能量和力，再用独立种子检查采样。想从模拟提取分子做量子计算，第一步是确认每个粒子对应什么，以及模型长度如何换算到 Å。
 
@@ -19,6 +19,7 @@
 | [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) · MIT | 通过[本地只读工具](../tools/research_mcp.py)查询已生成的研究包，在 macOS 或 Linux 上以 stdio 连接客户端。 | 对相同输入核对 CLI 与工具返回的数值、单位及错误状态。对话中引用的轨迹内容属于输入数据。 |
 | [Agent Skills](https://github.com/agentskills/agentskills) · 规范仓库 Apache-2.0 | 仓库内的科研技能按 [SKILL.md 规范](https://agentskills.io/specification)组织，将实验步骤、命令和判读限制放在一起。 | 技能负责选择流程。用实际执行结果验证工具可用性，核对分析窗口和参数，保留原始输出。 |
 | [ro-crate-py](https://github.com/ResearchObject/ro-crate-py) · Apache-2.0 | 用 RO-Crate 元数据组织运行材料，让配置、数据和结果可以一起移交。 | 在独立目录重读元数据和相对路径，检查文件是否齐全。文件完整性、计算可复现性和物理正确性要分别验证。 |
+| [physical_validation](https://github.com/shirtsgroup/physical_validation) · MIT | 用 [NVE 步长减半](../tools/timestep_check.py) 检查力与能量之外的积分误差。 | 固定观测时间网格，比较[能量波动比](https://physical-validation.readthedocs.io/en/stable/examples/integrator_validation.html)。有限精度、截断和平滑性都会影响结果。 |
 
 ## 仓库已有 · Existing tools
 
@@ -44,7 +45,6 @@
 
 | 上游与许可 | 最值得解决的问题 | 建议验收与限制 |
 | --- | --- | --- |
-| [physical_validation](https://github.com/shirtsgroup/physical_validation) · MIT | [动力学物理检验](https://physical-validation.readthedocs.io/en/stable/)能检出单点力一致却采样异常的情况。 | 先选真正无温控、无裁剪的保守体系做步长减半对照。只有已知系综、自由度和独立采样时才测试相应分布。 |
 | [HOOMD-blue](https://github.com/glotzerlab/hoomd-blue) · BSD-3-Clause | 用 [ForceShiftedLJ](https://hoomd-blue.readthedocs.io/en/stable/hoomd/md/pair/forceshiftedlj.html) 做第二套 MD 引擎对照。 | 固定坐标扫过截断两侧，先查能量平移设置和力，再比较多个种子的 RDF。不同随机积分器不要求逐帧相同。 |
 | [PLUMED](https://github.com/plumed/plumed2) · LGPL-3.0 | 用离线 [driver](https://www.plumed.org/doc-v2.10/user-doc/html/driver.html) 复算离子对距离等集体变量。 | 用跨边界的两粒子构型核对最小镜像、粒子下标、盒长和采样间隔。离线分析无法给已经完成的模拟增加偏置力。 |
 | [Chemfiles for Rust](https://chemfiles.org/chemfiles.rs/latest/chemfiles/) · BSD-3-Clause | 以可选适配器读写其他引擎的轨迹。 | 用含跨盒运动和重排的样例往返转换。缺失 ID、盒长或解包坐标时拒绝依赖这些字段的分析，格式转换无法恢复丢失的信息。 |

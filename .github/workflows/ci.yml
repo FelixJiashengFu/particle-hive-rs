@@ -145,6 +145,6 @@ jobs:
           /usr/bin/python3 -m venv "$RUNNER_TEMP/research"
           source "$RUNNER_TEMP/research/bin/activate"
           python -m pip install -r tools/requirements-test.txt -r tools/requirements-research.txt
-          python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp"
+          python -c "import freud, gsd.hoomd, pymbar, openmm, rocrate, mcp, physical_validation"
           python -c "import pyscf.prop.nmr, geometric, tblite.interface, ase, skimage, plotly"
           python -m unittest discover -s tools -v

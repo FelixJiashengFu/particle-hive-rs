@@ -92,3 +92,15 @@ class StudyTests(unittest.TestCase):
         thermo.write_text("step,time,potential_energy\n1,2,0.2431640625\n")
         with self.assertRaisesRegex(ValueError, "time"):
             audit(trajectory, thermo, sigma=1, epsilon=1, rc=2)
+
+    @unittest.skipUnless(BIN and find_spec("physical_validation"), "requires physical_validation and HIVE_BIN")
+    def test_nve_step_halving(self):
+        from timestep_check import check
+        result = check(Path(BIN), self.out)
+        self.assertEqual([r["steps"] for r in result["runs"]], [125, 250, 500])
+        self.assertEqual(len(list(self.out.glob("*.yml"))), 3)
+        self.assertEqual(len(result["measured_ratios"]), 2)
+        error = max(abs(1 - v / 4) for v in result["measured_ratios"])
+        self.assertAlmostEqual(result["max_relative_deviation"], error)
+        # Regression tolerance for this short single-precision fixture only.
+        self.assertLess(error, 0.2)

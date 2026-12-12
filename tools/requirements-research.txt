@@ -7,3 +7,4 @@ pymbar==4.0.3
 rocrate==0.17.0
 openmm==8.6.1
 mcp==1.30.0
+physical-validation==1.0.5
