@@ -1,0 +1,44 @@
+name: "Diamond | Tetrahedral carbon network"
+description: "Two FCC sublattices offset by one quarter of a body diagonal. Compare angle fluctuations using a reduced-unit tetrahedral model."
+# The pair length matches preset 21. The preferred angle and dimension change.
+simulation:
+  count: 512
+  threeDimensions: true
+  size: { width: 13.064764, height: 13.064764, depth: 13.064764 }
+  initialCell:
+    repeat: [4, 4, 4]
+    sites:
+      - { at: [0.125, 0.125, 0.125] }
+      - { at: [0.125, 0.625, 0.625] }
+      - { at: [0.625, 0.125, 0.625] }
+      - { at: [0.625, 0.625, 0.125] }
+      - { at: [0.375, 0.375, 0.375] }
+      - { at: [0.375, 0.875, 0.875] }
+      - { at: [0.875, 0.375, 0.875] }
+      - { at: [0.875, 0.875, 0.375] }
+  boundary: periodic
+  minGridSize: 2.4
+  dT: 0.003
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.6
+  initTemperature: 0.035
+  targetVelocity: 0.105
+  passesPerFrame: 16
+particles:
+  C: { color: "80defc", radius: 0.35, mass: 1.0 }
+interactions:
+  stillinger_weber:
+    C-C-C:
+      epsilon: 3.5
+      sigma: 1.26
+      a: 1.8
+      A: 7.049556
+      B: 0.6022246
+      p: 4.0
+      q: 0.0
+      lambda: !param;min=8;max=64 28
+      gamma: 1.2
+      cosTheta0: -0.33333333
+bond_rules:
+  - { pair: "C-C", cutoff: 1.85, style: solid, color: "#bfd7ff", radius: 0.085 }

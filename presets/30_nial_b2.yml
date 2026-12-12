@@ -1,0 +1,31 @@
+name: "NiAl | Ordered B2 intermetallic"
+description: "Two interpenetrating simple cubic sublattices. Filter the reciprocal section by Ni or Al to reveal modes cancelled by equal unit weights."
+# Small-vibration model. No metallic many-body force or chemical ordering kinetics.
+simulation:
+  count: 432
+  threeDimensions: true
+  size: { width: 12, height: 12, depth: 12 }
+  initialCell:
+    repeat: [6, 6, 6]
+    sites:
+      - { species: Ni, at: [0.25, 0.25, 0.25] }
+      - { species: Al, at: [0.75, 0.75, 0.75] }
+  boundary: periodic
+  minGridSize: 2.6
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.7
+  initTemperature: 0.025
+  targetVelocity: 0.075
+  passesPerFrame: 20
+particles:
+  Ni: { color: "ff9667", radius: 0.55, mass: 2.18 }
+  Al: { color: "9ec8ff", radius: 0.49, mass: 1.0 }
+interactions:
+  harmonic:
+    Ni-Al: { k: !param;min=30;max=150 90, r0: 1.7320508, cutoff: 1.99 }
+    Ni-Ni: { k: 28, r0: 2.0, cutoff: 2.42 }
+    Al-Al: { k: 28, r0: 2.0, cutoff: 2.42 }
+bond_rules:
+  - { pair: "Ni-Al", cutoff: 1.87, style: solid, color: "#e9c1ae", radius: 0.067 }

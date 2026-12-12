@@ -203,7 +203,7 @@ pub fn defaults(cfg: &SimulationConfig) -> (Probe, Metric) {
     } else if matches("Ca", "F") {
         ("Ca", "F", 1.85, Some(8), None, DistanceSd)
     } else if matches("Ni", "Al") {
-        ("Ni", "Al", 1.87, Some(8), None, Coordination)
+        ("Ni", "Al", 1.87, Some(8), None, DistanceSd)
     } else if matches("Li", "Site") {
         ("Li", "Site", 2.6, None, None, Coordination)
     } else if matches("Cation", "Anion") {

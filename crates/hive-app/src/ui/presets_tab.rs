@@ -21,7 +21,9 @@ enum PresetGroup {
 fn group_for(id: &str) -> Option<PresetGroup> {
     match id {
         "21_graphene" | "22_mos2" | "23_cspbbr3" | "24_cantor_alloy" | "25_cof_pores"
-        | "26_kagome" => Some(PresetGroup::Frontier),
+        | "26_kagome" | "27_hbn_sheet" | "28_diamond" | "29_fluorite" | "30_nial_b2" => {
+            Some(PresetGroup::Frontier)
+        }
         "15_electrolyte_dilute" | "16_electrolyte_concentrated" | "17_dynamic_ion_traps" => {
             Some(PresetGroup::Battery)
         }
@@ -121,6 +123,10 @@ fn build_search_text(preset: &PresetInfo, force_summary: &str) -> String {
                 "24_cantor_alloy" => " HEA CrMnFeCoNi Cantor 坎托合金 康托合金",
                 "25_cof_pores" => " porous adsorption 孔道 吸附",
                 "26_kagome" => " kagomé 笼目 篮目",
+                "27_hbn_sheet" => " hbn boron nitride 氮化硼",
+                "28_diamond" => " diamond cubic sp3 钻石",
+                "29_fluorite" => " CaF2 calcium fluoride 氟化钙",
+                "30_nial_b2" => " CsCl ordered alloy nickel aluminum aluminium 金属间化合物",
                 _ => "",
             });
         }
@@ -430,7 +436,7 @@ mod tests {
             .iter()
             .filter(|meta| group_for(meta.preset.id) == Some(PresetGroup::Frontier))
             .collect();
-        assert_eq!(advanced.len(), 6);
+        assert_eq!(advanced.len(), 10);
         for query in ["前沿材料", "Advanced materials", "Нові матеріали"] {
             let terms = query_terms(query);
             assert!(catalog.iter().all(|meta| matches_query(meta, &terms)
@@ -443,6 +449,10 @@ mod tests {
             ("CrMnFeCoNi", "24"),
             ("COF", "25"),
             ("笼目", "26"),
+            ("h-BN", "27"),
+            ("diamond", "28"),
+            ("CaF2", "29"),
+            ("NiAl", "30"),
         ] {
             let found: Vec<_> = advanced
                 .iter()
@@ -469,7 +479,7 @@ mod tests {
                 .filter(|(_, n)| n.role() == egui::Role::Button)
                 .count()
         };
-        assert_eq!(count_cards(UiLang::Zh), 6);
+        assert_eq!(count_cards(UiLang::Zh), 10);
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::unique("builtin_preset_search"),

@@ -209,6 +209,10 @@ pub fn preset_text<'a>(
         ),
         "25_cof_pores" => (Msg::Preset25CofPoresName, Msg::Preset25CofPoresSummary),
         "26_kagome" => (Msg::Preset26KagomeName, Msg::Preset26KagomeSummary),
+        "27_hbn_sheet" => (Msg::Preset27HbnSheetName, Msg::Preset27HbnSheetSummary),
+        "28_diamond" => (Msg::Preset28DiamondName, Msg::Preset28DiamondSummary),
+        "29_fluorite" => (Msg::Preset29FluoriteName, Msg::Preset29FluoriteSummary),
+        "30_nial_b2" => (Msg::Preset30NialB2Name, Msg::Preset30NialB2Summary),
         _ => return (en_name, en_summary),
     };
     (lang.tr(pair.0), lang.tr(pair.1))

@@ -118,3 +118,20 @@ fn partial_shells_and_invalid_geometry_have_explicit_semantics() {
         assert!(local_map(&s, None, probe).is_err());
     }
 }
+
+#[test]
+fn b2_odd_reflection_cancels_for_equal_weights_but_not_one_sublattice() {
+    let s = snapshot("30");
+    let peak = |sp, h| {
+        reciprocal_plane(&s, [0, 1], 12, sp)
+            .unwrap()
+            .points
+            .into_iter()
+            .find(|p| p.index == [h, 0])
+            .unwrap()
+            .intensity
+    };
+    assert!(peak(None, 6) < 1e-9);
+    assert!((peak(Some(0), 6) - 216.).abs() < 1e-9);
+    assert!((peak(None, 12) - 432.).abs() < 1e-9);
+}

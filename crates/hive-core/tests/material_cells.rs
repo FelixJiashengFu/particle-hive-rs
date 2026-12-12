@@ -68,6 +68,10 @@ fn material_cells_preserve_composition_and_seeded_occupancy_through_yaml() {
         ),
         ("25", vec![("Node", 64), ("Link", 128), ("Guest", 64)]),
         ("26", vec![("Joint", 300)]),
+        ("27", vec![("B", 168), ("N", 168)]),
+        ("28", vec![("C", 512)]),
+        ("29", vec![("Ca", 108), ("F", 216)]),
+        ("30", vec![("Ni", 216), ("Al", 216)]),
     ] {
         let cfg = model(id);
         assert!(!cfg.live_params.is_empty());
@@ -107,6 +111,13 @@ fn periodic_first_shells_have_the_intended_coordination() {
         ("25", "Node", "Link", 2.45, 4),
         ("25", "Link", "Node", 2.45, 2),
         ("26", "Joint", "Joint", 2.42, 4),
+        ("27", "B", "N", 1.85, 3),
+        ("27", "N", "B", 1.85, 3),
+        ("28", "C", "C", 1.85, 4),
+        ("29", "Ca", "F", 1.85, 8),
+        ("29", "F", "Ca", 1.85, 4),
+        ("30", "Ni", "Al", 1.87, 8),
+        ("30", "Al", "Ni", 1.87, 8),
     ] {
         let cfg = model(id);
         let particles = try_init_particles(&cfg, 17).unwrap().particles;

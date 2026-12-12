@@ -1,0 +1,41 @@
+name: "Calcium fluoride | Fluorite lattice"
+description: "Inspect the eight F neighbors around Ca and the four Ca neighbors around F. Mechanical model without long-range electrostatics or a charge compensation scheme."
+# Ca forms an FCC lattice. F occupies all tetrahedral sites.
+simulation:
+  count: 324
+  threeDimensions: true
+  size: { width: 10.8, height: 10.8, depth: 10.8 }
+  initialCell:
+    repeat: [3, 3, 3]
+    sites:
+      - { species: Ca, at: [0.125, 0.125, 0.125] }
+      - { species: Ca, at: [0.125, 0.625, 0.625] }
+      - { species: Ca, at: [0.625, 0.125, 0.625] }
+      - { species: Ca, at: [0.625, 0.625, 0.125] }
+      - { species: F, at: [0.375, 0.375, 0.375] }
+      - { species: F, at: [0.375, 0.375, 0.875] }
+      - { species: F, at: [0.375, 0.875, 0.375] }
+      - { species: F, at: [0.375, 0.875, 0.875] }
+      - { species: F, at: [0.875, 0.375, 0.375] }
+      - { species: F, at: [0.875, 0.375, 0.875] }
+      - { species: F, at: [0.875, 0.875, 0.375] }
+      - { species: F, at: [0.875, 0.875, 0.875] }
+  boundary: periodic
+  minGridSize: 3.2
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.65
+  initTemperature: 0.045
+  targetVelocity: 0.135
+  passesPerFrame: 20
+particles:
+  Ca: { color: "a591ff", radius: 0.54, mass: 2.11, distribution: 1 }
+  F:  { color: "70efb6", radius: 0.34, mass: 1.00, distribution: 2 }
+interactions:
+  harmonic:
+    Ca-F:  { k: !param;min=25;max=125 75, r0: 1.5588457, cutoff: 2.1 }
+    Ca-Ca: { k: 26, r0: 2.5455844, cutoff: 3.1 }
+    F-F:   { k: 21, r0: 1.8, cutoff: 2.2 }
+bond_rules:
+  - { pair: "Ca-F", cutoff: 1.85, style: solid, color: "#88e7e1", radius: 0.069 }

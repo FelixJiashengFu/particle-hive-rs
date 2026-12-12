@@ -144,6 +144,30 @@ static PRESETS: &[PresetInfo] = &[
         summary: "Vary spring stiffness and compare edge fluctuations in a lattice of corner-sharing triangles",
         yaml: include_str!("../../../presets/26_kagome.yml"),
     },
+    PresetInfo {
+        id: "27_hbn_sheet",
+        name: "27 · Hexagonal boron nitride (2D)",
+        summary: "Inspect alternating B and N sites in a honeycomb sheet and tune the B–N stiffness",
+        yaml: include_str!("../../../presets/27_hbn_sheet.yml"),
+    },
+    PresetInfo {
+        id: "28_diamond",
+        name: "28 · Diamond carbon (3D)",
+        summary: "Compare fourfold carbon coordination and tetrahedral angles with the planar honeycomb",
+        yaml: include_str!("../../../presets/28_diamond.yml"),
+    },
+    PresetInfo {
+        id: "29_fluorite",
+        name: "29 · Fluorite CaF₂ (3D)",
+        summary: "Select Ca or F as the center and compare the eight- and four-neighbor environments",
+        yaml: include_str!("../../../presets/29_fluorite.yml"),
+    },
+    PresetInfo {
+        id: "30_nial_b2",
+        name: "30 · Ordered NiAl B2 (3D)",
+        summary: "Compare unit-weight reciprocal peaks for both sublattices together and Ni alone",
+        yaml: include_str!("../../../presets/30_nial_b2.yml"),
+    },
 ];
 
 pub fn builtin_presets() -> &'static [PresetInfo] {
@@ -229,6 +253,10 @@ mod tests {
             "24_cantor_alloy",
             "25_cof_pores",
             "26_kagome",
+            "27_hbn_sheet",
+            "28_diamond",
+            "29_fluorite",
+            "30_nial_b2",
         ] {
             assert!(ids.contains(id), "new model {id} is missing");
         }

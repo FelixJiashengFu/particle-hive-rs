@@ -1,0 +1,32 @@
+name: "Hexagonal boron nitride | Alternating honeycomb"
+description: "Compare the B and N sublattices in a planar sheet. First and second harmonic shells model small vibrations in reduced units."
+simulation:
+  count: 336
+  threeDimensions: false
+  size: { width: 31.1769145, height: 31.5, depth: 1 }
+  initialCell:
+    repeat: [12, 7, 1]
+    sites:
+      - { species: B, at: [0.25, 0.08333333, 0] }
+      - { species: N, at: [0.25, 0.41666667, 0] }
+      - { species: B, at: [0.75, 0.58333333, 0] }
+      - { species: N, at: [0.75, 0.91666667, 0] }
+  boundary: periodic
+  minGridSize: 3.2
+  dT: 0.004
+  integrator: langevin
+  thermostat: none
+  langevinGamma: 0.65
+  initTemperature: 0.04
+  targetVelocity: 0.08
+  passesPerFrame: 20
+particles:
+  B: { color: "ffa982", radius: 0.47, mass: 0.77 }
+  N: { color: "72c8ff", radius: 0.44, mass: 1.0 }
+interactions:
+  harmonic:
+    B-N: { k: !param;min=24;max=144 84, r0: 1.5, cutoff: 1.95 }
+    B-B: { k: 14, r0: 2.5980762, cutoff: 3.1 }
+    N-N: { k: 14, r0: 2.5980762, cutoff: 3.1 }
+bond_rules:
+  - { pair: "B-N", cutoff: 1.85, style: solid, color: "#cee0fc", radius: 0.105 }
