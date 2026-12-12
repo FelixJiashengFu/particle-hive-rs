@@ -179,6 +179,8 @@ interactions:
     A-A: { sigma: 2.0, epsilon: 1.0 }
 "#;
     compare_gpu_vs_cpu_parity(yaml, 40, 777, 5e-3, 5e-3);
+    let shifted = yaml.replace("epsilon: 1.0", "epsilon: 1.0, shiftedForceCutoff: 5.0");
+    compare_gpu_vs_cpu_parity(&shifted, 40, 777, 5e-3, 5e-3);
 
     // NVE total energy conservation over 300 steps (unclamped symplectic regime)
     let nve_yaml = r#"

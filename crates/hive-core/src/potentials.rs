@@ -92,6 +92,18 @@ pub fn lennard_jones(r: f32, sigma: f32, epsilon: f32) -> (f32, f32) {
     (v, f)
 }
 
+/// Truncated, force-shifted LJ. At rc both V and -dV/dr vanish.
+/// Same convention as https://docs.lammps.org/pair_lj_smooth_linear.html
+#[inline]
+pub fn shifted_force_lj(r: f32, sigma: f32, epsilon: f32, rc: f32) -> (f32, f32) {
+    if r >= rc {
+        return (0.0, 0.0);
+    }
+    let (v, f) = lennard_jones(r, sigma, epsilon);
+    let (vc, fc) = lennard_jones(rc, sigma, epsilon);
+    (v - vc + (r - rc) * fc, f - fc)
+}
+
 /// 2. Morse potential: `V(r) = De * ((1 - exp(-a*(r - re)))^2 - 1)`, `F(r) = -dV/dr`.
 #[inline]
 pub fn morse(r: f32, de: f32, a: f32, re: f32) -> (f32, f32) {
@@ -413,7 +425,12 @@ pub fn eval_pairwise_entry(
     let mut total_f = 0.0f32;
 
     if flags & PAIR_LENNARD_JONES != 0 {
-        let (v, f) = lennard_jones(r, entry.lj_wca[0], entry.lj_wca[1]);
+        let rc = entry.harm_gauss[2];
+        let (v, f) = if rc > 0.0 {
+            shifted_force_lj(r, entry.lj_wca[0], entry.lj_wca[1], rc)
+        } else {
+            lennard_jones(r, entry.lj_wca[0], entry.lj_wca[1])
+        };
         total_v += v;
         total_f += f.clamp(-max_force_per_pair, max_force_per_pair);
     }

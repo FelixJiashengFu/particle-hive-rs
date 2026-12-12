@@ -121,10 +121,32 @@ pub struct SimSettings {
     pub wall_epsilon: f32,
     #[serde(alias = "initTemperature")]
     pub init_temperature: Option<f32>,
+    /// Start from cell centres of an n^d grid, with seeded velocities and species.
+    #[serde(alias = "initialLattice", skip_serializing_if = "std::ops::Not::not")]
+    pub initial_lattice: bool,
     #[serde(alias = "cutoffR")]
     pub cutoff_r: f32,
     #[serde(alias = "cutoffD")]
     pub cutoff_d: f32,
+}
+
+impl SimSettings {
+    pub(crate) fn lattice_side(&self) -> anyhow::Result<Option<usize>> {
+        if !self.initial_lattice {
+            return Ok(None);
+        }
+        let n = f64::from(self.count);
+        let side = if self.three_dimensions {
+            n.cbrt()
+        } else {
+            n.sqrt()
+        }
+        .round() as u64;
+        let power = if self.three_dimensions { 3 } else { 2 };
+        anyhow::ensure!(side > 0 && side.pow(power) == u64::from(self.count),
+            "simulation.initialLattice needs a positive perfect square (2D) or cube (3D) particle count");
+        Ok(Some(side as usize))
+    }
 }
 
 impl Default for SimSettings {
@@ -148,6 +170,7 @@ impl Default for SimSettings {
             wall_sigma: 5.0,
             wall_epsilon: 0.0001,
             init_temperature: None,
+            initial_lattice: false,
             cutoff_r: 3.0,
             cutoff_d: 0.2,
         }

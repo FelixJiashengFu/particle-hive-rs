@@ -208,6 +208,8 @@ impl SimulationConfig {
                         entry.meta[0] |= PAIR_LENNARD_JONES;
                         entry.lj_wca[0] = get_param_any(p, &["sigma"], 1.0);
                         entry.lj_wca[1] = get_param_any(p, &["epsilon"], 1.0);
+                        // Reuse a reserved lane without changing the 240-byte shader ABI.
+                        entry.harm_gauss[2] = get_param_any(p, &["shiftedForceCutoff"], 0.0);
                     }
                     ForceKind::Wca => {
                         entry.meta[0] |= PAIR_WCA;

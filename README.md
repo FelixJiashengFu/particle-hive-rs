@@ -1,6 +1,6 @@
 # particle-hive-rs
 
-**English** · [简体中文](README.zh-CN.md) · [Download v0.8.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.8.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
+**English** · [简体中文](README.zh-CN.md) · [Download v0.9.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.9.0) · [User manual (PDF)](docs/Particle-HIVE-User-Guide.pdf)
 
 ## How particles order and disperse
 
@@ -18,7 +18,11 @@ Against Starry Sky, ions form chains and then square domains, while red and blue
 | 2D binary colloid | Unlike neighbors fall from 49.2% to 12.7% to 0.9% of counted pairs. Local sixfold order rises from 0.454 to 0.679 to 0.964. | [YAML](presets/13_colloid_demixing.yml) |
 | 2D argon-like film | The mean neighbor count rises from 1.30 when hot to 4.25 after cooling, then falls to 1.44 on reheating. | [YAML](presets/14_argon_film.yml) |
 
-**v0.8.0 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
+**v0.9.0 includes 17 built-in presets.** Open Presets and load 11–14 to run the four gallery models. Search **OLED** for the three film morphology models (18–20). Search **battery** to find presets 15–17. Use 15 and 16 to compare electrolyte coordination at two salt fractions, or 17 to study how binding strength changes tracer trapping. [Electrolyte comparison](docs/ELECTROLYTE-PRESETS.md) · [Dynamic ion trapping](docs/ION-TRAPS.md) · [Pair survival and return](tools/CONTACTS.md)
+
+**[v0.9.0 research quick start](docs/RESEARCH.md)** · [25 upstream tools and references](docs/RESEARCH-ECOSYSTEM.md) · [Read-only MCP](docs/RESEARCH-MCP.md) · [Release notes](docs/release-notes/v0.9.0.md)
+
+Run three seeds from one YAML, check forces and energies with OpenMM and inspect sampling uncertainty, local order and scattering in an offline report. Direct [S(k)](docs/SCATTERING.md) runs in the native executable. The optional Python 3.12 workflow includes a [reproducible LJ example](tools/examples/shifted-lj.yml) and three project skills.
 
 <details>
 <summary>Show all four three-frame sequences</summary>
@@ -55,15 +59,15 @@ Particle HIVE runs 2D and 3D particle simulations in Rust. Use the native Studio
 
 ## ⬇️ Release Download & Quickstart
 
-Download the archive for your platform. Each package contains the executable, 17 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.8.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.8.0)
+Download the archive for your platform. Each package contains the executable, 17 YAML presets, research tools, sample inputs, the bilingual user guide and license notices. [Release v0.9.0](https://github.com/FelixJiashengFu/particle-rust/releases/tag/v0.9.0)
 
 | Platform | Architecture / GPU Backend | Archive |
 | --- | --- | --- |
-| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.8.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-windows-x86_64.zip) |
-| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.8.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-macos-aarch64.tar.gz) |
-| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.8.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-macos-x86_64.tar.gz) |
-| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.8.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/particle-hive-rs-v0.8.0-linux-x86_64.tar.gz) |
-| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.8.0/SHA256SUMS.txt) |
+| **Windows** | `x86_64` (Vulkan / DirectX 12) | [`particle-hive-rs-v0.9.0-windows-x86_64.zip`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-windows-x86_64.zip) |
+| **macOS** | Apple Silicon `aarch64` (Metal) | [`particle-hive-rs-v0.9.0-macos-aarch64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-macos-aarch64.tar.gz) |
+| **macOS** | Intel `x86_64` (Metal) | [`particle-hive-rs-v0.9.0-macos-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-macos-x86_64.tar.gz) |
+| **Linux** | `x86_64` (Vulkan), glibc ≥ 2.39 (Ubuntu 24.04+) | [`particle-hive-rs-v0.9.0-linux-x86_64.tar.gz`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/particle-hive-rs-v0.9.0-linux-x86_64.tar.gz) |
+| **Checksums** | SHA-256 verification | [`SHA256SUMS.txt`](https://github.com/FelixJiashengFu/particle-rust/releases/download/v0.9.0/SHA256SUMS.txt) |
 
 On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime package. On a minimal desktop, install it with `sudo apt-get install libxkbcommon-x11-0` before launching the Studio.
 
@@ -71,15 +75,15 @@ On Debian or Ubuntu, the X11 window needs the `libxkbcommon-x11-0` runtime packa
 
 ```powershell
 # Windows (PowerShell)
-Expand-Archive .\particle-hive-rs-v0.8.0-windows-x86_64.zip -DestinationPath .
-cd .\particle-hive-rs-v0.8.0-windows-x86_64
+Expand-Archive .\particle-hive-rs-v0.9.0-windows-x86_64.zip -DestinationPath .
+cd .\particle-hive-rs-v0.9.0-windows-x86_64
 .\particle-hive-rs.exe
 ```
 
 ```bash
 # Apple Silicon macOS (use the matching archive name above on Intel macOS or Linux)
-tar -xzf particle-hive-rs-v0.8.0-macos-aarch64.tar.gz
-cd particle-hive-rs-v0.8.0-macos-aarch64
+tar -xzf particle-hive-rs-v0.9.0-macos-aarch64.tar.gz
+cd particle-hive-rs-v0.9.0-macos-aarch64
 ./particle-hive-rs
 ```
 

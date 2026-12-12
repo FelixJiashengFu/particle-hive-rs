@@ -2522,3 +2522,66 @@ fn eval_soft_wall_forces_applies_distance_floor_and_per_wall_clamping() {
     assert_eq!(f_3d, Vec3::splat(max_force));
     assert!((pe_3d - 3.0 * w_pe).abs() < 1e-3);
 }
+
+#[test]
+fn shifted_lj_is_conservative_inside_and_continuous_at_cutoff() {
+    use hive_core::potentials::eval_pairwise_entry;
+    let yaml = include_str!("../../../tools/examples/shifted-lj.yml");
+    let cfg = ValidatedConfig::try_from(parse_yaml_config(yaml).unwrap()).unwrap();
+    let pair = cfg.to_gpu_pair_table()[0];
+    let eval = |r| eval_pairwise_entry(&pair, r, 0.0, 1e5);
+    assert_force_matches_fd("shifted LJ", eval, &[1.0, 1.2, 1.8, 2.49], 2e-3);
+    let (v, f) = eval(2.5 - 1e-5);
+    assert!(v.abs() < 1e-7 && f.abs() < 2e-6);
+    assert_eq!(eval(2.5), (0.0, 0.0));
+    assert_eq!(eval(3.0), (0.0, 0.0));
+
+    let old = parse_yaml_config(&yaml.replace(", shiftedForceCutoff: 2.5", "")).unwrap();
+    assert_eq!(
+        eval_pairwise_entry(&old.to_gpu_pair_table()[0], 3.0, 0.0, 1e5),
+        lennard_jones(3.0, 1.0, 1.0)
+    );
+    for bad in ["-1", "0", "2.51", "oops", "2.5, shifted_force_cutoff: 1"] {
+        let text = yaml.replace(
+            "shiftedForceCutoff: 2.5",
+            &format!("shiftedForceCutoff: {bad}"),
+        );
+        assert!(ValidatedConfig::try_from(parse_yaml_config(&text).unwrap()).is_err());
+    }
+    for invalid in [
+        yaml.replace("sigma: 1.0", "sigma: text"),
+        yaml.replace("sigma: 1.0", "sigma: -1"),
+        yaml.replace("epsilon: 1.0", "epsilon: -1"),
+        format!("{yaml}  lj:\n    A-A: {{ sigma: 1.0, epsilon: 1.0 }}\n"),
+    ] {
+        assert!(ValidatedConfig::try_from(parse_yaml_config(&invalid).unwrap()).is_err());
+    }
+    let small = yaml.replace("depth: 8", "depth: 5");
+    assert!(ValidatedConfig::try_from(parse_yaml_config(&small).unwrap()).is_err());
+}
+
+#[test]
+fn lattice_start_has_even_spacing_and_seeded_velocities() {
+    let text = include_str!("../../../tools/examples/shifted-lj.yml");
+    for (dim, count) in [(true, 27), (false, 9)] {
+        let mut cfg = parse_yaml_config(text).unwrap();
+        cfg.simulation.count = count;
+        cfg.simulation.three_dimensions = dim;
+        let a = hive_core::try_init_particles(&cfg, 17).unwrap();
+        let b = hive_core::try_init_particles(&cfg, 42).unwrap();
+        assert_ne!(a.particles[0].vel_inv_mass, b.particles[0].vel_inv_mass);
+        for (i, p) in a.particles.iter().enumerate() {
+            assert_eq!(p.pos_radius, b.particles[i].pos_radius);
+            for (axis, cell) in [i % 3, i / 3 % 3, i / 9].iter().enumerate() {
+                let x = if axis == 2 && !dim {
+                    0.0
+                } else {
+                    (*cell as f32 + 0.5) * 8.0 / 3.0
+                };
+                assert_eq!(p.pos_radius[axis], x);
+            }
+        }
+        cfg.simulation.count += 1;
+        assert!(ValidatedConfig::try_from(cfg).is_err());
+    }
+}

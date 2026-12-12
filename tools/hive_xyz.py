@@ -99,7 +99,7 @@ def frames(path, required, start=0, stop=None):
     """Yield the inclusive Step window, aligned by explicit particle id."""
     if start < 0 or (stop is not None and stop < start):
         raise ValueError("invalid Step window")
-    opener = gzip.open if Path(path).suffix == ".gz" else open
+    opener = gzip.open if Path(path).suffix.lower() == ".gz" else open
     previous = None
     with opener(path, "rt", encoding="utf-8") as stream:
         for number, line in enumerate(stream, 1):
