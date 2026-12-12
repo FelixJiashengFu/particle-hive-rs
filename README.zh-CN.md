@@ -246,7 +246,7 @@ particle-hive-rs trajectory --help
 对于粒子 $`i`$ 与 $`j`$ ，定义分离向量 $`\mathbf{r}_{ij} = \mathbf{x}_i - \mathbf{x}_j`$ ；在 `Periodic` 边界下沿各激活轴施加最小镜像约定（MIC）：
 
 ```math
-\Delta x_\alpha \leftarrow \Delta x_\alpha - L_\alpha \operatorname{round}\left(\frac{\Delta x_\alpha}{L_\alpha}\right), \qquad r = \|\mathbf{r}_{ij}\|, \qquad \hat{\mathbf{r}}_{ij} = \frac{\mathbf{r}_{ij}}{r}
+\Delta x_\alpha \leftarrow \Delta x_\alpha - L_\alpha \mathrm{round}\left(\frac{\Delta x_\alpha}{L_\alpha}\right), \qquad r = \|\mathbf{r}_{ij}\|, \qquad \hat{\mathbf{r}}_{ij} = \frac{\mathbf{r}_{ij}}{r}
 ```
 
 标量力 $`F(r) \gt 0`$ 表示**排斥**（沿 $`+\hat{\mathbf{r}}_{ij}`$ 推开 $`i`$ ）， $`F(r) \lt 0`$ 表示**吸引**：
@@ -346,7 +346,7 @@ V_2(r) = \varepsilon A \left[B\left(\frac{r}{\sigma}\right)^{-p} - \left(\frac{r
 V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\left(\frac{\gamma\sigma}{r_{ij} - a\sigma} + \frac{\gamma\sigma}{r_{ik} - a\sigma}\right)\left(\cos\theta_{jik} - \cos\theta_0\right)^2
 ```
 
-设 $c=\hat{\mathbf u}\cdot\hat{\mathbf v}$，$r_u=\lVert\mathbf u\rVert$，$r_c=a\sigma$，并把 $V_3$ 写成 $C(c-\cos\theta_0)^2$。由 $\nabla_{\mathbf u}c=(\hat{\mathbf v}-c\hat{\mathbf u})/r_u$ 及乘积法则可得
+设 $`c=\hat{\mathbf u}\cdot\hat{\mathbf v}`$，$`r_u=\lVert\mathbf u\rVert`$，$`r_c=a\sigma`$，并把 $`V_3`$ 写成 $`C(c-\cos\theta_0)^2`$。由 $`\nabla_{\mathbf u}c=(\hat{\mathbf v}-c\hat{\mathbf u})/r_u`$ 及乘积法则可得
 
 ```math
 \nabla_{\mathbf u} V_3 =
@@ -371,13 +371,13 @@ V_3(\mathbf{u}, \mathbf{v}) = \varepsilon \lambda \exp\left(\frac{\gamma\sigma}{
 
 ### 5. 积分器与控温器
 
-取 $k_B=1$，$d\in\{2,3\}$。`targetVelocity` 在 Berendsen 控温中指不按质量加权的目标均方速率。BAOAB 和 Nosé–Hoover 用同一参数定义温度 $T_*=\texttt{targetVelocity}/d$。在此温度下，质量为 $m$ 的物种的理论均方速率为 $dT_*/m$。
+取 $`k_B=1`$，$`d\in\{2,3\}`$。`targetVelocity` 在 Berendsen 控温中指不按质量加权的目标均方速率。BAOAB 和 Nosé–Hoover 用同一参数定义温度 $`T_*=\texttt{targetVelocity}/d`$。在此温度下，质量为 $`m`$ 的物种的理论均方速率为 $`dT_*/m`$。
 
 - **`VelocityVerlet`** 依次执行半步速度更新、整步位置更新，再用新位置的力完成第二个半步速度更新。在力为仅依赖位置的保守力且数值保护未触发时，这就是标准的二阶辛积分。
 - **`Langevin` (BAOAB)**：按 $`\text{B}(\Delta t/2) \to \text{A}(\Delta t/2) \to \text{O} \to \text{A}(\Delta t/2) \to \text{B}(\Delta t/2)`$ 分裂，其中 O 步执行精确 Ornstein–Uhlenbeck 随机更新：
 
 ```math
-c_1 = e^{-\operatorname{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{T_*}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
+c_1 = e^{-\mathrm{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{T_*}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
 ```
 
 - **`Minimize`** 沿 $\Delta t\mathbf F/m$ 更新位置，将位移模长限制为 $\min(v_{\max}\Delta t,\texttt{minGridSize}/4)$，并令 $\mathbf v=\mathbf 0$。
@@ -391,11 +391,11 @@ c_1 = e^{-\operatorname{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftar
   - **Nose–Hoover**：
 
 ```math
-Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N T_*}{Q}, \qquad \xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
+Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N T_*}{Q}, \qquad \xi \leftarrow \mathrm{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
 ```
 
 ```math
-\mathbf{v} \leftarrow \exp\left(\operatorname{clamp}(-\xi\Delta t, -0.5, 0.5)\right)\mathbf{v}
+\mathbf{v} \leftarrow \exp\left(\mathrm{clamp}(-\xi\Delta t, -0.5, 0.5)\right)\mathbf{v}
 ```
 
   - **Langevin**：在 Verlet 步末施加 OU 速度控温更新。
@@ -422,23 +422,23 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 - **均方位移与扩散系数**（[msd.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/msd.rs)）：按持久 `orig_id` 追踪连续未包裹位移：
 
 ```math
-\operatorname{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\operatorname{MSD}(t)}{2 d (t - t_0)}
+\mathrm{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\mathrm{MSD}(t)}{2 d (t - t_0)}
 ```
 
-- **取向序参量**（[order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)）：自动估算第一配位壳截断半径 $`r_c = 1.30 \cdot \operatorname{median}(d_{\min})`$ ：
+- **取向序参量**（[order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)）：自动估算第一配位壳截断半径 $`r_c = 1.30 \cdot \mathrm{median}(d_{\min})`$ ：
 
 ```math
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
-- **相关样本与漂移**。对相邻样本递归地两两平均，在满足块数条件的各层中取最大的标准误，并以独立样本公式给出的标准误为下限。统计低效因子为 $(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2$。最小二乘斜率超过经验误差 $\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}$ 的三倍时标记漂移。默认丢弃开头 20% 的有限值样本。[统计实现](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
+- **相关样本与漂移**。对相邻样本递归地两两平均，在满足块数条件的各层中取最大的标准误，并以独立样本公式给出的标准误为下限。统计低效因子为 $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$。最小二乘斜率超过经验误差 $`\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}`$ 的三倍时标记漂移。默认丢弃开头 20% 的有限值样本。[统计实现](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
 - **由涨落求热容**。第一式来自正则系综平均能量对温度的导数，第二式来自微正则 Lebowitz–Percus–Verlet 动能涨落关系。解读估计值时要满足相应系综假设。导出会标记 Berendsen 控温、退火、最小化和零摩擦 Langevin 等配置。
 
 ```math
 \frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
 ```
 
-- **由 MSD 斜率求扩散系数**：在长时间线性段拟合 $`\operatorname{MSD} = 2dDt`$（跳过弹道段），给出 $`R^2`$ 与反常指数 $`\alpha`$（$`\operatorname{MSD} \propto t^\alpha`$：≈2 弹道、1 扩散、<1 笼蔽）。
+- **由 MSD 斜率求扩散系数**：在长时间线性段拟合 $`\mathrm{MSD} = 2dDt`$`（跳过弹道段），给出 `$`R^2`$` 与反常指数 `$`\alpha`$`（`$`\mathrm{MSD} \propto t^\alpha`$：≈2 弹道、1 扩散、<1 笼蔽）。
 - **配位壳、配位数与结构因子**：$`g(r)`$ 的第一峰与第一谷、配位数 $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$（2D 为 $`2\pi\rho\int g\,r\,dr`$），以及由 $`g(r)`$ 经 Lorch 窗傅里叶变换得到的 $`S(q)`$ 和主峰 $`q^*`$。
 
 ```math

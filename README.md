@@ -246,7 +246,7 @@ The equations below describe the implemented models in reduced MD units. [Theory
 For particles $`i`$ and $`j`$, let $`\mathbf{r}_{ij} = \mathbf{x}_i - \mathbf{x}_j`$. Under `Periodic` boundaries, the Minimum Image Convention (MIC) wraps each active axis:
 
 ```math
-\Delta x_\alpha \leftarrow \Delta x_\alpha - L_\alpha \operatorname{round}\left(\frac{\Delta x_\alpha}{L_\alpha}\right), \qquad r = \|\mathbf{r}_{ij}\|, \qquad \hat{\mathbf{r}}_{ij} = \frac{\mathbf{r}_{ij}}{r}
+\Delta x_\alpha \leftarrow \Delta x_\alpha - L_\alpha \mathrm{round}\left(\frac{\Delta x_\alpha}{L_\alpha}\right), \qquad r = \|\mathbf{r}_{ij}\|, \qquad \hat{\mathbf{r}}_{ij} = \frac{\mathbf{r}_{ij}}{r}
 ```
 
 Positive scalar force $`F(r) \gt 0`$ is **repulsive** (pushes $`i`$ along $`+\hat{\mathbf{r}}_{ij}`$), and negative $`F(r) \lt 0`$ is **attractive**:
@@ -371,13 +371,13 @@ The second gradient exchanges the arms. Before clipping, the force on the apex i
 
 ### 5. Integrators & Thermostats
 
-With $k_B=1$ and $d\in\{2,3\}$, `targetVelocity` is the target unweighted mean squared speed for Berendsen coupling. BAOAB and Nosé–Hoover use the same setting to define temperature $T_*=\texttt{targetVelocity}/d$. At this temperature a species of mass $m$ has expected squared speed $dT_*/m$.
+With $`k_B=1`$ and $`d\in\{2,3\}`$, `targetVelocity` is the target unweighted mean squared speed for Berendsen coupling. BAOAB and Nosé–Hoover use the same setting to define temperature $`T_*=\texttt{targetVelocity}/d`$. At this temperature a species of mass $`m`$ has expected squared speed $`dT_*/m`$.
 
 - **`VelocityVerlet`** applies a half-kick, full drift, and a half-kick using the newly evaluated force. For conservative position-dependent forces with inactive guards, this is the conventional second-order symplectic integrator.
 - **`Langevin` (BAOAB)**: Splitting $`\text{B}(\Delta t/2) \to \text{A}(\Delta t/2) \to \text{O} \to \text{A}(\Delta t/2) \to \text{B}(\Delta t/2)`$, where the O-step applies exact Ornstein–Uhlenbeck noise:
 
 ```math
-c_1 = e^{-\operatorname{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{T_*}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
+c_1 = e^{-\mathrm{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftarrow c_1\mathbf{v} + \sqrt{(1 - c_1^2)\frac{T_*}{m}}\,\boldsymbol{\eta}, \qquad \boldsymbol{\eta} \sim \mathcal{N}(0, I_d)
 ```
 
 - **`Minimize`** moves along $\Delta t\mathbf F/m$, caps the displacement at $\min(v_{\max}\Delta t,\texttt{minGridSize}/4)$, and sets $\mathbf v=\mathbf 0$.
@@ -391,11 +391,11 @@ c_1 = e^{-\operatorname{clamp}(\gamma \Delta t,0,40)}, \qquad \mathbf{v} \leftar
   - **Nose–Hoover**:
 
 ```math
-Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N T_*}{Q}, \qquad \xi \leftarrow \operatorname{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
+Q = \max\left(d N \max(T_*, 0.05)\cdot 10,\, 1\right), \qquad \dot{\xi} = \frac{2K - d N T_*}{Q}, \qquad \xi \leftarrow \mathrm{clamp}(\xi + \Delta t\,\dot{\xi}, -10, 10)
 ```
 
 ```math
-\mathbf{v} \leftarrow \exp\left(\operatorname{clamp}(-\xi\Delta t, -0.5, 0.5)\right)\mathbf{v}
+\mathbf{v} \leftarrow \exp\left(\mathrm{clamp}(-\xi\Delta t, -0.5, 0.5)\right)\mathbf{v}
 ```
 
   - **Langevin**: Applies the OU velocity update at the end of each Verlet step.
@@ -422,23 +422,23 @@ f_{\text{2D}}(v) = \frac{v}{T_{\text{eff}}} \exp\left(-\frac{v^2}{2 T_{\text{eff
 - **Mean Squared Displacement & Diffusion** ([msd.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/msd.rs)): Keyed by persistent `orig_id` over unwrapped coordinates:
 
 ```math
-\operatorname{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\operatorname{MSD}(t)}{2 d (t - t_0)}
+\mathrm{MSD}(t) = \frac{1}{N}\sum_{i=1}^N \|\mathbf{x}_i^{\text{unwrapped}}(t) - \mathbf{x}_i^{\text{unwrapped}}(t_0)\|^2, \qquad D_{\rm ratio}(t) = \frac{\mathrm{MSD}(t)}{2 d (t - t_0)}
 ```
 
-- **Orientational Order Parameters** ([order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)): Automatic first-shell cutoff $`r_c = 1.30 \cdot \operatorname{median}(d_{\min})`$:
+- **Orientational Order Parameters** ([order.rs](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/order.rs)): Automatic first-shell cutoff $`r_c = 1.30 \cdot \mathrm{median}(d_{\min})`$:
 
 ```math
 \psi_m(i) = \left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} e^{i m \theta_{ij}}\right| \;(m \in \{4,6\}), \qquad q_l(i) = \sqrt{\frac{4\pi}{2l+1}\sum_{m=-l}^{l}\left|\frac{1}{N_b(i)}\sum_{j \in \mathcal{N}(i)} Y_{lm}(\hat{\mathbf{r}}_{ij})\right|^2} \;(l \in \{4,6\})
 ```
 
-- **Correlated samples and drift**. Adjacent samples are repeatedly averaged in pairs. The estimated SEM is the largest among eligible blocking levels, with the independent-sample SEM as a floor. Statistical inefficiency is $(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2$. The code flags a least-squares drift over three times the heuristic slope error $\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}$. The first 20% of finite samples are discarded by default. [Statistics implementation](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
+- **Correlated samples and drift**. Adjacent samples are repeatedly averaged in pairs. The estimated SEM is the largest among eligible blocking levels, with the independent-sample SEM as a floor. Statistical inefficiency is $`(\mathrm{SEM}/\mathrm{SEM}_{\rm naive})^2`$. The code flags a least-squares drift over three times the heuristic slope error $`\mathrm{SEM}\sqrt{12}/\Delta t_{\rm span}`$. The first 20% of finite samples are discarded by default. [Statistics implementation](https://github.com/FelixJiashengFu/particle-rust/blob/v0.4.0/crates/hive-analytics/src/stats.rs)
 - **Heat capacity from fluctuations**. The first estimator follows from differentiating the canonical mean energy with respect to temperature. The second uses the microcanonical Lebowitz–Percus–Verlet kinetic fluctuation relation. Interpret them under the stated ensemble assumptions. Export flags include Berendsen coupling, annealing, minimization, and zero-friction Langevin.
 
 ```math
 \frac{C_V}{N k_B}\Big|_{NVT} = \frac{\langle \delta E^2 \rangle}{N k_B^2 T^2}, \qquad \frac{C_V}{N k_B}\Big|_{NVE} = \frac{d/2}{1 - \dfrac{2\langle \delta K^2 \rangle}{d N k_B^2 T^2}}
 ```
 
-- **Diffusion from the MSD slope**: $`D`$ is fitted on the long-time linear part ($`\operatorname{MSD} = 2dDt`$, skipping the ballistic start), with $`R^2`$ and the anomalous exponent $`\alpha`$ of $`\operatorname{MSD} \propto t^\alpha`$ (≈ 2 ballistic, 1 diffusive, < 1 caged).
+- **Diffusion from the MSD slope**: $`D`$` is fitted on the long-time linear part (`$`\mathrm{MSD} = 2dDt`$`, skipping the ballistic start), with `$`R^2`$` and the anomalous exponent `$`\alpha`$` of `$`\mathrm{MSD} \propto t^\alpha`$ (≈ 2 ballistic, 1 diffusive, < 1 caged).
 - **Shells, coordination and structure factor**: the first peak and first minimum of $`g(r)`$, the coordination number $`n_c = 4\pi\rho\int_0^{r_{\min}} g(r) r^2\,dr`$ (2D: $`2\pi\rho\int g\,r\,dr`$), and $`S(q)`$ by a Lorch-windowed transform of $`g(r)`$ with its main peak $`q^*`$.
 
 ```math
