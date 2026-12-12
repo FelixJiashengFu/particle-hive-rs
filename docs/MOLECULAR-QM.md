@@ -1,0 +1,53 @@
+# Molecular electronic structure · 分子电子结构
+
+[Run PySCF](../tools/molecular_qm.py) on one molecular XYZ in angstrom or a compact
+fragment from a periodic HIVE frame. PySCF is an optional Apache-2.0 dependency.
+The script calls its public API. No external source code is vendored.
+Use Python 3.12 in a separate environment. From the repository root:
+
+```sh
+python3 -m pip install pyscf==2.15.1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+printf '2\nRHF/STO-3G stationary H2 in angstrom\nH 0 0 0\nH 0 0 0.712229854\n' > h2.xyz
+python3 tools/molecular_qm.py h2.xyz --basis sto-3g --modes > h2.json
+python3 tools/molecular_qm.py docs/phase-gallery/frames/ionic-film.xyz.gz \
+  --step 50000 --ids 0 227 --element Na=Na --element Cl=Cl \
+  --angstrom-per-unit 1 --method pbe --basis def2-svp > fragment.json
+python3 -m unittest discover -s tools -p 'test_molecular_qm.py' -v
+```
+
+**Interpretation.** The second command makes an illustrative assumption of 1 Å per
+simulation length. At the chosen step these IDs yield an isolated Cl–Na separation
+of 2.13387948 Å. The gallery is a reduced-unit model. Validate your own calibration
+and choose a chemically complete fragment. Never assign a single nucleus to a
+coarse solvent bead or trap. The calculation omits the environment, capping,
+periodic electrostatics and embedding. It does not update the integrator.
+
+* Plain XYZ uses zero-based row IDs and preserves its Cartesian origin. HIVE input
+  requires stable IDs, explicit element mapping and length conversion. The first
+  selected atom sets the origin. The tool uses minimum images around it and rejects
+  fragments spanning half a box along any active axis. A film becomes planar in 3D.
+* Choose HF, PBE, PBE0 or B3LYP. Defaults are HF/def2-SVP, charge 0 and multiplicity 1.
+  Singlets use restricted orbitals. Higher multiplicities use unrestricted orbitals
+  with spin population difference equal to multiplicity minus one. Inspect
+  spin_squared for spin contamination. Only H through Kr are accepted. Some basis
+  sets lack entries for particular elements. No effective core potentials are added.
+* Energies are in Hartree. Forces are negative nuclear gradients in Hartree/bohr.
+  Mulliken charges depend on basis choice. Dipoles in Debye depend on the origin
+  for charged systems. Orbital gaps are method-dependent one-electron differences.
+  They should not be interpreted as optical excitation energies.
+* Optional closed-shell analytic Hessians require maximum atomic force ≤ 0.0003
+  Hartree/bohr. Optimize at the same level first. PySCF projects translations and
+  rotations, uses isotope-averaged masses and reports normal modes in input order.
+  Negative wavenumbers denote imaginary modes. A small force alone cannot establish
+  a minimum. The example gives one stretch near 5481 cm⁻¹, a minimal-basis harmonic
+  result with no empirical scaling or anharmonic correction.
+
+**中文说明。** 普通 XYZ 长度为 Å。提取 HIVE 片段时，需逐一指定粒子 ID、元素与长度换算。
+示例中每单位按 1 Å 处理，仅用于演示，未经实物标定。计算忽略周围环境和周期镜像，
+请选取化学上完整的原子片段。粗粒化溶剂珠不能当作单个原子。可选 HF、PBE、PBE0、
+B3LYP，需核对总电荷、自旋多重度和基组。输出总能、原子力、布居电荷、偶极与轨道能级。
+轨道能隙不能直接当作光学激发能。使用振动分析前请在相同理论水平优化结构，负波数代表虚频。
+
+[PySCF](https://github.com/pyscf/pyscf) · [SCF](https://pyscf.org/user/scf.html) ·
+[Harmonic analysis](https://github.com/pyscf/pyscf/blob/master/pyscf/hessian/thermo.py)
